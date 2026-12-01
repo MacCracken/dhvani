@@ -1,0 +1,827 @@
+# mpe.cyr -- MIDI Polyphonic Expression (MPE): zone configuration, per-note pitch bend,
+# pressure and timbre fed into the voice manager, and a sender-side member-channel
+# allocator. New in 2.5.3; rust-old has no MPE code, so there is no oracle. The reference
+# is the MPE specification (MMA RP-053 v1.0, 2018; later revisions rename its "Master"
+# channel to "Manager", the word used here). Design: docs/decisions/015-mpe.md.
+#
+# Channels are 0-based (MIDI channel 1 = 0). The lower zone's manager is channel 0 with
+# members 1..n; the upper zone's manager is channel 15 with members 14 down to 15 - n.
+#
+# Receiver (DhMpeRx): takes channel messages as (status, d1, d2) and keeps, for every
+# channel, the last pitch bend, channel pressure, CC74 timbre and pitch-bend range, even
+# with no note playing (spec 3.3: they are a new note's initial state). A note-on goes to
+# the bound DhVoiceManager and the voice starts from its channel's values. A message on a
+# member channel reaches the notes held on that channel (ACTIVE voices; a released note
+# stops following it, spec 3.3.3). A message on a manager or non-MPE channel reaches every
+# sounding voice on that channel, released ones included. The manager's bend is added to
+# each member note's bend when its pitch is read (voice_semitones / _frequency), so it
+# also reaches released notes. Voice fields keep the oracle's units: pitch_bend -1..+1,
+# pressure and brightness 0..1.
+#
+# Allocation: new() allocates everything. The message path, the allocator and the writers
+# allocate nothing.
+
+# ---- zones ----
+var DH_MPE_ZONE_LOWER = 0;
+var DH_MPE_ZONE_UPPER = 1;
+var DH_MPE_ZONE_NONE  = (0 - 1);
+
+# ---- defaults (spec 2.4, 3.3.5) ----
+var DH_MPE_MEMBER_RANGE   = 48;       # member pitch-bend range set by an MCM, semitones
+var DH_MPE_MANAGER_RANGE  = 2;        # manager (and non-MPE) range, semitones
+var DH_MPE_BEND_CENTER    = 8192;     # 14-bit pitch bend at rest
+var DH_MPE_TIMBRE_DEFAULT = 64;       # CC74 at rest ("Initial-64")
+
+# ---- receiver results (a note-on that got a voice returns its slot, >= 0) ----
+var DH_MPE_RX_DONE    = (0 - 301);    # handled
+var DH_MPE_RX_PASS    = (0 - 302);    # not MPE's: the caller routes it (other CCs, program change, system)
+var DH_MPE_RX_IGNORED = (0 - 303);    # the spec says to ignore it on this channel
+var DH_MPE_RX_FULL    = (0 - 304);    # a note-on found no voice (pool full, stealing off)
+var DH_MPE_RX_ZONES   = (0 - 305);    # the zone layout changed (an MCM)
+var DH_MPE_ERR_MESSAGE = (0 - 306);   # malformed: status < 0x80 or a data byte outside 0..127
+var DH_MPE_ERR_ARG     = (0 - 307);   # a bad argument (nothing changed or written)
+
+# ---- channel roles (private) ----
+var DH_MPE_ROLE_NONE    = 0;
+var DH_MPE_ROLE_MANAGER = 1;
+var DH_MPE_ROLE_MEMBER  = 2;
+
+# The role of channel ch for the given member counts: lower zone first. The zone rules keep
+# the two zones apart, so at most one test can match.
+fn dh_mpe_role(lower, upper, ch) {
+    if (lower > 0) {
+        if (ch == 0) { return DH_MPE_ROLE_MANAGER; }
+        if (ch <= lower) { return DH_MPE_ROLE_MEMBER; }
+    }
+    if (upper > 0) {
+        if (ch == 15) { return DH_MPE_ROLE_MANAGER; }
+        if (ch >= 15 - upper) { return DH_MPE_ROLE_MEMBER; }
+    }
+    return DH_MPE_ROLE_NONE;
+}
+
+# The zone channel ch belongs to for the given member counts, or DH_MPE_ZONE_NONE.
+fn dh_mpe_zone(lower, upper, ch) {
+    if (lower > 0) { if (ch <= lower) { return DH_MPE_ZONE_LOWER; } }
+    if (upper > 0) { if (ch >= 15 - upper) { return DH_MPE_ZONE_UPPER; } }
+    return DH_MPE_ZONE_NONE;
+}
+
+# bend_norm(v) -- a 14-bit pitch bend as -1..+1: 0 -> -1, 8192 -> 0, 16383 -> +1 (the
+# halves are scaled separately, so both ends reach full scale). Out-of-range input is
+# held to 0..16383.
+#must_use
+fn dhvani_mpe_bend_norm(v) {
+    if (v < 0) { v = 0; }
+    if (v > 16383) { v = 16383; }
+    if (v < DH_MPE_BEND_CENTER) {
+        return f64_div(f64_from(v - DH_MPE_BEND_CENTER), 8192.0);
+    }
+    return f64_div(f64_from(v - DH_MPE_BEND_CENTER), 8191.0);
+}
+
+# bend_from_semitones(semis, range) -- the 14-bit pitch bend that bends `semis` semitones
+# at a range of `range` semitones, rounded to nearest and held to 0..16383. The inverse
+# of bend_norm. A range that is not above 0 (spec 2.4.1: sensitivity 0 stops pitch
+# modulation) or a NaN gives the centre, 8192.
+#must_use
+fn dhvani_mpe_bend_from_semitones(semis, range) {
+    if (f64_gt(range, 0) == 0) { return DH_MPE_BEND_CENTER; }
+    var x = f64_div(semis, range);
+    if (f64_ge(x, 0) == 1) {
+        if (f64_gt(x, 1.0) == 1) { x = 1.0; }
+        return DH_MPE_BEND_CENTER + f64_to(f64_floor(f64_add(f64_mul(x, 8191.0), 0.5)));
+    }
+    if (f64_lt(x, 0) == 1) {
+        var m = f64_neg(x);
+        if (f64_gt(m, 1.0) == 1) { m = 1.0; }
+        return DH_MPE_BEND_CENTER - f64_to(f64_floor(f64_add(f64_mul(m, 8192.0), 0.5)));
+    }
+    return DH_MPE_BEND_CENTER;   # NaN
+}
+
+# ================================================================
+# Receiver
+# ================================================================
+# vm: the bound DhVoiceManager (0 = track channel state only). lower / upper: member
+# counts (0 = zone off). Per channel (vecs of 16): bend (14-bit), pressure, timbre (7-bit),
+# semis / cents (pitch-bend range), rpn_msb / rpn_lsb (selected RPN; 127 / 127 = none).
+#derive(accessors)
+struct DhMpeRx { vm; lower; upper; bend; pressure; timbre; semis; cents; rpn_msb; rpn_lsb; }
+
+# A vec of 16 copies of x.
+fn dh_mpe_vec16(x) {
+    var v = vec_new();
+    var i = 0;
+    while (i < 16) { vec_push(v, x); i = i + 1; }
+    return v;
+}
+
+# Channel ch's controls back to rest: bend centre, pressure 0, timbre 64. The RPN
+# selection is parser state, not a control, and is left alone.
+fn dh_mpe_rx_rest(rx, ch) {
+    vec_set(DhMpeRx_bend(rx), ch, DH_MPE_BEND_CENTER);
+    vec_set(DhMpeRx_pressure(rx), ch, 0);
+    vec_set(DhMpeRx_timbre(rx), ch, DH_MPE_TIMBRE_DEFAULT);
+    return 0;
+}
+
+# Channel ch's pitch-bend range.
+fn dh_mpe_rx_range_set(rx, ch, semis, cents) {
+    vec_set(DhMpeRx_semis(rx), ch, semis);
+    vec_set(DhMpeRx_cents(rx), ch, cents);
+    return 0;
+}
+
+# rx_reset(rx) -- both zones off, and every channel at rest with a range of 2 semitones
+# and no RPN selected. The bound voice manager is not touched.
+fn dhvani_mpe_rx_reset(rx) {
+    DhMpeRx_set_lower(rx, 0);
+    DhMpeRx_set_upper(rx, 0);
+    var ch = 0;
+    while (ch < 16) {
+        dh_mpe_rx_rest(rx, ch);
+        dh_mpe_rx_range_set(rx, ch, DH_MPE_MANAGER_RANGE, 0);
+        vec_set(DhMpeRx_rpn_msb(rx), ch, 127);
+        vec_set(DhMpeRx_rpn_lsb(rx), ch, 127);
+        ch = ch + 1;
+    }
+    return 0;
+}
+
+# rx_new(vm) -- a receiver feeding voice manager vm (0 = state only). It starts with both
+# zones off, so every channel behaves as conventional MIDI until an MCM or set_zone; the
+# spec's recommended power-on layout is set_zone(rx, DH_MPE_ZONE_LOWER, 15).
+#must_use
+fn dhvani_mpe_rx_new(vm) {
+    var rx = alloc(sizeof(DhMpeRx));
+    DhMpeRx_set_vm(rx, vm);
+    DhMpeRx_set_bend(rx, dh_mpe_vec16(0));
+    DhMpeRx_set_pressure(rx, dh_mpe_vec16(0));
+    DhMpeRx_set_timbre(rx, dh_mpe_vec16(0));
+    DhMpeRx_set_semis(rx, dh_mpe_vec16(0));
+    DhMpeRx_set_cents(rx, dh_mpe_vec16(0));
+    DhMpeRx_set_rpn_msb(rx, dh_mpe_vec16(0));
+    DhMpeRx_set_rpn_lsb(rx, dh_mpe_vec16(0));
+    dhvani_mpe_rx_reset(rx);
+    return rx;
+}
+
+# The voice fields: 0 pitch bend, 1 pressure, 2 brightness.
+fn dh_mpe_voice_put(v, which, x) {
+    if (which == 0) { DhVoice_set_pitch_bend(v, x); }
+    elif (which == 1) { DhVoice_set_pressure(v, x); }
+    else { DhVoice_set_brightness(v, x); }
+    return 0;
+}
+
+# Write field `which` = x into the voices on channel ch: the ACTIVE ones, and the
+# RELEASING ones too when `released` is 1.
+fn dh_mpe_rx_voices_put(rx, ch, which, x, released) {
+    var vm = DhMpeRx_vm(rx);
+    if (vm == 0) { return 0; }
+    var voices = DhVoiceManager_voices(vm);
+    var n = vec_len(voices);
+    var i = 0;
+    while (i < n) {
+        var v = vec_get(voices, i);
+        if (DhVoice_channel(v) == ch) {
+            var st = DhVoice_state(v);
+            if (st == DH_VOICE_STATE_ACTIVE) { dh_mpe_voice_put(v, which, x); }
+            elif (st == DH_VOICE_STATE_RELEASING) {
+                if (released == 1) { dh_mpe_voice_put(v, which, x); }
+            }
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+# Release (note off) every ACTIVE voice on channel ch.
+fn dh_mpe_rx_release_channel(rx, ch) {
+    var vm = DhMpeRx_vm(rx);
+    if (vm == 0) { return 0; }
+    var voices = DhVoiceManager_voices(vm);
+    var n = vec_len(voices);
+    var i = 0;
+    while (i < n) {
+        var v = vec_get(voices, i);
+        if (DhVoice_channel(v) == ch) {
+            if (DhVoice_state(v) == DH_VOICE_STATE_ACTIVE) { DhVoice_set_state(v, DH_VOICE_STATE_RELEASING); }
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+# Channel ch's pitch bend as a voice field, -1..+1.
+fn dh_mpe_rx_bend_f(rx, ch) { return dhvani_mpe_bend_norm(vec_get(DhMpeRx_bend(rx), ch)); }
+# Channel ch's pressure as a voice field, 0..1.
+fn dh_mpe_rx_pressure_f(rx, ch) { return f64_div(f64_from(vec_get(DhMpeRx_pressure(rx), ch)), 127.0); }
+# Channel ch's CC74 as a voice field, 0..1.
+fn dh_mpe_rx_timbre_f(rx, ch) { return f64_div(f64_from(vec_get(DhMpeRx_timbre(rx), ch)), 127.0); }
+
+# rx_set_zone(rx, zone, members) -- configure a zone, exactly as an MCM would (spec 2.1):
+#   - members 0 turns the zone off; 1..15 gives it that many member channels.
+#   - Channels the new zone takes from the other zone move to it, and the other zone
+#     shrinks; it turns off when it has no member left or its manager is taken.
+#   - Every channel whose zone or role (manager, member, neither) changes has its held
+#     notes released and its controls put back to rest (spec 2.1.4); one that leaves MPE
+#     gets a range of 2 semitones.
+#   - The configured zone's manager range becomes 2 semitones and its members' 48 (2.4),
+#     even when the layout did not change.
+# Returns DH_MPE_RX_ZONES, or DH_MPE_ERR_ARG for a bad zone or a count outside 0..15.
+fn dhvani_mpe_rx_set_zone(rx, zone, members) {
+    if (members < 0) { return DH_MPE_ERR_ARG; }
+    if (members > 15) { return DH_MPE_ERR_ARG; }
+    var lo = DhMpeRx_lower(rx);
+    var up = DhMpeRx_upper(rx);
+    var nlo = lo;
+    var nup = up;
+    if (zone == DH_MPE_ZONE_LOWER) {
+        nlo = members;
+        if (nlo > 0) { if (nup > 14 - nlo) { nup = 14 - nlo; } }
+        if (nup < 0) { nup = 0; }
+    } elif (zone == DH_MPE_ZONE_UPPER) {
+        nup = members;
+        if (nup > 0) { if (nlo > 14 - nup) { nlo = 14 - nup; } }
+        if (nlo < 0) { nlo = 0; }
+    } else {
+        return DH_MPE_ERR_ARG;
+    }
+    DhMpeRx_set_lower(rx, nlo);
+    DhMpeRx_set_upper(rx, nup);
+    var ch = 0;
+    while (ch < 16) {
+        var was = dh_mpe_role(lo, up, ch);
+        var now = dh_mpe_role(nlo, nup, ch);
+        var moved = 0;
+        if (was != now) { moved = 1; }
+        if (dh_mpe_zone(lo, up, ch) != dh_mpe_zone(nlo, nup, ch)) { moved = 1; }
+        if (moved == 1) {
+            dh_mpe_rx_release_channel(rx, ch);
+            dh_mpe_rx_rest(rx, ch);
+            if (now == DH_MPE_ROLE_NONE) { dh_mpe_rx_range_set(rx, ch, DH_MPE_MANAGER_RANGE, 0); }
+        }
+        if (members > 0) {
+            if (dh_mpe_zone(nlo, nup, ch) == zone) {
+                if (now == DH_MPE_ROLE_MANAGER) { dh_mpe_rx_range_set(rx, ch, DH_MPE_MANAGER_RANGE, 0); }
+                else { dh_mpe_rx_range_set(rx, ch, DH_MPE_MEMBER_RANGE, 0); }
+            }
+        }
+        ch = ch + 1;
+    }
+    return DH_MPE_RX_ZONES;
+}
+
+# The manager channel of channel ch's zone, or -1.
+fn dh_mpe_rx_manager(rx, ch) {
+    var z = dh_mpe_zone(DhMpeRx_lower(rx), DhMpeRx_upper(rx), ch);
+    if (z == DH_MPE_ZONE_LOWER) { return 0; }
+    if (z == DH_MPE_ZONE_UPPER) { return 15; }
+    return 0 - 1;
+}
+
+# Pitch-bend range data entry on channel ch: on a member channel it applies to every
+# member of the zone (spec 2.4); on a manager or non-MPE channel, to that channel. A
+# negative semis or cents leaves that part as it is.
+fn dh_mpe_rx_range_entry(rx, ch, semis, cents) {
+    var lo = DhMpeRx_lower(rx);
+    var up = DhMpeRx_upper(rx);
+    var first = ch;
+    var last = ch;
+    if (dh_mpe_role(lo, up, ch) == DH_MPE_ROLE_MEMBER) {
+        if (dh_mpe_zone(lo, up, ch) == DH_MPE_ZONE_LOWER) { first = 1; last = lo; }
+        else { first = 15 - up; last = 14; }
+    }
+    var c = first;
+    while (c <= last) {
+        if (semis >= 0) { vec_set(DhMpeRx_semis(rx), c, semis); vec_set(DhMpeRx_cents(rx), c, 0); }
+        if (cents >= 0) { vec_set(DhMpeRx_cents(rx), c, cents); }
+        c = c + 1;
+    }
+    return DH_MPE_RX_DONE;
+}
+
+# Reset All Controllers (CC121) on channel ch, role r: bend to centre, pressure to 0 and
+# no RPN selected, on that channel and, for a manager, on every member of its zone. Timbre
+# is a sound controller, which RP-015 leaves alone.
+fn dh_mpe_rx_rac(rx, ch, r) {
+    var first = ch;
+    var last = ch;
+    if (r == DH_MPE_ROLE_MANAGER) {
+        if (ch == 0) { first = 0; last = DhMpeRx_lower(rx); }
+        else { first = 15 - DhMpeRx_upper(rx); last = 15; }
+    }
+    var c = first;
+    while (c <= last) {
+        vec_set(DhMpeRx_bend(rx), c, DH_MPE_BEND_CENTER);
+        vec_set(DhMpeRx_pressure(rx), c, 0);
+        vec_set(DhMpeRx_rpn_msb(rx), c, 127);
+        vec_set(DhMpeRx_rpn_lsb(rx), c, 127);
+        var rel = 1;
+        if (dh_mpe_role(DhMpeRx_lower(rx), DhMpeRx_upper(rx), c) == DH_MPE_ROLE_MEMBER) { rel = 0; }
+        dh_mpe_rx_voices_put(rx, c, 0, 0, rel);
+        dh_mpe_rx_voices_put(rx, c, 1, 0, rel);
+        c = c + 1;
+    }
+    return DH_MPE_RX_DONE;
+}
+
+# A control change: controller cc = value on channel ch, role r.
+fn dh_mpe_rx_cc(rx, ch, r, cc, value) {
+    var rel = 1;
+    if (r == DH_MPE_ROLE_MEMBER) { rel = 0; }
+    if (cc == 74) {
+        vec_set(DhMpeRx_timbre(rx), ch, value);
+        dh_mpe_rx_voices_put(rx, ch, 2, dh_mpe_rx_timbre_f(rx, ch), rel);
+        return DH_MPE_RX_DONE;
+    }
+    # every other answer for a member channel is "ignore" (spec 2.3.1, table 1)
+    var other = DH_MPE_RX_PASS;
+    if (r == DH_MPE_ROLE_MEMBER) { other = DH_MPE_RX_IGNORED; }
+    if (cc == 101) { vec_set(DhMpeRx_rpn_msb(rx), ch, value); return other; }
+    if (cc == 100) { vec_set(DhMpeRx_rpn_lsb(rx), ch, value); return other; }
+    if (cc == 99) { vec_set(DhMpeRx_rpn_msb(rx), ch, 127); vec_set(DhMpeRx_rpn_lsb(rx), ch, 127); return other; }
+    if (cc == 98) { vec_set(DhMpeRx_rpn_msb(rx), ch, 127); vec_set(DhMpeRx_rpn_lsb(rx), ch, 127); return other; }
+    if (cc == 6) {
+        if (vec_get(DhMpeRx_rpn_msb(rx), ch) == 0) {
+            var lsb = vec_get(DhMpeRx_rpn_lsb(rx), ch);
+            if (lsb == 0) { return dh_mpe_rx_range_entry(rx, ch, value, 0 - 1); }
+            if (lsb == 6) {
+                # the MCM: valid on channels 1 and 16 only, with 0..15 members (spec 2.1.1)
+                if (ch == 0) { if (value <= 15) { return dhvani_mpe_rx_set_zone(rx, DH_MPE_ZONE_LOWER, value); } }
+                if (ch == 15) { if (value <= 15) { return dhvani_mpe_rx_set_zone(rx, DH_MPE_ZONE_UPPER, value); } }
+                return DH_MPE_RX_IGNORED;
+            }
+        }
+        return other;
+    }
+    if (cc == 38) {
+        if (vec_get(DhMpeRx_rpn_msb(rx), ch) == 0) {
+            if (vec_get(DhMpeRx_rpn_lsb(rx), ch) == 0) { return dh_mpe_rx_range_entry(rx, ch, 0 - 1, value); }
+        }
+        return other;
+    }
+    if (cc == 121) {
+        if (r == DH_MPE_ROLE_MEMBER) { return DH_MPE_RX_IGNORED; }
+        return dh_mpe_rx_rac(rx, ch, r);
+    }
+    return other;
+}
+
+# rx_short(rx, status, d1, d2) -- one channel message. Returns the voice slot (>= 0) for a
+# note-on that got a voice, or one of the DH_MPE_RX_* codes:
+#   - note on / off: to the voice manager, keyed by (note, channel); velocity 0 is a
+#     note-off. A new voice starts from its channel's bend, pressure and timbre.
+#   - pitch bend (14-bit), channel pressure and CC74: stored for the channel and written
+#     into its voices (see the header for which ones).
+#   - RPN 0 (pitch-bend range: data entry MSB = semitones, LSB = cents) and RPN 6 (the
+#     MCM, on channels 1 and 16) are applied; RPN and NRPN selects are tracked.
+#   - CC121 (Reset All Controllers) on a manager or non-MPE channel.
+#   - On a member channel, anything else (other CCs, program change, poly pressure) is
+#     DH_MPE_RX_IGNORED, as the spec directs; elsewhere it is DH_MPE_RX_PASS.
+#   - A system message (status >= 0xF0) is DH_MPE_RX_PASS.
+# DH_MPE_ERR_MESSAGE for a status below 0x80, or a data byte outside 0..127 (d2 is not
+# checked for program change and channel pressure, which have none).
+fn dhvani_mpe_rx_short(rx, status, d1, d2) {
+    if (status < 0x80) { return DH_MPE_ERR_MESSAGE; }
+    if (status >= 0xF0) {
+        if (status <= 0xFF) { return DH_MPE_RX_PASS; }
+        return DH_MPE_ERR_MESSAGE;
+    }
+    var kind = status & 0xF0;
+    var ch = status & 0x0F;
+    if (d1 < 0) { return DH_MPE_ERR_MESSAGE; }
+    if (d1 > 127) { return DH_MPE_ERR_MESSAGE; }
+    if (kind != 0xC0) {
+        if (kind != 0xD0) {
+            if (d2 < 0) { return DH_MPE_ERR_MESSAGE; }
+            if (d2 > 127) { return DH_MPE_ERR_MESSAGE; }
+        }
+    }
+    var r = dh_mpe_role(DhMpeRx_lower(rx), DhMpeRx_upper(rx), ch);
+    var rel = 1;
+    if (r == DH_MPE_ROLE_MEMBER) { rel = 0; }
+    var vm = DhMpeRx_vm(rx);
+    if (kind == 0x90) {
+        if (d2 > 0) {
+            if (vm == 0) { return DH_MPE_RX_DONE; }
+            var slot = dhvani_voice_manager_note_on(vm, d1, d2, ch);
+            if (slot < 0) { return DH_MPE_RX_FULL; }
+            var v = dhvani_voice_manager_voice(vm, slot);
+            DhVoice_set_pitch_bend(v, dh_mpe_rx_bend_f(rx, ch));
+            DhVoice_set_pressure(v, dh_mpe_rx_pressure_f(rx, ch));
+            DhVoice_set_brightness(v, dh_mpe_rx_timbre_f(rx, ch));
+            return slot;
+        }
+        kind = 0x80;
+    }
+    if (kind == 0x80) {
+        if (vm != 0) { dhvani_voice_manager_note_off(vm, d1, ch); }
+        return DH_MPE_RX_DONE;
+    }
+    if (kind == 0xE0) {
+        vec_set(DhMpeRx_bend(rx), ch, (d2 << 7) | d1);
+        dh_mpe_rx_voices_put(rx, ch, 0, dh_mpe_rx_bend_f(rx, ch), rel);
+        return DH_MPE_RX_DONE;
+    }
+    if (kind == 0xD0) {
+        vec_set(DhMpeRx_pressure(rx), ch, d1);
+        dh_mpe_rx_voices_put(rx, ch, 1, dh_mpe_rx_pressure_f(rx, ch), rel);
+        return DH_MPE_RX_DONE;
+    }
+    if (kind == 0xB0) { return dh_mpe_rx_cc(rx, ch, r, d1, d2); }
+    # poly pressure (0xA0) and program change (0xC0)
+    if (r == DH_MPE_ROLE_MEMBER) { return DH_MPE_RX_IGNORED; }
+    return DH_MPE_RX_PASS;
+}
+
+# rx_event(rx, ev) -- a DhMidiEvent (midi.cyr) through rx_short: note on / off, control
+# change, pitch bend (value 0..16383), aftertouch, poly aftertouch, program change.
+# DH_MPE_ERR_MESSAGE for a channel outside 0..15, an unknown kind, or a field out of range.
+fn dhvani_mpe_rx_event(rx, ev) {
+    var ch = DhMidiEvent_channel(ev);
+    if (ch < 0) { return DH_MPE_ERR_MESSAGE; }
+    if (ch > 15) { return DH_MPE_ERR_MESSAGE; }
+    var k = DhMidiEvent_kind(ev);
+    var note = DhMidiEvent_note(ev);
+    if (k == DH_MIDI_NOTE_ON) { return dhvani_mpe_rx_short(rx, 0x90 | ch, note, DhMidiEvent_velocity(ev)); }
+    if (k == DH_MIDI_NOTE_OFF) { return dhvani_mpe_rx_short(rx, 0x80 | ch, note, DhMidiEvent_velocity(ev)); }
+    if (k == DH_MIDI_CONTROL_CHANGE) {
+        return dhvani_mpe_rx_short(rx, 0xB0 | ch, DhMidiEvent_controller(ev), DhMidiEvent_value(ev));
+    }
+    if (k == DH_MIDI_PITCH_BEND) {
+        var b = DhMidiEvent_value(ev);
+        if (b < 0) { return DH_MPE_ERR_MESSAGE; }
+        if (b > 16383) { return DH_MPE_ERR_MESSAGE; }
+        return dhvani_mpe_rx_short(rx, 0xE0 | ch, b & 0x7F, b >> 7);
+    }
+    if (k == DH_MIDI_AFTERTOUCH) { return dhvani_mpe_rx_short(rx, 0xD0 | ch, DhMidiEvent_pressure(ev), 0); }
+    if (k == DH_MIDI_POLY_AFTERTOUCH) { return dhvani_mpe_rx_short(rx, 0xA0 | ch, note, DhMidiEvent_pressure(ev)); }
+    if (k == DH_MIDI_PROGRAM_CHANGE) { return dhvani_mpe_rx_short(rx, 0xC0 | ch, DhMidiEvent_program(ev), 0); }
+    return DH_MPE_ERR_MESSAGE;
+}
+
+# ---- receiver readers ----
+# 1 iff ch is a channel number 0..15.
+fn dh_mpe_ch_ok(ch) {
+    if (ch < 0) { return 0; }
+    if (ch > 15) { return 0; }
+    return 1;
+}
+
+# rx_zone_members(rx, zone) -- the zone's member count (0 = off), or DH_MPE_ERR_ARG.
+#must_use
+fn dhvani_mpe_rx_zone_members(rx, zone) {
+    if (zone == DH_MPE_ZONE_LOWER) { return DhMpeRx_lower(rx); }
+    if (zone == DH_MPE_ZONE_UPPER) { return DhMpeRx_upper(rx); }
+    return DH_MPE_ERR_ARG;
+}
+
+# rx_zone_of(rx, ch) -- the zone channel ch is in (as manager or member), or
+# DH_MPE_ZONE_NONE (also for ch outside 0..15).
+#must_use
+fn dhvani_mpe_rx_zone_of(rx, ch) {
+    if (dh_mpe_ch_ok(ch) == 0) { return DH_MPE_ZONE_NONE; }
+    return dh_mpe_zone(DhMpeRx_lower(rx), DhMpeRx_upper(rx), ch);
+}
+
+# rx_is_manager(rx, ch) -- 1 iff ch is the manager channel of an active zone.
+#must_use
+fn dhvani_mpe_rx_is_manager(rx, ch) {
+    if (dh_mpe_ch_ok(ch) == 0) { return 0; }
+    if (dh_mpe_role(DhMpeRx_lower(rx), DhMpeRx_upper(rx), ch) == DH_MPE_ROLE_MANAGER) { return 1; }
+    return 0;
+}
+
+# rx_is_member(rx, ch) -- 1 iff ch is a member channel of an active zone.
+#must_use
+fn dhvani_mpe_rx_is_member(rx, ch) {
+    if (dh_mpe_ch_ok(ch) == 0) { return 0; }
+    if (dh_mpe_role(DhMpeRx_lower(rx), DhMpeRx_upper(rx), ch) == DH_MPE_ROLE_MEMBER) { return 1; }
+    return 0;
+}
+
+# rx_manager_of(rx, ch) -- the manager channel of ch's zone (0 or 15), or -1.
+#must_use
+fn dhvani_mpe_rx_manager_of(rx, ch) {
+    if (dh_mpe_ch_ok(ch) == 0) { return 0 - 1; }
+    return dh_mpe_rx_manager(rx, ch);
+}
+
+# rx_bend_raw(rx, ch) -- the channel's last 14-bit pitch bend (8192 at rest), or -1.
+#must_use
+fn dhvani_mpe_rx_bend_raw(rx, ch) {
+    if (dh_mpe_ch_ok(ch) == 0) { return 0 - 1; }
+    return vec_get(DhMpeRx_bend(rx), ch);
+}
+
+# rx_bend(rx, ch) -- the channel's pitch bend as -1..+1 (0.0 for ch outside 0..15).
+#must_use
+fn dhvani_mpe_rx_bend(rx, ch) {
+    if (dh_mpe_ch_ok(ch) == 0) { return 0; }
+    return dh_mpe_rx_bend_f(rx, ch);
+}
+
+# rx_bend_range(rx, ch) -- the channel's pitch-bend range in semitones (semitones +
+# cents / 100), or 0.0 for ch outside 0..15.
+#must_use
+fn dhvani_mpe_rx_bend_range(rx, ch) {
+    if (dh_mpe_ch_ok(ch) == 0) { return 0; }
+    var s = f64_from(vec_get(DhMpeRx_semis(rx), ch));
+    return f64_add(s, f64_div(f64_from(vec_get(DhMpeRx_cents(rx), ch)), 100.0));
+}
+
+# rx_pressure(rx, ch) -- the channel's last channel pressure as 0..1 (0.0 outside 0..15).
+#must_use
+fn dhvani_mpe_rx_pressure(rx, ch) {
+    if (dh_mpe_ch_ok(ch) == 0) { return 0; }
+    return dh_mpe_rx_pressure_f(rx, ch);
+}
+
+# rx_timbre(rx, ch) -- the channel's last CC74 as 0..1 (64/127 at rest; 0.0 outside 0..15).
+#must_use
+fn dhvani_mpe_rx_timbre(rx, ch) {
+    if (dh_mpe_ch_ok(ch) == 0) { return 0; }
+    return dh_mpe_rx_timbre_f(rx, ch);
+}
+
+# rx_voice_semitones(rx, v) -- voice v's pitch bend in semitones: its own bend times its
+# channel's range, plus, on a member channel, the zone manager's bend times the manager's
+# range (spec 2.4: the two combine per note). 0.0 for a channel outside 0..15.
+#must_use
+fn dhvani_mpe_rx_voice_semitones(rx, v) {
+    var ch = DhVoice_channel(v);
+    if (dh_mpe_ch_ok(ch) == 0) { return 0; }
+    var s = f64_mul(DhVoice_pitch_bend(v), dhvani_mpe_rx_bend_range(rx, ch));
+    if (dh_mpe_role(DhMpeRx_lower(rx), DhMpeRx_upper(rx), ch) == DH_MPE_ROLE_MEMBER) {
+        var m = dh_mpe_rx_manager(rx, ch);
+        s = f64_add(s, f64_mul(dh_mpe_rx_bend_f(rx, m), dhvani_mpe_rx_bend_range(rx, m)));
+    }
+    return s;
+}
+
+# rx_voice_pitch(rx, v) -- voice v's pitch as a fractional MIDI note: note + semitones.
+#must_use
+fn dhvani_mpe_rx_voice_pitch(rx, v) {
+    return f64_add(f64_from(DhVoice_note(v)), dhvani_mpe_rx_voice_semitones(rx, v));
+}
+
+# rx_voice_frequency(rx, v) -- voice v's bent frequency in Hz (12-TET, A4 = 440), the
+# voice's frequency() with the bend applied.
+#must_use
+fn dhvani_mpe_rx_voice_frequency(rx, v) {
+    var e = f64_div(f64_sub(dhvani_mpe_rx_voice_pitch(rx, v), DH_A4_MIDI_NOTE), DH_SEMITONES_PER_OCTAVE);
+    return f64_mul(DH_A4_FREQUENCY, f64_pow(2.0, e));
+}
+
+# ================================================================
+# Sender: member-channel allocation (spec 3.2)
+# ================================================================
+# zone / members: the zone notes go out on. Per member channel: count (notes held),
+# last_off (stamp of its last note-off; 0 = never). note_ch[128]: the channel a note
+# number last went out on (-1 = none). act / start [16 x 128]: notes held per (channel,
+# note), and the sequence number of the note-on that took that count from 0 to 1. All
+# raw i64 arrays.
+#derive(accessors)
+struct DhMpeTx { zone; members; count; last_off; note_ch; act; start; stamp; seq; }
+
+# tx_reset(tx) -- no notes held, no history.
+fn dhvani_mpe_tx_reset(tx) {
+    var i = 0;
+    while (i < 16) {
+        store64(DhMpeTx_count(tx) + i * 8, 0);
+        store64(DhMpeTx_last_off(tx) + i * 8, 0);
+        i = i + 1;
+    }
+    i = 0;
+    while (i < 128) { store64(DhMpeTx_note_ch(tx) + i * 8, 0 - 1); i = i + 1; }
+    i = 0;
+    while (i < 2048) {
+        store64(DhMpeTx_act(tx) + i * 8, 0);
+        store64(DhMpeTx_start(tx) + i * 8, 0);
+        i = i + 1;
+    }
+    DhMpeTx_set_stamp(tx, 0);
+    DhMpeTx_set_seq(tx, 0);
+    return 0;
+}
+
+# tx_new(zone, members) -- an allocator over the zone's `members` (1..15) member channels.
+# Returns 0 for a bad zone or count.
+#must_use
+fn dhvani_mpe_tx_new(zone, members) {
+    if (zone != DH_MPE_ZONE_LOWER) { if (zone != DH_MPE_ZONE_UPPER) { return 0; } }
+    if (members < 1) { return 0; }
+    if (members > 15) { return 0; }
+    var tx = alloc(sizeof(DhMpeTx));
+    DhMpeTx_set_zone(tx, zone);
+    DhMpeTx_set_members(tx, members);
+    DhMpeTx_set_count(tx, alloc(16 * 8));
+    DhMpeTx_set_last_off(tx, alloc(16 * 8));
+    DhMpeTx_set_note_ch(tx, alloc(128 * 8));
+    DhMpeTx_set_act(tx, alloc(2048 * 8));
+    DhMpeTx_set_start(tx, alloc(2048 * 8));
+    dhvani_mpe_tx_reset(tx);
+    return tx;
+}
+
+# The i-th member channel in zone order (lower: 1, 2, ...; upper: 14, 13, ...).
+fn dh_mpe_tx_member(tx, i) {
+    if (DhMpeTx_zone(tx) == DH_MPE_ZONE_LOWER) { return 1 + i; }
+    return 14 - i;
+}
+
+# tx_note_on(tx, note) -- the member channel to send a new note on (spec 3.2):
+#   1. the channel holding the fewest notes, so a free channel while there is one;
+#   2. among those, the channel this note number last went out on, so a note replayed
+#      while its last instance is still in release does not stack on a second channel;
+#   3. then the channel whose last note-off is oldest (never used counts as oldest);
+#   4. then the first in zone order.
+# With every channel held, rule 1 shares the least-loaded one. Returns the channel
+# (0-based), or DH_MPE_ERR_ARG for a note outside 0..127.
+fn dhvani_mpe_tx_note_on(tx, note) {
+    if (note < 0) { return DH_MPE_ERR_ARG; }
+    if (note > 127) { return DH_MPE_ERR_ARG; }
+    var prev = load64(DhMpeTx_note_ch(tx) + note * 8);
+    var best = 0 - 1;
+    var bk = 0;
+    var bo = 0;
+    var bp = 0;
+    var n = DhMpeTx_members(tx);
+    var i = 0;
+    while (i < n) {
+        var c = dh_mpe_tx_member(tx, i);
+        var k = load64(DhMpeTx_count(tx) + c * 8);
+        var o = load64(DhMpeTx_last_off(tx) + c * 8);
+        var p = 0;
+        if (c == prev) { p = 1; }
+        var take = 0;
+        if (best < 0) { take = 1; }
+        elif (k < bk) { take = 1; }
+        elif (k == bk) {
+            if (p > bp) { take = 1; }
+            elif (p == bp) { if (o < bo) { take = 1; } }
+        }
+        if (take == 1) { best = c; bk = k; bo = o; bp = p; }
+        i = i + 1;
+    }
+    store64(DhMpeTx_count(tx) + best * 8, bk + 1);
+    var at = (best * 128 + note) * 8;
+    var held = load64(DhMpeTx_act(tx) + at);
+    if (held == 0) {
+        DhMpeTx_set_seq(tx, DhMpeTx_seq(tx) + 1);
+        store64(DhMpeTx_start(tx) + at, DhMpeTx_seq(tx));
+    }
+    store64(DhMpeTx_act(tx) + at, held + 1);
+    store64(DhMpeTx_note_ch(tx) + note * 8, best);
+    return best;
+}
+
+# tx_note_off(tx, note) -- release a held note: of the channels holding this note number,
+# the one that has held it longest without a break. That is the earliest note-on unless
+# one channel holds the number twice, where its run counts from the first of the two.
+# Returns that channel, -1 when the note is not held, or DH_MPE_ERR_ARG for a note
+# outside 0..127.
+fn dhvani_mpe_tx_note_off(tx, note) {
+    if (note < 0) { return DH_MPE_ERR_ARG; }
+    if (note > 127) { return DH_MPE_ERR_ARG; }
+    var best = 0 - 1;
+    var bs = 0;
+    var n = DhMpeTx_members(tx);
+    var i = 0;
+    while (i < n) {
+        var c = dh_mpe_tx_member(tx, i);
+        var at = (c * 128 + note) * 8;
+        if (load64(DhMpeTx_act(tx) + at) > 0) {
+            var s = load64(DhMpeTx_start(tx) + at);
+            if (best < 0) { best = c; bs = s; }
+            elif (s < bs) { best = c; bs = s; }
+        }
+        i = i + 1;
+    }
+    if (best < 0) { return 0 - 1; }
+    var bat = (best * 128 + note) * 8;
+    store64(DhMpeTx_act(tx) + bat, load64(DhMpeTx_act(tx) + bat) - 1);
+    store64(DhMpeTx_count(tx) + best * 8, load64(DhMpeTx_count(tx) + best * 8) - 1);
+    DhMpeTx_set_stamp(tx, DhMpeTx_stamp(tx) + 1);
+    store64(DhMpeTx_last_off(tx) + best * 8, DhMpeTx_stamp(tx));
+    return best;
+}
+
+# tx_held(tx, ch) -- notes held on channel ch (0 for a channel outside 0..15).
+#must_use
+fn dhvani_mpe_tx_held(tx, ch) {
+    if (dh_mpe_ch_ok(ch) == 0) { return 0; }
+    return load64(DhMpeTx_count(tx) + ch * 8);
+}
+
+# tx_zone(tx) -- the allocator's zone.
+#must_use
+fn dhvani_mpe_tx_zone(tx) { return DhMpeTx_zone(tx); }
+
+# tx_members(tx) -- the allocator's member count.
+#must_use
+fn dhvani_mpe_tx_members(tx) { return DhMpeTx_members(tx); }
+
+# tx_manager(tx) -- the zone's manager channel: 0 (lower) or 15 (upper).
+#must_use
+fn dhvani_mpe_tx_manager(tx) {
+    if (DhMpeTx_zone(tx) == DH_MPE_ZONE_LOWER) { return 0; }
+    return 15;
+}
+
+# ================================================================
+# Writers: raw MIDI 1.0 bytes at p, no running status. Each returns the byte count, or
+# DH_MPE_ERR_ARG with nothing written.
+# ================================================================
+# 1 iff x is a data byte 0..127.
+fn dh_mpe_data_ok(x) {
+    if (x < 0) { return 0; }
+    if (x > 127) { return 0; }
+    return 1;
+}
+
+# mcm_write(p, zone, members) -- the MPE Configuration Message (spec 2.1.1):
+# Bn 64 06, Bn 65 00, Bn 06 mm, with n = 0 (lower) or F (upper). 9 bytes.
+fn dhvani_mpe_mcm_write(p, zone, members) {
+    var st = 0xB0;
+    if (zone == DH_MPE_ZONE_UPPER) { st = 0xBF; }
+    elif (zone != DH_MPE_ZONE_LOWER) { return DH_MPE_ERR_ARG; }
+    if (members < 0) { return DH_MPE_ERR_ARG; }
+    if (members > 15) { return DH_MPE_ERR_ARG; }
+    store8(p, st); store8(p + 1, 100); store8(p + 2, 6);
+    store8(p + 3, st); store8(p + 4, 101); store8(p + 5, 0);
+    store8(p + 6, st); store8(p + 7, 6); store8(p + 8, members);
+    return 9;
+}
+
+# bend_range_write(p, ch, semis, cents) -- RPN 0 on channel ch: Bn 64 00, Bn 65 00,
+# Bn 06 semis, Bn 26 cents. The LSB is always sent, as the spec recommends (2.4). For an
+# MPE zone send it to the manager, and to every member channel. 12 bytes.
+fn dhvani_mpe_bend_range_write(p, ch, semis, cents) {
+    if (dh_mpe_ch_ok(ch) == 0) { return DH_MPE_ERR_ARG; }
+    if (dh_mpe_data_ok(semis) == 0) { return DH_MPE_ERR_ARG; }
+    if (dh_mpe_data_ok(cents) == 0) { return DH_MPE_ERR_ARG; }
+    var st = 0xB0 | ch;
+    store8(p, st); store8(p + 1, 100); store8(p + 2, 0);
+    store8(p + 3, st); store8(p + 4, 101); store8(p + 5, 0);
+    store8(p + 6, st); store8(p + 7, 6); store8(p + 8, semis);
+    store8(p + 9, st); store8(p + 10, 38); store8(p + 11, cents);
+    return 12;
+}
+
+# bend_write(p, ch, v) -- pitch bend En lsb msb, v 0..16383. 3 bytes.
+fn dhvani_mpe_bend_write(p, ch, v) {
+    if (dh_mpe_ch_ok(ch) == 0) { return DH_MPE_ERR_ARG; }
+    if (v < 0) { return DH_MPE_ERR_ARG; }
+    if (v > 16383) { return DH_MPE_ERR_ARG; }
+    store8(p, 0xE0 | ch); store8(p + 1, v & 0x7F); store8(p + 2, v >> 7);
+    return 3;
+}
+
+# pressure_write(p, ch, v) -- channel pressure Dn v. 2 bytes.
+fn dhvani_mpe_pressure_write(p, ch, v) {
+    if (dh_mpe_ch_ok(ch) == 0) { return DH_MPE_ERR_ARG; }
+    if (dh_mpe_data_ok(v) == 0) { return DH_MPE_ERR_ARG; }
+    store8(p, 0xD0 | ch); store8(p + 1, v);
+    return 2;
+}
+
+# timbre_write(p, ch, v) -- CC74 Bn 4A v. 3 bytes.
+fn dhvani_mpe_timbre_write(p, ch, v) {
+    if (dh_mpe_ch_ok(ch) == 0) { return DH_MPE_ERR_ARG; }
+    if (dh_mpe_data_ok(v) == 0) { return DH_MPE_ERR_ARG; }
+    store8(p, 0xB0 | ch); store8(p + 1, 74); store8(p + 2, v);
+    return 3;
+}
+
+# note_on_write(p, ch, note, velocity, bend, pressure, timbre) -- a note with its initial
+# expression, in the spec's order (3.3.1): pitch bend, CC74, channel pressure, note on.
+# velocity 1..127 (0 would be a note-off). 11 bytes.
+fn dhvani_mpe_note_on_write(p, ch, note, velocity, bend, pressure, timbre) {
+    if (dh_mpe_ch_ok(ch) == 0) { return DH_MPE_ERR_ARG; }
+    if (dh_mpe_data_ok(note) == 0) { return DH_MPE_ERR_ARG; }
+    if (velocity < 1) { return DH_MPE_ERR_ARG; }
+    if (velocity > 127) { return DH_MPE_ERR_ARG; }
+    if (bend < 0) { return DH_MPE_ERR_ARG; }
+    if (bend > 16383) { return DH_MPE_ERR_ARG; }
+    if (dh_mpe_data_ok(pressure) == 0) { return DH_MPE_ERR_ARG; }
+    if (dh_mpe_data_ok(timbre) == 0) { return DH_MPE_ERR_ARG; }
+    dhvani_mpe_bend_write(p, ch, bend);
+    dhvani_mpe_timbre_write(p + 3, ch, timbre);
+    dhvani_mpe_pressure_write(p + 6, ch, pressure);
+    store8(p + 8, 0x90 | ch); store8(p + 9, note); store8(p + 10, velocity);
+    return 11;
+}
+
+# note_off_write(p, ch, note, velocity) -- 8n note velocity. The spec's advice to zero
+# channel pressure first (3.3.4) is the caller's call: pressure_write(p, ch, 0). 3 bytes.
+fn dhvani_mpe_note_off_write(p, ch, note, velocity) {
+    if (dh_mpe_ch_ok(ch) == 0) { return DH_MPE_ERR_ARG; }
+    if (dh_mpe_data_ok(note) == 0) { return DH_MPE_ERR_ARG; }
+    if (dh_mpe_data_ok(velocity) == 0) { return DH_MPE_ERR_ARG; }
+    store8(p, 0x80 | ch); store8(p + 1, note); store8(p + 2, velocity);
+    return 3;
+}

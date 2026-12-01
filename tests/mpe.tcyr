@@ -1,0 +1,732 @@
+# mpe.tcyr -- tests for src/mpe.cyr (new in 2.5.3; no rust-old oracle).
+# The reference is the MPE specification (MMA RP-053 v1.0): the MCM is RPN 6 on channel 1
+# or 16; a newer zone takes overlapping channels; an MCM sets the manager's pitch-bend
+# range to 2 and the members' to 48; RPN 0 on any member applies to the whole zone; a
+# channel entering or leaving MPE stops its notes and resets its controls; a member
+# channel's expression stops reaching a note after its note-off, the manager's does not;
+# senders pick the channel with the fewest notes, then the one that last played this note
+# number, then the oldest note-off. Expectations below are worked from those rules.
+# Design: docs/decisions/015-mpe.md.
+
+include "src/error.cyr"
+include "src/midi.cyr"
+include "src/voice.cyr"
+include "src/mpe.cyr"
+
+alloc_init();
+
+# ---- helpers ----
+fn near(a, b, tol) { return f64_lt(f64_abs(f64_sub(a, b)), tol); }
+# send the three CCs of an RPN data entry: select (msb, lsb) on ch, then data entry MSB
+fn rpn(rx, ch, msb, lsb, value) {
+    dhvani_mpe_rx_short(rx, 0xB0 | ch, 101, msb);
+    dhvani_mpe_rx_short(rx, 0xB0 | ch, 100, lsb);
+    return dhvani_mpe_rx_short(rx, 0xB0 | ch, 6, value);
+}
+# feed n bytes at p to rx as complete messages (no running status); the last result
+fn feed(rx, p, n) {
+    var i = 0;
+    var r = 0;
+    while (i < n) {
+        var st = load8(p + i) & 0xFF;
+        var k = st & 0xF0;
+        if (k == 0xC0) { r = dhvani_mpe_rx_short(rx, st, load8(p + i + 1) & 0xFF, 0); i = i + 2; }
+        elif (k == 0xD0) { r = dhvani_mpe_rx_short(rx, st, load8(p + i + 1) & 0xFF, 0); i = i + 2; }
+        else { r = dhvani_mpe_rx_short(rx, st, load8(p + i + 1) & 0xFF, load8(p + i + 2) & 0xFF); i = i + 3; }
+    }
+    return r;
+}
+# 1 iff the n bytes at p equal the vec v
+fn bytes_are(p, n, v) {
+    if (n != vec_len(v)) { return 0; }
+    var i = 0;
+    while (i < n) { if ((load8(p + i) & 0xFF) != vec_get(v, i)) { return 0; } i = i + 1; }
+    return 1;
+}
+# a vec of up to 12 bytes (-1 ends the list)
+fn bv(a, b, c, d, e, f, g, h, i, j, k, l) {
+    var v = vec_new();
+    var all = vec_new();
+    vec_push(all, a); vec_push(all, b); vec_push(all, c); vec_push(all, d);
+    vec_push(all, e); vec_push(all, f); vec_push(all, g); vec_push(all, h);
+    vec_push(all, i); vec_push(all, j); vec_push(all, k); vec_push(all, l);
+    var m = 0;
+    while (m < 12) { if (vec_get(all, m) >= 0) { vec_push(v, vec_get(all, m)); } m = m + 1; }
+    return v;
+}
+var X = 0 - 1;
+var _seed = 97531;
+# next pseudo-random 31-bit value
+fn rnd() { _seed = (_seed * 1103515245 + 12345) & 0x7FFFFFFF; return _seed; }
+var NEG1 = 0xBFF0000000000000;   # -1.0
+var TINY = 0x3E7AD7F29ABCAF48;   # 1e-7
+
+# ---- bend_scaling ----
+test_group("bend_scaling");
+assert_eq(dhvani_mpe_bend_norm(0), NEG1, "0 is -1.0 exactly");
+assert_eq(dhvani_mpe_bend_norm(8192), 0, "8192 is 0.0");
+assert_eq(dhvani_mpe_bend_norm(16383), 1.0, "16383 is +1.0 exactly");
+assert_eq(dhvani_mpe_bend_norm(4096), f64_neg(0.5), "4096 is -0.5");
+assert_eq(dhvani_mpe_bend_norm(0 - 5), NEG1, "below 0 is held to -1");
+assert_eq(dhvani_mpe_bend_norm(20000), 1.0, "above 16383 is held to +1");
+assert(near(dhvani_mpe_bend_norm(8193), f64_div(1.0, 8191.0), TINY), "one step up is 1/8191");
+assert(near(dhvani_mpe_bend_norm(8191), f64_neg(f64_div(1.0, 8192.0)), TINY), "one step down is -1/8192");
+assert_eq(dhvani_mpe_bend_from_semitones(0, 48.0), 8192, "no bend is the centre");
+assert_eq(dhvani_mpe_bend_from_semitones(48.0, 48.0), 16383, "+range is 16383");
+assert_eq(dhvani_mpe_bend_from_semitones(f64_neg(48.0), 48.0), 0, "-range is 0");
+assert_eq(dhvani_mpe_bend_from_semitones(24.0, 48.0), 12288, "+half range: 8192 + round(4095.5)");
+assert_eq(dhvani_mpe_bend_from_semitones(f64_neg(24.0), 48.0), 4096, "-half range: 8192 - 4096");
+assert_eq(dhvani_mpe_bend_from_semitones(0.5, 48.0), 8277, "a quarter tone at 48: 8192 + round(85.32)");
+assert_eq(dhvani_mpe_bend_from_semitones(100.0, 48.0), 16383, "past +range is held");
+assert_eq(dhvani_mpe_bend_from_semitones(f64_neg(100.0), 48.0), 0, "past -range is held");
+assert_eq(dhvani_mpe_bend_from_semitones(1.0, 0), 8192, "range 0 stops pitch modulation");
+assert_eq(dhvani_mpe_bend_from_semitones(1.0, f64_neg(2.0)), 8192, "a negative range is the centre");
+assert_eq(dhvani_mpe_bend_from_semitones(0x7FF8000000000000, 48.0), 8192, "NaN semitones is the centre");
+assert_eq(dhvani_mpe_bend_from_semitones(1.0, 0x7FF8000000000000), 8192, "a NaN range is the centre");
+assert_eq(dhvani_mpe_bend_from_semitones(1.0, 2.0), 12288, "1 of 2 semitones");
+# every 14-bit value survives norm -> semitones -> back, at two ranges
+var bs_bad = 0;
+var bs_v = 0;
+while (bs_v < 16384) {
+    var bs_n = dhvani_mpe_bend_norm(bs_v);
+    if (dhvani_mpe_bend_from_semitones(f64_mul(bs_n, 48.0), 48.0) != bs_v) { bs_bad = bs_bad + 1; }
+    if (dhvani_mpe_bend_from_semitones(f64_mul(bs_n, 2.0), 2.0) != bs_v) { bs_bad = bs_bad + 1; }
+    bs_v = bs_v + 1;
+}
+assert_eq(bs_bad, 0, "all 16384 bend values round-trip");
+
+# ---- zones ----
+test_group("zones");
+var zr = dhvani_mpe_rx_new(0);
+assert_eq(dhvani_mpe_rx_zone_members(zr, DH_MPE_ZONE_LOWER), 0, "new: lower off");
+assert_eq(dhvani_mpe_rx_zone_members(zr, DH_MPE_ZONE_UPPER), 0, "new: upper off");
+assert_eq(dhvani_mpe_rx_zone_members(zr, 2), DH_MPE_ERR_ARG, "zone 2 is not a zone");
+assert_eq(dhvani_mpe_rx_zone_of(zr, 0), DH_MPE_ZONE_NONE, "new: channel 1 conventional");
+assert_eq(dhvani_mpe_rx_bend_range(zr, 5), 2.0, "new: range 2");
+assert_eq(dhvani_mpe_rx_timbre(zr, 5), f64_div(64.0, 127.0), "new: timbre at 64");
+assert_eq(dhvani_mpe_rx_bend_raw(zr, 5), 8192, "new: bend centred");
+# the spec's example 1: Bn 64 06, Bn 65 00, Bn 06 07 on channel 1 (LSB select first)
+assert_eq(dhvani_mpe_rx_short(zr, 0xB0, 100, 6), DH_MPE_RX_PASS, "RPN LSB select on a conventional channel passes");
+assert_eq(dhvani_mpe_rx_short(zr, 0xB0, 101, 0), DH_MPE_RX_PASS, "RPN MSB select passes");
+assert_eq(dhvani_mpe_rx_short(zr, 0xB0, 6, 7), DH_MPE_RX_ZONES, "MCM lower 7");
+assert_eq(dhvani_mpe_rx_zone_members(zr, DH_MPE_ZONE_LOWER), 7, "lower has 7 members");
+assert_eq(dhvani_mpe_rx_is_manager(zr, 0), 1, "channel 1 manages");
+assert_eq(dhvani_mpe_rx_is_member(zr, 1), 1, "channel 2 is a member");
+assert_eq(dhvani_mpe_rx_is_member(zr, 7), 1, "channel 8 is a member");
+assert_eq(dhvani_mpe_rx_is_member(zr, 8), 0, "channel 9 is not");
+assert_eq(dhvani_mpe_rx_zone_of(zr, 8), DH_MPE_ZONE_NONE, "channel 9 stays conventional");
+assert_eq(dhvani_mpe_rx_manager_of(zr, 4), 0, "a lower member's manager is channel 1");
+assert_eq(dhvani_mpe_rx_bend_range(zr, 0), 2.0, "manager range 2");
+assert_eq(dhvani_mpe_rx_bend_range(zr, 1), 48.0, "member range 48");
+assert_eq(dhvani_mpe_rx_bend_range(zr, 7), 48.0, "last member range 48");
+assert_eq(dhvani_mpe_rx_bend_range(zr, 8), 2.0, "outside range 2");
+# example 2: upper 7 as well (MSB select first this time)
+assert_eq(rpn(zr, 15, 0, 6, 7), DH_MPE_RX_ZONES, "MCM upper 7");
+assert_eq(dhvani_mpe_rx_zone_members(zr, DH_MPE_ZONE_UPPER), 7, "upper has 7");
+assert_eq(dhvani_mpe_rx_zone_of(zr, 8), DH_MPE_ZONE_UPPER, "channel 9 is upper's lowest member");
+assert_eq(dhvani_mpe_rx_zone_of(zr, 14), DH_MPE_ZONE_UPPER, "channel 15 upper");
+assert_eq(dhvani_mpe_rx_is_manager(zr, 15), 1, "channel 16 manages");
+assert_eq(dhvani_mpe_rx_manager_of(zr, 8), 15, "an upper member's manager is channel 16");
+assert_eq(dhvani_mpe_rx_bend_range(zr, 8), 48.0, "upper member range 48");
+assert_eq(dhvani_mpe_rx_bend_range(zr, 15), 2.0, "upper manager range 2");
+assert_eq(dhvani_mpe_rx_zone_members(zr, DH_MPE_ZONE_LOWER), 7, "lower untouched");
+# lower grows to 10: it takes channels 9..11 from upper, which shrinks to 4 (12..15)
+assert_eq(rpn(zr, 0, 0, 6, 10), DH_MPE_RX_ZONES, "MCM lower 10");
+assert_eq(dhvani_mpe_rx_zone_members(zr, DH_MPE_ZONE_UPPER), 4, "upper shrank to 4");
+assert_eq(dhvani_mpe_rx_zone_of(zr, 10), DH_MPE_ZONE_LOWER, "channel 11 moved to lower");
+assert_eq(dhvani_mpe_rx_zone_of(zr, 11), DH_MPE_ZONE_UPPER, "channel 12 still upper");
+# upper grows to 8 (members are channels 8..15): lower shrinks to 6 (channels 2..7)
+assert_eq(dhvani_mpe_rx_set_zone(zr, DH_MPE_ZONE_UPPER, 8), DH_MPE_RX_ZONES, "set upper 8");
+assert_eq(dhvani_mpe_rx_zone_members(zr, DH_MPE_ZONE_LOWER), 6, "lower shrank to 6");
+assert_eq(dhvani_mpe_rx_zone_of(zr, 7), DH_MPE_ZONE_UPPER, "channel 8 is upper's");
+assert_eq(dhvani_mpe_rx_zone_of(zr, 6), DH_MPE_ZONE_LOWER, "channel 7 is lower's");
+# lower 15 takes channel 16 too: upper turns off
+assert_eq(dhvani_mpe_rx_set_zone(zr, DH_MPE_ZONE_LOWER, 15), DH_MPE_RX_ZONES, "set lower 15");
+assert_eq(dhvani_mpe_rx_zone_members(zr, DH_MPE_ZONE_UPPER), 0, "upper is off");
+assert_eq(dhvani_mpe_rx_is_member(zr, 15), 1, "channel 16 is a lower member");
+assert_eq(dhvani_mpe_rx_bend_range(zr, 15), 48.0, "and has the member range");
+# lower 14 leaves channel 16 free, but an upper zone of 1 would overlap: upper 1 shrinks lower
+assert_eq(dhvani_mpe_rx_set_zone(zr, DH_MPE_ZONE_LOWER, 14), DH_MPE_RX_ZONES, "set lower 14");
+assert_eq(dhvani_mpe_rx_zone_of(zr, 15), DH_MPE_ZONE_NONE, "channel 16 conventional");
+assert_eq(dhvani_mpe_rx_bend_range(zr, 15), 2.0, "back to range 2");
+assert_eq(dhvani_mpe_rx_set_zone(zr, DH_MPE_ZONE_UPPER, 1), DH_MPE_RX_ZONES, "set upper 1");
+assert_eq(dhvani_mpe_rx_zone_members(zr, DH_MPE_ZONE_LOWER), 13, "lower shrank to 13");
+assert_eq(dhvani_mpe_rx_is_member(zr, 14), 1, "channel 15 is upper's only member");
+# upper 14 leaves lower nothing: lower off, channel 1 conventional again
+assert_eq(dhvani_mpe_rx_set_zone(zr, DH_MPE_ZONE_UPPER, 14), DH_MPE_RX_ZONES, "set upper 14");
+assert_eq(dhvani_mpe_rx_zone_members(zr, DH_MPE_ZONE_LOWER), 0, "lower is off");
+assert_eq(dhvani_mpe_rx_zone_of(zr, 0), DH_MPE_ZONE_NONE, "channel 1 conventional");
+assert_eq(dhvani_mpe_rx_bend_range(zr, 0), 2.0, "with range 2");
+assert_eq(dhvani_mpe_rx_zone_of(zr, 1), DH_MPE_ZONE_UPPER, "channel 2 is upper's lowest member");
+# a zone of 0 turns it off
+assert_eq(rpn(zr, 15, 0, 6, 0), DH_MPE_RX_ZONES, "MCM upper 0");
+assert_eq(dhvani_mpe_rx_zone_members(zr, DH_MPE_ZONE_UPPER), 0, "upper is off");
+assert_eq(dhvani_mpe_rx_bend_range(zr, 5), 2.0, "its old members are back at range 2");
+assert_eq(dhvani_mpe_rx_zone_of(zr, 15), DH_MPE_ZONE_NONE, "channel 16 conventional");
+# not an MCM: the wrong channel, too many members, an NRPN, a null RPN
+assert_eq(rpn(zr, 3, 0, 6, 5), DH_MPE_RX_IGNORED, "MCM on channel 4 is ignored");
+assert_eq(rpn(zr, 0, 0, 6, 16), DH_MPE_RX_IGNORED, "16 members is ignored");
+assert_eq(dhvani_mpe_rx_zone_members(zr, DH_MPE_ZONE_LOWER), 0, "still off");
+dhvani_mpe_rx_short(zr, 0xB0, 99, 0);
+dhvani_mpe_rx_short(zr, 0xB0, 98, 6);
+assert_eq(dhvani_mpe_rx_short(zr, 0xB0, 6, 7), DH_MPE_RX_PASS, "NRPN 0/6 data passes");
+assert_eq(dhvani_mpe_rx_zone_members(zr, DH_MPE_ZONE_LOWER), 0, "an NRPN is not the MCM");
+dhvani_mpe_rx_short(zr, 0xB0, 101, 0);
+dhvani_mpe_rx_short(zr, 0xB0, 100, 6);
+dhvani_mpe_rx_short(zr, 0xB0, 101, 127);
+dhvani_mpe_rx_short(zr, 0xB0, 100, 127);
+assert_eq(dhvani_mpe_rx_short(zr, 0xB0, 6, 7), DH_MPE_RX_PASS, "after the null RPN, data passes");
+assert_eq(dhvani_mpe_rx_zone_members(zr, DH_MPE_ZONE_LOWER), 0, "and is not applied");
+dhvani_mpe_rx_short(zr, 0xB0, 101, 0);
+dhvani_mpe_rx_short(zr, 0xB0, 100, 6);
+dhvani_mpe_rx_short(zr, 0xB0, 99, 1);
+assert_eq(dhvani_mpe_rx_short(zr, 0xB0, 6, 7), DH_MPE_RX_PASS, "an NRPN MSB select also deselects the RPN");
+dhvani_mpe_rx_short(zr, 0xB0, 101, 0);
+dhvani_mpe_rx_short(zr, 0xB0, 100, 6);
+dhvani_mpe_rx_short(zr, 0xB0, 98, 1);
+assert_eq(dhvani_mpe_rx_short(zr, 0xB0, 6, 7), DH_MPE_RX_PASS, "an NRPN LSB select also deselects the RPN");
+assert_eq(dhvani_mpe_rx_zone_members(zr, DH_MPE_ZONE_LOWER), 0, "still off");
+# the RPN stays selected: a second data entry re-applies the MCM
+assert_eq(rpn(zr, 0, 0, 6, 3), DH_MPE_RX_ZONES, "MCM lower 3");
+assert_eq(dhvani_mpe_rx_short(zr, 0xB0, 6, 5), DH_MPE_RX_ZONES, "data entry again: lower 5");
+assert_eq(dhvani_mpe_rx_zone_members(zr, DH_MPE_ZONE_LOWER), 5, "lower 5");
+# bad set_zone arguments change nothing
+assert_eq(dhvani_mpe_rx_set_zone(zr, 2, 5), DH_MPE_ERR_ARG, "zone 2");
+assert_eq(dhvani_mpe_rx_set_zone(zr, DH_MPE_ZONE_NONE, 5), DH_MPE_ERR_ARG, "zone none");
+assert_eq(dhvani_mpe_rx_set_zone(zr, DH_MPE_ZONE_LOWER, 0 - 1), DH_MPE_ERR_ARG, "-1 members");
+assert_eq(dhvani_mpe_rx_set_zone(zr, DH_MPE_ZONE_UPPER, 16), DH_MPE_ERR_ARG, "16 members");
+assert_eq(dhvani_mpe_rx_zone_members(zr, DH_MPE_ZONE_LOWER), 5, "lower still 5");
+assert_eq(dhvani_mpe_rx_zone_members(zr, DH_MPE_ZONE_UPPER), 0, "upper still off");
+# rx_reset turns both zones off
+dhvani_mpe_rx_short(zr, 0xE3, 0, 100);
+dhvani_mpe_rx_reset(zr);
+assert_eq(dhvani_mpe_rx_zone_members(zr, DH_MPE_ZONE_LOWER), 0, "reset: lower off");
+assert_eq(dhvani_mpe_rx_bend_range(zr, 3), 2.0, "reset: range 2");
+assert_eq(dhvani_mpe_rx_bend_raw(zr, 3), 8192, "reset: bend centred");
+
+# ---- bend_range ----
+test_group("bend_range");
+var br = dhvani_mpe_rx_new(0);
+dhvani_mpe_rx_set_zone(br, DH_MPE_ZONE_LOWER, 7);
+dhvani_mpe_rx_set_zone(br, DH_MPE_ZONE_UPPER, 7);
+# RPN 0 on one member applies to every member of its zone (spec 2.4)
+assert_eq(rpn(br, 3, 0, 0, 36), DH_MPE_RX_DONE, "RPN 0 = 36 on member channel 4");
+assert_eq(dhvani_mpe_rx_bend_range(br, 1), 36.0, "member 2 follows");
+assert_eq(dhvani_mpe_rx_bend_range(br, 7), 36.0, "member 8 follows");
+assert_eq(dhvani_mpe_rx_bend_range(br, 0), 2.0, "the manager does not");
+assert_eq(dhvani_mpe_rx_bend_range(br, 8), 48.0, "the other zone does not");
+assert_eq(dhvani_mpe_rx_short(br, 0xB3, 38, 50), DH_MPE_RX_DONE, "LSB 50 cents");
+assert_eq(dhvani_mpe_rx_bend_range(br, 1), 36.5, "36 semitones 50 cents, zone-wide");
+assert_eq(dhvani_mpe_rx_short(br, 0xB5, 6, 12), DH_MPE_RX_IGNORED, "data entry on a member with no RPN selected there");
+assert_eq(dhvani_mpe_rx_short(br, 0xB3, 6, 12), DH_MPE_RX_DONE, "a new MSB on channel 4");
+assert_eq(dhvani_mpe_rx_bend_range(br, 5), 12.0, "a new MSB clears the cents");
+# the manager's own range
+assert_eq(rpn(br, 0, 0, 0, 12), DH_MPE_RX_DONE, "RPN 0 = 12 on the manager");
+assert_eq(dhvani_mpe_rx_bend_range(br, 0), 12.0, "manager 12");
+assert_eq(dhvani_mpe_rx_bend_range(br, 2), 12.0, "members unchanged at 12 (set above)");
+# upper members, and a conventional channel, keep to themselves
+assert_eq(rpn(br, 10, 0, 0, 24), DH_MPE_RX_DONE, "RPN 0 = 24 on upper member 11");
+assert_eq(dhvani_mpe_rx_bend_range(br, 8), 24.0, "upper member 9 follows");
+assert_eq(dhvani_mpe_rx_bend_range(br, 14), 24.0, "upper member 15 follows");
+assert_eq(dhvani_mpe_rx_bend_range(br, 15), 2.0, "upper manager does not");
+assert_eq(dhvani_mpe_rx_bend_range(br, 1), 12.0, "lower members do not");
+dhvani_mpe_rx_set_zone(br, DH_MPE_ZONE_UPPER, 0);
+assert_eq(rpn(br, 12, 0, 0, 7), DH_MPE_RX_DONE, "RPN 0 on a conventional channel");
+assert_eq(dhvani_mpe_rx_bend_range(br, 12), 7.0, "that channel");
+assert_eq(dhvani_mpe_rx_bend_range(br, 11), 2.0, "only that channel");
+# re-sending the same MCM restores the default ranges (spec 2.4)
+assert_eq(dhvani_mpe_rx_set_zone(br, DH_MPE_ZONE_LOWER, 7), DH_MPE_RX_ZONES, "the same MCM again");
+assert_eq(dhvani_mpe_rx_bend_range(br, 0), 2.0, "manager back to 2");
+assert_eq(dhvani_mpe_rx_bend_range(br, 4), 48.0, "members back to 48");
+# other RPNs on a member are ignored, elsewhere they pass
+assert_eq(rpn(br, 2, 0, 1, 64), DH_MPE_RX_IGNORED, "RPN 1 on a member");
+assert_eq(rpn(br, 9, 0, 1, 64), DH_MPE_RX_PASS, "RPN 1 on a conventional channel");
+assert_eq(dhvani_mpe_rx_short(br, 0xB9, 38, 3), DH_MPE_RX_PASS, "its LSB too");
+assert_eq(dhvani_mpe_rx_bend_range(br, 9), 2.0, "RPN 1 does not touch the range");
+
+# ---- expression ----
+test_group("expression");
+var vm = dhvani_voice_manager_new(8, DH_STEAL_OLDEST);
+var ex = dhvani_mpe_rx_new(vm);
+dhvani_mpe_rx_set_zone(ex, DH_MPE_ZONE_LOWER, 15);
+# the spec's note setup (3.3.1) on channel 3: bend, CC74, pressure, then the note
+assert_eq(dhvani_mpe_rx_short(ex, 0xE2, 0x2B, 0x41), DH_MPE_RX_DONE, "bend on member 3, no note");
+assert_eq(dhvani_mpe_rx_short(ex, 0xB2, 74, 32), DH_MPE_RX_DONE, "CC74 = 32");
+assert_eq(dhvani_mpe_rx_short(ex, 0xD2, 10, 0), DH_MPE_RX_DONE, "pressure 10");
+assert_eq(dhvani_mpe_rx_bend_raw(ex, 2), 0x41 * 128 + 0x2B, "bend kept with no note playing");
+var e_s0 = dhvani_mpe_rx_short(ex, 0x92, 60, 56);
+assert_eq(e_s0, 0, "note on: slot 0");
+var e_v0 = dhvani_voice_manager_voice(vm, e_s0);
+assert_eq(dhvani_voice_channel(e_v0), 2, "voice on channel 3");
+assert_eq(dhvani_voice_pitch_bend(e_v0), dhvani_mpe_bend_norm(8363), "voice starts at the channel's bend");
+assert_eq(dhvani_voice_brightness(e_v0), f64_div(32.0, 127.0), "and its timbre");
+assert_eq(dhvani_voice_pressure(e_v0), f64_div(10.0, 127.0), "and its pressure");
+dhvani_mpe_rx_short(ex, 0xD2, 100, 0);
+assert_eq(dhvani_voice_pressure(e_v0), f64_div(100.0, 127.0), "pressure follows");
+dhvani_mpe_rx_short(ex, 0xB2, 74, 127);
+assert_eq(dhvani_voice_brightness(e_v0), 1.0, "timbre follows");
+dhvani_mpe_rx_short(ex, 0xE2, 0x7F, 0x7F);
+assert_eq(dhvani_voice_pitch_bend(e_v0), 1.0, "bend follows");
+assert_eq(dhvani_mpe_rx_voice_semitones(ex, e_v0), 48.0, "+48 semitones");
+# a second note on another member is independent
+var e_s1 = dhvani_mpe_rx_short(ex, 0x93, 64, 90);
+assert_eq(e_s1, 1, "second note: slot 1");
+var e_v1 = dhvani_voice_manager_voice(vm, e_s1);
+assert_eq(dhvani_voice_pitch_bend(e_v1), 0, "a fresh channel starts centred");
+assert_eq(dhvani_voice_brightness(e_v1), f64_div(64.0, 127.0), "with timbre 64");
+dhvani_mpe_rx_short(ex, 0xE3, 0, 0);
+assert_eq(dhvani_voice_pitch_bend(e_v1), NEG1, "its bend");
+assert_eq(dhvani_voice_pitch_bend(e_v0), 1.0, "does not touch the first note");
+# the manager's bend adds to every member note: +48 - 2 = 46
+dhvani_mpe_rx_short(ex, 0xE0, 0, 0);
+assert_eq(dhvani_voice_pitch_bend(e_v0), 1.0, "a manager bend leaves the voice field alone");
+assert_eq(dhvani_mpe_rx_voice_semitones(ex, e_v0), 46.0, "+48 + (-1 x 2) = 46");
+assert_eq(dhvani_mpe_rx_voice_pitch(ex, e_v0), 106.0, "pitch 60 + 46");
+assert(near(dhvani_mpe_rx_voice_frequency(ex, e_v0), 3729.31, 0x3F847AE147AE147B), "A#7, 3729.31 Hz");
+assert_eq(dhvani_mpe_rx_voice_semitones(ex, e_v1), f64_neg(50.0), "-48 - 2 = -50");
+# note off: the member channel's bend no longer reaches the note, the manager's does
+assert_eq(dhvani_mpe_rx_short(ex, 0x82, 60, 64), DH_MPE_RX_DONE, "note off");
+assert_eq(dhvani_voice_state(e_v0), DH_VOICE_STATE_RELEASING, "voice releasing");
+dhvani_mpe_rx_short(ex, 0xE2, 0, 0x40);
+assert_eq(dhvani_voice_pitch_bend(e_v0), 1.0, "a released note keeps its last member bend");
+assert_eq(dhvani_mpe_rx_bend_raw(ex, 2), 8192, "while the channel takes the new one");
+dhvani_mpe_rx_short(ex, 0xD2, 0, 0);
+assert_eq(dhvani_voice_pressure(e_v0), f64_div(100.0, 127.0), "and its last pressure");
+dhvani_mpe_rx_short(ex, 0xB2, 74, 3);
+assert_eq(dhvani_voice_brightness(e_v0), 1.0, "and its last timbre");
+dhvani_mpe_rx_short(ex, 0xE0, 0, 0x40);
+assert_eq(dhvani_mpe_rx_voice_semitones(ex, e_v0), 48.0, "but follows the manager bend back to 0");
+# the next note on that channel starts from the channel's latest values
+var e_s2 = dhvani_mpe_rx_short(ex, 0x92, 62, 80);
+assert_eq(e_s2, 2, "slot 2");
+var e_v2 = dhvani_voice_manager_voice(vm, e_s2);
+assert_eq(dhvani_voice_pitch_bend(e_v2), 0, "starts at the bend sent after the note-off");
+assert_eq(dhvani_voice_pressure(e_v2), 0, "and that pressure");
+# a velocity-0 note on is a note off
+assert_eq(dhvani_mpe_rx_short(ex, 0x92, 62, 0), DH_MPE_RX_DONE, "note on velocity 0");
+assert_eq(dhvani_voice_state(e_v2), DH_VOICE_STATE_RELEASING, "releases");
+# notes on the manager channel play (spec 3.2), and its expression reaches released notes
+var e_s3 = dhvani_mpe_rx_short(ex, 0x90, 48, 100);
+assert_eq(e_s3, 3, "note on the manager channel");
+var e_v3 = dhvani_voice_manager_voice(vm, e_s3);
+dhvani_mpe_rx_short(ex, 0x80, 48, 0);
+dhvani_mpe_rx_short(ex, 0xE0, 0x7F, 0x7F);
+assert_eq(dhvani_voice_pitch_bend(e_v3), 1.0, "a released manager note follows the manager bend");
+assert_eq(dhvani_mpe_rx_voice_semitones(ex, e_v3), 2.0, "once, at the manager's range");
+dhvani_mpe_rx_short(ex, 0xD0, 127, 0);
+assert_eq(dhvani_voice_pressure(e_v3), 1.0, "and its pressure");
+assert_eq(dhvani_voice_pressure(e_v1), 0, "a manager pressure leaves member voices' fields alone");
+assert_eq(dhvani_mpe_rx_pressure(ex, 0), 1.0, "it is read as the zone's pressure");
+assert_eq(dhvani_mpe_rx_short(ex, 0xB0, 74, 0), DH_MPE_RX_DONE, "manager CC74");
+assert_eq(dhvani_voice_brightness(e_v3), 0, "reaches the manager note");
+assert_eq(dhvani_mpe_rx_timbre(ex, 0), 0, "and is the zone timbre");
+# zone-only messages on a member channel are ignored, elsewhere passed on
+assert_eq(dhvani_mpe_rx_short(ex, 0xB3, 64, 127), DH_MPE_RX_IGNORED, "sustain on a member");
+assert_eq(dhvani_mpe_rx_short(ex, 0xB0, 64, 127), DH_MPE_RX_PASS, "sustain on the manager");
+assert_eq(dhvani_mpe_rx_short(ex, 0xC3, 5, 0), DH_MPE_RX_IGNORED, "program change on a member");
+assert_eq(dhvani_mpe_rx_short(ex, 0xC0, 5, 0), DH_MPE_RX_PASS, "program change on the manager");
+assert_eq(dhvani_mpe_rx_short(ex, 0xA3, 64, 40), DH_MPE_RX_IGNORED, "poly pressure on a member");
+assert_eq(dhvani_mpe_rx_short(ex, 0xA0, 48, 40), DH_MPE_RX_PASS, "poly pressure on the manager");
+assert_eq(dhvani_mpe_rx_short(ex, 0xF8, 0, 0), DH_MPE_RX_PASS, "a clock byte");
+assert_eq(dhvani_mpe_rx_short(ex, 0xB3, 121, 0), DH_MPE_RX_IGNORED, "Reset All Controllers on a member");
+assert_eq(dhvani_voice_pitch_bend(e_v1), NEG1, "changes nothing");
+# Reset All Controllers on the manager: bends and pressures of the zone back to rest
+dhvani_mpe_rx_short(ex, 0xD3, 77, 0);
+dhvani_mpe_rx_short(ex, 0xB3, 74, 5);
+assert_eq(dhvani_mpe_rx_short(ex, 0xB0, 121, 0), DH_MPE_RX_DONE, "Reset All Controllers on the manager");
+assert_eq(dhvani_voice_pitch_bend(e_v1), 0, "member note bend centred");
+assert_eq(dhvani_voice_pressure(e_v1), 0, "member note pressure 0");
+assert_eq(dhvani_voice_brightness(e_v1), f64_div(5.0, 127.0), "timbre kept (RP-015)");
+assert_eq(dhvani_mpe_rx_bend_raw(ex, 0), 8192, "manager bend centred");
+assert_eq(dhvani_voice_pitch_bend(e_v3), 0, "the released manager note too");
+assert_eq(dhvani_voice_pitch_bend(e_v0), 1.0, "a released member note keeps its own");
+assert_eq(dhvani_mpe_rx_bend_raw(ex, 15), 8192, "the last member centred");
+# a zone change releases the notes of channels that change role or zone, and resets them
+dhvani_voice_manager_reset(vm);
+var e_a = dhvani_mpe_rx_short(ex, 0x91, 60, 100);
+dhvani_mpe_rx_short(ex, 0xE9, 0, 0x60);
+var e_b = dhvani_mpe_rx_short(ex, 0x99, 67, 100);
+assert_eq(dhvani_mpe_rx_set_zone(ex, DH_MPE_ZONE_LOWER, 5), DH_MPE_RX_ZONES, "lower 15 -> 5");
+assert_eq(dhvani_voice_state(dhvani_voice_manager_voice(vm, e_a)), DH_VOICE_STATE_ACTIVE,
+  "channel 2 stays: its note plays on");
+assert_eq(dhvani_voice_state(dhvani_voice_manager_voice(vm, e_b)), DH_VOICE_STATE_RELEASING,
+  "channel 10 left: its note is stopped");
+assert_eq(dhvani_mpe_rx_bend_raw(ex, 9), 8192, "and its bend reset");
+assert_eq(dhvani_mpe_rx_bend_range(ex, 9), 2.0, "and its range 2");
+# a channel that moves between zones as a member is reset too
+dhvani_mpe_rx_set_zone(ex, DH_MPE_ZONE_UPPER, 9);
+dhvani_voice_manager_reset(vm);
+var e_c = dhvani_mpe_rx_short(ex, 0x96, 60, 100);
+dhvani_mpe_rx_short(ex, 0xD6, 50, 0);
+dhvani_mpe_rx_set_zone(ex, DH_MPE_ZONE_LOWER, 7);
+assert_eq(dhvani_mpe_rx_zone_of(ex, 6), DH_MPE_ZONE_LOWER, "channel 7 moved from upper to lower");
+assert_eq(dhvani_voice_state(dhvani_voice_manager_voice(vm, e_c)), DH_VOICE_STATE_RELEASING, "its note is stopped");
+assert_eq(dhvani_mpe_rx_pressure(ex, 6), 0, "its pressure reset");
+# conventional channels: expression reaches every sounding note, released or not
+dhvani_mpe_rx_reset(ex);
+dhvani_voice_manager_reset(vm);
+var e_d = dhvani_mpe_rx_short(ex, 0x95, 60, 100);
+dhvani_mpe_rx_short(ex, 0x85, 60, 0);
+dhvani_mpe_rx_short(ex, 0xE5, 0x7F, 0x7F);
+assert_eq(dhvani_voice_pitch_bend(dhvani_voice_manager_voice(vm, e_d)), 1.0,
+  "released conventional note follows the bend");
+assert_eq(dhvani_mpe_rx_voice_semitones(ex, dhvani_voice_manager_voice(vm, e_d)), 2.0, "at range 2");
+# a full pool with stealing off
+var vm_full = dhvani_voice_manager_new(1, DH_STEAL_NONE);
+var ex_full = dhvani_mpe_rx_new(vm_full);
+assert_eq(dhvani_mpe_rx_short(ex_full, 0x91, 60, 100), 0, "the one voice");
+assert_eq(dhvani_mpe_rx_short(ex_full, 0x92, 62, 100), DH_MPE_RX_FULL, "no voice left");
+# state only: no voice manager
+var ex_none = dhvani_mpe_rx_new(0);
+assert_eq(dhvani_mpe_rx_short(ex_none, 0x91, 60, 100), DH_MPE_RX_DONE, "note on with no voice manager");
+assert_eq(dhvani_mpe_rx_short(ex_none, 0x81, 60, 100), DH_MPE_RX_DONE, "note off with no voice manager");
+assert_eq(dhvani_mpe_rx_short(ex_none, 0xE1, 1, 2), DH_MPE_RX_DONE, "bend with no voice manager");
+assert_eq(dhvani_mpe_rx_bend_raw(ex_none, 1), 257, "still tracked: 2 << 7 | 1");
+assert_eq(dhvani_mpe_rx_short(ex_none, 0xB1, 121, 0), DH_MPE_RX_DONE, "Reset All Controllers, conventional channel");
+assert_eq(dhvani_mpe_rx_bend_raw(ex_none, 1), 8192, "resets that channel");
+# upper zone: symmetric
+var vm_up = dhvani_voice_manager_new(4, DH_STEAL_OLDEST);
+var ex_up = dhvani_mpe_rx_new(vm_up);
+dhvani_mpe_rx_set_zone(ex_up, DH_MPE_ZONE_UPPER, 15);
+var e_u = dhvani_mpe_rx_short(ex_up, 0x90, 60, 100);
+assert_eq(dhvani_mpe_rx_is_member(ex_up, 0), 1, "upper 15: channel 1 is a member");
+dhvani_mpe_rx_short(ex_up, 0xE0, 0, 0x20);
+dhvani_mpe_rx_short(ex_up, 0xEF, 0, 0);
+assert_eq(dhvani_mpe_rx_voice_semitones(ex_up, dhvani_voice_manager_voice(vm_up, e_u)), f64_neg(26.0),
+  "-0.5 x 48 - 1 x 2 = -26");
+# malformed messages
+assert_eq(dhvani_mpe_rx_short(ex, 0x3C, 1, 1), DH_MPE_ERR_MESSAGE, "a data byte as status");
+assert_eq(dhvani_mpe_rx_short(ex, 0x91, 128, 1), DH_MPE_ERR_MESSAGE, "d1 128");
+assert_eq(dhvani_mpe_rx_short(ex, 0x91, 0 - 1, 1), DH_MPE_ERR_MESSAGE, "d1 -1");
+assert_eq(dhvani_mpe_rx_short(ex, 0x91, 60, 128), DH_MPE_ERR_MESSAGE, "d2 128");
+assert_eq(dhvani_mpe_rx_short(ex, 0xE1, 0, 0 - 1), DH_MPE_ERR_MESSAGE, "d2 -1");
+assert_eq(dhvani_mpe_rx_short(ex, 0x100, 0, 0), DH_MPE_ERR_MESSAGE, "status past 0xFF");
+assert_eq(dhvani_mpe_rx_short(ex, 0xC1, 5, 999), DH_MPE_RX_PASS, "program change ignores d2");
+assert_eq(dhvani_mpe_rx_short(ex, 0xD1, 5, 999), DH_MPE_RX_DONE, "channel pressure ignores d2");
+
+# ---- events ----
+test_group("events");
+var vm_ev = dhvani_voice_manager_new(4, DH_STEAL_OLDEST);
+var ev_rx = dhvani_mpe_rx_new(vm_ev);
+dhvani_mpe_rx_set_zone(ev_rx, DH_MPE_ZONE_LOWER, 15);
+var ev = dhvani_midi_pitch_bend(0, 16383, 4);
+assert_eq(dhvani_mpe_rx_event(ev_rx, ev), DH_MPE_RX_DONE, "pitch bend event");
+assert_eq(dhvani_mpe_rx_bend_raw(ev_rx, 4), 16383, "14-bit value split and rejoined");
+dhvani_midi_pitch_bend_init(ev, 0, 8363, 5);
+dhvani_mpe_rx_event(ev_rx, ev);
+assert_eq(dhvani_mpe_rx_bend_raw(ev_rx, 5), 8363, "LSB and MSB in their places (2B 41)");
+dhvani_midi_control_change_init(ev, 0, 74, 99, 4);
+assert_eq(dhvani_mpe_rx_event(ev_rx, ev), DH_MPE_RX_DONE, "CC event");
+dhvani_midi_aftertouch_init(ev, 0, 33, 4);
+assert_eq(dhvani_mpe_rx_event(ev_rx, ev), DH_MPE_RX_DONE, "aftertouch event");
+dhvani_midi_note_on_init(ev, 0, 72, 90, 4);
+var ev_s = dhvani_mpe_rx_event(ev_rx, ev);
+assert_eq(ev_s, 0, "note-on event: slot 0");
+var ev_v = dhvani_voice_manager_voice(vm_ev, ev_s);
+assert_eq(dhvani_voice_pitch_bend(ev_v), 1.0, "with the bend");
+assert_eq(dhvani_voice_brightness(ev_v), f64_div(99.0, 127.0), "the timbre");
+assert_eq(dhvani_voice_pressure(ev_v), f64_div(33.0, 127.0), "the pressure");
+dhvani_midi_note_off_init(ev, 0, 72, 0, 4);
+assert_eq(dhvani_mpe_rx_event(ev_rx, ev), DH_MPE_RX_DONE, "note-off event");
+assert_eq(dhvani_voice_state(ev_v), DH_VOICE_STATE_RELEASING, "released");
+dhvani_midi_poly_aftertouch_init(ev, 0, 72, 10, 4);
+assert_eq(dhvani_mpe_rx_event(ev_rx, ev), DH_MPE_RX_IGNORED, "poly aftertouch on a member");
+dhvani_midi_program_change_init(ev, 0, 3, 0);
+assert_eq(dhvani_mpe_rx_event(ev_rx, ev), DH_MPE_RX_PASS, "program change on the manager");
+dhvani_midi_pitch_bend_init(ev, 0, 16384, 4);
+assert_eq(dhvani_mpe_rx_event(ev_rx, ev), DH_MPE_ERR_MESSAGE, "bend 16384");
+dhvani_midi_pitch_bend_init(ev, 0, 0 - 1, 4);
+assert_eq(dhvani_mpe_rx_event(ev_rx, ev), DH_MPE_ERR_MESSAGE, "bend -1");
+dhvani_midi_pitch_bend_init(ev, 0, 0, 16);
+assert_eq(dhvani_mpe_rx_event(ev_rx, ev), DH_MPE_ERR_MESSAGE, "channel 16");
+dhvani_midi_pitch_bend_init(ev, 0, 0, 0 - 1);
+assert_eq(dhvani_mpe_rx_event(ev_rx, ev), DH_MPE_ERR_MESSAGE, "channel -1");
+dhvani_midi_note_on_init(ev, 0, 200, 90, 4);
+assert_eq(dhvani_mpe_rx_event(ev_rx, ev), DH_MPE_ERR_MESSAGE, "note 200");
+DhMidiEvent_set_kind(ev, 99);
+assert_eq(dhvani_mpe_rx_event(ev_rx, ev), DH_MPE_ERR_MESSAGE, "unknown kind");
+
+# ---- readers ----
+test_group("readers");
+var rd = dhvani_mpe_rx_new(0);
+assert_eq(dhvani_mpe_rx_zone_of(rd, 16), DH_MPE_ZONE_NONE, "zone_of 16");
+assert_eq(dhvani_mpe_rx_zone_of(rd, 0 - 1), DH_MPE_ZONE_NONE, "zone_of -1");
+assert_eq(dhvani_mpe_rx_is_manager(rd, 16), 0, "is_manager 16");
+assert_eq(dhvani_mpe_rx_is_member(rd, 0 - 1), 0, "is_member -1");
+assert_eq(dhvani_mpe_rx_manager_of(rd, 16), 0 - 1, "manager_of 16");
+assert_eq(dhvani_mpe_rx_manager_of(rd, 3), 0 - 1, "manager_of a conventional channel");
+assert_eq(dhvani_mpe_rx_bend_raw(rd, 16), 0 - 1, "bend_raw 16");
+assert_eq(dhvani_mpe_rx_bend(rd, 16), 0, "bend 16");
+assert_eq(dhvani_mpe_rx_bend_range(rd, 0 - 1), 0, "range -1");
+assert_eq(dhvani_mpe_rx_pressure(rd, 16), 0, "pressure 16");
+assert_eq(dhvani_mpe_rx_timbre(rd, 16), 0, "timbre 16");
+dhvani_mpe_rx_short(rd, 0xE7, 0, 0);
+assert_eq(dhvani_mpe_rx_bend(rd, 7), NEG1, "bend reads -1");
+var rd_v = dhvani_voice_new();
+DhVoice_set_channel(rd_v, 40);
+DhVoice_set_pitch_bend(rd_v, 1.0);
+DhVoice_set_note(rd_v, 60);
+assert_eq(dhvani_mpe_rx_voice_semitones(rd, rd_v), 0, "a voice on channel 40 reads no bend");
+assert_eq(dhvani_mpe_rx_voice_pitch(rd, rd_v), 60.0, "pitch is its note");
+
+# ---- allocator ----
+test_group("allocator");
+assert_eq(dhvani_mpe_tx_new(DH_MPE_ZONE_LOWER, 0), 0, "0 members");
+assert_eq(dhvani_mpe_tx_new(DH_MPE_ZONE_LOWER, 16), 0, "16 members");
+assert_eq(dhvani_mpe_tx_new(2, 4), 0, "zone 2");
+assert_eq(dhvani_mpe_tx_new(DH_MPE_ZONE_NONE, 4), 0, "zone none");
+var tx = dhvani_mpe_tx_new(DH_MPE_ZONE_LOWER, 4);
+assert_eq(dhvani_mpe_tx_zone(tx), DH_MPE_ZONE_LOWER, "zone");
+assert_eq(dhvani_mpe_tx_members(tx), 4, "members");
+assert_eq(dhvani_mpe_tx_manager(tx), 0, "lower manager is channel 1");
+assert_eq(dhvani_mpe_tx_note_on(tx, 60), 1, "first note on channel 2");
+assert_eq(dhvani_mpe_tx_note_on(tx, 62), 2, "then channel 3");
+assert_eq(dhvani_mpe_tx_note_on(tx, 64), 3, "then 4");
+assert_eq(dhvani_mpe_tx_note_on(tx, 65), 4, "then 5");
+assert_eq(dhvani_mpe_tx_note_on(tx, 67), 1, "all held: share the first, all else equal");
+assert_eq(dhvani_mpe_tx_held(tx, 1), 2, "channel 2 holds 2");
+assert_eq(dhvani_mpe_tx_note_off(tx, 62), 2, "release 62 from channel 3");
+assert_eq(dhvani_mpe_tx_held(tx, 2), 0, "channel 3 free");
+assert_eq(dhvani_mpe_tx_note_on(tx, 69), 2, "the free channel");
+assert_eq(dhvani_mpe_tx_note_off(tx, 61), 0 - 1, "a note not held");
+assert_eq(dhvani_mpe_tx_note_on(tx, 0 - 1), DH_MPE_ERR_ARG, "note -1");
+assert_eq(dhvani_mpe_tx_note_on(tx, 128), DH_MPE_ERR_ARG, "note 128");
+assert_eq(dhvani_mpe_tx_note_off(tx, 128), DH_MPE_ERR_ARG, "note-off 128");
+assert_eq(dhvani_mpe_tx_note_off(tx, 0 - 1), DH_MPE_ERR_ARG, "note-off -1");
+assert_eq(dhvani_mpe_tx_held(tx, 16), 0, "held 16");
+assert_eq(dhvani_mpe_tx_held(tx, 0 - 1), 0, "held -1");
+# the oldest note-off wins among free channels; never used counts as oldest
+dhvani_mpe_tx_reset(tx);
+assert_eq(dhvani_mpe_tx_held(tx, 1), 0, "reset clears");
+dhvani_mpe_tx_note_on(tx, 60);
+dhvani_mpe_tx_note_on(tx, 62);
+dhvani_mpe_tx_note_on(tx, 64);
+assert_eq(dhvani_mpe_tx_note_off(tx, 64), 3, "off 64 (channel 4) first");
+assert_eq(dhvani_mpe_tx_note_off(tx, 60), 1, "then 60 (channel 2)");
+assert_eq(dhvani_mpe_tx_note_on(tx, 70), 4, "never-used channel 5 first");
+assert_eq(dhvani_mpe_tx_note_on(tx, 71), 3, "then the older note-off, channel 4");
+assert_eq(dhvani_mpe_tx_note_on(tx, 72), 1, "then channel 2");
+# a note number goes back to the channel it last played on (spec 3.2)
+dhvani_mpe_tx_reset(tx);
+assert_eq(dhvani_mpe_tx_note_on(tx, 60), 1, "60 on channel 2");
+dhvani_mpe_tx_note_off(tx, 60);
+assert_eq(dhvani_mpe_tx_note_on(tx, 60), 1, "60 again: back on channel 2, over never-used ones");
+assert_eq(dhvani_mpe_tx_note_on(tx, 61), 2, "61 on a fresh channel");
+# ... but only among the least-held channels
+dhvani_mpe_tx_reset(tx);
+dhvani_mpe_tx_note_on(tx, 60);
+dhvani_mpe_tx_note_on(tx, 62);
+dhvani_mpe_tx_note_off(tx, 62);
+assert_eq(dhvani_mpe_tx_note_on(tx, 60), 3, "60 still held on channel 2: a free one, never used, so channel 4 over 3");
+# the same note held twice: note-offs release the earlier first
+assert_eq(dhvani_mpe_tx_note_off(tx, 60), 1, "first 60 from channel 2");
+assert_eq(dhvani_mpe_tx_note_off(tx, 60), 3, "then channel 4");
+assert_eq(dhvani_mpe_tx_note_off(tx, 60), 0 - 1, "then none");
+# same note twice on one shared channel
+var tx1 = dhvani_mpe_tx_new(DH_MPE_ZONE_UPPER, 1);
+assert_eq(dhvani_mpe_tx_manager(tx1), 15, "upper manager is channel 16");
+assert_eq(dhvani_mpe_tx_note_on(tx1, 60), 14, "upper's first member is channel 15");
+assert_eq(dhvani_mpe_tx_note_on(tx1, 60), 14, "and the only one");
+assert_eq(dhvani_mpe_tx_held(tx1, 14), 2, "holds 2");
+assert_eq(dhvani_mpe_tx_note_off(tx1, 60), 14, "off");
+assert_eq(dhvani_mpe_tx_note_off(tx1, 60), 14, "off again");
+assert_eq(dhvani_mpe_tx_note_off(tx1, 60), 0 - 1, "none left");
+var tx3 = dhvani_mpe_tx_new(DH_MPE_ZONE_UPPER, 3);
+assert_eq(dhvani_mpe_tx_note_on(tx3, 1), 14, "upper order: 15");
+assert_eq(dhvani_mpe_tx_note_on(tx3, 2), 13, "14");
+assert_eq(dhvani_mpe_tx_note_on(tx3, 3), 12, "13");
+assert_eq(dhvani_mpe_tx_note_on(tx3, 4), 14, "shared: 15");
+# random play against the rules, checked by an independent model
+var mt = dhvani_mpe_tx_new(DH_MPE_ZONE_LOWER, 6);
+var m_cnt = vec_new();
+var m_off = vec_new();
+var m_last = vec_new();
+var m_run = vec_new();     # [ch * 128 + note]: notes held
+var m_rs = vec_new();      # [ch * 128 + note]: sequence number of the run's first note-on
+var m_i = 0;
+while (m_i < 16) { vec_push(m_cnt, 0); vec_push(m_off, 0); m_i = m_i + 1; }
+m_i = 0;
+while (m_i < 128) { vec_push(m_last, 0 - 1); m_i = m_i + 1; }
+m_i = 0;
+while (m_i < 2048) { vec_push(m_run, 0); vec_push(m_rs, 0); m_i = m_i + 1; }
+var m_held = vec_new();   # note numbers held, one entry per note-on
+var m_stamp = 0;
+var m_seq = 0;
+var m_bad = 0;
+var m_step = 0;
+var m_shared = 0;
+while (m_step < 4000) {
+    var m_on = 1;
+    if (vec_len(m_held) > 0) { if ((rnd() % 100) < 45) { m_on = 0; } }
+    if (vec_len(m_held) > 15) { m_on = 0; }
+    if (m_on == 1) {
+        var m_note = 40 + rnd() % 12;
+        # model: min count, then the note's last channel, then oldest off, then zone order
+        var m_min = 999;
+        var m_c = 1;
+        while (m_c <= 6) { if (vec_get(m_cnt, m_c) < m_min) { m_min = vec_get(m_cnt, m_c); } m_c = m_c + 1; }
+        if (m_min > 0) { m_shared = m_shared + 1; }
+        var m_want = 0 - 1;
+        var m_lc = vec_get(m_last, m_note);
+        if (m_lc >= 0) { if (vec_get(m_cnt, m_lc) == m_min) { m_want = m_lc; } }
+        if (m_want < 0) {
+            var m_bo = 0x7FFFFFFF;
+            m_c = 1;
+            while (m_c <= 6) {
+                if (vec_get(m_cnt, m_c) == m_min) {
+                    if (vec_get(m_off, m_c) < m_bo) { m_bo = vec_get(m_off, m_c); m_want = m_c; }
+                }
+                m_c = m_c + 1;
+            }
+        }
+        var m_got = dhvani_mpe_tx_note_on(mt, m_note);
+        if (m_got != m_want) { m_bad = m_bad + 1; }
+        vec_set(m_cnt, m_got, vec_get(m_cnt, m_got) + 1);
+        vec_set(m_last, m_note, m_got);
+        var m_ix = m_got * 128 + m_note;
+        if (vec_get(m_run, m_ix) == 0) { m_seq = m_seq + 1; vec_set(m_rs, m_ix, m_seq); }
+        vec_set(m_run, m_ix, vec_get(m_run, m_ix) + 1);
+        vec_push(m_held, m_note);
+    } else {
+        # release a random held note number: the model takes the channel whose run of it is oldest
+        var m_k = rnd() % vec_len(m_held);
+        var m_rn = vec_get(m_held, m_k);
+        var m_rc = 0 - 1;
+        var m_rb = 0x7FFFFFFF;
+        var m_d = 1;
+        while (m_d <= 6) {
+            var m_dx = m_d * 128 + m_rn;
+            if (vec_get(m_run, m_dx) > 0) {
+                if (vec_get(m_rs, m_dx) < m_rb) { m_rb = vec_get(m_rs, m_dx); m_rc = m_d; }
+            }
+            m_d = m_d + 1;
+        }
+        if (dhvani_mpe_tx_note_off(mt, m_rn) != m_rc) { m_bad = m_bad + 1; }
+        m_stamp = m_stamp + 1;
+        vec_set(m_off, m_rc, m_stamp);
+        vec_set(m_cnt, m_rc, vec_get(m_cnt, m_rc) - 1);
+        vec_set(m_run, m_rc * 128 + m_rn, vec_get(m_run, m_rc * 128 + m_rn) - 1);
+        # drop entry k (swap with the last)
+        vec_set(m_held, m_k, vec_get(m_held, vec_len(m_held) - 1));
+        vec_pop(m_held);
+    }
+    m_step = m_step + 1;
+}
+assert_eq(m_bad, 0, "4000 random note-ons and offs follow the model");
+var m_sum = 0;
+m_i = 0;
+while (m_i < 16) { m_sum = m_sum + dhvani_mpe_tx_held(mt, m_i); m_i = m_i + 1; }
+assert_eq(m_sum, vec_len(m_held), "held counts sum to the notes held");
+assert(m_shared > 100, "the run shared channels often");
+
+# ---- writers ----
+test_group("writers");
+var wp = alloc(64);
+assert_eq(dhvani_mpe_mcm_write(wp, DH_MPE_ZONE_LOWER, 7), 9, "MCM: 9 bytes");
+assert_eq(bytes_are(wp, 9, bv(0xB0, 0x64, 6, 0xB0, 0x65, 0, 0xB0, 6, 7, X, X, X)), 1, "the spec's example 1 bytes");
+assert_eq(dhvani_mpe_mcm_write(wp, DH_MPE_ZONE_UPPER, 15), 9, "upper");
+assert_eq(bytes_are(wp, 9, bv(0xBF, 0x64, 6, 0xBF, 0x65, 0, 0xBF, 6, 15, X, X, X)), 1, "on channel 16");
+store8(wp, 0x55);
+assert_eq(dhvani_mpe_mcm_write(wp, 2, 7), DH_MPE_ERR_ARG, "zone 2");
+assert_eq(dhvani_mpe_mcm_write(wp, DH_MPE_ZONE_LOWER, 16), DH_MPE_ERR_ARG, "16 members");
+assert_eq(dhvani_mpe_mcm_write(wp, DH_MPE_ZONE_LOWER, 0 - 1), DH_MPE_ERR_ARG, "-1 members");
+assert_eq(load8(wp) & 0xFF, 0x55, "nothing written");
+assert_eq(dhvani_mpe_bend_range_write(wp, 3, 24, 0), 12, "RPN 0: 12 bytes");
+assert_eq(bytes_are(wp, 12, bv(0xB3, 0x64, 0, 0xB3, 0x65, 0, 0xB3, 6, 24, 0xB3, 0x26, 0)), 1, "RPN 0 bytes");
+assert_eq(dhvani_mpe_bend_range_write(wp, 16, 24, 0), DH_MPE_ERR_ARG, "channel 16");
+assert_eq(dhvani_mpe_bend_range_write(wp, 3, 128, 0), DH_MPE_ERR_ARG, "128 semitones");
+assert_eq(dhvani_mpe_bend_range_write(wp, 3, 24, 0 - 1), DH_MPE_ERR_ARG, "-1 cents");
+assert_eq(dhvani_mpe_bend_write(wp, 2, 8363), 3, "bend: 3 bytes");
+assert_eq(bytes_are(wp, 3, bv(0xE2, 0x2B, 0x41, X, X, X, X, X, X, X, X, X)), 1, "the spec's E2 2B 41");
+assert_eq(dhvani_mpe_bend_write(wp, 2, 16384), DH_MPE_ERR_ARG, "bend 16384");
+assert_eq(dhvani_mpe_bend_write(wp, 2, 0 - 1), DH_MPE_ERR_ARG, "bend -1");
+assert_eq(dhvani_mpe_bend_write(wp, 0 - 1, 0), DH_MPE_ERR_ARG, "channel -1");
+assert_eq(dhvani_mpe_pressure_write(wp, 2, 0), 2, "pressure: 2 bytes");
+assert_eq(bytes_are(wp, 2, bv(0xD2, 0, X, X, X, X, X, X, X, X, X, X)), 1, "D2 00");
+assert_eq(dhvani_mpe_pressure_write(wp, 2, 128), DH_MPE_ERR_ARG, "pressure 128");
+assert_eq(dhvani_mpe_timbre_write(wp, 2, 64), 3, "timbre: 3 bytes");
+assert_eq(bytes_are(wp, 3, bv(0xB2, 0x4A, 0x40, X, X, X, X, X, X, X, X, X)), 1, "B2 4A 40");
+assert_eq(dhvani_mpe_timbre_write(wp, 2, 0 - 1), DH_MPE_ERR_ARG, "timbre -1");
+assert_eq(dhvani_mpe_note_on_write(wp, 2, 60, 56, 8363, 0, 64), 11, "note setup: 11 bytes");
+assert_eq(bytes_are(wp, 11, bv(0xE2, 0x2B, 0x41, 0xB2, 0x4A, 0x40, 0xD2, 0, 0x92, 0x3C, 0x38, X)), 1,
+  "the spec's 3.3.1 sequence");
+store8(wp, 0x55);
+assert_eq(dhvani_mpe_note_on_write(wp, 2, 60, 0, 8192, 0, 64), DH_MPE_ERR_ARG, "velocity 0");
+assert_eq(dhvani_mpe_note_on_write(wp, 2, 60, 128, 8192, 0, 64), DH_MPE_ERR_ARG, "velocity 128");
+assert_eq(dhvani_mpe_note_on_write(wp, 2, 128, 1, 8192, 0, 64), DH_MPE_ERR_ARG, "note 128");
+assert_eq(dhvani_mpe_note_on_write(wp, 2, 60, 1, 16384, 0, 64), DH_MPE_ERR_ARG, "bend 16384");
+assert_eq(dhvani_mpe_note_on_write(wp, 2, 60, 1, 0 - 1, 0, 64), DH_MPE_ERR_ARG, "bend -1");
+assert_eq(dhvani_mpe_note_on_write(wp, 2, 60, 1, 8192, 128, 64), DH_MPE_ERR_ARG, "pressure 128");
+assert_eq(dhvani_mpe_note_on_write(wp, 2, 60, 1, 8192, 0, 128), DH_MPE_ERR_ARG, "timbre 128");
+assert_eq(dhvani_mpe_note_on_write(wp, 16, 60, 1, 8192, 0, 64), DH_MPE_ERR_ARG, "channel 16");
+assert_eq(load8(wp) & 0xFF, 0x55, "nothing written");
+assert_eq(dhvani_mpe_note_off_write(wp, 2, 60, 64), 3, "note off: 3 bytes");
+assert_eq(bytes_are(wp, 3, bv(0x82, 0x3C, 0x40, X, X, X, X, X, X, X, X, X)), 1, "82 3C 40");
+assert_eq(dhvani_mpe_note_off_write(wp, 2, 60, 128), DH_MPE_ERR_ARG, "velocity 128");
+assert_eq(dhvani_mpe_note_off_write(wp, 2, 0 - 1, 0), DH_MPE_ERR_ARG, "note -1");
+assert_eq(dhvani_mpe_note_off_write(wp, 16, 60, 0), DH_MPE_ERR_ARG, "channel 16");
+# sender -> receiver: an MCM, a range, then a chord with a bend per note
+var vm_loop = dhvani_voice_manager_new(8, DH_STEAL_OLDEST);
+var lrx = dhvani_mpe_rx_new(vm_loop);
+var ltx = dhvani_mpe_tx_new(DH_MPE_ZONE_LOWER, 5);
+var lb = alloc(256);
+var ln = dhvani_mpe_mcm_write(lb, DH_MPE_ZONE_LOWER, 5);
+assert_eq(feed(lrx, lb, ln), DH_MPE_RX_ZONES, "the receiver takes the written MCM");
+assert_eq(dhvani_mpe_rx_zone_members(lrx, DH_MPE_ZONE_LOWER), 5, "lower 5");
+ln = dhvani_mpe_bend_range_write(lb, 1, 24, 0);
+feed(lrx, lb, ln);
+assert_eq(dhvani_mpe_rx_bend_range(lrx, 5), 24.0, "the written range, zone-wide");
+var l_i = 0;
+var l_bad = 0;
+while (l_i < 5) {
+    var l_note = 60 + l_i * 4;
+    var l_semis = f64_sub(f64_mul(f64_from(l_i), 3.5), 7.0);   # -7 .. +7
+    var l_ch = dhvani_mpe_tx_note_on(ltx, l_note);
+    var l_bend = dhvani_mpe_bend_from_semitones(l_semis, 24.0);
+    var l_n = dhvani_mpe_note_on_write(lb, l_ch, l_note, 100, l_bend, 20 * l_i, 64);
+    var l_slot = feed(lrx, lb, l_n);
+    var l_v = dhvani_voice_manager_voice(vm_loop, l_slot);
+    if (dhvani_voice_channel(l_v) != l_ch) { l_bad = l_bad + 1; }
+    # 14-bit steps at range 24 are 24/8191 semitones: within half a step
+    if (near(dhvani_mpe_rx_voice_semitones(lrx, l_v), l_semis, 0x3F5A000000000000) == 0) { l_bad = l_bad + 1; }
+    if (f64_eq(dhvani_voice_pressure(l_v), f64_div(f64_from(20 * l_i), 127.0)) == 0) { l_bad = l_bad + 1; }
+    l_i = l_i + 1;
+}
+assert_eq(l_bad, 0, "5 notes on 5 channels, each at its own bend and pressure");
+assert_eq(dhvani_voice_manager_active_count(vm_loop), 5, "5 voices");
+ln = dhvani_mpe_note_off_write(lb, dhvani_mpe_tx_note_off(ltx, 68), 68, 64);
+feed(lrx, lb, ln);
+assert_eq(dhvani_voice_state(dhvani_voice_manager_voice(vm_loop, 2)), DH_VOICE_STATE_RELEASING,
+  "the written note-off finds its voice");
+
+# ---- no_allocation ----
+test_group("no_allocation");
+var na_vm = dhvani_voice_manager_new(16, DH_STEAL_OLDEST);
+var na_rx = dhvani_mpe_rx_new(na_vm);
+var na_tx = dhvani_mpe_tx_new(DH_MPE_ZONE_LOWER, 15);
+var na_p = alloc(64);
+var na_ev = dhvani_midi_pitch_bend(0, 100, 3);
+var na_u = alloc_used();
+dhvani_mpe_rx_set_zone(na_rx, DH_MPE_ZONE_LOWER, 15);
+var na_i = 0;
+var na_acc = 0;
+while (na_i < 5000) {
+    var na_note = 36 + na_i % 48;
+    var na_ch = dhvani_mpe_tx_note_on(na_tx, na_note);
+    var na_n = dhvani_mpe_note_on_write(na_p, na_ch, na_note, 100, na_i % 16384, na_i % 128, 64);
+    feed(na_rx, na_p, na_n);
+    dhvani_mpe_rx_short(na_rx, 0xE0 | na_ch, na_i % 128, 64);
+    dhvani_mpe_rx_short(na_rx, 0xB0 | na_ch, 74, na_i % 128);
+    dhvani_mpe_rx_event(na_rx, na_ev);
+    na_acc = f64_add(na_acc, dhvani_mpe_rx_voice_frequency(na_rx, dhvani_voice_manager_voice(na_vm, na_i % 16)));
+    if (na_i % 3 == 0) { rpn(na_rx, 1, 0, 0, 48); }
+    na_n = dhvani_mpe_note_off_write(na_p, dhvani_mpe_tx_note_off(na_tx, na_note), na_note, 0);
+    feed(na_rx, na_p, na_n);
+    na_i = na_i + 1;
+}
+dhvani_mpe_rx_set_zone(na_rx, DH_MPE_ZONE_UPPER, 3);
+assert_eq(alloc_used() - na_u, 0, "5000 notes through sender, writers and receiver: 0 bytes");
+assert(f64_gt(na_acc, 0), "the frequencies were read");
+
+var rc = assert_summary();
+syscall(60, rc);

@@ -144,5 +144,5 @@ Full per-module ledger + established conventions live in
 - [`docs/guides/`](docs/guides/) — Task-oriented how-tos
 - [`docs/examples/`](docs/examples/) — Runnable examples
 - [`docs/development/state.md`](docs/development/state.md) — Live state
-- [`docs/development/roadmap.md`](docs/development/roadmap.md) — Remaining work by release line (2.4.x → 2.x.x); shipped work is in the CHANGELOG
+- [`docs/development/roadmap.md`](docs/development/roadmap.md) — Remaining work by release line (2.6.x → 2.x.x); shipped work is in the CHANGELOG
 

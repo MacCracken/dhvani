@@ -7,6 +7,110 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.3] — MPE: zones, per-note expression into voices, channel allocation
+
+MIDI Polyphonic Expression (ADR 015), from the MPE specification (MMA RP-053):
+- a receiver that configures zones from the MCM and feeds each note's pitch bend,
+  pressure and timbre into the voice manager;
+- a sender-side member-channel allocator with byte writers.
+
+This completes the 2.5.x MIDI line. No dependency or toolchain change (cyrius 6.7.18).
+
+**73 suites, 3,715 assertions, all green headless** (the CI shape; 2.5.2 had 72 /
+3,365). New: `tests/mpe.tcyr` (349) and +1 bundle.
+- `cyrius audit`: fmt, lint, tests and benches pass. Its docs check still fails, on the 464
+  older undocumented fns; 2.5.3 adds none.
+
+### Added — `src/mpe.cyr` (ADR 015)
+
+- **The receiver:** `dhvani_mpe_rx_new(vm)` binds a `DhVoiceManager` (or 0, to track
+  state only). Messages go in as `rx_short(status, d1, d2)`, or as a `DhMidiEvent` with
+  `rx_event`.
+  - **Zones:** the MCM (RPN 6 on channel 1 or 16) or `rx_set_zone`.
+    - The newest zone takes the channels it overlaps, even if that turns the other zone
+      off.
+    - An MCM sets the manager's pitch-bend range to 2 semitones and the members' to 48.
+    - A channel that changes zone or role has its notes released and its controls reset.
+  - **Pitch-bend range (RPN 0):** semitones plus cents. On a member channel it applies to
+    the whole zone.
+  - **Per-channel state:** the last pitch bend, pressure, CC74 and range are kept for
+    every channel, so a new note starts from its channel's values.
+    - On a member channel, expression reaches the notes held there; a released note
+      keeps its last values.
+    - On a manager or conventional channel, expression reaches every sounding note there.
+  - **Pitch:** `rx_voice_semitones` / `_pitch` / `_frequency` add the manager's bend to
+    each member note's own bend.
+  - **Results:** a note-on returns its voice slot. Otherwise the result is
+    `DH_MPE_RX_DONE`, or `DH_MPE_RX_PASS` (the caller's to route), or `DH_MPE_RX_IGNORED`
+    (the spec says to drop it on a member channel). Reset All Controllers is handled on
+    manager and conventional channels.
+  - **Readers:** `rx_zone_members`, `rx_zone_of`, `rx_is_manager`, `rx_is_member`,
+    `rx_manager_of`, `rx_bend` / `_bend_raw`, `rx_bend_range`, `rx_pressure`,
+    `rx_timbre`.
+- **The sender:** `dhvani_mpe_tx_new(zone, members)`.
+  - `tx_note_on(note)` returns a member channel by the spec's §3.2 rule: fewest notes,
+    then the channel this note number last used, then the oldest note-off.
+  - `tx_note_off(note)` returns the channel the note was on.
+- **Writers** (raw bytes):
+  - `dhvani_mpe_mcm_write`;
+  - `dhvani_mpe_bend_range_write` (RPN 0, with its LSB);
+  - `dhvani_mpe_bend_write`, `dhvani_mpe_pressure_write`, `dhvani_mpe_timbre_write`;
+  - `dhvani_mpe_note_on_write` (bend, CC74, pressure, then the note, as §3.3.1 orders
+    them);
+  - `dhvani_mpe_note_off_write`.
+- **Bend scaling:** `dhvani_mpe_bend_norm` maps 14-bit values to −1..+1, reaching both
+  ends, and `dhvani_mpe_bend_from_semitones` is its exact inverse.
+- **Allocation.** None after `new()`.
+- **In the bundle:** `[lib].modules` lists 62 modules, with `src/mpe.cyr` after
+  `src/voice.cyr`. `tests/bundle.tcyr` bends a member note into a voice.
+
+### Tests
+
+- **`tests/mpe.tcyr`** (349 assertions, 9 groups). Expectations are worked from the spec's rules:
+  - **Bend scaling:** exact ends and steps, rounding, clamping, range 0 and NaN; all
+    16,384 values round-trip at two ranges.
+  - **Zones:** the spec's MCM examples; both zones; every overlap case (shrink, turn
+    off, a manager taken); 0 members; MCMs on the wrong channel or with 16 members;
+    NRPN and null-RPN deselection; repeated data entry; `rx_reset`.
+  - **Bend range:** RPN 0 on a member reaching the whole zone and only that zone; cents;
+    a new MSB clearing the cents; the manager and conventional channels; an MCM
+    restoring 2 / 48; other RPNs ignored or passed.
+  - **Expression:** the §3.3.1 note setup; per-note independence; manager bend added per
+    note (46 semitones → A#7); released notes frozen on members but following the
+    manager; a new note starting from the channel's latest values; velocity-0 note-off;
+    manager-channel notes; ignored and passed messages; Reset All Controllers; zone
+    changes releasing and resetting exactly the channels that move; conventional
+    channels; a full pool; no voice manager; the upper zone; malformed messages.
+  - **Events:** every `DhMidiEvent` kind, and out-of-range fields.
+  - **Readers:** out-of-range channels.
+  - **Allocator:** zone order, sharing, oldest note-off, note-number reuse (and its
+    limit), duplicate notes, the upper zone; 4,000 random note-ons and note-offs
+    against an independent model of the §3.2 rules.
+  - **Writers:** exact bytes, including the spec's `E2 2B 41` … `92 3C 38` sequence;
+    refusals that write nothing; a sender → receiver loop recovering each note's
+    channel, bend and pressure.
+  - **No allocation:** 0 bytes for 5,000 notes through the allocator, writers and
+    receiver.
+  - **Mutation check:** Sixty-one mutants are each caught. Two survived the first pass and
+    are caught by assertions added for them: a member-channel CC74 reaching released notes,
+    and the bend LSB / MSB swapped in `rx_event`. The 61 cover:
+    - the bend scale and its rounding, clamping and range-0 guard;
+    - zone membership bounds, both shrink rules, release and reset on a move (by role
+      or zone), the 2 / 48 ranges, and a channel leaving MPE;
+    - RPN 0 reaching the zone (and only its members), and an MSB clearing the cents;
+    - which voices hear a member, manager or conventional message;
+    - a note's initial bend, pressure and timbre, and the velocity-0 note-off;
+    - the bend byte order, and the manager bend;
+    - the MCM channel and count checks, NRPN deselection, and CC38 on another RPN;
+    - Reset All Controllers' scope, and CC74 surviving it;
+    - ignore-versus-pass on members, data-byte and status checks;
+    - the pressure scale and the timbre default;
+    - every allocator rule and the note-off choice;
+    - writer bytes and order, data-byte bounds, and the RPN 0 LSB controller.
+- **`tests/bench_dsp.bcyr`, two rows:**
+  - `mpe rx 64 expr msgs`: 8.30–8.42 µs minimum, about 130 ns a message;
+  - `mpe 15-note chord rt`: 13.10–13.26 µs minimum.
+
 ## [2.5.2] — SysEx framing: MIDI 1.0 and UMP SysEx7 / SysEx8
 
 System Exclusive on both transports (ADR 014): a bounded MIDI 1.0 receiver and writer,

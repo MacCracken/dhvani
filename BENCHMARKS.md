@@ -132,6 +132,19 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.5.3 — MPE (new rows, no A/B)
+
+`src/mpe.cyr` is new in 2.5.3. Two runs were taken in one session at a load average near
+2.4; the audit's bench pass agrees within 2%.
+
+| per call (`tests/bench_dsp.bcyr`) | minimum (runs 1 / 2) | per unit |
+|----------|------:|------:|
+| `mpe rx 64 expr msgs`: 64 bend / pressure / CC74 messages over the 15 member channels of a lower zone, each written into the voice held on its channel (16-voice pool) | 8.42 / 8.30 µs | ~130 ns a message |
+| `mpe 15-note chord rt`: 15 notes through the sender's allocator and `note_on_write` (11 bytes each), the 60 messages into the receiver, then 15 note-offs both sides | 13.26 / 13.10 µs | ~0.9 µs a note |
+
+A message walks the voice pool once to find the voices on its channel, so its cost scales
+with the pool size. Both rows allocate nothing.
+
 ## 2.5.2 — SysEx (new rows, no A/B)
 
 `src/sysex.cyr` is new in 2.5.2. Two runs were taken in one session. Another job had the

@@ -1,6 +1,6 @@
 # dhvani — Roadmap
 
-> What is left after 2.5.2, in release order. What shipped is in
+> What is left after 2.5.3, in release order. What shipped is in
 > [`CHANGELOG.md`](../../CHANGELOG.md); live state in [`state.md`](state.md); per-module
 > parity in [`port-audit.md`](port-audit.md).
 >
@@ -10,20 +10,16 @@
 > pitch shift; ADR 008), 2.4.1 its real-time form (ADR 009), 2.4.2 streaming noise
 > suppression (ADR 010), and 2.4.3 the multiband extras (ADR 011): the 2.4.x line is done.
 > 2.5.0 added Standard MIDI File read / write (ADR 012), 2.5.1 MIDI clock, SPP and MTC
-> (ADR 013), and 2.5.2 SysEx framing for MIDI 1.0 and UMP (ADR 014).
+> (ADR 013), 2.5.2 SysEx framing for MIDI 1.0 and UMP (ADR 014), and 2.5.3 MPE (ADR 015):
+> the 2.5.x line is done.
 >
 > Rules for the work below:
 > - **No oracle.** None of it exists in `rust-old/`, so each new module gets an ADR that
 >   names its reference, as ADR 007 does for the multiband compressor.
-> - **Reorderable.** The versions are targets. A consumer's demand can reorder the 2.5 and
->   2.6 lines, and each release's scope is fixed when it starts.
+> - **Reorderable.** The versions are targets. A consumer's demand can reorder the 2.6
+>   line, and each release's scope is fixed when it starts.
 > - **One change at a time.** Every bullet is its own change, tested and benched before
 >   the next.
-
-## 2.5.x — MIDI advanced
-
-- **2.5.3 — MPE.** Zone configuration, plus per-note pitch bend, pressure and timbre fed
-  into voice management.
 
 ## 2.6.x — Formats and sample rates
 

@@ -34,6 +34,7 @@ modules = [
     "src/smf.cyr",              # 2.5.0: Standard MIDI File reader / writer, tempo map (midi + str)
     "src/midi_sync.cyr",        # 2.5.1: MIDI clock, SPP, MTC (clock)
     "src/voice.cyr",
+    "src/mpe.cyr",              # 2.5.3: MPE zones, per-note expression into voices, channel allocator (voice + midi)
     "src/capture.cyr",
     "src/record.cyr",
     # L1 — buffer + its dependents

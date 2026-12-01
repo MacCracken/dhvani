@@ -63,6 +63,13 @@ var sx_rx = dhvani_ump_sysex_rx_new(64, 2);
 dhvani_ump_sysex7_encode_into(0, "ABCDEFGH", 8, sx_words);
 dhvani_ump_sysex_rx_words(sx_rx, sx_words, 0);
 assert_eq(dhvani_ump_sysex_rx_words(sx_rx, sx_words, 2), DH_SYSEX_DONE, "UMP SysEx7 encoded and reassembled (2.5.2)");
+var mpe_vm = dhvani_voice_manager_new(4, DH_STEAL_OLDEST);
+var mpe_rx = dhvani_mpe_rx_new(mpe_vm);
+dhvani_mpe_rx_set_zone(mpe_rx, DH_MPE_ZONE_LOWER, 15);
+dhvani_mpe_rx_short(mpe_rx, 0xE2, 0x7F, 0x7F);
+var mpe_slot = dhvani_mpe_rx_short(mpe_rx, 0x92, 60, 100);
+assert_eq(dhvani_mpe_rx_voice_semitones(mpe_rx, dhvani_voice_manager_voice(mpe_vm, mpe_slot)), 48.0,
+  "MPE member bend into a voice (2.5.3)");
 
 # ---- ops::normalize (L2, needs loudness -- cross-layer within the bundle) ----
 test_group("bundle_ops");

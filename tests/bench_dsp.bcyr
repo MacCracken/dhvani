@@ -8,8 +8,8 @@
 # the three compressor rows added in 2.3.4 (the multiband compressor is new there), the
 # two vocoder rows added in 2.4.0, the two stretcher rows added in 2.4.1, the two denoiser
 # rows added in 2.4.2, the two multiband rows added in 2.4.3, the two SMF rows added in 2.5.0,
-# the two sync rows added in 2.5.1 and the two SysEx rows added in 2.5.2: drop those to run
-# the file on an older tree. Inputs
+# the two sync rows added in 2.5.1, the two SysEx rows added in 2.5.2 and the two MPE rows
+# added in 2.5.3: drop those to run the file on an older tree. Inputs
 # are in-band sines so the in-place, repeated processing stays bounded. Links abaco +
 # the assembled bundle, as a consumer does.
 
@@ -53,6 +53,11 @@ var _sxr = 0;
 var _sxm = 0;
 var _sxu = 0;
 var _sxw = 0;
+var _mpr = 0;      # MPE receiver: lower zone of 15, a note held on every member
+var _mpr2 = 0;     # MPE receiver for the chord row
+var _mpv2 = 0;
+var _mpt = 0;      # MPE sender allocator, lower zone of 15
+var _mpb = 0;      # 16-byte write buffer
 
 # row: svf lowpass, 512 stereo
 fn b_svf()  { return dhvani_svf_process(_svf, _st512); }
@@ -116,6 +121,44 @@ fn b_sx8() {
     var k = dhvani_ump_sysex8_encode_into(2, 9, _sxm, 1024, _sxw);
     var i = 0;
     while (i < k) { dhvani_ump_sysex_rx_words(_sxu, _sxw, i * 4); i = i + 1; }
+    return k;
+}
+# row: 64 expression messages (bend, pressure, CC74) over the 15 member channels, each
+# written into the voice held on its channel (a 16-voice pool)
+fn b_mpx() {
+    var i = 0;
+    var r = 0;
+    while (i < 64) {
+        var ch = 1 + i % 15;
+        var k = i % 3;
+        if (k == 0) { r = dhvani_mpe_rx_short(_mpr, 0xE0 | ch, (i * 37) & 0x7F, 64); }
+        elif (k == 1) { r = dhvani_mpe_rx_short(_mpr, 0xD0 | ch, (i * 5) & 0x7F, 0); }
+        else { r = dhvani_mpe_rx_short(_mpr, 0xB0 | ch, 74, (i * 11) & 0x7F); }
+        i = i + 1;
+    }
+    return r;
+}
+# row: a 15-note chord out and back: the sender picks each channel and writes the note
+# with its expression (11 bytes), the receiver takes the 4 messages; then 15 note-offs
+fn b_mpn() {
+    var k = 0;
+    while (k < 15) {
+        var note = 48 + k;
+        var ch = dhvani_mpe_tx_note_on(_mpt, note);
+        dhvani_mpe_note_on_write(_mpb, ch, note, 100, 8192 + k * 100, 0, 64);
+        dhvani_mpe_rx_short(_mpr2, load8(_mpb) & 0xFF, load8(_mpb + 1) & 0xFF, load8(_mpb + 2) & 0xFF);
+        dhvani_mpe_rx_short(_mpr2, load8(_mpb + 3) & 0xFF, load8(_mpb + 4) & 0xFF, load8(_mpb + 5) & 0xFF);
+        dhvani_mpe_rx_short(_mpr2, load8(_mpb + 6) & 0xFF, load8(_mpb + 7) & 0xFF, 0);
+        dhvani_mpe_rx_short(_mpr2, load8(_mpb + 8) & 0xFF, load8(_mpb + 9) & 0xFF, load8(_mpb + 10) & 0xFF);
+        k = k + 1;
+    }
+    k = 0;
+    while (k < 15) {
+        var oc = dhvani_mpe_tx_note_off(_mpt, 48 + k);
+        dhvani_mpe_rx_short(_mpr2, 0x80 | oc, 48 + k, 0);
+        k = k + 1;
+    }
+    dhvani_voice_manager_reset(_mpv2);
     return k;
 }
 # row: noise suppression, 512 stereo
@@ -196,6 +239,16 @@ fn main() {
     _sxm = alloc(1024);
     var sxi = 0;
     while (sxi < 1024) { store8(_sxm + sxi, sxi & 0x7F); sxi = sxi + 1; }
+    var mpv = dhvani_voice_manager_new(16, DH_STEAL_OLDEST);
+    _mpr = dhvani_mpe_rx_new(mpv);
+    dhvani_mpe_rx_set_zone(_mpr, DH_MPE_ZONE_LOWER, 15);
+    var mpk = 0;
+    while (mpk < 15) { dhvani_mpe_rx_short(_mpr, 0x91 + mpk, 60 + mpk, 100); mpk = mpk + 1; }
+    _mpv2 = dhvani_voice_manager_new(16, DH_STEAL_OLDEST);
+    _mpr2 = dhvani_mpe_rx_new(_mpv2);
+    dhvani_mpe_rx_set_zone(_mpr2, DH_MPE_ZONE_LOWER, 15);
+    _mpt = dhvani_mpe_tx_new(DH_MPE_ZONE_LOWER, 15);
+    _mpb = alloc(16);
 
     bench_block("svf lp stereo 512   ", &b_svf, 5000);
     bench_block("delay stereo 512    ", &b_dly, 5000);
@@ -226,6 +279,8 @@ fn main() {
     bench_block("mtc qf 512 (29.97df)", &b_syqf, 20000);
     bench_block("sysex 1.0 rx 1 KB   ", &b_sx1, 2000);
     bench_block("ump sysex8 1 KB rt  ", &b_sx8, 2000);
+    bench_block("mpe rx 64 expr msgs ", &b_mpx, 20000);
+    bench_block("mpe 15-note chord rt", &b_mpn, 5000);
     return 0;
 }
 

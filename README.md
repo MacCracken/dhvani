@@ -86,7 +86,7 @@ sibling bundles it uses, and unused wrapper refs DCE-prune. The layers:
 | Core | — | Buffers, mixing, resampling, clock, format conversion |
 | DSP | — | EQ, compressor, multiband compressor, limiter, reverb, convolution, delay, de-esser, time stretch, pitch shift, panner, oscillator, LFO, envelope, SVF, automation, routing |
 | Analysis | — | FFT, STFT, R128 loudness, dynamics, chromagram, onset/beat/key detection |
-| MIDI | — | MIDI 1.0/2.0 events, voice management, routing, translation, Standard MIDI File read/write, MIDI clock / SPP / MTC sync, SysEx (1.0 + UMP SysEx7 / SysEx8) |
+| MIDI | — | MIDI 1.0/2.0 events, voice management, routing, translation, Standard MIDI File read/write, MIDI clock / SPP / MTC sync, SysEx (1.0 + UMP SysEx7 / SysEx8), MPE (zones, per-note expression, channel allocation) |
 | Graph | — | RT-safe audio graph, lock-free metering |
 | Device I/O | [vani](https://github.com/MacCracken/vani) | ALSA PCM play/record, RT ring player/recorder, device enumeration |
 | Synthesis | [naad](https://github.com/MacCracken/naad) | Subtractive, FM, additive, wavetable, granular, drum, vocoder |
