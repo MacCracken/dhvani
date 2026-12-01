@@ -5,6 +5,17 @@
 
 ## Version
 
+**2.5.1** — **MIDI sync** (`src/midi_sync.cyr`, ADR 013).
+- **MIDI clock** ticks come straight from an AudioClock's own beat position, at any block
+  split.
+- **Song Position Pointer.**
+- **A byte-level clock follower:** tempo from the last 24 tick intervals, plus the song
+  position.
+- **MTC timecodes** at 24 / 25 / 29.97 drop-frame / 30, with exact integer sample
+  conversion.
+- **MTC messages:** quarter-frame generation and decoding, and the full-frame message.
+- No dependency or toolchain change.
+
 **2.5.0** — **Standard MIDI Files** (`src/smf.cyr`, ADR 012).
 - **The reader** is strict and bounded at every step. Every prefix of a valid file is
   refused, and random mutants never crash.
@@ -210,6 +221,9 @@ externalized from the dist like the Wave F siblings; stdlib gained only `hashmap
 (the dictionary `map_*`) — not `mmap`/`bayan` (unreachable, DCE-prune). Parity `tests/g2p.tcyr` (14 one-for-one) +
 `tests/bundle_g2p.tcyr`. **Full CI suite: 1692 assertions across 64 top-level
 suites, all green on 6.4.12** (+ `tests/hw/device.tcyr`, HW-gated, excluded from CI).
+**As of 2.5.1: 71 suites green on 6.7.18**: 3,268 assertions headless (the CI shape).
+- New since 2.5.0: `tests/midi_sync.tcyr` (94) and +2 bundle.
+
 **As of 2.5.0: 70 suites green on 6.7.18**: 3,172 assertions headless (the CI shape).
 - New since 2.4.3: `tests/smf.tcyr` (137) and +1 bundle.
 
@@ -252,9 +266,10 @@ constants (`DB_SCALE`/`DB_EXP`/`DB_GAIN_EXP`) encoding a wrong `ln(10)` — ~0.0
 error across 8 dhvani DSP modules. Fixed upstream (abaco 2.3.2), re-vendored;
 `dsp_reference` now tests the real shipped dB path.
 
-**Bundle:** `[lib].modules` = all 59 modules in L0→L4 order: 54 ports, the 2.3.4
-multiband compressor, the 2.4.0 vocoder, the 2.4.1 stretcher, the 2.4.2 suppressor and the
-2.5.0 SMF module. `cyrius distlib` → `dist/dhvani.cyr` (16.3k lines at 2.5.0). It **externalizes abaco + the 10 siblings**
+**Bundle:** `[lib].modules` = all 60 modules in L0→L4 order: 54 ports, plus the 2.3.4
+multiband compressor, the 2.4.0 vocoder, the 2.4.1 stretcher, the 2.4.2 suppressor, the
+2.5.0 SMF module and the 2.5.1 sync module. `cyrius distlib` → `dist/dhvani.cyr` (16.9k lines
+at 2.5.1). It **externalizes abaco + the 10 siblings**
 — dhvani ships only its own auditable code; a consumer links the siblings for the
 features it uses (unused refs DCE-prune). Validated by `tests/bundle.tcyr` (core:
 abaco+dist) + `tests/bundle_synth.tcyr` (synthesis feature: naad chain+abaco+dist).
@@ -288,14 +303,14 @@ Per-module parity ledger + conventions: [`port-audit.md`](port-audit.md).
 
 One `tests/<module>.tcyr` per ported module, each Rust `#[test]` ported one-for-one
 (serde round-trip + Display tests dropped), plus the integration / dsp-reference /
-proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **70 suites, 3,172
-assertions headless** (3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
+proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **71 suites, 3,268
+assertions headless** (3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
 tests, dropped while only the scalar path existed, are ported since 2.3.2.
 
 ## Next
 
-The release lines are in [`roadmap.md`](roadmap.md). The 2.4.x line is done, and 2.5.0 (SMF)
-shipped. Next up is 2.5.1: MIDI clock, Song Position Pointer and MIDI Time Code.
+The release lines are in [`roadmap.md`](roadmap.md). The 2.4.x line is done; 2.5.0 (SMF) and
+2.5.1 (sync) shipped. Next up is 2.5.2: SysEx framing (MIDI 1.0) and UMP SysEx7 / SysEx8.
 
 Then the 2.5.x MIDI line (SMF, sync, SysEx, MPE) and the 2.6.x formats / rates line.
 

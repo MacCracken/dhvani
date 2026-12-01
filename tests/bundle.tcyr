@@ -53,6 +53,11 @@ assert_eq(dhvani_midi_clip_duration(clip), 44100, "midi clip duration");
 dhvani_midi_clip_add_note(clip, 0, 22050, 60, 100, 0);
 var smf_b = dhvani_smf_write(dhvani_smf_from_clip(clip, 44100, 480, 500000));
 assert_eq(dhvani_smf_check(smf_b), DH_SMF_OK, "standard MIDI file written and read back (2.5.0)");
+var sync_clock = dhvani_clock_with_tempo(48000, 120.0);
+var sync_out = vec_new();
+assert_eq(dhvani_midisync_clock_ticks_into(sync_clock, 4000, sync_out), 4,
+  "MIDI clock ticks from an AudioClock (2.5.1)");
+assert_eq(dhvani_mtc_from_count(1800, DH_MTC_2997DF), dhvani_mtc_pack(0, 1, 0, 2), "drop-frame timecode (2.5.1)");
 
 # ---- ops::normalize (L2, needs loudness -- cross-layer within the bundle) ----
 test_group("bundle_ops");

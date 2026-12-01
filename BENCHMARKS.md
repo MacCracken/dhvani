@@ -132,6 +132,18 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.5.1 — MIDI sync (new rows, no A/B)
+
+`src/midi_sync.cyr` is new in 2.5.1. Two runs in one session gave the same numbers.
+
+| per call (`tests/bench_dsp.bcyr`) | mean (runs 1 / 2) |
+|----------|------:|
+| `midi clock ticks 512`: ticks in the next 512 samples at 133 BPM, 48 kHz, then advance | 71 / 71 ns |
+| `mtc qf 512 (29.97df)`: quarter frames in the next 512 samples | 154 / 155 ns |
+
+A 512-frame block holds 0 or 1 tick at 133 BPM (902 samples a tick) and 1 or 2 quarter
+frames at 29.97 fps (400.4 samples each). Both rows allocate nothing.
+
 ## 2.5.0 — Standard MIDI Files (new rows, no A/B)
 
 `src/smf.cyr` is new in 2.5.0. The rows are two runs in one session. The file is format 1,

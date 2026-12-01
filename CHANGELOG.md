@@ -7,6 +7,93 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.1] — MIDI clock, Song Position Pointer and MIDI Time Code
+
+MIDI sync on the AudioClock's timeline (ADR 013): generating clock, SPP and MTC to match
+it, and following them back into it. No dependency or toolchain change (cyrius 6.7.18).
+
+**71 suites, 3,268 assertions, all green headless** (the CI shape; 2.5.0 had 70 /
+3,172). New: `tests/midi_sync.tcyr` (94) and +2 bundle.
+- `cyrius audit`: fmt, lint, tests and benches pass. Its docs check still fails, on the 464
+  older undocumented fns; 2.5.1 adds none.
+
+### Added — `src/midi_sync.cyr` (ADR 013)
+
+- **MIDI clock.** `dhvani_midisync_clock_ticks_into(clock, frames, out)` lists the F8 ticks
+  inside the clock's next `frames` samples as offsets.
+  - Tick k is on the first sample whose beat position, by the clock's own formula,
+    reaches k / 24.
+  - It is stateless, so any block split gives the same ticks.
+  - It reads the clock and does not move it.
+- **Song Position Pointer:** `spp_from_clock` (sixteenths, floored, held to 0 – 16383),
+  `spp_write` (F2 lsb msb), `spp_decode`, `spp_to_samples`.
+- **A clock follower** (`dhvani_clockfollow_*`) takes each received byte with its arrival
+  sample.
+  - F8 / FA / FB / FC, and F2 with a realtime byte allowed between its data bytes.
+  - It reports the tempo (the mean of the last 24 tick intervals), the song position and
+    the running state.
+  - `apply` moves an AudioClock to them.
+- **MTC timecodes** (`dhvani_mtc_*`): packed h:m:s:f at 24, 25, 29.97 drop-frame and 30
+  fps.
+  - Frame counts convert to labels and back, with the drop-frame rule.
+  - `mtc_valid` refuses dropped labels and out-of-range fields.
+  - Frames convert to samples in exact integer arithmetic (29.97 = 30000/1001).
+- **Quarter frames:** `mtc_qf_byte`, and `mtc_qf_into(start, frames, rate, sr, offsets,
+  bytes)`, where QF q is on the first sample at or after q quarter frames. A follower
+  (`mtc_follow_qf`) assembles in-order cycles and reports the timecode and the sender's
+  position.
+- **Full frame:** `mtc_full_frame_write` / `_read` (F0 7F dev 01 01 hr mn sc fr F7).
+- **Allocation.** None per call: the `*_into` forms refill the caller's vecs, and the
+  followers keep fixed state.
+- **In the bundle:** `[lib].modules` lists 60 modules, `src/midi_sync.cyr` after
+  `src/smf.cyr`. `tests/bundle.tcyr` generates ticks and a drop-frame timecode.
+
+### Tests
+
+- **`tests/midi_sync.tcyr`** (94 assertions, 6 groups):
+  - **Clock ticks:**
+    - 120 BPM at 48 kHz gives tick k at 1000 k;
+    - at 133 BPM and 44.1 kHz, every tick is the first sample whose AudioClock beat
+      position reaches k / 24;
+    - blocks of 1 and 4096 give the same ticks;
+    - 0 bytes per call.
+  - **SPP:** values, bytes (1000 = F2 68 07) and samples.
+  - **The follower:**
+    - exact 120 → 150 BPM;
+    - stop and continue;
+    - a song position with an F8 inside it, and one cancelled by another status;
+    - jitter within 0.5%;
+    - generator → follower → a second clock.
+  - **Timecodes:**
+    - hand-checked drop-frame anchors;
+    - 20 minutes of drop-frame frames that count back exactly;
+    - the validity rules;
+    - at every rate, a frame's first sample in the frame and the sample before it not.
+  - **Quarter frames:**
+    - the spec's nibbles for 01:37:52:29;
+    - generator → follower recovering every cycle sample for sample at all four rates
+      (a drop-frame minute boundary included);
+    - any block split giving the same stream;
+    - out-of-order and lost pieces giving no timecode.
+  - **Full frame:** a round trip at every rate, and the refusals.
+  - **Mutation check.** Eleven of twelve mutants are each caught:
+    - ticks floored;
+    - SPP bytes swapped;
+    - the follower's window not wrapping;
+    - counting while stopped;
+    - a realtime byte cancelling an SPP;
+    - the drop-frame 18 off;
+    - no dropped-label check;
+    - no rate bits in piece 7;
+    - no piece-order check (caught by a lost-pieces test added for it);
+    - no rate in the full frame;
+    - samples floored.
+
+    The twelfth, which takes pieces 4–7 from their own frame, is equivalent: a cycle's two
+    frames share minutes and hours at every rate, so no input separates it (ADR 013).
+- **`tests/bench_dsp.bcyr`, two rows:** `midi clock ticks 512` (71 ns) and `mtc qf 512
+  (29.97df)` (155 ns).
+
 ## [2.5.0] — Standard MIDI Files
 
 A Standard MIDI File reader and writer, a tempo map and clip conversion (ADR 012). This

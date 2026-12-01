@@ -1,0 +1,387 @@
+# midi_sync.tcyr -- tests for src/midi_sync.cyr (new in 2.5.1; no rust-old oracle).
+# The references: the AudioClock's own beat position (every generated tick is checked
+# against it), the MIDI 1.0 encodings of SPP, MTC quarter-frame and full-frame messages,
+# and SMPTE drop-frame arithmetic worked by hand. Generators feed followers, which must
+# recover what was sent. Design: docs/decisions/013-midi-sync.md.
+
+include "src/error.cyr"
+include "src/clock.cyr"
+include "src/midi_sync.cyr"
+
+alloc_init();
+
+# ---- helpers ----
+# assert a < b, as f64
+fn assert_flt(a, b, name) { return assert(f64_lt(a, b) == 1, name); }
+# |got - want| / want
+fn rel_err(got, want) { return f64_abs(f64_div(f64_sub(got, want), want)); }
+# the absolute samples of every tick over `total` samples of a clock at (sr, bpm), in blocks
+# of `blk` frames, the clock advanced block by block
+fn ticks_over(sr, bpm, total, blk) {
+    var clock = dhvani_clock_with_tempo(sr, bpm);
+    dhvani_clock_start(clock);
+    var out = vec_new();
+    var all = vec_new();
+    var done = 0;
+    while (done < total) {
+        var n = blk;
+        if (total - done < n) { n = total - done; }
+        var pos = dhvani_clock_position_samples(clock);
+        dhvani_midisync_clock_ticks_into(clock, n, out);
+        var i = 0;
+        while (i < vec_len(out)) { vec_push(all, pos + vec_get(out, i)); i = i + 1; }
+        dhvani_clock_advance(clock, n);
+        done = done + n;
+    }
+    return all;
+}
+# 1 iff vecs a and b are equal
+fn same_vec(a, b) {
+    if (vec_len(a) != vec_len(b)) { return 0; }
+    var i = 0;
+    while (i < vec_len(a)) { if (vec_get(a, i) != vec_get(b, i)) { return 0; } i = i + 1; }
+    return 1;
+}
+# the AudioClock's beat position at sample s (sr, bpm)
+fn beats_at(sr, bpm, s) {
+    var c = dhvani_clock_with_tempo(sr, bpm);
+    DhAudioClock_set_position_samples(c, s);
+    return dhvani_clock_position_beats(c);
+}
+
+# ---- clock_ticks_follow_the_clock ----
+test_group("clock_ticks_follow_the_clock");
+var t1 = ticks_over(48000, 120.0, 51200, 512);
+var t1_ok = 1;
+var t1_i = 0;
+while (t1_i < vec_len(t1)) { if (vec_get(t1, t1_i) != t1_i * 1000) { t1_ok = 0; } t1_i = t1_i + 1; }
+assert_eq(vec_len(t1), 52, "120 BPM at 48 kHz: 52 ticks in 51,200 samples");
+assert_eq(t1_ok, 1, "tick k at sample 1000 k exactly");
+# 133 BPM at 44.1 kHz (828.947... samples a tick): every tick is the first sample whose
+# beat position reaches k / 24, by the AudioClock's own formula
+var t2 = ticks_over(44100, 133.0, 100000, 333);
+var t2_bad = 0;
+var t2_i = 0;
+while (t2_i < vec_len(t2)) {
+    var t2_s = vec_get(t2, t2_i);
+    var t2_k = f64_div(f64_from(t2_i), 24.0);
+    if (f64_lt(f64_add(beats_at(44100, 133.0, t2_s), 0.000000001), t2_k) == 1) { t2_bad = t2_bad + 1; }
+    if (t2_s > 0) { if (f64_ge(beats_at(44100, 133.0, t2_s - 1), t2_k) == 1) { t2_bad = t2_bad + 1; } }
+    t2_i = t2_i + 1;
+}
+assert_eq(t2_bad, 0, "133 BPM at 44.1 kHz: each tick is the first sample at its 24th of a beat");
+assert_eq(vec_len(t2), 121, "121 ticks in 100,000 samples (0 .. 120 x 828.95)");
+assert_eq(same_vec(ticks_over(44100, 133.0, 100000, 1), t2), 1, "blocks of 1: the same ticks");
+assert_eq(same_vec(ticks_over(44100, 133.0, 100000, 4096), t2), 1, "blocks of 4096: the same ticks");
+var t3_c = dhvani_clock_new(48000);
+var t3_o = vec_new();
+vec_push(t3_o, 99);
+assert_eq(dhvani_midisync_clock_ticks_into(t3_c, 512, t3_o), 0, "no tempo: no ticks");
+assert_eq(vec_len(t3_o), 0, "and the vec is refilled (emptied)");
+var t3_t = dhvani_clock_with_tempo(48000, 120.0);
+assert_eq(dhvani_midisync_clock_ticks_into(t3_t, 0, t3_o), 0, "0 frames: no ticks");
+DhAudioClock_set_position_samples(t3_t, 999);
+dhvani_midisync_clock_ticks_into(t3_t, 2, t3_o);
+assert_eq(vec_len(t3_o) * 100 + vec_get(t3_o, 0), 101, "from sample 999: the tick at 1000 is offset 1");
+var t4 = dhvani_clock_with_tempo(48000, 120.0);
+var t4_o = vec_new();
+dhvani_midisync_clock_ticks_into(t4, 4096, t4_o);
+var t4_u = alloc_used();
+dhvani_midisync_clock_ticks_into(t4, 4096, t4_o);
+dhvani_midisync_clock_ticks_into(t4, 100, t4_o);
+assert_eq(alloc_used() - t4_u, 0, "clock_ticks_into: 0 bytes once the vec has grown");
+
+# ---- song_position_pointer ----
+test_group("song_position_pointer");
+var sp_c = dhvani_clock_with_tempo(48000, 120.0);
+DhAudioClock_set_position_samples(sp_c, 24000 * 6 + 5999);
+assert_eq(dhvani_midisync_spp_from_clock(sp_c), 24, "6 beats + 5999 samples: 24 sixteenths (floored)");
+DhAudioClock_set_position_samples(sp_c, 24000 * 6 + 6000);
+assert_eq(dhvani_midisync_spp_from_clock(sp_c), 25, "6 beats + a sixteenth: 25");
+DhAudioClock_set_position_samples(sp_c, 24000 * 5000);
+assert_eq(dhvani_midisync_spp_from_clock(sp_c), 16383, "past the 14-bit range: held at 16383");
+assert_eq(dhvani_midisync_spp_from_clock(dhvani_clock_new(48000)), 0, "no tempo: 0");
+var sp_b = alloc(3);
+assert_eq(dhvani_midisync_spp_write(sp_b, 1000), 3, "three bytes");
+var sp_v = (load8(sp_b) & 0xFF) * 65536 + (load8(sp_b + 1) & 0xFF) * 256 + (load8(sp_b + 2) & 0xFF);
+assert_eq(sp_v, 0xF26807, "1000 = F2 68 07 (lsb first)");
+assert_eq(dhvani_midisync_spp_decode(0x68, 0x07), 1000, "decode 68 07");
+dhvani_midisync_spp_write(sp_b, 20000);
+assert_eq(dhvani_midisync_spp_decode(load8(sp_b + 1), load8(sp_b + 2)), 16383, "20000 written as 16383");
+assert_eq(dhvani_midisync_spp_to_samples(16, 48000, 120.0), 96000, "16 sixteenths at 120 BPM: 4 beats = 96000");
+assert_eq(dhvani_midisync_spp_to_samples(1, 44100, 133.0), 4974, "1 sixteenth at 133 BPM, 44.1 kHz: 4973.68 -> 4974");
+
+# ---- clock_follower ----
+test_group("clock_follower");
+var cf = dhvani_clockfollow_new(48000);
+assert_eq(dhvani_is_finite(dhvani_clockfollow_bpm(cf)), 0, "no ticks: no tempo");
+dhvani_clockfollow_byte(cf, 0xFA, 0);
+var cf_i = 0;
+while (cf_i < 48) { dhvani_clockfollow_byte(cf, 0xF8, cf_i * 1000); cf_i = cf_i + 1; }
+assert_eq(dhvani_clockfollow_bpm(cf), 120.0, "ticks 1000 samples apart: 120 BPM exactly");
+assert_eq(dhvani_clockfollow_clocks(cf), 48, "48 clocks after start");
+assert_eq(dhvani_clockfollow_position_beats(cf), 2.0, "2 beats");
+assert_eq(dhvani_clockfollow_is_running(cf), 1, "running");
+# the tempo moves to 150 BPM (800 samples): after one beat of new ticks, exactly
+var cf_at = 47000;
+cf_i = 0;
+while (cf_i < 24) { cf_at = cf_at + 800; dhvani_clockfollow_byte(cf, 0xF8, cf_at); cf_i = cf_i + 1; }
+assert_eq(dhvani_clockfollow_bpm(cf), 150.0, "24 intervals of 800: 150 BPM exactly");
+dhvani_clockfollow_byte(cf, 0xFC, cf_at);
+dhvani_clockfollow_byte(cf, 0xF8, cf_at + 800);
+assert_eq(dhvani_clockfollow_clocks(cf), 72, "stopped: ticks no longer move the position");
+dhvani_clockfollow_byte(cf, 0xFB, cf_at + 800);
+dhvani_clockfollow_byte(cf, 0xF8, cf_at + 1600);
+assert_eq(dhvani_clockfollow_clocks(cf), 73, "continue: they do again");
+# song position, with a realtime byte between its data bytes
+dhvani_clockfollow_byte(cf, 0xFC, 0);
+dhvani_clockfollow_byte(cf, 0xF2, 0);
+dhvani_clockfollow_byte(cf, 0x10, 0);
+dhvani_clockfollow_byte(cf, 0xF8, cf_at + 2400);
+dhvani_clockfollow_byte(cf, 0x01, 0);
+assert_eq(dhvani_clockfollow_clocks(cf), (0x80 + 0x10) * 6, "F2 10 [F8] 01: position 144 sixteenths = 864 clocks");
+dhvani_clockfollow_byte(cf, 0xF2, 0);
+dhvani_clockfollow_byte(cf, 0x05, 0);
+dhvani_clockfollow_byte(cf, 0x90, 0);
+dhvani_clockfollow_byte(cf, 0x00, 0);
+assert_eq(dhvani_clockfollow_clocks(cf), 864, "another status cancels a pending song position");
+dhvani_clockfollow_byte(cf, 0xFA, 0);
+assert_eq(dhvani_clockfollow_clocks(cf), 0, "start: position 0");
+# jittered ticks: within 0.5%
+var cj = dhvani_clockfollow_new(48000);
+var _seed = 99;
+# next pseudo-random 31-bit value
+fn rnd() { _seed = (_seed * 1103515245 + 12345) & 0x7FFFFFFF; return _seed; }
+cf_i = 0;
+while (cf_i < 100) { dhvani_clockfollow_byte(cj, 0xF8, cf_i * 1000 + rnd() % 61 - 30); cf_i = cf_i + 1; }
+assert_flt(rel_err(dhvani_clockfollow_bpm(cj), 120.0), 0.005, "ticks jittered +-30 samples: 120 BPM within 0.5%");
+# generator -> follower -> a second clock
+var gf_src = ticks_over(44100, 133.0, 44100 * 3, 512);
+var gf = dhvani_clockfollow_new(44100);
+dhvani_clockfollow_byte(gf, 0xFA, 0);
+var gf_i = 0;
+while (gf_i < vec_len(gf_src)) { dhvani_clockfollow_byte(gf, 0xF8, vec_get(gf_src, gf_i)); gf_i = gf_i + 1; }
+assert_flt(rel_err(dhvani_clockfollow_bpm(gf), 133.0), 0.001, "following the generator: 133 BPM within 0.1%");
+var gf_clock = dhvani_clock_new(44100);
+dhvani_clockfollow_apply(gf, gf_clock);
+assert_flt(rel_err(dhvani_clock_tempo_bpm(gf_clock), 133.0), 0.001, "apply: the clock takes the tempo");
+assert_eq(dhvani_clock_is_running(gf_clock), 1, "and the running state");
+var gf_want = f64_div(f64_from(vec_len(gf_src)), 24.0);
+assert_flt(f64_abs(f64_sub(dhvani_clock_position_beats(gf_clock), gf_want)), 0.002, "and the song position");
+assert_eq(dhvani_clockfollow_new(0), 0, "rate 0 refused");
+var cfa = dhvani_clockfollow_new(48000);
+var cfa_u = alloc_used();
+cf_i = 0;
+while (cf_i < 100) { dhvani_clockfollow_byte(cfa, 0xF8, cf_i * 900); cf_i = cf_i + 1; }
+var cfa_b = dhvani_clockfollow_bpm(cfa);
+assert_eq(alloc_used() - cfa_u, 0, "the follower allocates nothing per byte");
+assert_flt(rel_err(cfa_b, 133.333333333), 0.000001, "900-sample ticks: 133.33 BPM");
+
+# ---- mtc_timecodes ----
+test_group("mtc_timecodes");
+var tc1 = dhvani_mtc_pack(1, 37, 52, 29);
+assert_eq(dhvani_mtc_hours(tc1) * 1000000 + dhvani_mtc_minutes(tc1) * 10000 + dhvani_mtc_seconds(tc1) * 100 +
+  dhvani_mtc_frames(tc1), 1375229, "pack / unpack 01:37:52:29");
+assert_eq(dhvani_mtc_from_count(108000, DH_MTC_30), dhvani_mtc_pack(1, 0, 0, 0), "30 fps: frame 108000 = 01:00:00:00");
+assert_eq(dhvani_mtc_from_count(90001, DH_MTC_25), dhvani_mtc_pack(1, 0, 0, 1), "25 fps: 90001 = 01:00:00:01");
+assert_eq(dhvani_mtc_to_count(dhvani_mtc_pack(0, 1, 0, 0), DH_MTC_24), 1440, "24 fps: one minute = 1440 frames");
+# drop frame, by hand: frames ;00 and ;01 of each minute are skipped, except each tenth
+assert_eq(dhvani_mtc_from_count(1799, DH_MTC_2997DF), dhvani_mtc_pack(0, 0, 59, 29), "DF 1799 = 00:00:59;29");
+assert_eq(dhvani_mtc_from_count(1800, DH_MTC_2997DF), dhvani_mtc_pack(0, 1, 0, 2), "DF 1800 = 00:01:00;02");
+assert_eq(dhvani_mtc_from_count(17981, DH_MTC_2997DF), dhvani_mtc_pack(0, 9, 59, 29), "DF 17981 = 00:09:59;29");
+assert_eq(dhvani_mtc_from_count(17982, DH_MTC_2997DF), dhvani_mtc_pack(0, 10, 0, 0), "DF 17982 = 00:10:00;00");
+assert_eq(dhvani_mtc_from_count(107892, DH_MTC_2997DF), dhvani_mtc_pack(1, 0, 0, 0), "DF 107892 = 01:00:00;00");
+assert_eq(dhvani_mtc_frames_per_day(DH_MTC_2997DF), 2589408, "DF frames per day");
+assert_eq(dhvani_mtc_from_count(2589408, DH_MTC_2997DF), 0, "a day wraps to 00:00:00;00");
+assert_eq(dhvani_mtc_from_count(0 - 1, DH_MTC_30), dhvani_mtc_pack(23, 59, 59, 29), "frame -1 wraps to 23:59:59:29");
+var df_bad = 0;
+var df_n = 0;
+while (df_n < 2 * DH_MTC_DF_10MIN) {
+    var df_tc = dhvani_mtc_from_count(df_n, DH_MTC_2997DF);
+    if (dhvani_mtc_valid(df_tc, DH_MTC_2997DF) == 0) { df_bad = df_bad + 1; }
+    if (dhvani_mtc_to_count(df_tc, DH_MTC_2997DF) != df_n) { df_bad = df_bad + 1; }
+    df_n = df_n + 1;
+}
+assert_eq(df_bad, 0, "DF: 20 minutes of frames give valid labels that count back (35,964 frames)");
+assert_eq(dhvani_mtc_valid(dhvani_mtc_pack(0, 1, 0, 0), DH_MTC_2997DF), 0, "DF 00:01:00;00 is a dropped label");
+assert_eq(dhvani_mtc_valid(dhvani_mtc_pack(0, 1, 0, 1), DH_MTC_2997DF), 0, "DF 00:01:00;01 too");
+assert_eq(dhvani_mtc_valid(dhvani_mtc_pack(0, 20, 0, 0), DH_MTC_2997DF), 1, "DF 00:20:00;00 is not");
+assert_eq(dhvani_mtc_valid(dhvani_mtc_pack(0, 1, 0, 0), DH_MTC_30), 1, "30 fps 00:01:00:00 is valid");
+assert_eq(dhvani_mtc_valid(dhvani_mtc_pack(24, 0, 0, 0), DH_MTC_30), 0, "hour 24");
+assert_eq(dhvani_mtc_valid(dhvani_mtc_pack(0, 0, 0, 25), DH_MTC_25), 0, "frame 25 at 25 fps");
+assert_eq(dhvani_mtc_valid(dhvani_mtc_pack(0, 0, 0, 24), DH_MTC_24), 0, "frame 24 at 24 fps");
+assert_eq(dhvani_mtc_valid(dhvani_mtc_pack(0, 60, 0, 0), DH_MTC_24), 0, "minute 60");
+assert_eq(dhvani_mtc_valid(0, 4), 0, "rate code 4");
+assert_eq(dhvani_mtc_to_count(dhvani_mtc_pack(0, 1, 0, 0), DH_MTC_2997DF), 0 - 1, "to_count of a dropped label: -1");
+# frames and samples
+assert_eq(dhvani_mtc_count_to_samples(5, 48000, DH_MTC_2997DF), 8008, "DF frame 5 starts at 8008 (5 x 1601.6)");
+assert_eq(dhvani_mtc_count_to_samples(3, 48000, DH_MTC_2997DF), 4805, "frame 3 at 4804.8 -> 4805");
+assert_eq(dhvani_mtc_count_from_samples(4804, 48000, DH_MTC_2997DF), 2, "sample 4804 is still frame 2");
+assert_eq(dhvani_mtc_count_from_samples(4805, 48000, DH_MTC_2997DF), 3, "sample 4805 is frame 3");
+assert_eq(dhvani_mtc_to_samples(dhvani_mtc_pack(0, 0, 1, 0), 48000, DH_MTC_25), 48000, "25 fps 00:00:01:00 at 48000");
+var fs_bad = 0;
+var fs_r = 0;
+while (fs_r < 4) {
+    var fs_n = 0;
+    while (fs_n < 3000) {
+        var fs_s = dhvani_mtc_count_to_samples(fs_n, 44100, fs_r);
+        if (dhvani_mtc_count_from_samples(fs_s, 44100, fs_r) != fs_n) { fs_bad = fs_bad + 1; }
+        if (fs_n > 0) { if (dhvani_mtc_count_from_samples(fs_s - 1, 44100, fs_r) != fs_n - 1) { fs_bad = fs_bad + 1; } }
+        fs_n = fs_n + 7;
+    }
+    fs_r = fs_r + 1;
+}
+assert_eq(fs_bad, 0, "every rate at 44.1 kHz: a frame's first sample is in it, the sample before is not");
+assert_eq(dhvani_mtc_count_from_samples(100, 0, DH_MTC_25), 0 - 1, "rate 0 refused");
+
+# ---- quarter_frames ----
+test_group("quarter_frames");
+# 01:37:52:29 at 30 fps: the spec's nibbles, piece by piece
+var qf_want = vec_new();
+vec_push(qf_want, 0x0D);
+vec_push(qf_want, 0x11);
+vec_push(qf_want, 0x24);
+vec_push(qf_want, 0x33);
+vec_push(qf_want, 0x45);
+vec_push(qf_want, 0x52);
+vec_push(qf_want, 0x61);
+vec_push(qf_want, 0x76);
+var qf_ok = 1;
+var qf_p = 0;
+while (qf_p < 8) {
+    if (dhvani_mtc_qf_byte(tc1, DH_MTC_30, qf_p) != vec_get(qf_want, qf_p)) { qf_ok = 0; }
+    qf_p = qf_p + 1;
+}
+assert_eq(qf_ok, 1, "01:37:52:29 at 30 fps: 0D 11 24 33 45 52 61 76");
+assert_eq(dhvani_mtc_qf_byte(tc1, DH_MTC_30, 8), 0 - 1, "piece 8");
+# generator -> follower, every rate, from a start that is not 0 and in odd blocks: each
+# completed cycle reads the timecode of the frame at its first quarter frame, and the
+# follower's position is the sample piece 7 went out on
+fn qf_roundtrip_faults(rate, start, total, blk) {
+    var f = dhvani_mtc_follow_new();
+    var offs = vec_new();
+    var bytes = vec_new();
+    var faults = 0;
+    var cycles = 0;
+    var done = 0;
+    while (done < total) {
+        var n = blk;
+        if (total - done < n) { n = total - done; }
+        var at = start + done;
+        dhvani_mtc_qf_into(at, n, 48000, rate, offs, bytes);
+        var i = 0;
+        while (i < vec_len(offs)) {
+            var s = at + vec_get(offs, i);
+            if (dhvani_mtc_follow_qf(f, vec_get(bytes, i), s) == 1) {
+                cycles = cycles + 1;
+                var tc = dhvani_mtc_follow_timecode(f);
+                var n0 = dhvani_mtc_to_count(tc, rate);
+                if (dhvani_mtc_follow_rate(f) != rate) { faults = faults + 1; }
+                if ((n0 % 2) != 0) { faults = faults + 1; }
+                if (dhvani_mtc_follow_position_samples(f, 48000) != s) { faults = faults + 1; }
+                if (dhvani_mtc_count_from_samples(s, 48000, rate) != n0 + 1) { faults = faults + 1; }
+            }
+            i = i + 1;
+        }
+        done = done + n;
+    }
+    if (cycles < 10) { faults = faults + 1000; }
+    return faults;
+}
+assert_eq(qf_roundtrip_faults(DH_MTC_24, 1234567, 96000, 512), 0, "24 fps: generator -> follower");
+assert_eq(qf_roundtrip_faults(DH_MTC_25, 7777, 96000, 333), 0, "25 fps");
+assert_eq(qf_roundtrip_faults(DH_MTC_2997DF, 48000 * 59 + 1000, 96000 * 2, 1000), 0, "29.97 DF across a minute");
+assert_eq(qf_roundtrip_faults(DH_MTC_30, 0, 96000, 1), 0, "30 fps in blocks of 1");
+# the same messages for any block size
+fn qf_all(rate, start, total, blk) {
+    var offs = vec_new();
+    var bytes = vec_new();
+    var all = vec_new();
+    var done = 0;
+    while (done < total) {
+        var n = blk;
+        if (total - done < n) { n = total - done; }
+        dhvani_mtc_qf_into(start + done, n, 48000, rate, offs, bytes);
+        var i = 0;
+        while (i < vec_len(offs)) {
+            vec_push(all, (start + done + vec_get(offs, i)) * 256 + vec_get(bytes, i));
+            i = i + 1;
+        }
+        done = done + n;
+    }
+    return all;
+}
+var qa = qf_all(DH_MTC_2997DF, 500, 20000, 20000);
+assert_eq(vec_len(qa), 50, "20,000 samples at 29.97: 50 quarter frames");
+assert_eq(same_vec(qf_all(DH_MTC_2997DF, 500, 20000, 7), qa), 1, "blocks of 7: the same messages");
+# a piece out of order drops the cycle
+var qo = dhvani_mtc_follow_new();
+var qo_r = 0;
+qf_p = 0;
+while (qf_p < 8) {
+    var qo_b = dhvani_mtc_qf_byte(tc1, DH_MTC_30, qf_p);
+    if (qf_p == 3) { qo_b = dhvani_mtc_qf_byte(tc1, DH_MTC_30, 4); }
+    qo_r = qo_r + dhvani_mtc_follow_qf(qo, qo_b, 0);
+    qf_p = qf_p + 1;
+}
+assert_eq(qo_r, 0, "a piece out of order: no timecode");
+assert_eq(dhvani_mtc_follow_is_valid(qo), 0, "the follower is still without one");
+assert_eq(dhvani_mtc_follow_position_samples(qo, 48000), 0 - 1, "no position yet");
+var qv = dhvani_mtc_follow_new();
+qf_p = 0;
+qo_r = 0;
+while (qf_p < 8) {
+    qo_r = qo_r + dhvani_mtc_follow_qf(qv, dhvani_mtc_qf_byte(tc1, DH_MTC_30, qf_p), 0);
+    qf_p = qf_p + 1;
+}
+assert_eq(qo_r, 1, "in order: one timecode");
+assert_eq(dhvani_mtc_follow_timecode(qv), tc1, "01:37:52:29");
+# a cycle that loses its first two pieces after a complete one must not combine with the
+# old pieces into a second timecode
+var tc2 = dhvani_mtc_pack(2, 11, 3, 4);
+qf_p = 2;
+qo_r = 0;
+while (qf_p < 8) {
+    qo_r = qo_r + dhvani_mtc_follow_qf(qv, dhvani_mtc_qf_byte(tc2, DH_MTC_30, qf_p), 0);
+    qf_p = qf_p + 1;
+}
+assert_eq(qo_r, 0, "pieces 2..7 with no 0 and 1: no timecode");
+assert_eq(dhvani_mtc_follow_timecode(qv), tc1, "the last good timecode stays");
+var qa_o = vec_new();
+var qa_b = vec_new();
+dhvani_mtc_qf_into(0, 48000, 48000, DH_MTC_25, qa_o, qa_b);
+var qa_u = alloc_used();
+dhvani_mtc_qf_into(48000, 48000, 48000, DH_MTC_25, qa_o, qa_b);
+assert_eq(alloc_used() - qa_u, 0, "qf_into: 0 bytes once the vecs have grown");
+
+# ---- full_frame ----
+test_group("full_frame");
+var ff = alloc(10);
+var ff_bad = 0;
+var ff_r = 0;
+while (ff_r < 4) {
+    var ff_tc = dhvani_mtc_from_count(123457, ff_r);
+    if (dhvani_mtc_full_frame_write(ff, ff_tc, ff_r, 0x7F) != 10) { ff_bad = ff_bad + 1; }
+    var ff_x = dhvani_mtc_full_frame_read(ff, 10);
+    if (ff_x != ((ff_r << 32) | ff_tc)) { ff_bad = ff_bad + 1; }
+    ff_r = ff_r + 1;
+}
+assert_eq(ff_bad, 0, "every rate: write then read gives the timecode and rate back");
+dhvani_mtc_full_frame_write(ff, tc1, DH_MTC_30, 0x7F);
+var ff_hr = load8(ff + 5) & 0xFF;
+assert_eq(ff_hr, 0x61, "hours byte: rate 3 << 5 | 1 = 0x61");
+assert_eq(dhvani_mtc_full_frame_read(ff, 9), 0 - 1, "9 bytes");
+store8(ff + 3, 0x02);
+assert_eq(dhvani_mtc_full_frame_read(ff, 10), 0 - 1, "sub-ID 02");
+store8(ff + 3, 0x01);
+store8(ff + 7, 0x80);
+assert_eq(dhvani_mtc_full_frame_read(ff, 10), 0 - 1, "a data byte >= 0x80");
+dhvani_mtc_full_frame_write(ff, dhvani_mtc_pack(0, 20, 0, 0), DH_MTC_2997DF, 0);
+store8(ff + 6, 21);
+assert_eq(dhvani_mtc_full_frame_read(ff, 10), 0 - 1, "a dropped DF label (00:21:00;00) read back: refused");
+var ff_drop = dhvani_mtc_pack(0, 21, 0, 0);
+assert_eq(dhvani_mtc_full_frame_write(ff, ff_drop, DH_MTC_2997DF, 0), 0 - 1, "and refused to write");
+assert_eq(dhvani_mtc_full_frame_read(0, 10), 0 - 1, "a null pointer");
+
+var rc = assert_summary();
+syscall(60, rc);

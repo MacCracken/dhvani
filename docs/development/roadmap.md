@@ -1,6 +1,6 @@
 # dhvani — Roadmap
 
-> What is left after 2.5.0, in release order. What shipped is in
+> What is left after 2.5.1, in release order. What shipped is in
 > [`CHANGELOG.md`](../../CHANGELOG.md); live state in [`state.md`](state.md); per-module
 > parity in [`port-audit.md`](port-audit.md).
 >
@@ -9,7 +9,8 @@
 > and the multiband compressor. 2.4.0 added the offline phase vocoder (time stretch,
 > pitch shift; ADR 008), 2.4.1 its real-time form (ADR 009), 2.4.2 streaming noise
 > suppression (ADR 010), and 2.4.3 the multiband extras (ADR 011): the 2.4.x line is done.
-> 2.5.0 added Standard MIDI File read / write (ADR 012).
+> 2.5.0 added Standard MIDI File read / write (ADR 012), and 2.5.1 MIDI clock, SPP and MTC
+> (ADR 013).
 >
 > Rules for the work below:
 > - **No oracle.** None of it exists in `rust-old/`, so each new module gets an ADR that
@@ -21,8 +22,6 @@
 
 ## 2.5.x — MIDI advanced
 
-- **2.5.1 — Sync.** MIDI clock, Song Position Pointer and MIDI Time Code (quarter-frame
-  and full-frame), driven from and checked against `AudioClock`.
 - **2.5.2 — SysEx.** MIDI 1.0 SysEx framing and MIDI 2.0 UMP SysEx7 / SysEx8 across
   packets, with size limits.
 - **2.5.3 — MPE.** Zone configuration, plus per-note pitch bend, pressure and timbre fed

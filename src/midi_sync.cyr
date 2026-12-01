@@ -1,0 +1,568 @@
+# midi_sync.cyr -- MIDI sync: clock (24 PPQN), Song Position Pointer, MIDI Time Code.
+# New in 2.5.1 (roadmap 2.5.x "MIDI advanced"). rust-old has no sync code, so there is no
+# oracle; the references are the MIDI 1.0 specification (clock, SPP, MTC quarter-frame and
+# full-frame messages, SMPTE drop-frame) and docs/decisions/013-midi-sync.md.
+# L1: deps error + clock (DhAudioClock).
+#
+# Everything is stated in sample positions on an AudioClock's timeline:
+#   - MIDI clock: tick k falls on the first sample whose beat position (the clock's own,
+#     samples x bpm / (60 x rate)) reaches k / 24 -- 24 ticks per quarter note.
+#     dhvani_midisync_clock_ticks_into lists the ticks inside the next block; it reads
+#     the clock and does not move it.
+#   - Song Position Pointer: the clock's position in MIDI beats (sixteenth notes, 6 clocks
+#     each), 0 .. 16383, as F2 lsb msb.
+#   - A clock follower takes the MIDI bytes a slave receives (F8 clock, FA start, FB
+#     continue, FC stop, F2 song position; realtime bytes may sit inside an SPP) with the
+#     sample each arrived at, and reports the tempo (the mean of the last 24 tick
+#     intervals) and the song position.
+#   - MTC: timecodes packed as (h << 24) | (m << 16) | (s << 8) | f at 24, 25, 29.97
+#     drop-frame or 30 fps. Frame counts convert to timecodes (the drop-frame labels skip
+#     ;00 and ;01 at every minute but each tenth) and to samples with integer arithmetic.
+#     Quarter-frame messages: QF q is on the first sample at or after q quarter frames;
+#     the eight of a cycle carry the timecode of the frame at its first QF. A follower
+#     assembles them. Full-frame SysEx: F0 7F dev 01 01 hr mn sc fr F7.
+# All of it allocates nothing per call (the *_into forms refill the caller's vecs).
+
+var DH_MIDISYNC_PPQN = 24;            # MIDI clocks per quarter note
+var DH_MIDISYNC_WINDOW = 24;          # tick intervals averaged by the follower (one beat)
+var DH_MTC_24 = 0;                    # MTC rate codes, as in the hours byte
+var DH_MTC_25 = 1;
+var DH_MTC_2997DF = 2;
+var DH_MTC_30 = 3;
+var DH_MTC_DF_10MIN = 17982;          # 29.97 drop-frame frames per ten minutes
+var DH_MTC_DF_MIN = 1798;             # ... per dropped minute (1800 - 2)
+
+# ---- MIDI clock ----
+
+# samples per MIDI clock tick at this rate and tempo (f64)
+#must_use
+fn dh_msync_tick_len(sample_rate, bpm) {
+    return f64_div(f64_mul(f64_from(sample_rate), 60.0), f64_mul(bpm, 24.0));
+}
+
+# the sample of tick k: the first sample at or after k tick lengths (1e-7 sample of
+# tolerance absorbs the rounding of k x len, so an exact boundary is not pushed one late)
+#must_use
+fn dh_msync_tick_at(k, len) {
+    return f64_to(f64_ceil(f64_sub(f64_mul(f64_from(k), len), 0.0000001)));
+}
+
+# clock_ticks_into(clock, frames, out) -- the MIDI clock ticks (F8) inside the next
+# `frames` samples of the clock's timeline, from its current position: out is refilled with
+# each tick's offset into the block (0 .. frames - 1), in order. Returns the count. No ticks
+# at a tempo <= 0 or for frames < 1. The clock is read, not advanced.
+fn dhvani_midisync_clock_ticks_into(clock, frames, out) {
+    vec_truncate(out, 0);
+    if (frames < 1) { return 0; }
+    var bpm = dhvani_clock_tempo_bpm(clock);
+    if (f64_gt(bpm, 0) == 0) { return 0; }
+    if (dhvani_is_finite(bpm) == 0) { return 0; }
+    var len = dh_msync_tick_len(dhvani_clock_sample_rate(clock), bpm);
+    var pos = dhvani_clock_position_samples(clock);
+    var k = f64_to(f64_floor(f64_div(f64_from(pos), len)));
+    if (k < 0) { k = 0; }
+    while (k > 0) {
+        if (dh_msync_tick_at(k - 1, len) < pos) { break; }
+        k = k - 1;
+    }
+    while (dh_msync_tick_at(k, len) < pos) { k = k + 1; }
+    var end = pos + frames;
+    var s = dh_msync_tick_at(k, len);
+    while (s < end) {
+        vec_push(out, s - pos);
+        k = k + 1;
+        s = dh_msync_tick_at(k, len);
+    }
+    return vec_len(out);
+}
+
+# ---- Song Position Pointer ----
+
+# spp_from_clock(clock) -- the clock's position in MIDI beats (sixteenth notes), floored and
+# held to 0 .. 16383; 0 at a tempo <= 0.
+#must_use
+fn dhvani_midisync_spp_from_clock(clock) {
+    var beats = dhvani_clock_position_beats(clock);
+    if (dhvani_is_finite(beats) == 0) { return 0; }
+    var p = f64_to(f64_floor(f64_mul(beats, 4.0)));
+    if (p < 0) { return 0; }
+    if (p > 16383) { return 16383; }
+    return p;
+}
+
+# spp_write(p, pos) -- the three bytes F2 lsb msb for song position pos (0 .. 16383, held)
+# at p; returns 3.
+fn dhvani_midisync_spp_write(p, pos) {
+    var v = pos;
+    if (v < 0) { v = 0; }
+    if (v > 16383) { v = 16383; }
+    store8(p, 0xF2);
+    store8(p + 1, v & 0x7F);
+    store8(p + 2, (v >> 7) & 0x7F);
+    return 3;
+}
+
+# spp_decode(lsb, msb) -- the song position two data bytes carry (0 .. 16383).
+#must_use
+fn dhvani_midisync_spp_decode(lsb, msb) { return ((msb & 0x7F) << 7) | (lsb & 0x7F); }
+
+# spp_to_samples(pos, sample_rate, bpm) -- the sample position of song position pos (pos / 4
+# beats), rounded half away from zero; 0 at a tempo <= 0.
+#must_use
+fn dhvani_midisync_spp_to_samples(pos, sample_rate, bpm) {
+    if (f64_gt(bpm, 0) == 0) { return 0; }
+    var x = f64_mul(f64_from(pos), f64_mul(dh_msync_tick_len(sample_rate, bpm), 6.0));
+    return f64_to(f64_floor(f64_add(x, F64_HALF)));
+}
+
+# ---- the clock follower ----
+
+#derive(accessors)
+struct DhClockFollow { sample_rate; last_tick; iv; n_iv; iv_head; running; clocks; spp_state; spp_lsb; }
+
+# clockfollow_new(sample_rate) -- a follower with no tempo yet, stopped at song position 0;
+# 0 for a rate < 1.
+#must_use
+fn dhvani_clockfollow_new(sample_rate) {
+    if (sample_rate < 1) { return 0; }
+    var f = alloc(sizeof(DhClockFollow));
+    DhClockFollow_set_sample_rate(f, sample_rate);
+    var iv = vec_new();
+    var i = 0;
+    while (i < DH_MIDISYNC_WINDOW) { vec_push(iv, 0); i = i + 1; }
+    DhClockFollow_set_iv(f, iv);
+    dhvani_clockfollow_reset(f);
+    return f;
+}
+
+# clockfollow_reset() -- forget the tempo, stop, song position 0.
+fn dhvani_clockfollow_reset(f) {
+    DhClockFollow_set_last_tick(f, 0 - 1);
+    DhClockFollow_set_n_iv(f, 0);
+    DhClockFollow_set_iv_head(f, 0);
+    DhClockFollow_set_running(f, 0);
+    DhClockFollow_set_clocks(f, 0);
+    DhClockFollow_set_spp_state(f, 0);
+    DhClockFollow_set_spp_lsb(f, 0);
+    return 0;
+}
+
+# a tick arrived at sample `at`
+fn dh_cf_tick(f, at) {
+    var last = DhClockFollow_last_tick(f);
+    if (last >= 0) {
+        var d = at - last;
+        if (d > 0) {
+            var head = DhClockFollow_iv_head(f);
+            vec_set(DhClockFollow_iv(f), head, d);
+            DhClockFollow_set_iv_head(f, (head + 1) % DH_MIDISYNC_WINDOW);
+            if (DhClockFollow_n_iv(f) < DH_MIDISYNC_WINDOW) { DhClockFollow_set_n_iv(f, DhClockFollow_n_iv(f) + 1); }
+        }
+    }
+    DhClockFollow_set_last_tick(f, at);
+    if (DhClockFollow_running(f) == 1) { DhClockFollow_set_clocks(f, DhClockFollow_clocks(f) + 1); }
+    return 0;
+}
+
+# clockfollow_byte(b, at_sample) -- one received MIDI byte and the sample it arrived at.
+#   F8 clock (a tempo sample; the song position advances while running), FA start (song
+#   position 0, running), FB continue, FC stop, F2 + two data bytes song position (a
+#   realtime byte F8 - FF may come between them; any other status cancels it). Other bytes
+#   are ignored. Returns 0.
+fn dhvani_clockfollow_byte(f, b, at_sample) {
+    var x = b & 0xFF;
+    if (x >= 0xF8) {
+        if (x == 0xF8) { dh_cf_tick(f, at_sample); }
+        if (x == 0xFA) { DhClockFollow_set_running(f, 1); DhClockFollow_set_clocks(f, 0); }
+        if (x == 0xFB) { DhClockFollow_set_running(f, 1); }
+        if (x == 0xFC) { DhClockFollow_set_running(f, 0); }
+        return 0;
+    }
+    if (x >= 0x80) {
+        DhClockFollow_set_spp_state(f, 0);
+        if (x == 0xF2) { DhClockFollow_set_spp_state(f, 1); }
+        return 0;
+    }
+    var st = DhClockFollow_spp_state(f);
+    if (st == 1) {
+        DhClockFollow_set_spp_lsb(f, x);
+        DhClockFollow_set_spp_state(f, 2);
+    } elif (st == 2) {
+        DhClockFollow_set_clocks(f, dhvani_midisync_spp_decode(DhClockFollow_spp_lsb(f), x) * 6);
+        DhClockFollow_set_spp_state(f, 0);
+    }
+    return 0;
+}
+
+# clockfollow_bpm() -- the tempo from the mean of the last (up to 24) tick intervals, or
+# NaN before two ticks.
+#must_use
+fn dhvani_clockfollow_bpm(f) {
+    var n = DhClockFollow_n_iv(f);
+    if (n < 1) { return DH_NAN; }
+    var sum = 0;
+    var i = 0;
+    while (i < n) { sum = sum + vec_get(DhClockFollow_iv(f), i); i = i + 1; }
+    var mean = f64_div(f64_from(sum), f64_from(n));
+    return f64_div(f64_mul(f64_from(DhClockFollow_sample_rate(f)), 60.0), f64_mul(mean, 24.0));
+}
+
+# clockfollow_position_beats() -- the song position in quarter notes (clocks / 24).
+#must_use
+fn dhvani_clockfollow_position_beats(f) { return f64_div(f64_from(DhClockFollow_clocks(f)), 24.0); }
+
+# clockfollow_clocks() -- the song position in MIDI clocks.
+#must_use
+fn dhvani_clockfollow_clocks(f) { return DhClockFollow_clocks(f); }
+
+# clockfollow_is_running() -- 1 between start / continue and stop.
+#must_use
+fn dhvani_clockfollow_is_running(f) { return DhClockFollow_running(f); }
+
+# clockfollow_apply(clock) -- move an AudioClock to what was received: the tempo (when one
+# is known), the position (the song position at that tempo) and the running state. 0.
+fn dhvani_clockfollow_apply(f, clock) {
+    var bpm = dhvani_clockfollow_bpm(f);
+    if (dhvani_is_finite(bpm) == 1) {
+        dhvani_clock_set_tempo(clock, bpm);
+        var len = dh_msync_tick_len(dhvani_clock_sample_rate(clock), bpm);
+        var x = f64_mul(f64_from(DhClockFollow_clocks(f)), len);
+        DhAudioClock_set_position_samples(clock, f64_to(f64_floor(f64_add(x, F64_HALF))));
+    }
+    if (DhClockFollow_running(f) == 1) { dhvani_clock_start(clock); } else { dhvani_clock_stop(clock); }
+    return 0;
+}
+
+# ---- MIDI Time Code: timecodes ----
+
+# mtc_pack(h, m, s, f) -- a packed timecode (no range check; see mtc_valid).
+#must_use
+fn dhvani_mtc_pack(h, m, s, f) {
+    return ((h & 0xFF) << 24) | ((m & 0xFF) << 16) | ((s & 0xFF) << 8) | (f & 0xFF);
+}
+# mtc_hours(tc) -- the hours field.
+#must_use
+fn dhvani_mtc_hours(tc) { return (tc >> 24) & 0xFF; }
+# mtc_minutes(tc) -- the minutes field.
+#must_use
+fn dhvani_mtc_minutes(tc) { return (tc >> 16) & 0xFF; }
+# mtc_seconds(tc) -- the seconds field.
+#must_use
+fn dhvani_mtc_seconds(tc) { return (tc >> 8) & 0xFF; }
+# mtc_frames(tc) -- the frames field.
+#must_use
+fn dhvani_mtc_frames(tc) { return tc & 0xFF; }
+
+# nominal frames per second of a rate code: 24, 25, 30 (drop-frame labels count to 30), 30;
+# 0 for a bad code
+#must_use
+fn dh_mtc_nominal(rate) {
+    if (rate == DH_MTC_24) { return 24; }
+    if (rate == DH_MTC_25) { return 25; }
+    if (rate == DH_MTC_2997DF) { return 30; }
+    if (rate == DH_MTC_30) { return 30; }
+    return 0;
+}
+
+# the real frame rate as num / den: 24/1, 25/1, 30000/1001, 30/1
+#must_use
+fn dh_mtc_num(rate) {
+    if (rate == DH_MTC_2997DF) { return 30000; }
+    return dh_mtc_nominal(rate);
+}
+# ... and its denominator
+#must_use
+fn dh_mtc_den(rate) {
+    if (rate == DH_MTC_2997DF) { return 1001; }
+    return 1;
+}
+
+# mtc_fps(rate) -- the real frame rate (f64): 24, 25, 29.97002997..., 30; NaN for a bad code.
+#must_use
+fn dhvani_mtc_fps(rate) {
+    if (dh_mtc_nominal(rate) == 0) { return DH_NAN; }
+    return f64_div(f64_from(dh_mtc_num(rate)), f64_from(dh_mtc_den(rate)));
+}
+
+# mtc_frames_per_day(rate) -- frames in 24 hours (2,589,408 for drop-frame); 0 for a bad code.
+#must_use
+fn dhvani_mtc_frames_per_day(rate) {
+    if (rate == DH_MTC_2997DF) { return 24 * 6 * DH_MTC_DF_10MIN; }
+    return 24 * 3600 * dh_mtc_nominal(rate);
+}
+
+# mtc_valid(tc, rate) -- 1 iff tc is a timecode of that rate: hours 0..23, minutes and
+# seconds 0..59, frames under the nominal rate, and at 29.97 drop-frame not one of the
+# dropped labels (frames 0 and 1 of a minute that is not a multiple of ten).
+#must_use
+fn dhvani_mtc_valid(tc, rate) {
+    var nom = dh_mtc_nominal(rate);
+    if (nom == 0) { return 0; }
+    if (dhvani_mtc_hours(tc) > 23) { return 0; }
+    if (dhvani_mtc_minutes(tc) > 59) { return 0; }
+    if (dhvani_mtc_seconds(tc) > 59) { return 0; }
+    if (dhvani_mtc_frames(tc) >= nom) { return 0; }
+    if ((tc >> 32) != 0) { return 0; }
+    if (rate == DH_MTC_2997DF) {
+        if (dhvani_mtc_seconds(tc) == 0) {
+            if (dhvani_mtc_frames(tc) < 2) {
+                if ((dhvani_mtc_minutes(tc) % 10) != 0) { return 0; }
+            }
+        }
+    }
+    return 1;
+}
+
+# mtc_from_count(n, rate) -- the timecode of frame n (n counted from 00:00:00:00, wrapped to
+# one day; negative n wraps back). 0 for a bad rate code.
+#must_use
+fn dhvani_mtc_from_count(n, rate) {
+    var day = dhvani_mtc_frames_per_day(rate);
+    if (day == 0) { return 0; }
+    var c = n % day;
+    if (c < 0) { c = c + day; }
+    var nom = dh_mtc_nominal(rate);
+    var labels = c;
+    if (rate == DH_MTC_2997DF) {
+        var d = c / DH_MTC_DF_10MIN;
+        var m = c % DH_MTC_DF_10MIN;
+        labels = c + 18 * d;
+        if (m >= 2) { labels = labels + 2 * ((m - 2) / DH_MTC_DF_MIN); }
+    }
+    var f = labels % nom;
+    var secs = labels / nom;
+    return dhvani_mtc_pack(secs / 3600, (secs / 60) % 60, secs % 60, f);
+}
+
+# mtc_to_count(tc, rate) -- the frame count of tc, or -1 when tc is not valid at that rate.
+#must_use
+fn dhvani_mtc_to_count(tc, rate) {
+    if (dhvani_mtc_valid(tc, rate) == 0) { return 0 - 1; }
+    var nom = dh_mtc_nominal(rate);
+    var h = dhvani_mtc_hours(tc);
+    var m = dhvani_mtc_minutes(tc);
+    var n = ((h * 3600 + m * 60 + dhvani_mtc_seconds(tc)) * nom) + dhvani_mtc_frames(tc);
+    if (rate == DH_MTC_2997DF) {
+        var tm = h * 60 + m;
+        n = n - 2 * (tm - tm / 10);
+    }
+    return n;
+}
+
+# mtc_count_from_samples(samples, sample_rate, rate) -- the frame holding sample `samples`:
+# floor(samples x fps / sample_rate), in integers (exact at 29.97). -1 on bad arguments.
+#must_use
+fn dhvani_mtc_count_from_samples(samples, sample_rate, rate) {
+    if (dh_mtc_nominal(rate) == 0) { return 0 - 1; }
+    if (sample_rate < 1) { return 0 - 1; }
+    if (samples < 0) { return 0 - 1; }
+    return (samples * dh_mtc_num(rate)) / (sample_rate * dh_mtc_den(rate));
+}
+
+# mtc_count_to_samples(n, sample_rate, rate) -- the first sample of frame n:
+# ceil(n x sample_rate / fps), in integers. -1 on bad arguments.
+#must_use
+fn dhvani_mtc_count_to_samples(n, sample_rate, rate) {
+    var num = dh_mtc_num(rate);
+    if (num == 0) { return 0 - 1; }
+    if (sample_rate < 1) { return 0 - 1; }
+    if (n < 0) { return 0 - 1; }
+    return (n * sample_rate * dh_mtc_den(rate) + num - 1) / num;
+}
+
+# mtc_from_samples(samples, sample_rate, rate) -- the timecode of the frame holding a sample.
+#must_use
+fn dhvani_mtc_from_samples(samples, sample_rate, rate) {
+    var n = dhvani_mtc_count_from_samples(samples, sample_rate, rate);
+    if (n < 0) { return 0; }
+    return dhvani_mtc_from_count(n, rate);
+}
+
+# mtc_to_samples(tc, sample_rate, rate) -- the first sample of tc's frame; -1 for a timecode
+# not valid at that rate.
+#must_use
+fn dhvani_mtc_to_samples(tc, sample_rate, rate) {
+    var n = dhvani_mtc_to_count(tc, rate);
+    if (n < 0) { return 0 - 1; }
+    return dhvani_mtc_count_to_samples(n, sample_rate, rate);
+}
+
+# ---- MTC quarter frames ----
+
+# mtc_qf_byte(tc, rate, piece) -- the data byte of quarter-frame message `piece` (0..7) of
+# tc: piece << 4 | its nibble (frames lo / hi, seconds lo / hi, minutes lo / hi, hours lo,
+# hours hi with the rate code in bits 1-2). -1 for a piece out of range.
+#must_use
+fn dhvani_mtc_qf_byte(tc, rate, piece) {
+    var v = 0;
+    if (piece == 0) { v = dhvani_mtc_frames(tc) & 0x0F; }
+    elif (piece == 1) { v = (dhvani_mtc_frames(tc) >> 4) & 0x01; }
+    elif (piece == 2) { v = dhvani_mtc_seconds(tc) & 0x0F; }
+    elif (piece == 3) { v = (dhvani_mtc_seconds(tc) >> 4) & 0x03; }
+    elif (piece == 4) { v = dhvani_mtc_minutes(tc) & 0x0F; }
+    elif (piece == 5) { v = (dhvani_mtc_minutes(tc) >> 4) & 0x03; }
+    elif (piece == 6) { v = dhvani_mtc_hours(tc) & 0x0F; }
+    elif (piece == 7) { v = ((dhvani_mtc_hours(tc) >> 4) & 0x01) | ((rate & 0x03) << 1); }
+    else { return 0 - 1; }
+    return (piece << 4) | v;
+}
+
+# the first sample of quarter frame q
+#must_use
+fn dh_mtc_qf_at(q, sample_rate, rate) {
+    var num = 4 * dh_mtc_num(rate);
+    return (q * sample_rate * dh_mtc_den(rate) + num - 1) / num;
+}
+
+# mtc_qf_into(start, frames, sample_rate, rate, offsets, bytes) -- the quarter-frame messages
+# (F1 dd) inside samples [start, start + frames): offsets gets each one's offset into the
+# block, bytes its data byte. QF q is on the first sample at or after q quarter frames; it
+# is piece q % 8 of the cycle whose timecode is the frame at the cycle's first QF. Returns
+# the count (0 on bad arguments).
+fn dhvani_mtc_qf_into(start, frames, sample_rate, rate, offsets, bytes) {
+    vec_truncate(offsets, 0);
+    vec_truncate(bytes, 0);
+    if (dh_mtc_nominal(rate) == 0) { return 0; }
+    if (sample_rate < 1) { return 0; }
+    if (frames < 1) { return 0; }
+    if (start < 0) { return 0; }
+    var q = (start * 4 * dh_mtc_num(rate)) / (sample_rate * dh_mtc_den(rate));
+    while (q > 0) {
+        if (dh_mtc_qf_at(q - 1, sample_rate, rate) < start) { break; }
+        q = q - 1;
+    }
+    while (dh_mtc_qf_at(q, sample_rate, rate) < start) { q = q + 1; }
+    var end = start + frames;
+    var s = dh_mtc_qf_at(q, sample_rate, rate);
+    while (s < end) {
+        var piece = q % 8;
+        var tc = dhvani_mtc_from_count((q - piece) / 4, rate);
+        vec_push(offsets, s - start);
+        vec_push(bytes, dhvani_mtc_qf_byte(tc, rate, piece));
+        q = q + 1;
+        s = dh_mtc_qf_at(q, sample_rate, rate);
+    }
+    return vec_len(offsets);
+}
+
+#derive(accessors)
+struct DhMtcFollow { nib; have; expect; tc; rate; valid; at; }
+
+# mtc_follow_new() -- a quarter-frame follower with no timecode yet.
+#must_use
+fn dhvani_mtc_follow_new() {
+    var f = alloc(sizeof(DhMtcFollow));
+    var nib = vec_new();
+    var i = 0;
+    while (i < 8) { vec_push(nib, 0); i = i + 1; }
+    DhMtcFollow_set_nib(f, nib);
+    DhMtcFollow_set_have(f, 0);
+    DhMtcFollow_set_expect(f, 0);
+    DhMtcFollow_set_tc(f, 0);
+    DhMtcFollow_set_rate(f, 0);
+    DhMtcFollow_set_valid(f, 0);
+    DhMtcFollow_set_at(f, 0);
+    return f;
+}
+
+# mtc_follow_qf(data, at_sample) -- one quarter-frame data byte (the byte after F1) and the
+# sample it arrived at. Pieces must come in order 0..7 (forward play); a piece out of order
+# drops the cycle. The eighth completes a timecode: 1 when that timecode is valid at its
+# rate code (it is then mtc_follow_timecode), else 0.
+fn dhvani_mtc_follow_qf(f, data, at_sample) {
+    var d = data & 0x7F;
+    var piece = d >> 4;
+    var nib = d & 0x0F;
+    if (piece == 0) {
+        DhMtcFollow_set_have(f, 1);
+        DhMtcFollow_set_expect(f, 1);
+        vec_set(DhMtcFollow_nib(f), 0, nib);
+        return 0;
+    }
+    if (piece != DhMtcFollow_expect(f)) {
+        DhMtcFollow_set_have(f, 0);
+        DhMtcFollow_set_expect(f, 0);
+        return 0;
+    }
+    vec_set(DhMtcFollow_nib(f), piece, nib);
+    DhMtcFollow_set_have(f, DhMtcFollow_have(f) | (1 << piece));
+    DhMtcFollow_set_expect(f, piece + 1);
+    if (piece < 7) { return 0; }
+    DhMtcFollow_set_expect(f, 0);
+    if (DhMtcFollow_have(f) != 0xFF) { return 0; }
+    var nb = DhMtcFollow_nib(f);
+    var fr = vec_get(nb, 0) | ((vec_get(nb, 1) & 0x01) << 4);
+    var se = vec_get(nb, 2) | ((vec_get(nb, 3) & 0x03) << 4);
+    var mi = vec_get(nb, 4) | ((vec_get(nb, 5) & 0x03) << 4);
+    var ho = vec_get(nb, 6) | ((vec_get(nb, 7) & 0x01) << 4);
+    var rate = (vec_get(nb, 7) >> 1) & 0x03;
+    var tc = dhvani_mtc_pack(ho, mi, se, fr);
+    if (dhvani_mtc_valid(tc, rate) == 0) { return 0; }
+    DhMtcFollow_set_tc(f, tc);
+    DhMtcFollow_set_rate(f, rate);
+    DhMtcFollow_set_valid(f, 1);
+    DhMtcFollow_set_at(f, at_sample);
+    return 1;
+}
+
+# mtc_follow_timecode() -- the last complete timecode (the frame at its cycle's first QF).
+#must_use
+fn dhvani_mtc_follow_timecode(f) { return DhMtcFollow_tc(f); }
+# mtc_follow_rate() -- its rate code.
+#must_use
+fn dhvani_mtc_follow_rate(f) { return DhMtcFollow_rate(f); }
+# mtc_follow_is_valid() -- 1 once a complete, valid timecode has arrived.
+#must_use
+fn dhvani_mtc_follow_is_valid(f) { return DhMtcFollow_valid(f); }
+
+# mtc_follow_position_samples(sample_rate) -- the sender's position when it sent the last
+# piece: the timecode's frame plus seven quarter frames, on this sample rate; -1 before a
+# valid timecode.
+#must_use
+fn dhvani_mtc_follow_position_samples(f, sample_rate) {
+    if (DhMtcFollow_valid(f) == 0) { return 0 - 1; }
+    var rate = DhMtcFollow_rate(f);
+    var n = dhvani_mtc_to_count(DhMtcFollow_tc(f), rate);
+    return dh_mtc_qf_at(n * 4 + 7, sample_rate, rate);
+}
+
+# ---- MTC full frame ----
+
+# mtc_full_frame_write(p, tc, rate, device) -- the 10-byte full-frame SysEx
+# F0 7F dev 01 01 hr mn sc fr F7 (hr = rate << 5 | hours) at p; returns 10, or -1 for a
+# timecode not valid at that rate. device 0..127 (0x7F: all).
+fn dhvani_mtc_full_frame_write(p, tc, rate, device) {
+    if (dhvani_mtc_valid(tc, rate) == 0) { return 0 - 1; }
+    store8(p, 0xF0);
+    store8(p + 1, 0x7F);
+    store8(p + 2, device & 0x7F);
+    store8(p + 3, 0x01);
+    store8(p + 4, 0x01);
+    store8(p + 5, ((rate & 0x03) << 5) | dhvani_mtc_hours(tc));
+    store8(p + 6, dhvani_mtc_minutes(tc));
+    store8(p + 7, dhvani_mtc_seconds(tc));
+    store8(p + 8, dhvani_mtc_frames(tc));
+    store8(p + 9, 0xF7);
+    return 10;
+}
+
+# mtc_full_frame_read(p, n) -- the timecode and rate of a full-frame message at p (n bytes):
+# (rate << 32) | tc, or -1 when the bytes are not one (wrong length, framing, sub-IDs, data
+# bytes >= 0x80, or a timecode not valid at its rate).
+#must_use
+fn dhvani_mtc_full_frame_read(p, n) {
+    if (p == 0) { return 0 - 1; }
+    if (n != 10) { return 0 - 1; }
+    if ((load8(p) & 0xFF) != 0xF0) { return 0 - 1; }
+    if ((load8(p + 1) & 0xFF) != 0x7F) { return 0 - 1; }
+    if ((load8(p + 3) & 0xFF) != 0x01) { return 0 - 1; }
+    if ((load8(p + 4) & 0xFF) != 0x01) { return 0 - 1; }
+    if ((load8(p + 9) & 0xFF) != 0xF7) { return 0 - 1; }
+    var i = 2;
+    while (i < 9) { if ((load8(p + i) & 0xFF) >= 0x80) { return 0 - 1; } i = i + 1; }
+    var hr = load8(p + 5) & 0x7F;
+    var rate = (hr >> 5) & 0x03;
+    var tc = dhvani_mtc_pack(hr & 0x1F, load8(p + 6) & 0x7F, load8(p + 7) & 0x7F, load8(p + 8) & 0x7F);
+    if (dhvani_mtc_valid(tc, rate) == 0) { return 0 - 1; }
+    return (rate << 32) | tc;
+}
