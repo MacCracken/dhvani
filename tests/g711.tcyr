@@ -1,0 +1,526 @@
+# g711.tcyr -- tests for src/g711.cyr and the 2.6.0 i8 converters (no rust-old oracle).
+# The reference is ITU-T Recommendation G.711 (11/88). The tables below come from a model
+# written from its Tables 1a and 2a (each segment's decision values, step and quantized
+# values), not from any bit-level encoder. That model reproduces the Recommendation's own
+# numbers, which are checked here directly too:
+#   - section 3.2: mu-law value number 125 (the octet 0x02) decodes to -7519;
+#   - Tables 5 and 6, the digital milliwatt sequences, decode to a 0 dBm0 sine given the
+#     load capacities of section 5 (+3.14 dBm0 A-law, +3.17 dBm0 mu-law), within the
+#     0.03 dB the Recommendation allows.
+# Scale: 16-bit linear (A-law table units x 8, mu-law x 4), as ITU-T G.191 uses. Inputs on
+# a decision value: G.711 leaves them to the equipment; here x stands for [x, x + 1) and a
+# negative x mirrors to -x - 1, as in G.191. Design: docs/decisions/016-g711-i8.md.
+
+include "src/error.cyr"
+include "src/simd.cyr"
+include "src/buffer.cyr"
+include "src/convert.cyr"
+include "src/g711.cyr"
+
+alloc_init();
+
+# ---- helpers ----
+# append the comma-separated signed integers of string s to vec v
+fn dat(v, s) {
+    var i = 0;
+    var neg = 0;
+    var n = 0;
+    var any = 0;
+    while (1 == 1) {
+        var ch = load8(s + i) & 0xFF;
+        if (ch == 45) { neg = 1; }
+        elif (ch >= 48) {
+            if (ch <= 57) { n = n * 10 + (ch - 48); any = 1; }
+        }
+        if (ch == 44) {
+            if (neg == 1) { n = 0 - n; }
+            vec_push(v, n);
+            n = 0; neg = 0; any = 0;
+        }
+        if (ch == 0) {
+            if (any == 1) {
+                if (neg == 1) { n = 0 - n; }
+                vec_push(v, n);
+            }
+            return 0;
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+# 1 iff |a - b| < tol
+fn near(a, b, tol) { return f64_lt(f64_abs(f64_sub(a, b)), tol); }
+# a vec of n copies of x
+fn vfill(n, x) {
+    var v = vec_new();
+    var i = 0;
+    while (i < n) { vec_push(v, x); i = i + 1; }
+    return v;
+}
+# level of the 8 decoded digital-milliwatt samples against a 0 dBm0 sine, as an rms ratio:
+# rms(decoded) / (tmax * 10^(-tmax_dbm0 / 20) / sqrt(2))
+fn dmw_ratio(vals, tmax, tmax_dbm0) {
+    var acc = 0;
+    var i = 0;
+    while (i < vec_len(vals)) {
+        var x = f64_from(vec_get(vals, i));
+        acc = f64_add(acc, f64_mul(x, x));
+        i = i + 1;
+    }
+    var rms = f64_sqrt(f64_div(acc, f64_from(vec_len(vals))));
+    var peak = f64_mul(f64_from(tmax), f64_pow(10.0, f64_neg(f64_div(tmax_dbm0, 20.0))));
+    return f64_div(rms, f64_div(peak, F64_SQRT2));
+}
+var LO_003DB = 0x3FEFE3C1301E1137;   # 10^(-0.03/20) = 0.99655208...
+var HI_003DB = 0x3FF00E2BEA2F0667;   # 10^(+0.03/20) = 1.00345985...
+
+# ---- oracle tables (generated from the Table 1a / 2a model) ----
+# *_dec: the quantized value of each octet 0..255. *_enc: (first input, octet) for every
+# run of inputs -32768..32767 that share an octet.
+var alaw_dec = vec_new();
+dat(alaw_dec, "-5504,-5248,-6016,-5760,-4480,-4224,-4992,-4736,-7552,-7296,-8064,-7808,-6528,-6272,-7040,-6784");
+dat(alaw_dec, "-2752,-2624,-3008,-2880,-2240,-2112,-2496,-2368,-3776,-3648,-4032,-3904,-3264,-3136,-3520,-3392");
+dat(alaw_dec, "-22016,-20992,-24064,-23040,-17920,-16896,-19968,-18944,-30208,-29184,-32256,-31232,-26112,-25088");
+dat(alaw_dec, "-28160,-27136,-11008,-10496,-12032,-11520,-8960,-8448,-9984,-9472,-15104,-14592,-16128,-15616,-13056");
+dat(alaw_dec, "-12544,-14080,-13568,-344,-328,-376,-360,-280,-264,-312,-296,-472,-456,-504,-488,-408,-392,-440,-424");
+dat(alaw_dec, "-88,-72,-120,-104,-24,-8,-56,-40,-216,-200,-248,-232,-152,-136,-184,-168,-1376,-1312,-1504,-1440");
+dat(alaw_dec, "-1120,-1056,-1248,-1184,-1888,-1824,-2016,-1952,-1632,-1568,-1760,-1696,-688,-656,-752,-720,-560");
+dat(alaw_dec, "-528,-624,-592,-944,-912,-1008,-976,-816,-784,-880,-848,5504,5248,6016,5760,4480,4224,4992,4736,7552");
+dat(alaw_dec, "7296,8064,7808,6528,6272,7040,6784,2752,2624,3008,2880,2240,2112,2496,2368,3776,3648,4032,3904,3264");
+dat(alaw_dec, "3136,3520,3392,22016,20992,24064,23040,17920,16896,19968,18944,30208,29184,32256,31232,26112,25088");
+dat(alaw_dec, "28160,27136,11008,10496,12032,11520,8960,8448,9984,9472,15104,14592,16128,15616,13056,12544,14080");
+dat(alaw_dec, "13568,344,328,376,360,280,264,312,296,472,456,504,488,408,392,440,424,88,72,120,104,24,8,56,40,216");
+dat(alaw_dec, "200,248,232,152,136,184,168,1376,1312,1504,1440,1120,1056,1248,1184,1888,1824,2016,1952,1632,1568");
+dat(alaw_dec, "1760,1696,688,656,752,720,560,528,624,592,944,912,1008,976,816,784,880,848");
+var ulaw_dec = vec_new();
+dat(ulaw_dec, "-32124,-31100,-30076,-29052,-28028,-27004,-25980,-24956,-23932,-22908,-21884,-20860,-19836,-18812");
+dat(ulaw_dec, "-17788,-16764,-15996,-15484,-14972,-14460,-13948,-13436,-12924,-12412,-11900,-11388,-10876,-10364");
+dat(ulaw_dec, "-9852,-9340,-8828,-8316,-7932,-7676,-7420,-7164,-6908,-6652,-6396,-6140,-5884,-5628,-5372,-5116");
+dat(ulaw_dec, "-4860,-4604,-4348,-4092,-3900,-3772,-3644,-3516,-3388,-3260,-3132,-3004,-2876,-2748,-2620,-2492");
+dat(ulaw_dec, "-2364,-2236,-2108,-1980,-1884,-1820,-1756,-1692,-1628,-1564,-1500,-1436,-1372,-1308,-1244,-1180");
+dat(ulaw_dec, "-1116,-1052,-988,-924,-876,-844,-812,-780,-748,-716,-684,-652,-620,-588,-556,-524,-492,-460,-428");
+dat(ulaw_dec, "-396,-372,-356,-340,-324,-308,-292,-276,-260,-244,-228,-212,-196,-180,-164,-148,-132,-120,-112,-104");
+dat(ulaw_dec, "-96,-88,-80,-72,-64,-56,-48,-40,-32,-24,-16,-8,0,32124,31100,30076,29052,28028,27004,25980,24956");
+dat(ulaw_dec, "23932,22908,21884,20860,19836,18812,17788,16764,15996,15484,14972,14460,13948,13436,12924,12412");
+dat(ulaw_dec, "11900,11388,10876,10364,9852,9340,8828,8316,7932,7676,7420,7164,6908,6652,6396,6140,5884,5628,5372");
+dat(ulaw_dec, "5116,4860,4604,4348,4092,3900,3772,3644,3516,3388,3260,3132,3004,2876,2748,2620,2492,2364,2236,2108");
+dat(ulaw_dec, "1980,1884,1820,1756,1692,1628,1564,1500,1436,1372,1308,1244,1180,1116,1052,988,924,876,844,812,780");
+dat(ulaw_dec, "748,716,684,652,620,588,556,524,492,460,428,396,372,356,340,324,308,292,276,260,244,228,212,196,180");
+dat(ulaw_dec, "164,148,132,120,112,104,96,88,80,72,64,56,48,40,32,24,16,8,0");
+var alaw_enc = vec_new();
+dat(alaw_enc, "-32768,42,-31744,43,-30720,40,-29696,41,-28672,46,-27648,47,-26624,44,-25600,45,-24576,34,-23552,35");
+dat(alaw_enc, "-22528,32,-21504,33,-20480,38,-19456,39,-18432,36,-17408,37,-16384,58,-15872,59,-15360,56,-14848,57");
+dat(alaw_enc, "-14336,62,-13824,63,-13312,60,-12800,61,-12288,50,-11776,51,-11264,48,-10752,49,-10240,54,-9728,55");
+dat(alaw_enc, "-9216,52,-8704,53,-8192,10,-7936,11,-7680,8,-7424,9,-7168,14,-6912,15,-6656,12,-6400,13,-6144,2");
+dat(alaw_enc, "-5888,3,-5632,0,-5376,1,-5120,6,-4864,7,-4608,4,-4352,5,-4096,26,-3968,27,-3840,24,-3712,25,-3584,30");
+dat(alaw_enc, "-3456,31,-3328,28,-3200,29,-3072,18,-2944,19,-2816,16,-2688,17,-2560,22,-2432,23,-2304,20,-2176,21");
+dat(alaw_enc, "-2048,106,-1984,107,-1920,104,-1856,105,-1792,110,-1728,111,-1664,108,-1600,109,-1536,98,-1472,99");
+dat(alaw_enc, "-1408,96,-1344,97,-1280,102,-1216,103,-1152,100,-1088,101,-1024,122,-992,123,-960,120,-928,121,-896");
+dat(alaw_enc, "126,-864,127,-832,124,-800,125,-768,114,-736,115,-704,112,-672,113,-640,118,-608,119,-576,116,-544");
+dat(alaw_enc, "117,-512,74,-496,75,-480,72,-464,73,-448,78,-432,79,-416,76,-400,77,-384,66,-368,67,-352,64,-336,65");
+dat(alaw_enc, "-320,70,-304,71,-288,68,-272,69,-256,90,-240,91,-224,88,-208,89,-192,94,-176,95,-160,92,-144,93,-128");
+dat(alaw_enc, "82,-112,83,-96,80,-80,81,-64,86,-48,87,-32,84,-16,85,0,213,16,212,32,215,48,214,64,209,80,208,96,211");
+dat(alaw_enc, "112,210,128,221,144,220,160,223,176,222,192,217,208,216,224,219,240,218,256,197,272,196,288,199,304");
+dat(alaw_enc, "198,320,193,336,192,352,195,368,194,384,205,400,204,416,207,432,206,448,201,464,200,480,203,496,202");
+dat(alaw_enc, "512,245,544,244,576,247,608,246,640,241,672,240,704,243,736,242,768,253,800,252,832,255,864,254,896");
+dat(alaw_enc, "249,928,248,960,251,992,250,1024,229,1088,228,1152,231,1216,230,1280,225,1344,224,1408,227,1472,226");
+dat(alaw_enc, "1536,237,1600,236,1664,239,1728,238,1792,233,1856,232,1920,235,1984,234,2048,149,2176,148,2304,151");
+dat(alaw_enc, "2432,150,2560,145,2688,144,2816,147,2944,146,3072,157,3200,156,3328,159,3456,158,3584,153,3712,152");
+dat(alaw_enc, "3840,155,3968,154,4096,133,4352,132,4608,135,4864,134,5120,129,5376,128,5632,131,5888,130,6144,141");
+dat(alaw_enc, "6400,140,6656,143,6912,142,7168,137,7424,136,7680,139,7936,138,8192,181,8704,180,9216,183,9728,182");
+dat(alaw_enc, "10240,177,10752,176,11264,179,11776,178,12288,189,12800,188,13312,191,13824,190,14336,185,14848,184");
+dat(alaw_enc, "15360,187,15872,186,16384,165,17408,164,18432,167,19456,166,20480,161,21504,160,22528,163,23552,162");
+dat(alaw_enc, "24576,173,25600,172,26624,175,27648,174,28672,169,29696,168,30720,171,31744,170");
+var ulaw_enc = vec_new();
+dat(ulaw_enc, "-32768,0,-31612,1,-30588,2,-29564,3,-28540,4,-27516,5,-26492,6,-25468,7,-24444,8,-23420,9,-22396,10");
+dat(ulaw_enc, "-21372,11,-20348,12,-19324,13,-18300,14,-17276,15,-16252,16,-15740,17,-15228,18,-14716,19,-14204,20");
+dat(ulaw_enc, "-13692,21,-13180,22,-12668,23,-12156,24,-11644,25,-11132,26,-10620,27,-10108,28,-9596,29,-9084,30");
+dat(ulaw_enc, "-8572,31,-8060,32,-7804,33,-7548,34,-7292,35,-7036,36,-6780,37,-6524,38,-6268,39,-6012,40,-5756,41");
+dat(ulaw_enc, "-5500,42,-5244,43,-4988,44,-4732,45,-4476,46,-4220,47,-3964,48,-3836,49,-3708,50,-3580,51,-3452,52");
+dat(ulaw_enc, "-3324,53,-3196,54,-3068,55,-2940,56,-2812,57,-2684,58,-2556,59,-2428,60,-2300,61,-2172,62,-2044,63");
+dat(ulaw_enc, "-1916,64,-1852,65,-1788,66,-1724,67,-1660,68,-1596,69,-1532,70,-1468,71,-1404,72,-1340,73,-1276,74");
+dat(ulaw_enc, "-1212,75,-1148,76,-1084,77,-1020,78,-956,79,-892,80,-860,81,-828,82,-796,83,-764,84,-732,85,-700,86");
+dat(ulaw_enc, "-668,87,-636,88,-604,89,-572,90,-540,91,-508,92,-476,93,-444,94,-412,95,-380,96,-364,97,-348,98,-332");
+dat(ulaw_enc, "99,-316,100,-300,101,-284,102,-268,103,-252,104,-236,105,-220,106,-204,107,-188,108,-172,109,-156");
+dat(ulaw_enc, "110,-140,111,-124,112,-116,113,-108,114,-100,115,-92,116,-84,117,-76,118,-68,119,-60,120,-52,121,-44");
+dat(ulaw_enc, "122,-36,123,-28,124,-20,125,-12,126,-4,127,0,255,4,254,12,253,20,252,28,251,36,250,44,249,52,248,60");
+dat(ulaw_enc, "247,68,246,76,245,84,244,92,243,100,242,108,241,116,240,124,239,140,238,156,237,172,236,188,235,204");
+dat(ulaw_enc, "234,220,233,236,232,252,231,268,230,284,229,300,228,316,227,332,226,348,225,364,224,380,223,412,222");
+dat(ulaw_enc, "444,221,476,220,508,219,540,218,572,217,604,216,636,215,668,214,700,213,732,212,764,211,796,210,828");
+dat(ulaw_enc, "209,860,208,892,207,956,206,1020,205,1084,204,1148,203,1212,202,1276,201,1340,200,1404,199,1468,198");
+dat(ulaw_enc, "1532,197,1596,196,1660,195,1724,194,1788,193,1852,192,1916,191,2044,190,2172,189,2300,188,2428,187");
+dat(ulaw_enc, "2556,186,2684,185,2812,184,2940,183,3068,182,3196,181,3324,180,3452,179,3580,178,3708,177,3836,176");
+dat(ulaw_enc, "3964,175,4220,174,4476,173,4732,172,4988,171,5244,170,5500,169,5756,168,6012,167,6268,166,6524,165");
+dat(ulaw_enc, "6780,164,7036,163,7292,162,7548,161,7804,160,8060,159,8572,158,9084,157,9596,156,10108,155,10620,154");
+dat(ulaw_enc, "11132,153,11644,152,12156,151,12668,150,13180,149,13692,148,14204,147,14716,146,15228,145,15740,144");
+dat(ulaw_enc, "16252,143,17276,142,18300,141,19324,140,20348,139,21372,138,22396,137,23420,136,24444,135,25468,134");
+dat(ulaw_enc, "26492,133,27516,132,28540,131,29564,130,30588,129,31612,128");
+
+assert_eq(vec_len(alaw_dec), 256, "A-law decode table has 256 entries");
+assert_eq(vec_len(ulaw_dec), 256, "mu-law decode table has 256 entries");
+assert_eq(vec_len(alaw_enc), 512, "A-law: 256 runs, one per octet");
+assert_eq(vec_len(ulaw_enc), 512, "mu-law: 256 runs, one per octet");
+
+# ---- recommendation ----
+test_group("recommendation");
+assert_eq(dhvani_g711_ulaw_decode(0x02), 0 - 7519 * 4, "3.2: mu-law 0x02 decodes to -7519");
+var dmw_a = vec_new();
+dat(dmw_a, "52,33,33,52,180,161,161,180");          # Table 5: 34 21 21 34 B4 A1 A1 B4
+var dmw_u = vec_new();
+dat(dmw_u, "30,11,11,30,158,139,139,158");          # Table 6: 1E 0B 0B 1E 9E 8B 8B 9E
+var dmw_ad = vfill(8, 0);
+var dmw_ud = vfill(8, 0);
+dhvani_convert_alaw_to_i16(dmw_a, dmw_ad);
+dhvani_convert_ulaw_to_i16(dmw_u, dmw_ud);
+var ra = dmw_ratio(dmw_ad, 32768, 3.14);
+var ru = dmw_ratio(dmw_ud, 32636, 3.17);
+assert(f64_gt(ra, LO_003DB), "A-law milliwatt: not below 0 dBm0 by 0.03 dB");
+assert(f64_lt(ra, HI_003DB), "A-law milliwatt: not above 0 dBm0 by 0.03 dB");
+assert(f64_gt(ru, LO_003DB), "mu-law milliwatt: not below 0 dBm0 by 0.03 dB");
+assert(f64_lt(ru, HI_003DB), "mu-law milliwatt: not above 0 dBm0 by 0.03 dB");
+assert_eq(vec_get(dmw_ad, 0), 0 - 8960, "A-law 0x34 is -8960 (1120 units)");
+assert_eq(vec_get(dmw_ad, 1), 0 - 20992, "A-law 0x21 is -20992 (2624 units)");
+assert_eq(vec_get(dmw_ud, 0), 0 - 8828, "mu-law 0x1E is -8828 (2207 units)");
+assert_eq(vec_get(dmw_ud, 1), 0 - 20860, "mu-law 0x0B is -20860 (5215 units)");
+# the sequences re-encode to themselves, and are a sine: sign flips after 4
+var dmw_re = vfill(8, 0);
+dhvani_convert_i16_to_alaw(dmw_ad, dmw_re);
+var dmw_i = 0;
+var dmw_bad = 0;
+while (dmw_i < 8) {
+    if (vec_get(dmw_re, dmw_i) != vec_get(dmw_a, dmw_i)) { dmw_bad = dmw_bad + 1; }
+    if (vec_get(dmw_ad, dmw_i) != 0 - vec_get(dmw_ad, (dmw_i + 4) % 8)) { dmw_bad = dmw_bad + 1; }
+    dmw_i = dmw_i + 1;
+}
+dhvani_convert_i16_to_ulaw(dmw_ud, dmw_re);
+dmw_i = 0;
+while (dmw_i < 8) {
+    if (vec_get(dmw_re, dmw_i) != vec_get(dmw_u, dmw_i)) { dmw_bad = dmw_bad + 1; }
+    dmw_i = dmw_i + 1;
+}
+assert_eq(dmw_bad, 0, "the milliwatt sequences re-encode to themselves, antisymmetric");
+# the ends of the tables: A-law 1 .. 4032 units, mu-law 0 .. 8031
+assert_eq(dhvani_g711_alaw_decode(0xD5), 8, "A-law smallest positive, 1 unit");
+assert_eq(dhvani_g711_alaw_decode(0x55), 0 - 8, "A-law smallest negative");
+assert_eq(dhvani_g711_alaw_decode(0xAA), 32256, "A-law largest, 4032 units");
+assert_eq(dhvani_g711_alaw_decode(0x2A), 0 - 32256, "A-law most negative");
+assert_eq(dhvani_g711_ulaw_decode(0xFF), 0, "mu-law +0");
+assert_eq(dhvani_g711_ulaw_decode(0x7F), 0, "mu-law -0 also decodes to 0");
+assert_eq(dhvani_g711_ulaw_decode(0x80), 32124, "mu-law largest, 8031 units");
+assert_eq(dhvani_g711_ulaw_decode(0x00), 0 - 32124, "mu-law most negative");
+
+# ---- decode ----
+test_group("decode");
+var dc_bad_a = 0;
+var dc_bad_u = 0;
+var dc = 0;
+while (dc < 256) {
+    if (dhvani_g711_alaw_decode(dc) != vec_get(alaw_dec, dc)) { dc_bad_a = dc_bad_a + 1; }
+    if (dhvani_g711_ulaw_decode(dc) != vec_get(ulaw_dec, dc)) { dc_bad_u = dc_bad_u + 1; }
+    dc = dc + 1;
+}
+assert_eq(dc_bad_a, 0, "all 256 A-law octets decode to the table");
+assert_eq(dc_bad_u, 0, "all 256 mu-law octets decode to the table");
+assert_eq(dhvani_g711_alaw_decode(0x1D5), 8, "A-law decode uses the low 8 bits");
+assert_eq(dhvani_g711_ulaw_decode(0 - 1), 0, "mu-law decode of -1 is octet 0xFF");
+assert_eq(dhvani_g711_ulaw_decode(0x300), 0 - 32124, "mu-law 0x300 is octet 0x00");
+
+# ---- encode ----
+test_group("encode");
+# every 16-bit input against the runs of the table model
+fn enc_bad(table, law) {
+    var bad = 0;
+    var r = 0;
+    var x = 0 - 32768;
+    while (x <= 32767) {
+        if (r + 2 < vec_len(table)) { if (x >= vec_get(table, r + 2)) { r = r + 2; } }
+        var want = vec_get(table, r + 1);
+        var got = 0;
+        if (law == 0) { got = dhvani_g711_alaw_encode(x); } else { got = dhvani_g711_ulaw_encode(x); }
+        if (got != want) { bad = bad + 1; }
+        x = x + 1;
+    }
+    return bad;
+}
+assert_eq(enc_bad(alaw_enc, 0), 0, "all 65,536 inputs encode to the A-law table");
+assert_eq(enc_bad(ulaw_enc, 1), 0, "all 65,536 inputs encode to the mu-law table");
+assert_eq(dhvani_g711_alaw_encode(0), 0xD5, "A-law 0 is the first positive interval");
+assert_eq(dhvani_g711_alaw_encode(0 - 1), 0x55, "A-law -1 mirrors to 0: first negative interval");
+assert_eq(dhvani_g711_alaw_encode(15), 0xD5, "A-law 15 still in [0, 16)");
+assert_eq(dhvani_g711_alaw_encode(16), 0xD4, "A-law 16: decision value 2 units opens the next");
+assert_eq(dhvani_g711_alaw_encode(0 - 16), 0x55, "A-law -16 mirrors to 15");
+assert_eq(dhvani_g711_alaw_encode(0 - 17), 0x54, "A-law -17 mirrors to 16");
+assert_eq(dhvani_g711_ulaw_encode(0), 0xFF, "mu-law 0");
+assert_eq(dhvani_g711_ulaw_encode(3), 0xFF, "mu-law 3 is below 1 unit");
+assert_eq(dhvani_g711_ulaw_encode(4), 0xFE, "mu-law 4: decision value 1 unit");
+assert_eq(dhvani_g711_ulaw_encode(0 - 1), 0x7F, "mu-law -1 is -0");
+assert_eq(dhvani_g711_ulaw_encode(32767), 0x80, "mu-law overload: the outermost octet");
+assert_eq(dhvani_g711_ulaw_encode(32636), 0x80, "mu-law 8159 units: overload");
+# saturation outside the 16-bit range
+assert_eq(dhvani_g711_alaw_encode(40000), dhvani_g711_alaw_encode(32767), "A-law past +32767 saturates");
+assert_eq(dhvani_g711_alaw_encode(0 - 40000), dhvani_g711_alaw_encode(0 - 32768), "A-law past -32768 saturates");
+assert_eq(dhvani_g711_ulaw_encode(1000000), 0x80, "mu-law past +32767 saturates");
+assert_eq(dhvani_g711_ulaw_encode(0 - 1000000), 0x00, "mu-law past -32768 saturates");
+
+# ---- round_trip ----
+test_group("round_trip");
+var rt_bad = 0;
+var rt_c = 0;
+while (rt_c < 256) {
+    if (dhvani_g711_alaw_encode(dhvani_g711_alaw_decode(rt_c)) != rt_c) { rt_bad = rt_bad + 1; }
+    var rt_u = dhvani_g711_ulaw_encode(dhvani_g711_ulaw_decode(rt_c));
+    if (rt_c == 0x7F) { if (rt_u != 0xFF) { rt_bad = rt_bad + 1; } }
+    elif (rt_u != rt_c) { rt_bad = rt_bad + 1; }
+    rt_c = rt_c + 1;
+}
+assert_eq(rt_bad, 0, "every octet re-encodes to itself (mu-law -0 to +0)");
+# quantizing error: at most half the largest step (512) inside the range; mu-law overload
+# above 8159 units clips to 8031
+var rt_ea = 0;
+var rt_eu = 0;
+var rt_eo = 0;
+var rt_mono = 0;
+var rt_prev_a = 0 - 40000;
+var rt_x = 0 - 32768;
+while (rt_x <= 32767) {
+    var rt_da = dhvani_g711_alaw_decode(dhvani_g711_alaw_encode(rt_x));
+    var rt_du = dhvani_g711_ulaw_decode(dhvani_g711_ulaw_encode(rt_x));
+    var rt_e1 = rt_da - rt_x;
+    if (rt_e1 < 0) { rt_e1 = 0 - rt_e1; }
+    if (rt_e1 > rt_ea) { rt_ea = rt_e1; }
+    var rt_e2 = rt_du - rt_x;
+    if (rt_e2 < 0) { rt_e2 = 0 - rt_e2; }
+    if (rt_x > 0 - 32636) {
+        if (rt_x < 32636) { if (rt_e2 > rt_eu) { rt_eu = rt_e2; } }
+    }
+    if (rt_e2 > rt_eo) { rt_eo = rt_e2; }
+    if (rt_da < rt_prev_a) { rt_mono = rt_mono + 1; }
+    rt_prev_a = rt_da;
+    rt_x = rt_x + 1;
+}
+assert_eq(rt_ea, 512, "A-law: the largest error is half the top step");
+assert_eq(rt_eu, 512, "mu-law inside the range: half the top step");
+assert_eq(rt_eo, 644, "mu-law overload: -32768 decodes to -32124");
+assert_eq(rt_mono, 0, "decoded A-law never decreases as the input rises");
+
+# ---- buffers ----
+test_group("buffers");
+var bf_n = 300;
+var bf_src = vec_new();
+var bf_i = 0;
+while (bf_i < bf_n) { vec_push(bf_src, (bf_i * 7919) % 65536 - 32768); bf_i = bf_i + 1; }
+var bf_a = vfill(bf_n, 0);
+var bf_u = vfill(bf_n, 0);
+var bf_ad = vfill(bf_n, 0);
+var bf_ud = vfill(bf_n, 0);
+dhvani_convert_i16_to_alaw(bf_src, bf_a);
+dhvani_convert_i16_to_ulaw(bf_src, bf_u);
+dhvani_convert_alaw_to_i16(bf_a, bf_ad);
+dhvani_convert_ulaw_to_i16(bf_u, bf_ud);
+var bf_bad = 0;
+bf_i = 0;
+while (bf_i < bf_n) {
+    var bf_x = vec_get(bf_src, bf_i);
+    if (vec_get(bf_a, bf_i) != dhvani_g711_alaw_encode(bf_x)) { bf_bad = bf_bad + 1; }
+    if (vec_get(bf_u, bf_i) != dhvani_g711_ulaw_encode(bf_x)) { bf_bad = bf_bad + 1; }
+    if (vec_get(bf_ad, bf_i) != dhvani_g711_alaw_decode(vec_get(bf_a, bf_i))) { bf_bad = bf_bad + 1; }
+    if (vec_get(bf_ud, bf_i) != dhvani_g711_ulaw_decode(vec_get(bf_u, bf_i))) { bf_bad = bf_bad + 1; }
+    bf_i = bf_i + 1;
+}
+assert_eq(bf_bad, 0, "the i16 buffer forms match the scalar codecs");
+# float paths: the i16 rule, then the codec; decode / 32768
+var fl_n = 4801;
+var fl_src = vec_new();
+var fl_i = 0;
+while (fl_i < fl_n) {
+    vec_push(fl_src, f64_div(f64_from(fl_i - 2400), 2000.0));   # -1.2 .. 1.2
+    fl_i = fl_i + 1;
+}
+var fl_i16 = vfill(fl_n, 0);
+dhvani_simd_f32_to_i16(fl_src, fl_i16);
+var fl_a = vfill(fl_n, 0);
+var fl_a2 = vfill(fl_n, 0);
+var fl_u = vfill(fl_n, 0);
+var fl_u2 = vfill(fl_n, 0);
+dhvani_convert_f32_to_alaw(fl_src, fl_a);
+dhvani_convert_i16_to_alaw(fl_i16, fl_a2);
+dhvani_convert_f32_to_ulaw(fl_src, fl_u);
+dhvani_convert_i16_to_ulaw(fl_i16, fl_u2);
+var fl_bad = 0;
+fl_i = 0;
+while (fl_i < fl_n) {
+    if (vec_get(fl_a, fl_i) != vec_get(fl_a2, fl_i)) { fl_bad = fl_bad + 1; }
+    if (vec_get(fl_u, fl_i) != vec_get(fl_u2, fl_i)) { fl_bad = fl_bad + 1; }
+    fl_i = fl_i + 1;
+}
+assert_eq(fl_bad, 0, "f32 -> G.711 is f32 -> i16 -> G.711, over -1.2 .. 1.2");
+var fl_sp = vec_new();
+vec_push(fl_sp, 0x7FF8000000000000);   # NaN
+vec_push(fl_sp, 0x7FF0000000000000);   # +inf
+vec_push(fl_sp, 0xFFF0000000000000);   # -inf
+vec_push(fl_sp, 0x8000000000000000);   # -0.0
+var fl_spa = vfill(4, 0);
+var fl_spu = vfill(4, 0);
+dhvani_convert_f32_to_alaw(fl_sp, fl_spa);
+dhvani_convert_f32_to_ulaw(fl_sp, fl_spu);
+assert_eq(vec_get(fl_spa, 0), 0xD5, "A-law NaN is silence, not full scale");
+assert_eq(vec_get(fl_spu, 0), 0xFF, "mu-law NaN is silence");
+assert_eq(vec_get(fl_spa, 1), dhvani_g711_alaw_encode(32767), "A-law +inf is full scale");
+assert_eq(vec_get(fl_spa, 2), dhvani_g711_alaw_encode(0 - 32767), "A-law -inf is -1.0");
+assert_eq(vec_get(fl_spu, 1), 0x80, "mu-law +inf");
+assert_eq(vec_get(fl_spu, 3), 0xFF, "mu-law -0.0 is +0");
+var fl_codes = vec_new();
+vec_push(fl_codes, 0xAA);
+vec_push(fl_codes, 0x80);
+vec_push(fl_codes, 0x55);
+var fl_out = vfill(3, 0);
+dhvani_convert_alaw_to_f32(fl_codes, fl_out);
+assert_eq(vec_get(fl_out, 0), 0.984375, "A-law 0xAA: 32256 / 32768");
+assert_eq(vec_get(fl_out, 2), f64_neg(f64_div(8.0, 32768.0)), "A-law 0x55: -8 / 32768");
+dhvani_convert_ulaw_to_f32(fl_codes, fl_out);
+assert_eq(vec_get(fl_out, 1), f64_div(32124.0, 32768.0), "mu-law 0x80: 32124 / 32768");
+# min(len): a short destination is filled and nothing past it is touched
+var ml_src = vfill(5, 1000);
+var ml_dst = vfill(3, 0 - 7);
+dhvani_convert_i16_to_ulaw(ml_src, ml_dst);
+assert_eq(vec_len(ml_dst), 3, "destination length unchanged");
+assert_eq(vec_get(ml_dst, 2), dhvani_g711_ulaw_encode(1000), "filled to its length");
+var ml_src2 = vfill(2, 0xD5);
+var ml_dst2 = vfill(4, 0 - 7);
+dhvani_convert_alaw_to_f32(ml_src2, ml_dst2);
+assert_eq(vec_get(ml_dst2, 2), 0 - 7, "past a short source: untouched");
+dhvani_convert_f32_to_alaw(vfill(0, 0), ml_dst2);
+assert_eq(vec_get(ml_dst2, 0), f64_div(8.0, 32768.0), "an empty source writes nothing");
+# canaries in the spare capacity past a short destination's length: every converter
+# must stop at min(len), not at the source's length
+fn canary_dst() {
+    var v = vfill(5, 0 - 7);
+    vec_pop(v);
+    vec_pop(v);
+    return v;
+}
+# 1 iff both canaries past the length are intact
+fn canaries_ok(v) {
+    if (load64(dh_vec_data(v) + 24) != 0 - 7) { return 0; }
+    if (load64(dh_vec_data(v) + 32) != 0 - 7) { return 0; }
+    return 1;
+}
+var cn_i = vfill(5, 1000);
+var cn_f = vfill(5, 0.5);
+var cn_ok = 0;
+var cn_d = canary_dst();
+dhvani_convert_i16_to_alaw(cn_i, cn_d);
+cn_ok = cn_ok + canaries_ok(cn_d);
+cn_d = canary_dst();
+dhvani_convert_alaw_to_i16(cn_i, cn_d);
+cn_ok = cn_ok + canaries_ok(cn_d);
+cn_d = canary_dst();
+dhvani_convert_i16_to_ulaw(cn_i, cn_d);
+cn_ok = cn_ok + canaries_ok(cn_d);
+cn_d = canary_dst();
+dhvani_convert_ulaw_to_i16(cn_i, cn_d);
+cn_ok = cn_ok + canaries_ok(cn_d);
+cn_d = canary_dst();
+dhvani_convert_f32_to_alaw(cn_f, cn_d);
+cn_ok = cn_ok + canaries_ok(cn_d);
+cn_d = canary_dst();
+dhvani_convert_alaw_to_f32(cn_i, cn_d);
+cn_ok = cn_ok + canaries_ok(cn_d);
+cn_d = canary_dst();
+dhvani_convert_f32_to_ulaw(cn_f, cn_d);
+cn_ok = cn_ok + canaries_ok(cn_d);
+cn_d = canary_dst();
+dhvani_convert_ulaw_to_f32(cn_i, cn_d);
+cn_ok = cn_ok + canaries_ok(cn_d);
+cn_d = canary_dst();
+dhvani_convert_f32_to_i8(cn_f, cn_d);
+cn_ok = cn_ok + canaries_ok(cn_d);
+cn_d = canary_dst();
+dhvani_convert_i8_to_f32(cn_i, cn_d);
+cn_ok = cn_ok + canaries_ok(cn_d);
+assert_eq(cn_ok, 10, "no converter writes past the destination's length");
+
+# ---- i8 ----
+test_group("i8");
+var i8s = vec_new();
+dat(i8s, "-128,-1,0,1,127,128,255,256,383");
+var i8f = vfill(9, 0);
+dhvani_convert_i8_to_f32(i8s, i8f);
+assert_eq(vec_get(i8f, 0), DH_NEG_ONE, "-128 is -1.0");
+assert_eq(vec_get(i8f, 1), f64_neg(0.0078125), "-1 is -1/128");
+assert_eq(vec_get(i8f, 2), 0, "0");
+assert_eq(vec_get(i8f, 3), 0.0078125, "1 is 1/128");
+assert_eq(vec_get(i8f, 4), 0.9921875, "127 is 127/128");
+assert_eq(vec_get(i8f, 5), DH_NEG_ONE, "the raw byte 128 is -128");
+assert_eq(vec_get(i8f, 6), f64_neg(0.0078125), "the raw byte 255 is -1");
+assert_eq(vec_get(i8f, 7), 0, "256: only the low 8 bits count");
+assert_eq(vec_get(i8f, 8), 0.9921875, "383 = 0x17F: low byte 127");
+var i8x = vec_new();
+vec_push(i8x, 1.0);
+vec_push(i8x, f64_neg(1.0));
+vec_push(i8x, 0.5);
+vec_push(i8x, f64_neg(0.5));
+vec_push(i8x, 2.0);
+vec_push(i8x, 0xFFF0000000000000);   # -inf
+vec_push(i8x, 0x7FF8000000000000);   # NaN
+vec_push(i8x, 0.0078);
+vec_push(i8x, 0.99);
+var i8y = vfill(9, 0 - 999);
+dhvani_convert_f32_to_i8(i8x, i8y);
+assert_eq(vec_get(i8y, 0), 127, "1.0 is 127");
+assert_eq(vec_get(i8y, 1), 0 - 127, "-1.0 is -127");
+assert_eq(vec_get(i8y, 2), 63, "0.5 x 127 = 63.5, truncated");
+assert_eq(vec_get(i8y, 3), 0 - 63, "-0.5 truncates toward zero");
+assert_eq(vec_get(i8y, 4), 127, "2.0 clamps");
+assert_eq(vec_get(i8y, 5), 0 - 127, "-inf clamps");
+assert_eq(vec_get(i8y, 6), 0, "NaN is 0");
+assert_eq(vec_get(i8y, 7), 0, "below one step is 0");
+assert_eq(vec_get(i8y, 8), 125, "0.99 x 127 = 125.7");
+# the same rule as the i16 converter, at 8 bits: x 127 vs x 32767, both truncated
+var i8_bad = 0;
+var i8_k = 0 - 1100;
+var i8_one = vfill(1, 0);
+var i8_out = vfill(1, 0);
+while (i8_k <= 1100) {
+    var i8_v = f64_div(f64_from(i8_k), 1000.0);
+    vec_set(i8_one, 0, i8_v);
+    dhvani_convert_f32_to_i8(i8_one, i8_out);
+    var i8_c = f64_clamp(i8_v, DH_NEG_ONE, 1.0);
+    if (vec_get(i8_out, 0) != f64_to(f64_trunc(f64_mul(i8_c, 127.0)))) { i8_bad = i8_bad + 1; }
+    i8_k = i8_k + 1;
+}
+assert_eq(i8_bad, 0, "f32_to_i8 is clamp x 127 truncated, over -1.1 .. 1.1");
+# formats
+assert_eq(dhvani_format_bytes_per_sample(DH_FMT_I8), 1, "i8 = 1 byte");
+assert_eq(dhvani_format_bytes_per_sample(DH_FMT_ALAW), 1, "A-law = 1 byte");
+assert_eq(dhvani_format_bytes_per_sample(DH_FMT_ULAW), 1, "mu-law = 1 byte");
+assert_streq(dhvani_format_name(DH_FMT_I8), "i8", "i8 name");
+assert_streq(dhvani_format_name(DH_FMT_ALAW), "alaw", "A-law name");
+assert_streq(dhvani_format_name(DH_FMT_ULAW), "ulaw", "mu-law name");
+assert_eq(dhvani_format_bytes_per_sample(9), 0, "code 9 is not a format");
+
+# ---- no_allocation ----
+test_group("no_allocation");
+var na_n = 4096;
+var na_f = vfill(na_n, 0.25);
+var na_c = vfill(na_n, 0);
+var na_d = vfill(na_n, 0);
+var na_u = alloc_used();
+var na_k = 0;
+while (na_k < 10) {
+    dhvani_convert_f32_to_alaw(na_f, na_c);
+    dhvani_convert_alaw_to_f32(na_c, na_d);
+    dhvani_convert_f32_to_ulaw(na_f, na_c);
+    dhvani_convert_ulaw_to_f32(na_c, na_d);
+    dhvani_convert_i16_to_alaw(na_c, na_d);
+    dhvani_convert_alaw_to_i16(na_c, na_d);
+    dhvani_convert_i16_to_ulaw(na_c, na_d);
+    dhvani_convert_ulaw_to_i16(na_c, na_d);
+    dhvani_convert_f32_to_i8(na_f, na_c);
+    dhvani_convert_i8_to_f32(na_c, na_d);
+    na_k = na_k + 1;
+}
+assert_eq(alloc_used() - na_u, 0, "every converter on 4096 samples: 0 bytes");
+
+var rc = assert_summary();
+syscall(60, rc);

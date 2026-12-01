@@ -7,6 +7,90 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.6.0] — G.711 A-law / µ-law and i8 conversions
+
+The telephone codecs and signed 8-bit PCM (ADR 016), from ITU-T Recommendation G.711. This
+is the first item of the 2.6.x formats line. No dependency or toolchain change (cyrius
+6.7.18).
+
+**74 suites, 3,809 assertions, all green headless** (the CI shape; 2.5.3 had 73 /
+3,715). New: `tests/g711.tcyr` (93) and +1 bundle.
+- `cyrius audit`: fmt, lint, tests and benches pass. Its docs check still fails, on the 464
+  older undocumented fns; 2.6.0 adds none.
+
+### Added — `src/g711.cyr`, i8 in `src/convert.cyr` (ADR 016)
+
+- **G.711 codecs** on the 16-bit linear scale, as ITU-T G.191 uses (A-law table units × 8,
+  µ-law × 4):
+  - `dhvani_g711_alaw_encode(x)` / `_alaw_decode(code)`;
+  - `dhvani_g711_ulaw_encode(x)` / `_ulaw_decode(code)`.
+
+  Codes are the transmitted octets, with the even-bit (A-law) or all-bit (µ-law)
+  inversion. Decoded values are the quantized values: A-law ±8 … ±32256, µ-law 0 …
+  ±32124. Inputs saturate to the i16 range.
+- **Inputs on a decision value** (G.711 leaves these to the equipment) are coded as in
+  G.191: a negative x mirrors to −x − 1, and each interval holds its lower decision
+  value. µ-law past 8159 units is overload.
+- **Buffer forms** (vec in, vec out, min(len), nothing allocated):
+  - `dhvani_convert_i16_to_alaw` / `_alaw_to_i16` / `_i16_to_ulaw` / `_ulaw_to_i16`;
+  - `dhvani_convert_f32_to_alaw` / `_alaw_to_f32` / `_f32_to_ulaw` / `_ulaw_to_f32`.
+
+  Float goes through the i16 rule (clamp, × 32767, truncate), so f32 → G.711 equals
+  f32 → i16 → G.711. A NaN encodes as silence. Decoding is scaled by 1/32768.
+- **i8:** `dhvani_convert_i8_to_f32` reads the low 8 bits as signed and divides by 128.
+  `dhvani_convert_f32_to_i8` clamps, multiplies by 127 and truncates; a NaN gives 0.
+  This is the i16 rule at 8 bits.
+- **Format codes:** `DH_FMT_I8` (6), `DH_FMT_ALAW` (7) and `DH_FMT_ULAW` (8), each 1 byte,
+  named `i8`, `alaw` and `ulaw`.
+- **In the bundle:** `[lib].modules` lists 63 modules, with `src/g711.cyr` after
+  `src/convert.cyr`. `tests/bundle.tcyr` round-trips a µ-law value.
+
+### Tests
+
+- **`tests/g711.tcyr`** (93 assertions, 7 groups):
+  - **The oracle.** The tables come from a model written from G.711 Tables 1a and 2a,
+    as lists of segments with their decision values, steps and quantized values, not
+    from bit operations.
+  - **Recommendation:**
+    - §3.2: µ-law `0x02` decodes to −7519 units;
+    - the Table 5 / 6 milliwatt sequences decode to 0 dBm0 within the 0.03 dB allowed,
+      given the §5 load capacities, re-encode to themselves, and are antisymmetric;
+    - the ends of both tables.
+  - **Decode:** all 256 octets of each law against the table, and low-8-bit masking.
+  - **Encode:** all 65,536 inputs of each law against the table; the decision-value
+    edges on both signs; overload and saturation.
+  - **Round trip:**
+    - every octet re-encodes to itself (µ-law −0 to +0);
+    - the largest error is 512, half the top step, for both laws inside the range, and
+      644 at µ-law's −32768 overload;
+    - decoded A-law is monotonic.
+  - **Buffers:**
+    - the i16 forms match the scalar codecs;
+    - f32 → G.711 equals f32 → i16 → G.711 over −1.2..1.2;
+    - NaN, ±inf and −0.0;
+    - exact decode scaling;
+    - min(len), with canary slots past a short destination for all 10 converters.
+  - **i8:** signed and raw-byte input, the low 8 bits only, the clamp / truncate / NaN
+    rules, and the format codes.
+  - **No allocation:** every converter over 4096 samples allocates 0 bytes.
+  - **Mutation check:** 41 mutants: 35 are caught. The 6 survivors are equivalent and are
+    documented in ADR 016:
+    - saturating to 32766, or clamping float −1 to −32768 (the same interval);
+    - entering the A-law segment loop at 16 (same code);
+    - the two NaN guards (this toolchain's `f64_to(NaN)` is already 0; the guards keep
+      the contract explicit).
+
+    A redundant µ-law `& 0xFF` that a seventh mutant exposed was removed.
+- **`tests/bench_dsp.bcyr`, two rows:**
+  - `g711 alaw rt 4096`: 131.6–133.8 µs minimum (about 32 ns a sample, encode plus decode);
+  - `g711 ulaw rt 4096`: 135.5–136.2 µs minimum.
+
+### Found in passing (not changed)
+
+- **`dhvani_simd_f32_to_u8` maps a NaN to 0**, which for unsigned 8-bit is full-scale
+  negative (silence is 128). rust-old does the same (`NaN as u8` is 0), so it is oracle
+  parity. Changing it is an ADR 005 divergence, to be made as its own change.
+
 ## [2.5.3] — MPE: zones, per-note expression into voices, channel allocation
 
 MIDI Polyphonic Expression (ADR 015), from the MPE specification (MMA RP-053):

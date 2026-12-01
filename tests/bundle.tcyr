@@ -71,6 +71,10 @@ var mpe_slot = dhvani_mpe_rx_short(mpe_rx, 0x92, 60, 100);
 assert_eq(dhvani_mpe_rx_voice_semitones(mpe_rx, dhvani_voice_manager_voice(mpe_vm, mpe_slot)), 48.0,
   "MPE member bend into a voice (2.5.3)");
 
+# ---- formats (2.6.0) ----
+test_group("bundle_formats");
+assert_eq(dhvani_g711_ulaw_decode(dhvani_g711_ulaw_encode(0 - 30076)), 0 - 30076, "G.711 mu-law round trip (2.6.0)");
+
 # ---- ops::normalize (L2, needs loudness -- cross-layer within the bundle) ----
 test_group("bundle_ops");
 var ob = dhvani_buffer_silence(1, 4410, 44100);

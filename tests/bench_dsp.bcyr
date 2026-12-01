@@ -8,8 +8,9 @@
 # the three compressor rows added in 2.3.4 (the multiband compressor is new there), the
 # two vocoder rows added in 2.4.0, the two stretcher rows added in 2.4.1, the two denoiser
 # rows added in 2.4.2, the two multiband rows added in 2.4.3, the two SMF rows added in 2.5.0,
-# the two sync rows added in 2.5.1, the two SysEx rows added in 2.5.2 and the two MPE rows
-# added in 2.5.3: drop those to run the file on an older tree. Inputs
+# the two sync rows added in 2.5.1, the two SysEx rows added in 2.5.2, the two MPE rows
+# added in 2.5.3 and the two G.711 rows added in 2.6.0: drop those to run the file on an
+# older tree. Inputs
 # are in-band sines so the in-place, repeated processing stays bounded. Links abaco +
 # the assembled bundle, as a consumer does.
 
@@ -58,6 +59,9 @@ var _mpr2 = 0;     # MPE receiver for the chord row
 var _mpv2 = 0;
 var _mpt = 0;      # MPE sender allocator, lower zone of 15
 var _mpb = 0;      # 16-byte write buffer
+var _g7f = 0;      # 4096 mono float samples (a 440 Hz sine at 0.8)
+var _g7c = 0;      # 4096 codes
+var _g7d = 0;      # 4096 decoded floats
 
 # row: svf lowpass, 512 stereo
 fn b_svf()  { return dhvani_svf_process(_svf, _st512); }
@@ -161,6 +165,10 @@ fn b_mpn() {
     dhvani_voice_manager_reset(_mpv2);
     return k;
 }
+# row: 4096 float samples to A-law and back
+fn b_g7a() { dhvani_convert_f32_to_alaw(_g7f, _g7c); return dhvani_convert_alaw_to_f32(_g7c, _g7d); }
+# row: 4096 float samples to mu-law and back
+fn b_g7u() { dhvani_convert_f32_to_ulaw(_g7f, _g7c); return dhvani_convert_ulaw_to_f32(_g7c, _g7d); }
 # row: noise suppression, 512 stereo
 fn b_dn()   { return dhvani_denoiser_process(_dn, _st512); }
 # row: noise suppression, 1 s stereo
@@ -249,6 +257,16 @@ fn main() {
     dhvani_mpe_rx_set_zone(_mpr2, DH_MPE_ZONE_LOWER, 15);
     _mpt = dhvani_mpe_tx_new(DH_MPE_ZONE_LOWER, 15);
     _mpb = alloc(16);
+    _g7f = vec_new();
+    _g7c = vec_new();
+    _g7d = vec_new();
+    var g7i = 0;
+    while (g7i < 4096) {
+        vec_push(_g7f, f64_mul(0.8, f64_sin(f64_div(f64_mul(F64_TAU, f64_from(g7i * 440)), 8000.0))));
+        vec_push(_g7c, 0);
+        vec_push(_g7d, 0);
+        g7i = g7i + 1;
+    }
 
     bench_block("svf lp stereo 512   ", &b_svf, 5000);
     bench_block("delay stereo 512    ", &b_dly, 5000);
@@ -281,6 +299,8 @@ fn main() {
     bench_block("ump sysex8 1 KB rt  ", &b_sx8, 2000);
     bench_block("mpe rx 64 expr msgs ", &b_mpx, 20000);
     bench_block("mpe 15-note chord rt", &b_mpn, 5000);
+    bench_block("g711 alaw rt 4096    ", &b_g7a, 2000);
+    bench_block("g711 ulaw rt 4096    ", &b_g7u, 2000);
     return 0;
 }
 

@@ -4,8 +4,8 @@
 #
 # The i16/i24/u8 <-> f32 converters that Rust's convert.rs delegated to `simd`
 # are NOT re-wrapped here -- call dhvani_simd_{i16,i24,u8}_* directly. This
-# module adds i32<->f32, i24-packed, f64<->f32, planar<->interleaved, channel
-# up/down-mix, and 5.1 downmix.
+# module adds i32<->f32, i8<->f32 (2.6.0), i24-packed, f64<->f32, planar<->interleaved,
+# channel up/down-mix, and 5.1 downmix. G.711 A-law / mu-law is in g711.cyr.
 #
 # Same-size sample converters take a caller-provided out `vec` (alloc-free);
 # size-changing ops (packed, planar, channel maps) return a fresh vec/buffer.
@@ -55,6 +55,44 @@ fn dh_convert_copy(src, dst) {
     var d = dh_vec_data(dst);
     var end = s + len * 8;
     while (s < end) { store64(d, load64(s)); s = s + 8; d = d + 8; }
+    return 0;
+}
+
+# ---- i8 <-> f32 (same size, caller-out; new in 2.6.0, ADR 016) ----
+
+# i8_to_f32(src, dst) -- the low 8 bits of src[i] as signed (so -128..127 and the raw
+# bytes 0..255 both read right), / 128.
+fn dhvani_convert_i8_to_f32(src, dst) {
+    var len = dh_imin(vec_len(src), vec_len(dst));
+    var s = dh_vec_data(src);
+    var d = dh_vec_data(dst);
+    var end = s + len * 8;
+    while (s < end) {
+        var x = load64(s) & 0xFF;
+        if (x >= 0x80) { x = x - 0x100; }
+        store64(d, f64_div(f64_from(x), 128.0));
+        s = s + 8;
+        d = d + 8;
+    }
+    return 0;
+}
+
+# f32_to_i8(src, dst) -- (clamp(src,-1,1) * 127) truncated, -127..127; a NaN gives 0.
+fn dhvani_convert_f32_to_i8(src, dst) {
+    var len = dh_imin(vec_len(src), vec_len(dst));
+    var s = dh_vec_data(src);
+    var d = dh_vec_data(dst);
+    var end = s + len * 8;
+    while (s < end) {
+        var c = load64(s);
+        var v = 0;
+        if (f64_lt(c, DH_NEG_ONE) == 1) { v = 0 - 127; }
+        elif (f64_gt(c, 1.0) == 1) { v = 127; }
+        elif (f64_ge(c, DH_NEG_ONE) == 1) { v = f64_to(f64_trunc(f64_mul(c, 127.0))); }
+        store64(d, v);
+        s = s + 8;
+        d = d + 8;
+    }
     return 0;
 }
 

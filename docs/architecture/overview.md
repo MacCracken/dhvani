@@ -30,7 +30,8 @@ src/
 ├── error.cyr          DHVANI_ERR_* codes (was NadaError enum), f64 tolerances/sentinels
 │   buffer layer
 ├── buffer.cyr         AudioBuffer, SampleFormat, Layout, mix(), BufferPool
-├── convert.cyr        i16/i24/i32/f32/f64/u8, interleaved/planar, mono/stereo, 5.1 downmix
+├── convert.cyr        i16/i24/i32/f32/f64/u8/i8, interleaved/planar, mono/stereo, 5.1 downmix
+├── g711.cyr           G.711 A-law / µ-law codecs and converters, 16-bit scale (2.6.0, ADR 016)
 ├── resample.cyr       Linear + sinc resampling (Blackman-Harris window)
 ├── dither.cyr         Dither for bit-depth reduction
 │   dsp layer

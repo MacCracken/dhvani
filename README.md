@@ -20,7 +20,7 @@ dhvani is the **audio processing core** — it owns the audio math so nobody els
 | **Audio buffers** | `AudioBuffer` — f64 interleaved, channel-aware, sample-rate-aware, buffer pool |
 | **Mixing** | Sum N sources with channel/rate validation |
 | **Resampling** | Linear + sinc (Blackman-Harris window, Draft/Good/Best quality) |
-| **Format conversion** | i16, i24, i32, f32, f64, u8 with roundtrip fidelity; dithering (TPDF + noise-shaped) |
+| **Format conversion** | i16, i24, i32, f32, f64, u8, i8, G.711 A-law / µ-law with roundtrip fidelity; dithering (TPDF + noise-shaped) |
 | **DSP effects** | Biquad EQ, SVF filter, parametric/graphic EQ, compressor, multiband compressor, limiter, reverb, convolution reverb, delay, de-esser, panner, noise gate, streaming noise suppression, time stretch and pitch shift (offline and real-time), automation curves, routing matrix |
 | **Analysis** | FFT spectrum, STFT, EBU R128 loudness, dynamics (true peak), chromagram, onset/beat/key detection |
 | **Synthesis** | Subtractive, FM, additive, wavetable, granular, physical modeling, drum, vocoder, sampler (via [naad](https://github.com/MacCracken/naad)/[nidhi](https://github.com/MacCracken/nidhi)) |

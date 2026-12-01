@@ -132,6 +132,21 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.6.0 — G.711 (new rows, no A/B)
+
+`src/g711.cyr` is new in 2.6.0. Two runs were taken in one session while another job held
+the box at a load average of 9–10, so read the minimums. The audit's bench pass, run a
+little later, was about 8% faster (121.6 / 122.0 µs).
+
+| per call | minimum (runs 1 / 2) | per sample |
+|----------|------:|------:|
+| `g711 alaw rt 4096` (`bench_dsp`): 4096 floats (a 440 Hz sine at 8 kHz) to A-law, then back | 131.6 / 133.8 µs | ~32 ns |
+| `g711 ulaw rt 4096` (`bench_dsp`): the same through µ-law | 135.5 / 136.2 µs | ~33 ns |
+| for scale: `simd f32->i16 512` + `simd i16->f32 512` (`hotpath`, same session) | 2.93 + 2.49 µs | ~10.6 ns |
+
+A G.711 round trip costs about 3× the i16 converters, since it is computed per sample with
+no tables. One second of 8 kHz telephony takes about 0.26 ms. Both rows allocate nothing.
+
 ## 2.5.3 — MPE (new rows, no A/B)
 
 `src/mpe.cyr` is new in 2.5.3. Two runs were taken in one session at a load average near

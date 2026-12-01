@@ -40,6 +40,7 @@ modules = [
     # L1 — buffer + its dependents
     "src/buffer.cyr",
     "src/convert.cyr",
+    "src/g711.cyr",             # 2.6.0: G.711 A-law / mu-law codecs and converters (simd helpers)
     "src/dither.cyr",
     "src/resample.cyr",
     "src/waveform.cyr",

@@ -5,6 +5,14 @@
 
 ## Version
 
+**2.6.0** — **G.711 and i8** (`src/g711.cyr`, i8 in `src/convert.cyr`, ADR 016).
+- **G.711:** A-law and µ-law encode / decode on the 16-bit scale (as ITU-T G.191),
+  with i16 and f32 buffer forms. f32 goes through the i16 rule, and a NaN is silence.
+- **Checked** against a model of G.711 Tables 1a / 2a over all 256 octets and all
+  65,536 inputs, plus the Recommendation's own milliwatt and §3.2 numbers.
+- **i8 ↔ f32:** the i16 rule at 8 bits. Format codes `DH_FMT_I8` / `_ALAW` / `_ULAW`.
+- **Allocation:** 0 bytes. No dependency or toolchain change.
+
 **2.5.3** — **MPE** (`src/mpe.cyr`, ADR 015).
 - **Zones:** the MCM (RPN 6) or `rx_set_zone`, with the spec's overlap rule (the newest
   zone wins), its 2 / 48 semitone range defaults, and notes released and controls reset
@@ -241,6 +249,9 @@ externalized from the dist like the Wave F siblings; stdlib gained only `hashmap
 (the dictionary `map_*`) — not `mmap`/`bayan` (unreachable, DCE-prune). Parity `tests/g2p.tcyr` (14 one-for-one) +
 `tests/bundle_g2p.tcyr`. **Full CI suite: 1692 assertions across 64 top-level
 suites, all green on 6.4.12** (+ `tests/hw/device.tcyr`, HW-gated, excluded from CI).
+**As of 2.6.0: 74 suites green on 6.7.18**: 3,809 assertions headless (the CI shape).
+- New since 2.5.3: `tests/g711.tcyr` (93) and +1 bundle.
+
 **As of 2.5.3: 73 suites green on 6.7.18**: 3,715 assertions headless (the CI shape).
 - New since 2.5.2: `tests/mpe.tcyr` (349) and +1 bundle.
 
@@ -292,10 +303,10 @@ constants (`DB_SCALE`/`DB_EXP`/`DB_GAIN_EXP`) encoding a wrong `ln(10)` — ~0.0
 error across 8 dhvani DSP modules. Fixed upstream (abaco 2.3.2), re-vendored;
 `dsp_reference` now tests the real shipped dB path.
 
-**Bundle:** `[lib].modules` = all 62 modules in L0→L4 order: 54 ports, plus the 2.3.4
+**Bundle:** `[lib].modules` = all 63 modules in L0→L4 order: 54 ports, plus the 2.3.4
 multiband compressor, the 2.4.0 vocoder, the 2.4.1 stretcher, the 2.4.2 suppressor, the
-2.5.0 SMF module, the 2.5.1 sync module, the 2.5.2 SysEx module and the 2.5.3 MPE module.
-`cyrius distlib` → `dist/dhvani.cyr` (18.3k lines at 2.5.3). It **externalizes abaco + the 10 siblings**
+2.5.0 SMF module, the 2.5.1 sync module, the 2.5.2 SysEx module, the 2.5.3 MPE module and
+the 2.6.0 G.711 module. `cyrius distlib` → `dist/dhvani.cyr` (18.5k lines at 2.6.0). It **externalizes abaco + the 10 siblings**
 — dhvani ships only its own auditable code; a consumer links the siblings for the
 features it uses (unused refs DCE-prune). Validated by `tests/bundle.tcyr` (core:
 abaco+dist) + `tests/bundle_synth.tcyr` (synthesis feature: naad chain+abaco+dist).
@@ -329,15 +340,15 @@ Per-module parity ledger + conventions: [`port-audit.md`](port-audit.md).
 
 One `tests/<module>.tcyr` per ported module, each Rust `#[test]` ported one-for-one
 (serde round-trip + Display tests dropped), plus the integration / dsp-reference /
-proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **73 suites, 3,715
-assertions headless** (3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
+proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **74 suites, 3,809
+assertions headless** (3,715 at 2.5.3, 3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
 tests, dropped while only the scalar path existed, are ported since 2.3.2.
 
 ## Next
 
-The release lines are in [`roadmap.md`](roadmap.md). The 2.4.x and 2.5.x lines are done:
-2.5.0 (SMF), 2.5.1 (sync), 2.5.2 (SysEx) and 2.5.3 (MPE) shipped. Next up is the 2.6.x
-formats / rates line, starting with 2.6.0: G.711 a-law / µ-law and i8 conversions.
+The release lines are in [`roadmap.md`](roadmap.md). The 2.4.x and 2.5.x lines are done,
+and 2.6.0 (G.711 and i8) shipped. Next up is 2.6.1: high sample rates (validated 44.1 kHz ↔
+768 kHz paths, multi-stage resampling for large ratios).
 
 Waiting on something outside dhvani (2.x.x):
 - `voice_synth/bhava_bridge`, until bhava ports;
