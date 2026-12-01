@@ -40,6 +40,7 @@ src/
 ├── eq.cyr            ParametricEq (N-band cascade)
 ├── graphic_eq.cyr     GraphicEq
 ├── compressor.cyr     Compressor (envelope follower, soft knee, makeup gain)
+├── sysex.cyr        SysEx: MIDI 1.0 framing, UMP SysEx7 / SysEx8 encoders + assembler (2.5.2, ADR 014)
 ├── midi_sync.cyr    MIDI clock / SPP / MTC on the AudioClock timeline, followers (2.5.1, ADR 013)
 ├── smf.cyr          Standard MIDI Files: reader, writer, tempo map, clip conversion (2.5.0, ADR 012)
 ├── multiband.cyr      MultibandCompressor (LR4 or linear-phase crossovers, a compressor per band, sidechain, solo / mute, graph node; ADR 007, 011)

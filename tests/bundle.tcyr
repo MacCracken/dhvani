@@ -58,6 +58,11 @@ var sync_out = vec_new();
 assert_eq(dhvani_midisync_clock_ticks_into(sync_clock, 4000, sync_out), 4,
   "MIDI clock ticks from an AudioClock (2.5.1)");
 assert_eq(dhvani_mtc_from_count(1800, DH_MTC_2997DF), dhvani_mtc_pack(0, 1, 0, 2), "drop-frame timecode (2.5.1)");
+var sx_words = vec_new();
+var sx_rx = dhvani_ump_sysex_rx_new(64, 2);
+dhvani_ump_sysex7_encode_into(0, "ABCDEFGH", 8, sx_words);
+dhvani_ump_sysex_rx_words(sx_rx, sx_words, 0);
+assert_eq(dhvani_ump_sysex_rx_words(sx_rx, sx_words, 2), DH_SYSEX_DONE, "UMP SysEx7 encoded and reassembled (2.5.2)");
 
 # ---- ops::normalize (L2, needs loudness -- cross-layer within the bundle) ----
 test_group("bundle_ops");

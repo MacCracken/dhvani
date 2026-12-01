@@ -132,6 +132,19 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.5.2 — SysEx (new rows, no A/B)
+
+`src/sysex.cyr` is new in 2.5.2. Two runs were taken in one session. Another job had the
+box at a load average near 10, so the minimums are the figures to read, and they agree
+with the means within 2%.
+
+| per call (`tests/bench_dsp.bcyr`) | minimum (runs 1 / 2) | per byte |
+|----------|------:|------:|
+| `sysex 1.0 rx 1 KB`: F0, 1024 data bytes, F7 through the receiver | 9.55 / 9.41 µs | ~9 ns |
+| `ump sysex8 1 KB rt`: 1024 bytes encoded to 79 SysEx8 packets, then reassembled | 22.30 / 21.98 µs | ~22 ns |
+
+Both allocate nothing per byte or packet.
+
 ## 2.5.1 — MIDI sync (new rows, no A/B)
 
 `src/midi_sync.cyr` is new in 2.5.1. Two runs in one session gave the same numbers.

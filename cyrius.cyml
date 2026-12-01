@@ -71,6 +71,7 @@ modules = [
     "src/meter.cyr",
     "src/midi_routing.cyr",
     "src/midi_v2.cyr",
+    "src/sysex.cyr",            # 2.5.2: SysEx framing, UMP SysEx7 / SysEx8 (midi_v2)
     "src/translate.cyr",
     "src/graph.cyr",
     # L3/L4

@@ -7,6 +7,92 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.2] — SysEx framing: MIDI 1.0 and UMP SysEx7 / SysEx8
+
+System Exclusive on both transports (ADR 014): a bounded MIDI 1.0 receiver and writer,
+plus UMP SysEx7 / SysEx8 encoders with one fixed-slot assembler for both. No dependency or
+toolchain change (cyrius 6.7.18).
+
+**72 suites, 3,365 assertions, all green headless** (the CI shape; 2.5.1 had 71 /
+3,268). New: `tests/sysex.tcyr` (96) and +1 bundle.
+- `cyrius audit`: fmt, lint, tests and benches pass. Its docs check still fails, on the 464
+  older undocumented fns; 2.5.2 adds none.
+
+### Added — `src/sysex.cyr` (ADR 014)
+
+- **MIDI 1.0:** `dhvani_sysex_rx_new(max_len)` / `rx_byte(b)`.
+  - A message runs from F0 to F7. Realtime bytes pass through without joining it or
+    ending it.
+  - Another status ends it early (`DH_SYSEX_ERR_ABORTED`), as does an F0 inside one.
+  - Past the limit it is `DH_SYSEX_ERR_OVERFLOW`, reported once, with the rest swallowed.
+  - The payload is read with `rx_len` / `rx_at` / `rx_data`.
+  - `dhvani_sysex_write` frames a 7-bit payload. `sysex_id` / `_id_len` read the
+    manufacturer ID (1 byte, or the extended 00 xx yy).
+- **UMP encoders:**
+  - `dhvani_ump_sysex7_encode_into(group, data, n, out)`: 6 bytes a packet, 7-bit, 2 words
+    a packet;
+  - `dhvani_ump_sysex8_encode_into(group, stream, data, n, out)`: 13 bytes a packet, 8-bit,
+    the byte count including the stream ID, 4 words a packet;
+  - `ump_sysex7_packets` / `ump_sysex8_packets`.
+- **A UMP assembler:** `dhvani_ump_sysex_rx_new(max_len, slots)`, fed with
+  `rx_packet(w0, w1, w2, w3)` or `rx_words(words, i)`.
+  - It keeps one message in progress per (kind, group, stream), so groups, streams and
+    kinds may interleave.
+  - A completed message is read with `msg_len` / `msg_at` / `msg_data` / `msg_kind` /
+    `msg_group` / `msg_stream`.
+  - Errors: `DH_SYSEX_ERR_SEQUENCE` (continue / end with nothing started),
+    `DH_SYSEX_ERR_NO_SLOT`, `DH_SYSEX_ERR_OVERFLOW` and `DH_SYSEX_ERR_PACKET` (bad type,
+    status, byte count, or 7-bit data). `dropped()` counts abandoned and overflowed
+    messages.
+- **Allocation.** None per byte or packet: every buffer is sized at `new()`.
+- **In the bundle:** `[lib].modules` lists 61 modules, `src/sysex.cyr` after
+  `src/midi_v2.cyr` (it reuses the `DH_UMP_DATA64` / `DH_UMP_DATA128` type codes).
+  `tests/bundle.tcyr` encodes and reassembles a message.
+
+### Tests
+
+- **`tests/sysex.tcyr`** (96 assertions, 7 groups). The packet words are worked out by
+  hand from the UMP layouts:
+  - **The 1.0 receiver:**
+    - a plain message;
+    - realtime bytes inside;
+    - an abort by a channel status;
+    - an F0 inside a message;
+    - an empty message;
+    - stray bytes;
+    - overflow, reported once, and an exact fit;
+    - 0 bytes for a 1000-byte message.
+  - **Write and IDs:** framing, refusal, the writer feeding the receiver, and 1- and
+    3-byte manufacturer IDs.
+  - **SysEx7 and SysEx8 packets:** exact words for multi-packet and empty payloads, 8-bit
+    SysEx8 data, the packet counts and argument checks.
+  - **Round trips:** 400 random messages (0–60 bytes, both kinds, random groups and
+    streams), each recovered whole, once, at its last packet.
+  - **Interleaving:** two SysEx7 groups, two SysEx8 streams, and SysEx7 against SysEx8 on
+    one group.
+  - **Errors:**
+    - sequence, packet (byte counts, 7-bit data, status, message type, mixed data set);
+    - abandon-on-restart;
+    - no slot, reset, overflow (multi-packet and complete);
+    - truncated words;
+    - 0 bytes for a 4000-byte SysEx8 message.
+  - **Mutation check.** Fourteen mutants are each caught:
+    - realtime bytes put in the payload;
+    - no abort on a status, or a silent abort on F0;
+    - an off-by-one overflow;
+    - a single packet marked start;
+    - a fixed SysEx7 byte count;
+    - a SysEx8 count without the stream ID;
+    - a key ignoring the kind, or the stream;
+    - no overflow check;
+    - a continue that starts a message;
+    - no 7-bit check;
+    - an unchecked writer;
+    - a finished slot never freed.
+- **`tests/bench_dsp.bcyr`, two rows:**
+  - `sysex 1.0 rx 1 KB`: 9.4–9.6 µs;
+  - `ump sysex8 1 KB rt` (encode + reassemble): 22.0–22.6 µs.
+
 ## [2.5.1] — MIDI clock, Song Position Pointer and MIDI Time Code
 
 MIDI sync on the AudioClock's timeline (ADR 013): generating clock, SPP and MTC to match

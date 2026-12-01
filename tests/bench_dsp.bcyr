@@ -7,8 +7,9 @@
 # call here has the same signature in 2.3.2, so the file A/Bs across the two, except
 # the three compressor rows added in 2.3.4 (the multiband compressor is new there), the
 # two vocoder rows added in 2.4.0, the two stretcher rows added in 2.4.1, the two denoiser
-# rows added in 2.4.2, the two multiband rows added in 2.4.3, the two SMF rows added in 2.5.0
-# and the two sync rows added in 2.5.1: drop those to run the file on an older tree. Inputs
+# rows added in 2.4.2, the two multiband rows added in 2.4.3, the two SMF rows added in 2.5.0,
+# the two sync rows added in 2.5.1 and the two SysEx rows added in 2.5.2: drop those to run
+# the file on an older tree. Inputs
 # are in-band sines so the in-place, repeated processing stays bounded. Links abaco +
 # the assembled bundle, as a consumer does.
 
@@ -48,6 +49,10 @@ var _syc = 0;
 var _syo = 0;
 var _syb = 0;
 var _syq = 0;
+var _sxr = 0;
+var _sxm = 0;
+var _sxu = 0;
+var _sxw = 0;
 
 # row: svf lowpass, 512 stereo
 fn b_svf()  { return dhvani_svf_process(_svf, _st512); }
@@ -99,6 +104,20 @@ fn b_smfw() { return dhvani_smf_write(_smfp); }
 fn b_syck() { var n = dhvani_midisync_clock_ticks_into(_syc, 512, _syo); dhvani_clock_advance(_syc, 512); return n; }
 # row: MTC quarter frames for a 512-frame block, 29.97 drop-frame
 fn b_syqf() { var n = dhvani_mtc_qf_into(_syq, 512, 48000, DH_MTC_2997DF, _syo, _syb); _syq = _syq + 512; return n; }
+# row: a 1024-byte SysEx message through the MIDI 1.0 receiver, byte by byte
+fn b_sx1() {
+    dhvani_sysex_rx_byte(_sxr, 0xF0);
+    var i = 0;
+    while (i < 1024) { dhvani_sysex_rx_byte(_sxr, load8(_sxm + i)); i = i + 1; }
+    return dhvani_sysex_rx_byte(_sxr, 0xF7);
+}
+# row: the same 1024 bytes as UMP SysEx8 packets, encoded then reassembled
+fn b_sx8() {
+    var k = dhvani_ump_sysex8_encode_into(2, 9, _sxm, 1024, _sxw);
+    var i = 0;
+    while (i < k) { dhvani_ump_sysex_rx_words(_sxu, _sxw, i * 4); i = i + 1; }
+    return k;
+}
 # row: noise suppression, 512 stereo
 fn b_dn()   { return dhvani_denoiser_process(_dn, _st512); }
 # row: noise suppression, 1 s stereo
@@ -171,6 +190,12 @@ fn main() {
     dhvani_clock_start(_syc);
     _syo = vec_new();
     _syb = vec_new();
+    _sxr = dhvani_sysex_rx_new(2048);
+    _sxu = dhvani_ump_sysex_rx_new(2048, 4);
+    _sxw = vec_new();
+    _sxm = alloc(1024);
+    var sxi = 0;
+    while (sxi < 1024) { store8(_sxm + sxi, sxi & 0x7F); sxi = sxi + 1; }
 
     bench_block("svf lp stereo 512   ", &b_svf, 5000);
     bench_block("delay stereo 512    ", &b_dly, 5000);
@@ -199,6 +224,8 @@ fn main() {
     bench_block("smf write 10k events", &b_smfw, 50);
     bench_block("midi clock ticks 512", &b_syck, 20000);
     bench_block("mtc qf 512 (29.97df)", &b_syqf, 20000);
+    bench_block("sysex 1.0 rx 1 KB   ", &b_sx1, 2000);
+    bench_block("ump sysex8 1 KB rt  ", &b_sx8, 2000);
     return 0;
 }
 
