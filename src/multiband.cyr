@@ -377,16 +377,21 @@ fn dhvani_mbcomp_reset(self) {
     return 0;
 }
 
+# num_bands() -- the band count, crossovers + 1 (fixed at new()).
 #inline
 #must_use
 fn dhvani_mbcomp_num_bands(self) { return DhMultibandCompressor_num_bands(self); }
+# channels() -- the channel count every processed buffer must have.
 #inline
 #must_use
 fn dhvani_mbcomp_channels(self) { return DhMultibandCompressor_channels(self); }
+# sample_rate() -- the rate the filters and compressors are designed for.
 #inline
 #must_use
 fn dhvani_mbcomp_sample_rate(self) { return DhMultibandCompressor_sample_rate(self); }
+# set_bypass(bypassed) -- 1: process() leaves the buffer untouched; 0: process.
 fn dhvani_mbcomp_set_bypass(self, bypassed) { DhMultibandCompressor_set_bypassed(self, bypassed); return 0; }
+# is_bypassed() -- 1 / 0.
 #must_use
 fn dhvani_mbcomp_is_bypassed(self) {
     if (DhMultibandCompressor_bypassed(self) == 1) { return 1; }

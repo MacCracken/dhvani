@@ -361,7 +361,7 @@ assert(im != 0, "48000 Hz meter");
 dhvani_meter_level_process(im, constbuf(1, 48000, 0.5));
 assert_eq(vec_len(DhLevelMeter_lufs_blocks(im)), 2, "1 s at 48 kHz = two 400 ms blocks");
 assert_eq(dhvani_meter_level_lufs(im), f64_add(DH_METER_LUFS_OFFSET, f64_mul(10.0, dhvani_meter_log10(0.25))),
-    "LUFS of a 0.5 constant = -0.691 + 10 log10(0.25)");
+  "LUFS of a 0.5 constant = -0.691 + 10 log10(0.25)");
 assert(dhvani_meter_level_new(1, 3) != 0, "3 Hz -> 1-frame window");
 assert_eq(dhvani_meter_level_new(1, 2), 0, "2 Hz -> 0-frame window refused");
 assert_eq(dhvani_meter_level_new(1, 0), 0, "0 Hz refused");
@@ -383,7 +383,7 @@ var nfm = dhvani_meter_level_new(1, 48000);
 dhvani_meter_level_process(nfm, dhvani_buffer_from_interleaved(nfd, 1, 48000));
 assert_eq(vec_get(dhvani_meter_level_peak(nfm), 0), 0.5, "NaN ignored by peak");
 assert_eq(vec_get(dhvani_meter_level_rms(nfm), 0), f64_sqrt(f64_div(f64_mul(255.0, 0.25), 256.0)),
-    "NaN = silence in the RMS sum");
+  "NaN = silence in the RMS sum");
 var nfk = 0;
 while (nfk < 100) { dhvani_meter_level_process(nfm, constbuf(1, 256, 0.5)); nfk = nfk + 1; }
 assert(dhvani_is_finite(vec_get(dhvani_meter_level_rms(nfm), 0)), "RMS finite after a NaN");

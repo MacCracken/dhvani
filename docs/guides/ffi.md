@@ -15,7 +15,7 @@ post-port non-goal, for two reasons:
   bump allocator that never frees, so the create/free handle model can't be
   ported as-is.
 
-See `docs/development/roadmap.md` (deferred layers) — if a C boundary is ever
+See `docs/development/roadmap.md` ("Not planned") — if a C boundary is ever
 needed it would be re-architected as an in-language handle table, not the old
 `extern "C"` surface.
 

@@ -82,7 +82,8 @@ var si = 0;
 while (si < 100) {
     var sg = dhvani_graph_new();
     var sid = dhvani_node_id_next();
-    dhvani_graph_add_node(sg, sid, dhvani_graph_node_new(&value_process, mkf(f64_div(f64_from(si), 100.0)), 0, 1, 0, 0, 0, 0, "value"));
+    var sv = mkf(f64_div(f64_from(si), 100.0));
+    dhvani_graph_add_node(sg, sid, dhvani_graph_node_new(&value_process, sv, 0, 1, 0, 0, 0, 0, "value"));
     var splan = dhvani_graph_compile(sg);
     assert(splan != 0, "plan compiles");
     dhvani_swap_handle_swap(shandle, splan);
@@ -148,7 +149,7 @@ while (ai < aframes) {
     var av = f64_add(f64_add(
         f64_mul(f64_sin(f64_mul(f64_mul(f64_mul(2.0, F64_PI), 440.0), at)), 0.5),
         f64_mul(f64_sin(f64_mul(f64_mul(f64_mul(2.0, F64_PI), 1200.0), at)), 0.3)),
-        f64_mul(f64_sin(f64_mul(f64_mul(f64_mul(2.0, F64_PI), 3500.0), at)), 0.1));
+      f64_mul(f64_sin(f64_mul(f64_mul(f64_mul(2.0, F64_PI), 3500.0), at)), 0.1));
     vec_push(asamps, av);
     ai = ai + 1;
 }

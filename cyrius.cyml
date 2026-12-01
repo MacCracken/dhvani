@@ -59,6 +59,7 @@ modules = [
     "src/chroma.cyr",
     "src/convolution.cyr",
     "src/noise_reduction.cyr",
+    "src/stretch.cyr",          # 2.4.0: phase-vocoder time stretch + pitch shift (fft + resample)
     "src/eq.cyr",
     "src/deesser.cyr",
     "src/multiband.cyr",        # 2.3.4: LR4 crossovers + a compressor per band (biquad + compressor)

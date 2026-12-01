@@ -572,5 +572,35 @@ assert_eq(dhvani_simd_biquad_stereo(sv_s, coeffs, vzeros(3)), DHVANI_ERR_INVALID
 assert_eq(vec_get(sv_s, 0), 0.5, "samples untouched");
 assert_eq(dhvani_simd_biquad_stereo(sv_s, coeffs, sv_st), 0, "full vecs accepted");
 
+# ---- the AVX2 gate applies the SDM check (2.4.0) ----
+# The rule on synthetic register values: the qemu cases the stdlib gate gets wrong, as
+# vectors, so CI checks them on any CPU. ECX1 = OSXSAVE (bit 27) + AVX (bit 28).
+test_group("avx2_gate_applies_the_sdm_check");
+var g_ecx = (1 << 27) | (1 << 28);
+var g_ebx = 1 << 5;
+assert_eq(dh_simd_avx2_rule(13, g_ecx, 7, g_ebx), 1, "AVX2 CPU, OS saves ymm: usable");
+assert_eq(dh_simd_avx2_rule(7, g_ecx, 6, g_ebx), 1, "max leaf exactly 7, XCR0 = SSE|AVX: usable");
+assert_eq(dh_simd_avx2_rule(13, 1 << 28, 0, g_ebx), 0, "no OSXSAVE (qemu -cpu max,-xsave): not usable");
+assert_eq(dh_simd_avx2_rule(13, 1 << 28, 7, g_ebx), 0, "no OSXSAVE, whatever XCR0 reads: not usable");
+assert_eq(dh_simd_avx2_rule(13, g_ecx, 3, g_ebx), 0, "XCR0 without the AVX state: not usable");
+assert_eq(dh_simd_avx2_rule(13, g_ecx, 5, g_ebx), 0, "XCR0 without the SSE state: not usable");
+assert_eq(dh_simd_avx2_rule(4, g_ecx, 7, g_ebx), 0, "max leaf 4 (qemu Haswell,level=4): bit 5 is not AVX2");
+assert_eq(dh_simd_avx2_rule(6, g_ecx, 7, g_ebx), 0, "max leaf 6: not usable");
+assert_eq(dh_simd_avx2_rule(13, 1 << 27, 7, g_ebx), 0, "no AVX bit: not usable");
+assert_eq(dh_simd_avx2_rule(13, g_ecx, 7, 0xFFFFFFDF), 0, "every EBX bit but AVX2: not usable");
+assert_eq(dh_simd_avx2_rule(13, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF), 1, "every bit set: usable");
+# The live probe, on whatever CPU runs the suite: never more permissive than the stdlib
+# bit, stable across calls, and it is what the gate cached.
+var g_live = dhvani_simd_avx2_usable();
+assert_eq(g_live == 0 || g_live == 1, 1, "the probe answers 0 or 1");
+if (g_live == 1) { assert_eq(simd_has_avx2(), 1, "usable implies the stdlib's CPUID bit"); }
+assert_eq(dhvani_simd_avx2_usable(), g_live, "the probe is stable");
+dh_simd_wide = 2;
+var g_n = dh_simd_wide_len(256);
+var g_want = 0;
+if (simd_has_avx2() == 1) { g_want = g_live * 256; }
+assert_eq(g_n, g_want, "the gate takes the 256-bit path exactly when both checks pass");
+assert_eq(dh_simd_wide == simd_has_avx2() * g_live, 1, "the gate cached that answer");
+
 var rc = assert_summary();
 syscall(60, rc);

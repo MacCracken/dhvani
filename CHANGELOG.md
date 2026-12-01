@@ -7,6 +7,143 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.0] — time stretch and pitch shift; the AVX2 gate checks the OS
+
+This opens the 2.4.x "Advanced DSP" line. It adds an offline phase vocoder (ADR 008), and
+the 256-bit SIMD gate now applies the OS check the stdlib skips, which closes the last
+open item of the 2.3.3 sweep. The roadmap is reorganized into release lines. No dependency
+or toolchain change (cyrius 6.7.18, the 2.3.4 tags).
+
+**67 suites, 2,845 assertions, all green headless.** That is the CI shape, with
+`/dev/snd` masked; 2.3.4 had 66 suites and 2,761 assertions. The additions are 66 in the
+new `tests/stretch.tcyr`, 16 in simd and 2 in the bundle test.
+
+### Fixed — a SIGILL on CPUs whose OS has not enabled AVX
+
+- **The bug.** The stdlib's `simd_has_avx2()` reads only CPUID.7.0:EBX bit 5 (cyrius
+  issue `2026-11-19-simd-has-avx2-skips-the-os-check.md`), so it misses two cases.
+  - **The OS has not enabled the ymm state.** That is no OSXSAVE, or XCR0 without bits
+    1–2. The CPU reports AVX2 and the first 256-bit kernel raises SIGILL.
+  - **The CPU's maximum basic leaf is under 7.** CPUID.7 then returns another leaf's data,
+    so bit 5 reads as AVX2 on a CPU without it.
+- **The fix.** dhvani's gate (`dh_simd_wide_len`) now opens the 256-bit path only when the
+  stdlib bit and **`dhvani_simd_avx2_usable()`** both say yes.
+  - `dhvani_simd_avx2_usable()` applies Intel SDM vol. 1 §14.7.1: max leaf ≥ 7, OSXSAVE,
+    AVX, XCR0 & 6 == 6, then the AVX2 bit.
+  - Four CPUID/XGETBV probes are compiled in on x86 only. XGETBV runs only after OSXSAVE
+    is confirmed, since it would itself fault without it.
+  - The rule is the pure function `dh_simd_avx2_rule`, so CI can test it on any CPU.
+  - Drop the local check when the stdlib ships the fix (`roadmap.md`, 2.x.x).
+- **Verified under qemu-x86_64**, with the probe and with the whole `tests/simd.tcyr`
+  suite built and run:
+
+  | CPU model | before | after |
+  |---|---|---|
+  | `-cpu max,-xsave` | SIGILL (exit 132) | gate shut; the suite passes |
+  | `-cpu Haswell,level=4,-avx2` | gate open on a CPU without AVX2 | gate shut; the suite passes |
+  | `-cpu max`, `Nehalem`, native | unchanged | unchanged (open, shut, open) |
+
+- **`tests/simd.tcyr`, `avx2_gate_applies_the_sdm_check`** (+16 assertions):
+  - 11 register vectors through the rule, each qemu case included;
+  - on the CPU running the suite: the probe is never more permissive than the stdlib bit,
+    and the gate cached exactly that answer.
+  - **Mutation check:**
+    - dropping the max-leaf check, the OSXSAVE check, or the full XCR0 mask each fails
+      the suite;
+    - wiring the gate back to the stdlib bit alone makes the qemu `-xsave` run SIGILL
+      again, and two checks fail under the Haswell model.
+
+### Added — time stretch and pitch shift (`src/stretch.cyr`, ADR 008)
+
+- **`dhvani_time_stretch(buf, ratio)`** gives `round(frames × ratio)` frames at the same
+  pitch, for ratios 0.25–4. **`dhvani_time_stretch_win(buf, ratio, window_size)`** takes a
+  power-of-two window from 256 to 65536 (the default is 2048).
+- **`dhvani_pitch_shift(buf, semitones)`** (±24) and **`dhvani_pitch_shift_ratio(buf,
+  factor)`** (0.25–4), plus `_win`, multiply every frequency and keep the length.
+- **How it works:**
+  - **Framing.** A phase vocoder with periodic-Hann frames and the synthesis hop fixed at
+    N/4. The analysis positions are rounded from m · Hs / ratio, which makes the length
+    and the average ratio exact.
+  - **Phase propagation.** Identity phase locking (Laroche & Dolson): each peak advances
+    at its measured frequency, and the bins of its region keep their offsets from it.
+  - **Normalization.** The overlap-add is divided by the summed squared window.
+  - **Pitch.** Pitch shift is a stretch by p, then a windowed-sinc read-back at p samples
+    per output sample, low-passed at 1/p when shifting up.
+- **Why the locking is there from the start.** The plain vocoder carries the first frame's
+  cross-bin phase pattern into every later frame. That frame straddles the buffer start,
+  so the overlapping frames stop adding up:
+  - a stationary sine came out at 0.87 of its level at 2× and 0.16–0.34 at 4×;
+  - at 0.25× the frequency was 7% off.
+
+  With locking, the worst case across 110 Hz–5 kHz and all seven ratios is a 3e-6
+  frequency error and 0.9943 of the level.
+- **Contract:**
+  - It returns a new buffer, or 0 on bad arguments (NaN ratios included), and never
+    modifies the input.
+  - Channels are processed independently; a silent channel stays exactly 0.
+  - A non-finite input sample reads as 0, and no output sample is non-finite.
+  - It is offline: it allocates the output and O(window + output) scratch per call. The
+    real-time form is 2.4.1.
+- **`tests/stretch.tcyr`** (66 assertions, 9 groups). The references are analytic:
+  - argument and length rules;
+  - ratio 1 and pitch 0 rebuild the input (≤ 1e-9, windows 512–4096);
+  - frequency (≤ 1e-4) and level (≤ 1.5%) for 4 tones × 7 ratios, plus 3 other windows;
+  - two tones keep their amplitudes and carry over 99% of the energy;
+  - pitch moves of ±12, +7, −5, ±24 and +0.5 semitones;
+  - 8 kHz shifted +24 semitones is removed, not aliased (under −34 dB);
+  - channel independence and non-finite input.
+  - **Mutation check.** Eight mutants are each caught:
+    - no phase locking;
+    - peak phases not propagated;
+    - bins not offset from their peak;
+    - no input sanitize;
+    - no anti-alias filter on the way up;
+    - normalizing by the wrong window sum;
+    - no spectrum mirroring;
+    - a floored length.
+- **In the bundle:** `[lib].modules` lists 56 modules, `src/stretch.cyr` after
+  `noise_reduction`. `tests/bundle.tcyr` runs both entry points.
+- **`tests/bench_dsp.bcyr`, two rows** (one second of stereo at 44.1 kHz, the mean of two
+  runs):
+  - `stretch 1s st 1.25x`: 137 ms;
+  - `pitch 1s st +3 st`: 454 ms. The windowed-sinc read-back dominates: four trig calls
+    per tap. The table-driven kernel that 2.4.1's real-time form needs will remove that.
+
+### Fixed — the fmt and lint gates
+
+- **`cyrius audit`'s fmt and lint checks had been failing since 2.3.3**, on test files
+  untouched since then.
+  - **fmt.** Five files wanted 2-space continuation lines at the top level:
+    `dsp_reference`, `g2p`, `integration_advanced`, `meter` and `ops`.
+  - **lint.** Eleven lines were over 120 characters, in `convert`, `dsp`, `integration`,
+    `integration_advanced` and `proptest`.
+- **The fix is layout only.**
+  - The fmt change is 14 lines of whitespace (`git diff -w` is empty).
+  - The long lines are wrapped. Two of them hoist a sub-expression into a local.
+  - Every one of the nine suites passes with the same assertion count as before.
+- CI runs `cyrius test` only, so CI was never red. The 2.3.4 entry wrongly said the audit
+  passed, and is corrected.
+- **Audit now:** fmt, lint, tests and benches pass. The audit still exits 1, on its docs
+  check alone.
+  - That check counts every public fn without a doc comment, tests included.
+  - The debt predates this line: 522 undocumented fns at the 2.3.4 commit by
+    `cyrdoc --check`, 491 now.
+  - 2.4.0 adds none. It documents every fn in the 2.3.4 / 2.4.0 files (multiband,
+    stretch and the simd gate, with their tests) and the 14 `_scalar` SIMD oracles.
+
+### Changed — the roadmap
+
+- **`docs/development/roadmap.md` lists only what is left**, by release line:
+  - 2.4.x Advanced DSP: time and pitch, real-time time and pitch, noise suppression,
+    multiband extras;
+  - 2.5.x MIDI advanced: SMF, sync, SysEx, MPE;
+  - 2.6.x formats and sample rates: G.711 and i8, high rates, oversampling;
+  - 2.x.x items waiting on something outside dhvani: bhava, the stdlib AVX2 fix, SIMD
+    compare verbs, f32 lanes, JACK, CoreAudio / WASAPI / WASM, and consumer ports;
+  - a "Not planned" list.
+- The shipped milestones (M0–M6, the 2.0.0 criteria, the 2.3.3 sweep list) moved out of
+  the roadmap. The CHANGELOG has them.
+
 ## [2.3.4] — multiband compressor, streamed onset flux, MIDI min-center-max
 
 The first item of the post-2.0.0 "Advanced DSP" backlog: a multiband compressor (ADR 007).
@@ -16,7 +153,12 @@ change: every dep was already on its newest tag (checked against each remote on
 2026-11-20), and cyrius stays 6.7.18.
 
 **66 suites, 2,761 assertions, all green headless** (the CI shape, `/dev/snd` masked; 2.3.3
-had 65 / 2,612). `cyrius audit` passes: fmt, lint, tests and benches.
+had 65 / 2,612). `cyrius audit`: lint, tests and benches pass.
+- **Correction, made in 2.4.0.** This entry first said the whole audit passed. Its fmt and
+  lint checks failed, on test files unchanged since 2.3.3.
+- The run was piped through `tail`, which masked audit's exit code, so the failures went
+  unread.
+- 2.4.0 fixes those files.
 
 ### Added — multiband compressor (`src/multiband.cyr`, ADR 007)
 

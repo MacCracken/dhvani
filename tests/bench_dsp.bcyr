@@ -5,8 +5,8 @@
 # compare-and-wrap rings), which hotpath.bcyr and bench_compare.bcyr did not cover; the
 # onset and tempo rows since the streamed flux (after 2.3.3). Every
 # call here has the same signature in 2.3.2, so the file A/Bs across the two, except
-# the three compressor rows added in 2.3.4 (the multiband compressor is new there):
-# drop those to run the file on an older tree. Inputs
+# the three compressor rows added in 2.3.4 (the multiband compressor is new there) and
+# the two vocoder rows added in 2.4.0: drop those to run the file on an older tree. Inputs
 # are in-band sines so the in-place, repeated processing stays bounded. Links abaco +
 # the assembled bundle, as a consumer does.
 
@@ -49,6 +49,8 @@ fn b_tmpo() { return dhvani_detect_tempo(_st1s, 60.0, 200.0); }
 fn b_comp() { return dhvani_comp_process(_comp, _st512); }
 fn b_mbc()  { return dhvani_mbcomp_process(_mbc, _st512); }
 fn b_mbc1s() { return dhvani_mbcomp_process(_mbc, _st1s); }
+fn b_tst()  { return dhvani_time_stretch(_st1s, 1.25); }
+fn b_psh()  { return dhvani_pitch_shift(_st1s, 3.0); }
 
 fn stereo_sine(frames, sr) {
     var v = vec_new();
@@ -106,6 +108,8 @@ fn main() {
     bench_block("comp stereo 512     ", &b_comp, 5000);
     bench_block("mbcomp 3b st 512    ", &b_mbc, 5000);
     bench_block("mbcomp 3b 1s stereo ", &b_mbc1s, 50);
+    bench_block("stretch 1s st 1.25x ", &b_tst, 5);
+    bench_block("pitch 1s st +3 st   ", &b_psh, 5);
     return 0;
 }
 

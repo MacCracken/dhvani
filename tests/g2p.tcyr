@@ -86,7 +86,7 @@ assert(dhvani_buffer_frames(buf_seq) > 0, "seq frames > 0");
 # ---- convert_options_builder ----
 test_group("convert_options_builder");
 var opts = shabda_convert_options_with_speaking_rate(
-    shabda_convert_options_with_emphasis(shabda_convert_options_new(), 1), f64_from(120));
+  shabda_convert_options_with_emphasis(shabda_convert_options_new(), 1), f64_from(120));
 assert_eq(shabda_convert_options_emphasis(opts), 1, "emphasis true");
 assert_eq(shabda_convert_options_has_rate(opts), 1, "speaking_rate is Some");
 assert_eq(shabda_convert_options_rate_wpm(opts), f64_from(120), "speaking_rate_wpm 120");
@@ -116,17 +116,17 @@ assert(vec_len(shabda_heteronym_rule_triggers(rule)) != 0, "triggers non-empty")
 test_group("heteronym_select_variant_default");
 var rule_d = shabda_heteronym_lookup("read");
 assert(shabda_heteronym_rule_default_variant(rule_d) != shabda_heteronym_rule_context_variant(rule_d),
-    "read's two variants differ");
+  "read's two variants differ");
 # no trigger words -> default variant
 assert_eq(shabda_select_variant(rule_d, g2p_words2("the", "book")),
-    shabda_heteronym_rule_default_variant(rule_d), "default variant");
+  shabda_heteronym_rule_default_variant(rule_d), "default variant");
 
 # ---- heteronym_select_variant_triggered ----
 test_group("heteronym_select_variant_triggered");
 var rule_t = shabda_heteronym_lookup("read");
 # "to" triggers the non-default (context) variant
 assert_eq(shabda_select_variant(rule_t, g2p_words2("want", "to")),
-    shabda_heteronym_rule_context_variant(rule_t), "triggered variant");
+  shabda_heteronym_rule_context_variant(rule_t), "triggered variant");
 
 # ---- heteronym_unknown_word ----
 test_group("heteronym_unknown_word");

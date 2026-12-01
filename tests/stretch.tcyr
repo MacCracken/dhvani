@@ -1,0 +1,347 @@
+# stretch.tcyr -- tests for src/stretch.cyr (new in 2.4.0; no rust-old oracle).
+# The references are analytic (docs/decisions/008-phase-vocoder.md):
+#   - ratio 1 (and a pitch factor of 1) rebuilds the input;
+#   - a stretched stationary sine keeps its frequency and its level;
+#   - a pitch shift by p moves a sine to f * p, at its level and the input's length.
+# Tolerances come from a calibration over 110 Hz .. 5 kHz and ratios 0.25 .. 4, where the
+# worst frequency error was 3e-6 and the worst level 0.9943 (110 Hz at 0.25x, where the
+# analysis frames no longer overlap). Without phase locking the level fell to 0.87 at 2x.
+
+include "src/error.cyr"
+include "src/simd.cyr"
+include "src/buffer.cyr"
+include "lib/abaco.cyr"
+include "src/analysis.cyr"
+include "src/fft.cyr"
+include "src/resample.cyr"
+include "src/stretch.cyr"
+
+alloc_init();
+
+# ---- helpers ----
+fn assert_flt(a, b, name) { return assert(f64_lt(a, b) == 1, name); }
+# amp * sin(2 pi freq i / sr) on every channel.
+fn sine_buf(freq, amp, frames, ch, sr) {
+    var v = dh_vec_zeros(frames * ch);
+    var i = 0;
+    while (i < frames) {
+        var x = f64_mul(amp, f64_sin(f64_div(f64_mul(f64_mul(F64_TAU, freq), f64_from(i)), f64_from(sr))));
+        var c = 0;
+        while (c < ch) { vec_set(v, i * ch + c, x); c = c + 1; }
+        i = i + 1;
+    }
+    return dhvani_buffer_from_interleaved(v, ch, sr);
+}
+var _seed = 777;
+# deterministic noise in [-0.5, 0.5) (an LCG).
+fn noise() {
+    _seed = (_seed * 1103515245 + 12345) & 0x7FFFFFFF;
+    return f64_sub(f64_div(f64_from(_seed), 2147483648.0), F64_HALF);
+}
+# a buffer of noise(), interleaved.
+fn noise_buf(frames, ch, sr) {
+    var v = dh_vec_zeros(frames * ch);
+    var i = 0;
+    while (i < frames * ch) { vec_set(v, i, noise()); i = i + 1; }
+    return dhvani_buffer_from_interleaved(v, ch, sr);
+}
+# a deep copy of buffer b.
+fn copy_buf(b) {
+    return dhvani_buffer_from_interleaved(dh_vec_copy(dhvani_buffer_samples(b)), DhAudioBuffer_channels(b),
+      DhAudioBuffer_sample_rate(b));
+}
+# 1 iff a and b hold the same sample bits.
+fn same_bits(a, b) {
+    var x = dhvani_buffer_samples(a);
+    var y = dhvani_buffer_samples(b);
+    if (vec_len(x) != vec_len(y)) { return 0; }
+    var i = 0;
+    while (i < vec_len(x)) { if (vec_get(x, i) != vec_get(y, i)) { return 0; } i = i + 1; }
+    return 1;
+}
+# the largest |a - b| over the samples (+Inf on a length mismatch or a NaN).
+fn max_diff(a, b) {
+    var x = dhvani_buffer_samples(a);
+    var y = dhvani_buffer_samples(b);
+    if (vec_len(x) != vec_len(y)) { return DH_POS_INF; }
+    var m = 0;
+    var i = 0;
+    while (i < vec_len(x)) {
+        var d = f64_abs(f64_sub(vec_get(x, i), vec_get(y, i)));
+        if (f64_gt(d, m) == 1) { m = d; }
+        if (f64_eq(d, d) == 0) { m = DH_POS_INF; }
+        i = i + 1;
+    }
+    return m;
+}
+# 1 iff every sample of b is finite.
+fn all_finite(b) {
+    var s = dhvani_buffer_samples(b);
+    var i = 0;
+    while (i < vec_len(s)) { if (dhvani_is_finite(vec_get(s, i)) == 0) { return 0; } i = i + 1; }
+    return 1;
+}
+# frequency of channel c over frames [from, to): positive-going zero crossings, linearly
+# interpolated; (count - 1) periods between the first and last
+fn zc_freq(b, c, from, to) {
+    var s = dhvani_buffer_samples(b);
+    var ch = DhAudioBuffer_channels(b);
+    var first = 0;
+    var last = 0;
+    var cnt = 0;
+    var i = from + 1;
+    while (i < to) {
+        var x0 = vec_get(s, (i - 1) * ch + c);
+        var x1 = vec_get(s, i * ch + c);
+        if (f64_lt(x0, 0) == 1) {
+            if (f64_ge(x1, 0) == 1) {
+                var t = f64_add(f64_from(i - 1), f64_div(f64_neg(x0), f64_sub(x1, x0)));
+                if (cnt == 0) { first = t; }
+                last = t;
+                cnt = cnt + 1;
+            }
+        }
+        i = i + 1;
+    }
+    if (cnt < 2) { return 0; }
+    return f64_div(f64_mul(f64_from(cnt - 1), f64_from(DhAudioBuffer_sample_rate(b))), f64_sub(last, first));
+}
+# RMS of channel c over frames [from, to).
+fn rms_c(b, c, from, to) {
+    var s = dhvani_buffer_samples(b);
+    var ch = DhAudioBuffer_channels(b);
+    var acc = 0;
+    var i = from;
+    while (i < to) { var x = vec_get(s, i * ch + c); acc = f64_add(acc, f64_mul(x, x)); i = i + 1; }
+    return f64_sqrt(f64_div(acc, f64_from(to - from)));
+}
+# amplitude of the component at `freq` in channel 0 over [from, from + len): correlation
+# with sin and cos (exact for whole periods of every component in the window)
+fn tone_amp(b, freq, from, len) {
+    var s = dhvani_buffer_samples(b);
+    var ch = DhAudioBuffer_channels(b);
+    var sr = f64_from(DhAudioBuffer_sample_rate(b));
+    var cs = 0;
+    var cc = 0;
+    var i = 0;
+    while (i < len) {
+        var ph = f64_div(f64_mul(f64_mul(F64_TAU, freq), f64_from(from + i)), sr);
+        var x = vec_get(s, (from + i) * ch);
+        cs = f64_add(cs, f64_mul(x, f64_sin(ph)));
+        cc = f64_add(cc, f64_mul(x, f64_cos(ph)));
+        i = i + 1;
+    }
+    return f64_div(f64_mul(2.0, f64_hypot(cs, cc)), f64_from(len));
+}
+# |got - want| / |want|.
+fn rel_err(got, want) { return f64_abs(f64_div(f64_sub(got, want), want)); }
+
+var SR = 44100;
+var AMP = F64_HALF;
+var WANT_RMS = f64_div(AMP, f64_sqrt(2.0));
+var FTOL = 0.0001;    # relative frequency error
+var LTOL = 0.015;     # relative level error
+
+# ---- arguments ----
+test_group("arguments");
+var ab = sine_buf(440.0, AMP, 1000, 2, SR);
+assert_eq(dhvani_time_stretch(0, 1.5), 0, "null buffer");
+assert_eq(dhvani_time_stretch(ab, DH_NAN), 0, "NaN ratio");
+assert_eq(dhvani_time_stretch(ab, 0.24), 0, "ratio under 0.25");
+assert_eq(dhvani_time_stretch(ab, 4.01), 0, "ratio over 4");
+assert_eq(dhvani_time_stretch(ab, DH_POS_INF), 0, "+Inf ratio");
+assert_eq(dhvani_time_stretch(ab, 0), 0, "ratio 0");
+assert_neq(dhvani_time_stretch(ab, 0.25), 0, "ratio 0.25");
+assert_neq(dhvani_time_stretch(ab, 4.0), 0, "ratio 4");
+assert_eq(dhvani_time_stretch_win(ab, 1.5, 1000), 0, "window not a power of two");
+assert_eq(dhvani_time_stretch_win(ab, 1.5, 128), 0, "window under 256");
+assert_eq(dhvani_time_stretch_win(ab, 1.5, 131072), 0, "window over 65536");
+assert_neq(dhvani_time_stretch_win(ab, 1.5, 256), 0, "window 256");
+assert_eq(dhvani_pitch_shift(ab, DH_NAN), 0, "NaN semitones");
+assert_eq(dhvani_pitch_shift(ab, 24.01), 0, "over +24 semitones");
+assert_eq(dhvani_pitch_shift(ab, f64_neg(24.01)), 0, "under -24 semitones");
+assert_neq(dhvani_pitch_shift(ab, 24.0), 0, "+24 semitones");
+assert_neq(dhvani_pitch_shift(ab, f64_neg(24.0)), 0, "-24 semitones");
+assert_eq(dhvani_pitch_shift_ratio(ab, 4.5), 0, "pitch factor over 4");
+assert_eq(dhvani_pitch_shift_ratio_win(ab, 2.0, 300), 0, "pitch: bad window");
+var ab_bad = sine_buf(440.0, AMP, 100, 1, SR);
+DhAudioBuffer_set_frames(ab_bad, 101);
+assert_eq(dhvani_time_stretch(ab_bad, 1.5), 0, "frames past the storage");
+DhAudioBuffer_set_channels(ab_bad, 0);
+assert_eq(dhvani_time_stretch(ab_bad, 1.5), 0, "0 channels");
+var ab_sr = sine_buf(440.0, AMP, 100, 1, SR);
+DhAudioBuffer_set_sample_rate(ab_sr, 0);
+assert_eq(dhvani_pitch_shift(ab_sr, 3.0), 0, "rate 0");
+
+# ---- lengths ----
+test_group("lengths");
+# the frame count of an n-frame sine stretched by r.
+fn len_after(n, r) { return DhAudioBuffer_frames(dhvani_time_stretch(sine_buf(300.0, AMP, n, 1, SR), r)); }
+assert_eq(len_after(1000, 1.5), 1500, "1000 * 1.5");
+assert_eq(len_after(1001, 0.5), 501, "1001 * 0.5 rounds half away (500.5)");
+assert_eq(len_after(999, 0.5), 500, "999 * 0.5 rounds half away (499.5)");
+assert_eq(len_after(44100, f64_div(1.0, 3.0)), 14700, "44100 / 3");
+assert_eq(len_after(1, 4.0), 4, "one frame, 4x");
+assert_eq(len_after(7, 0.25), 2, "7 * 0.25 = 1.75");
+var ln_st = dhvani_time_stretch(sine_buf(300.0, AMP, 2000, 2, 48000), 1.25);
+assert_eq(DhAudioBuffer_channels(ln_st), 2, "channels kept");
+assert_eq(DhAudioBuffer_sample_rate(ln_st), 48000, "rate kept");
+assert_eq(vec_len(dhvani_buffer_samples(ln_st)), 5000, "storage = frames * channels");
+var ln_p = dhvani_pitch_shift(sine_buf(300.0, AMP, 3333, 2, SR), 5.0);
+assert_eq(DhAudioBuffer_frames(ln_p), 3333, "pitch shift keeps the length");
+assert_eq(DhAudioBuffer_frames(dhvani_pitch_shift_ratio(sine_buf(300.0, AMP, 3333, 1, SR), 0.25)), 3333,
+  "pitch down two octaves keeps the length");
+var ln_e = dhvani_time_stretch(dhvani_buffer_silence(2, 0, SR), 2.0);
+assert_eq(DhAudioBuffer_frames(ln_e), 0, "empty in, empty out");
+assert_eq(DhAudioBuffer_channels(ln_e), 2, "empty out keeps channels");
+assert_eq(DhAudioBuffer_frames(dhvani_pitch_shift(dhvani_buffer_silence(1, 0, SR), 7.0)), 0, "empty pitch shift");
+var ln_f = sine_buf(300.0, AMP, 3000, 1, SR);
+DhAudioBuffer_set_frames(ln_f, 1000);
+assert_eq(DhAudioBuffer_frames(dhvani_time_stretch(ln_f, 2.0)), 2000, "only `frames` frames are read");
+
+# ---- ratio_one_rebuilds_the_input ----
+test_group("ratio_one_rebuilds_the_input");
+var id_tol = 0.000000001;
+var id_m = noise_buf(5000, 1, SR);
+assert_flt(max_diff(dhvani_time_stretch(id_m, 1.0), id_m), id_tol, "mono noise, ratio 1");
+var id_s = noise_buf(5000, 2, SR);
+assert_flt(max_diff(dhvani_time_stretch(id_s, 1.0), id_s), id_tol, "stereo noise, ratio 1");
+assert_flt(max_diff(dhvani_time_stretch_win(id_s, 1.0, 512), id_s), id_tol, "window 512");
+assert_flt(max_diff(dhvani_time_stretch_win(id_s, 1.0, 4096), id_s), id_tol, "window 4096");
+assert_flt(max_diff(dhvani_pitch_shift(id_s, 0), id_s), id_tol, "pitch shift by 0 semitones");
+var id_c = copy_buf(id_s);
+var id_o1 = dhvani_time_stretch(id_s, 1.7);
+var id_o2 = dhvani_pitch_shift(id_s, 3.0);
+assert_neq(id_o1 * id_o2, 0, "both calls returned a buffer");
+assert_eq(same_bits(id_s, id_c), 1, "the input buffer is not modified");
+
+# ---- stretch_keeps_frequency_and_level ----
+test_group("stretch_keeps_frequency_and_level");
+# 0 if a stretched sine keeps its frequency and level, 1 / 2 for a frequency / level miss.
+fn stretch_err(freq, ratio, window) {
+    var o = dhvani_time_stretch_win(sine_buf(freq, AMP, 22050, 1, SR), ratio, window);
+    var of = DhAudioBuffer_frames(o);
+    var fe = rel_err(zc_freq(o, 0, of / 4, of * 3 / 4), freq);
+    var le = rel_err(rms_c(o, 0, of / 4, of * 3 / 4), WANT_RMS);
+    if (f64_gt(fe, FTOL) == 1) { return 1; }
+    if (f64_gt(le, LTOL) == 1) { return 2; }
+    return 0;
+}
+var st_f = vec_new();
+vec_push(st_f, 110.0);
+vec_push(st_f, 440.0);
+vec_push(st_f, 1234.5);
+vec_push(st_f, 5000.0);
+var st_r = vec_new();
+vec_push(st_r, 0.25);
+vec_push(st_r, 0.5);
+vec_push(st_r, 0.8);
+vec_push(st_r, 1.25);
+vec_push(st_r, 2.0);
+vec_push(st_r, 3.0);
+vec_push(st_r, 4.0);
+var st_bad_f = 0;
+var st_bad_l = 0;
+var st_i = 0;
+while (st_i < vec_len(st_f)) {
+    var st_j = 0;
+    while (st_j < vec_len(st_r)) {
+        var st_e = stretch_err(vec_get(st_f, st_i), vec_get(st_r, st_j), DH_PV_WINDOW);
+        if (st_e == 1) { st_bad_f = st_bad_f + 1; }
+        if (st_e == 2) { st_bad_l = st_bad_l + 1; }
+        st_j = st_j + 1;
+    }
+    st_i = st_i + 1;
+}
+assert_eq(st_bad_f, 0, "frequency within 1e-4: 4 tones x 7 ratios");
+assert_eq(st_bad_l, 0, "level within 1.5%: 4 tones x 7 ratios");
+assert_eq(stretch_err(440.0, 2.0, 1024), 0, "window 1024, 2x");
+assert_eq(stretch_err(440.0, 0.5, 4096), 0, "window 4096, 0.5x");
+assert_eq(stretch_err(3000.0, 1.5, 512), 0, "window 512, 1.5x");
+
+# ---- two_tones_survive ----
+# 441 Hz and 735 Hz (periods 100 and 60 samples) at 0.3 each, stretched 1.5x: each tone
+# keeps its amplitude, and they account for nearly all the output's energy.
+test_group("two_tones_survive");
+var tt_v = dh_vec_zeros(30000);
+var tt_i = 0;
+while (tt_i < 30000) {
+    var tt_t = f64_div(f64_mul(F64_TAU, f64_from(tt_i)), f64_from(SR));
+    var tt_x = f64_add(f64_mul(0.3, f64_sin(f64_mul(441.0, tt_t))), f64_mul(0.3, f64_sin(f64_mul(735.0, tt_t))));
+    vec_set(tt_v, tt_i, tt_x);
+    tt_i = tt_i + 1;
+}
+var tt_o = dhvani_time_stretch(dhvani_buffer_from_interleaved(tt_v, 1, SR), 1.5);
+var tt_a1 = tone_amp(tt_o, 441.0, 9000, 27000);
+var tt_a2 = tone_amp(tt_o, 735.0, 9000, 27000);
+assert_flt(rel_err(tt_a1, 0.3), LTOL, "441 Hz keeps its amplitude");
+assert_flt(rel_err(tt_a2, 0.3), LTOL, "735 Hz keeps its amplitude");
+var tt_tot = f64_mul(rms_c(tt_o, 0, 9000, 36000), rms_c(tt_o, 0, 9000, 36000));
+var tt_two = f64_div(f64_add(f64_mul(tt_a1, tt_a1), f64_mul(tt_a2, tt_a2)), 2.0);
+assert_flt(f64_div(f64_sub(tt_tot, tt_two), tt_tot), 0.01, "the two tones are over 99% of the energy");
+
+# ---- pitch_shift_moves_frequency ----
+test_group("pitch_shift_moves_frequency");
+# 0 if a pitch-shifted sine lands on f * 2^(semis/12) at its level, 1 / 2 otherwise.
+fn pitch_err(freq, semis) {
+    var p = dhvani_pitch_shift(sine_buf(freq, AMP, 22050, 1, SR), semis);
+    var want = f64_mul(freq, f64_pow(2.0, f64_div(semis, 12.0)));
+    var fe = rel_err(zc_freq(p, 0, 5512, 16538), want);
+    var le = rel_err(rms_c(p, 0, 5512, 16538), WANT_RMS);
+    if (f64_gt(fe, FTOL) == 1) { return 1; }
+    if (f64_gt(le, LTOL) == 1) { return 2; }
+    return 0;
+}
+assert_eq(pitch_err(440.0, 12.0), 0, "+12: 440 -> 880 Hz");
+assert_eq(pitch_err(440.0, f64_neg(12.0)), 0, "-12: 440 -> 220 Hz");
+assert_eq(pitch_err(440.0, 7.0), 0, "+7: a fifth up");
+assert_eq(pitch_err(440.0, f64_neg(5.0)), 0, "-5: a fourth down");
+assert_eq(pitch_err(1000.0, 24.0), 0, "+24: 1 kHz -> 4 kHz");
+assert_eq(pitch_err(2000.0, f64_neg(24.0)), 0, "-24: 2 kHz -> 500 Hz");
+assert_eq(pitch_err(300.0, 0.5), 0, "+0.5: a quarter tone");
+# a shift up must not fold a tone past Nyquist back into the band: 8 kHz up 24 semitones
+# is 32 kHz, above 22.05 kHz, so the output is (near) silent rather than an alias
+var pa = dhvani_pitch_shift(sine_buf(8000.0, AMP, 22050, 1, SR), 24.0);
+assert_flt(rms_c(pa, 0, 5512, 16538), f64_mul(WANT_RMS, 0.02), "8 kHz +24 st: no alias (under -34 dB)");
+
+# ---- channels_are_independent ----
+test_group("channels_are_independent");
+var ch_v = dh_vec_zeros(8000);
+var ch_i = 0;
+while (ch_i < 4000) {
+    var ch_ph = f64_div(f64_mul(f64_mul(F64_TAU, 523.0), f64_from(ch_i)), f64_from(SR));
+    vec_set(ch_v, ch_i * 2, f64_mul(AMP, f64_sin(ch_ph)));
+    ch_i = ch_i + 1;
+}
+var ch_o = dhvani_time_stretch(dhvani_buffer_from_interleaved(ch_v, 2, SR), 1.6);
+var ch_m = dhvani_time_stretch(sine_buf(523.0, AMP, 4000, 1, SR), 1.6);
+var ch_ok_l = 1;
+var ch_ok_r = 1;
+var ch_k = 0;
+while (ch_k < DhAudioBuffer_frames(ch_o)) {
+    if (vec_get(dhvani_buffer_samples(ch_o), ch_k * 2) != vec_get(dhvani_buffer_samples(ch_m), ch_k)) { ch_ok_l = 0; }
+    if (vec_get(dhvani_buffer_samples(ch_o), ch_k * 2 + 1) != 0) { ch_ok_r = 0; }
+    ch_k = ch_k + 1;
+}
+assert_eq(ch_ok_l, 1, "left: bit for bit the mono stretch of the same channel");
+assert_eq(ch_ok_r, 1, "right (silent): exactly 0");
+
+# ---- non_finite_input_reads_as_zero ----
+test_group("non_finite_input_reads_as_zero");
+var nf_b = noise_buf(3000, 2, SR);
+var nf_z = copy_buf(nf_b);
+vec_set(dhvani_buffer_samples(nf_b), 17, DH_NAN);
+vec_set(dhvani_buffer_samples(nf_b), 2500, DH_POS_INF);
+vec_set(dhvani_buffer_samples(nf_b), 2501, f64_neg(DH_POS_INF));
+vec_set(dhvani_buffer_samples(nf_z), 17, 0);
+vec_set(dhvani_buffer_samples(nf_z), 2500, 0);
+vec_set(dhvani_buffer_samples(nf_z), 2501, 0);
+var nf_o = dhvani_time_stretch(nf_b, 1.3);
+assert_eq(all_finite(nf_o), 1, "stretch output finite");
+assert_eq(same_bits(nf_o, dhvani_time_stretch(nf_z, 1.3)), 1, "stretch: same bits as zeros there");
+var nf_p = dhvani_pitch_shift(nf_b, f64_neg(3.0));
+assert_eq(all_finite(nf_p), 1, "pitch output finite");
+assert_eq(same_bits(nf_p, dhvani_pitch_shift(nf_z, f64_neg(3.0))), 1, "pitch: same bits as zeros there");
+
+var rc = assert_summary();
+syscall(60, rc);

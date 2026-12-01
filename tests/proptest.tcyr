@@ -314,7 +314,8 @@ while (i24i < vec_len(i24v)) {
 # u8 -> f32 -> u8 recovers value within 1 LSB. Edges: 0/128/255.
 test_group("u8_f32_roundtrip");
 var u8v = vec_new();
-vec_push(u8v, 0); vec_push(u8v, 1); vec_push(u8v, 64); vec_push(u8v, 127); vec_push(u8v, 128); vec_push(u8v, 200); vec_push(u8v, 255);
+vec_push(u8v, 0); vec_push(u8v, 1); vec_push(u8v, 64); vec_push(u8v, 127);
+vec_push(u8v, 128); vec_push(u8v, 200); vec_push(u8v, 255);
 var u8f = const_vec(vec_len(u8v), 0);
 dhvani_simd_u8_to_f32(u8v, u8f);
 var u8back = const_vec(vec_len(u8v), 0);
@@ -375,7 +376,8 @@ while (svfi < vec_len(svfreq)) {
         var svj = 0;
         while (svj < vec_len(svbufs)) {
             var svb = vec_get(svbufs, svj);
-            var svf = dhvani_svf_new(DH_SVF_LOWPASS, vec_get(svfreq, svfi), vec_get(svq, svqi), 0, 44100, dhvani_buffer_channels(svb));
+            var svch = dhvani_buffer_channels(svb);
+            var svf = dhvani_svf_new(DH_SVF_LOWPASS, vec_get(svfreq, svfi), vec_get(svq, svqi), 0, 44100, svch);
             dhvani_svf_process(svf, svb);
             assert_eq(all_finite(svb), 1, "svf output finite");
             svj = svj + 1;
@@ -389,8 +391,10 @@ while (svfi < vec_len(svfreq)) {
 # linear ramp from start_val@0 to end_val@frames stays within [lo, hi].
 test_group("automation_monotonic_linear");
 # (start, end) representative pairs incl. equal, ascending, descending
-var austart = vec_new(); vec_push(austart, 0); vec_push(austart, f64_neg(10.0)); vec_push(austart, 5.0); vec_push(austart, 3.0);
-var auend   = vec_new(); vec_push(auend, 1.0);  vec_push(auend, 10.0);          vec_push(auend, f64_neg(5.0)); vec_push(auend, 3.0);
+var austart = vec_new(); vec_push(austart, 0); vec_push(austart, f64_neg(10.0));
+vec_push(austart, 5.0); vec_push(austart, 3.0);
+var auend   = vec_new(); vec_push(auend, 1.0);  vec_push(auend, 10.0);
+vec_push(auend, f64_neg(5.0)); vec_push(auend, 3.0);
 var auframes = 100;
 var aui = 0;
 while (aui < vec_len(austart)) {

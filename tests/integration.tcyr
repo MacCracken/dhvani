@@ -90,7 +90,8 @@ var cs_clock = dhvani_clock_new(48000);
 dhvani_clock_start(cs_clock);
 dhvani_clock_advance(cs_clock, dhvani_buffer_frames(cs_buf));
 var cs_expected = f64_mul(f64_div(f64_from(1024), f64_from(48000)), 1000.0);
-assert(f64_lt(f64_abs(f64_sub(dhvani_clock_position_ms(cs_clock), cs_expected)), 0.1), "clock position matches buffer duration");
+assert(f64_lt(f64_abs(f64_sub(dhvani_clock_position_ms(cs_clock), cs_expected)), 0.1),
+  "clock position matches buffer duration");
 
 # ─────────────────────────────────────────────────────────────────────
 # noise_gate_then_analyze

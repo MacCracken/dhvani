@@ -101,7 +101,7 @@ while (cfi < 10) {
     cfi = cfi + 1;
 }
 var cf_out = dhvani_ops_crossfade(dhvani_buffer_from_interleaved(cfa, 2, 48000),
-    dhvani_buffer_from_interleaved(cfb, 2, 48000), DH_XFADE_EQUAL_POWER);
+  dhvani_buffer_from_interleaved(cfb, 2, 48000), DH_XFADE_EQUAL_POWER);
 var cf_ok = 1;
 cfi = 0;
 while (cfi < 10) {

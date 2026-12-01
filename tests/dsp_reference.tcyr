@@ -298,8 +298,8 @@ assert(f64_lt(f64_abs(pratio_db), 0.01), "Panner center constant power 0 dB");
 test_group("biquad_coeffs_dc_gain_unity_lp");
 var c_lp = dhvani_biquad_design(DH_BQ_LOWPASS, 0, 1000.0, FRAC_1_SQRT_2, 48000);
 var dc_gain = f64_div(
-    f64_add(f64_add(DhBiquadCoeffs_b0(c_lp), DhBiquadCoeffs_b1(c_lp)), DhBiquadCoeffs_b2(c_lp)),
-    f64_add(f64_add(1.0, DhBiquadCoeffs_a1(c_lp)), DhBiquadCoeffs_a2(c_lp)));
+  f64_add(f64_add(DhBiquadCoeffs_b0(c_lp), DhBiquadCoeffs_b1(c_lp)), DhBiquadCoeffs_b2(c_lp)),
+  f64_add(f64_add(1.0, DhBiquadCoeffs_a1(c_lp)), DhBiquadCoeffs_a2(c_lp)));
 var dc_db = f64_mul(20.0, f64_div(f64_ln(f64_abs(dc_gain)), F64_LN10));
 assert(f64_lt(f64_abs(dc_db), 0.01), "LPF DC gain 0 dB");
 
@@ -310,8 +310,8 @@ assert(f64_lt(f64_abs(dc_db), 0.01), "LPF DC gain 0 dB");
 test_group("biquad_coeffs_dc_gain_zero_hp");
 var c_hp = dhvani_biquad_design(DH_BQ_HIGHPASS, 0, 1000.0, FRAC_1_SQRT_2, 48000);
 var dc_gain_hp = f64_div(
-    f64_add(f64_add(DhBiquadCoeffs_b0(c_hp), DhBiquadCoeffs_b1(c_hp)), DhBiquadCoeffs_b2(c_hp)),
-    f64_add(f64_add(1.0, DhBiquadCoeffs_a1(c_hp)), DhBiquadCoeffs_a2(c_hp)));
+  f64_add(f64_add(DhBiquadCoeffs_b0(c_hp), DhBiquadCoeffs_b1(c_hp)), DhBiquadCoeffs_b2(c_hp)),
+  f64_add(f64_add(1.0, DhBiquadCoeffs_a1(c_hp)), DhBiquadCoeffs_a2(c_hp)));
 assert(f64_lt(f64_abs(dc_gain_hp), 0.0000000001), "HPF DC gain ~0");
 
 # ================================================================
@@ -321,8 +321,8 @@ assert(f64_lt(f64_abs(dc_gain_hp), 0.0000000001), "HPF DC gain ~0");
 test_group("biquad_coeffs_nyquist_gain_unity_hp");
 var c_hp2 = dhvani_biquad_design(DH_BQ_HIGHPASS, 0, 1000.0, FRAC_1_SQRT_2, 48000);
 var nyq_gain = f64_div(
-    f64_add(f64_sub(DhBiquadCoeffs_b0(c_hp2), DhBiquadCoeffs_b1(c_hp2)), DhBiquadCoeffs_b2(c_hp2)),
-    f64_add(f64_sub(1.0, DhBiquadCoeffs_a1(c_hp2)), DhBiquadCoeffs_a2(c_hp2)));
+  f64_add(f64_sub(DhBiquadCoeffs_b0(c_hp2), DhBiquadCoeffs_b1(c_hp2)), DhBiquadCoeffs_b2(c_hp2)),
+  f64_add(f64_sub(1.0, DhBiquadCoeffs_a1(c_hp2)), DhBiquadCoeffs_a2(c_hp2)));
 var nyq_db = f64_mul(20.0, f64_div(f64_ln(f64_abs(nyq_gain)), F64_LN10));
 assert(f64_lt(f64_abs(nyq_db), 0.01), "HPF Nyquist gain 0 dB");
 

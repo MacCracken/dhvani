@@ -38,6 +38,7 @@ Cyrius runs a **free-less bump allocator**: an allocation is never reclaimed, so
 | `dhvani_buffer_silence()` | `buffer` | Constructor allocates |
 | `mix()` | `buffer` | Creates new output buffer |
 | `resample_linear()` / `resample_sinc()` | `buffer::resample` | Allocates output buffer |
+| `dhvani_time_stretch()` / `dhvani_pitch_shift()` | `stretch` (2.4.0) | Offline: allocates the output and O(window + output) scratch per call. The real-time form is roadmap 2.4.1 |
 | `Graph::compile()` | `graph` | Builds `ExecutionPlan` with `HashMap` allocation |
 | `GraphSwapHandle::swap()` | `graph` | Takes `Mutex` lock (blocks briefly) |
 | `ParametricEq::new()` | `dsp::eq` | Allocates band vector |

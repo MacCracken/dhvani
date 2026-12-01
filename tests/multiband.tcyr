@@ -18,6 +18,7 @@ alloc_init();
 # ---- helpers ----
 # float compares (assert_lt / assert_gt compare the bit patterns as integers)
 fn assert_flt(a, b, name) { return assert(f64_lt(a, b) == 1, name); }
+# assert a > b, as f64.
 fn assert_fgt(a, b, name) { return assert(f64_gt(a, b) == 1, name); }
 var _seed = 12345;
 # deterministic noise in [-0.5, 0.5)
@@ -25,6 +26,7 @@ fn noise() {
     _seed = (_seed * 1103515245 + 12345) & 0x7FFFFFFF;
     return f64_sub(f64_div(f64_from(_seed), 2147483648.0), F64_HALF);
 }
+# a buffer of noise(), interleaved.
 fn noise_buf(frames, ch, sr) {
     var v = dh_vec_zeros(frames * ch);
     var i = 0;
@@ -44,10 +46,12 @@ fn sine_buf(freq, amp, frames, ch, sr) {
     }
     return dhvani_buffer_from_interleaved(v, ch, sr);
 }
+# a deep copy of buffer b.
 fn copy_buf(b) {
     return dhvani_buffer_from_interleaved(dh_vec_copy(dhvani_buffer_samples(b)), DhAudioBuffer_channels(b),
       DhAudioBuffer_sample_rate(b));
 }
+# 1 iff a and b hold the same sample bits.
 fn same_bits(a, b) {
     var x = dhvani_buffer_samples(a);
     var y = dhvani_buffer_samples(b);
@@ -56,6 +60,7 @@ fn same_bits(a, b) {
     while (i < vec_len(x)) { if (vec_get(x, i) != vec_get(y, i)) { return 0; } i = i + 1; }
     return 1;
 }
+# the largest |a - b| over the samples (+Inf on a NaN).
 fn max_diff(a, b) {
     var x = dhvani_buffer_samples(a);
     var y = dhvani_buffer_samples(b);
@@ -69,6 +74,7 @@ fn max_diff(a, b) {
     }
     return m;
 }
+# 1 iff every sample of b is finite.
 fn all_finite(b) {
     var s = dhvani_buffer_samples(b);
     var i = 0;
@@ -84,8 +90,11 @@ fn rms_tail(b, from, to) {
     while (i < to) { var x = vec_get(s, i * ch); acc = f64_add(acc, f64_mul(x, x)); i = i + 1; }
     return f64_sqrt(f64_div(acc, f64_from(to - from)));
 }
+# a one-crossover vec.
 fn xs1(a) { var v = vec_new(); vec_push(v, a); return v; }
+# a two-crossover vec.
 fn xs2(a, b) { var v = xs1(a); vec_push(v, b); return v; }
+# a three-crossover vec.
 fn xs3(a, b, c) { var v = xs2(a, b); vec_push(v, c); return v; }
 # n log-spaced-ish ascending crossovers from 100 Hz, doubling
 fn xs_n(n) {
@@ -95,7 +104,9 @@ fn xs_n(n) {
     while (i < n) { vec_push(v, f); f = f64_mul(f, 2.0); i = i + 1; }
     return v;
 }
+# band params that never compress (ratio 1).
 fn params_flat() { return dhvani_compparams_new(f64_neg(20.0), 1.0, 10.0, 100.0, 0, 0, 1.0); }
+# every band of mb on params_flat(); returns mb.
 fn make_transparent(mb) {
     var k = 0;
     while (k < dhvani_mbcomp_num_bands(mb)) { dhvani_mbcomp_set_band_params(mb, k, params_flat()); k = k + 1; }
@@ -219,7 +230,9 @@ assert_flt(fl_worst, 0.000001, "level within 1e-6 at 50 Hz .. 12 kHz");
 # Only band 0 compresses: a 60 Hz sine is pulled down hard and a 6 kHz sine passes at
 # its level; then the same with only band 2.
 test_group("band_compression_is_band_local");
+# band params that compress hard (-40 dB, 20:1, 0.1 ms attack).
 fn hard_params() { return dhvani_compparams_new(f64_neg(40.0), 20.0, 0.1, 50.0, 0, 0, 1.0); }
+# output/input level of a sine when only `band` compresses (3 bands at 200 / 2000 Hz).
 fn one_band_level(band, freq) {
     var mb = make_transparent(dhvani_mbcomp_new(xs2(200.0, 2000.0), 48000, 2));
     dhvani_mbcomp_set_band_params(mb, band, hard_params());
@@ -243,6 +256,7 @@ assert_eq(dhvani_is_finite(dhvani_mbcomp_band_gain_reduction_db(gr_mb, 0 - 1)), 
 # One 2000-frame call against the same audio in host blocks of 1, 7, 255, 256, 257 and
 # 1000 frames (and the rest): the output and every band's gain reduction, bit for bit.
 test_group("chunking_does_not_change_output");
+# process src through mb in host blocks of the given sizes; returns the joined output.
 fn split_run(mb, src, sizes) {
     var ch = DhAudioBuffer_channels(src);
     var s = dhvani_buffer_samples(src);

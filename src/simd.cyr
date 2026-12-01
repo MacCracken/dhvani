@@ -79,11 +79,118 @@ fn dh_vec_data(v) {
     return load64(v);
 }
 
-# 1 = the CPU has AVX2, so long rows take the 256-bit kernels; 0 = 128-bit only;
-# 2 = not probed yet. f64v256_* is an illegal instruction without AVX2 (SIGILL), so this
-# comes from CPUID (simd_has_avx2, which answers 0 on every non-x86 target), never from a
-# guess. Only a test sets it otherwise, to force the 128-bit path.
+# 1 = AVX2 is usable, so long rows take the 256-bit kernels; 0 = 128-bit only; 2 = not
+# probed yet. f64v256_* is an illegal instruction unless the CPU has AVX2 AND the OS has
+# enabled the ymm state (SIGILL otherwise), so this comes from dhvani_simd_avx2_usable,
+# never from a guess. Only a test sets it otherwise, to force the 128-bit path.
 var dh_simd_wide = 2;
+
+# ---- the AVX2 gate (2.4.0) ----
+# The stdlib's simd_has_avx2() reads CPUID.7.0:EBX bit 5 and nothing else (cyrius issue
+# docs/development/issues/2026-11-19-simd-has-avx2-skips-the-os-check.md). That misses two
+# cases, both reproduced under qemu-x86_64:
+#   - the OS has not enabled the AVX state (no OSXSAVE, or XCR0 without bits 1-2): the CPU
+#     says AVX2, and the first ymm instruction raises SIGILL (`-cpu max,-xsave`);
+#   - the CPU's maximum basic leaf is under 7: CPUID.7 then returns the highest leaf's
+#     data, whose bit 5 means nothing (`-cpu Haswell,level=4,-avx2` reads as AVX2).
+# dhvani applies Intel SDM vol. 1 §14.7.1 itself until the stdlib does. Each probe writes
+# one register to *out on x86 and is compiled out elsewhere (out stays 0, the rule says 0).
+var _dh_cpuid_out[8];
+
+# CPUID leaf 0 EAX (the maximum basic leaf) into *out; x86 only.
+fn dh_cpuid0_eax(out) {
+    #ifdef CYRIUS_ARCH_X86
+    asm {
+        param_load(rdi, 0);            # out
+        0x53;                          # push rbx (callee-saved; CPUID clobbers it)
+        0x31; 0xC0;                    # xor eax, eax  (leaf 0: the maximum basic leaf)
+        0x31; 0xC9;                    # xor ecx, ecx
+        0x0F; 0xA2;                    # cpuid
+        0x48; 0x89; 0x07;              # mov [rdi], rax
+        0x5B;                          # pop rbx
+    }
+    #endif
+    return 0;
+}
+
+# CPUID leaf 1 ECX (OSXSAVE is bit 27, AVX bit 28) into *out; x86 only.
+fn dh_cpuid1_ecx(out) {
+    #ifdef CYRIUS_ARCH_X86
+    asm {
+        param_load(rdi, 0);
+        0x53;                          # push rbx
+        0xB8; 0x01; 0x00; 0x00; 0x00;  # mov eax, 1
+        0x31; 0xC9;                    # xor ecx, ecx
+        0x0F; 0xA2;                    # cpuid
+        0x48; 0x89; 0x0F;              # mov [rdi], rcx
+        0x5B;                          # pop rbx
+    }
+    #endif
+    return 0;
+}
+
+# CPUID leaf 7 sub-leaf 0 EBX (AVX2 is bit 5) into *out; x86 only.
+fn dh_cpuid7_ebx(out) {
+    #ifdef CYRIUS_ARCH_X86
+    asm {
+        param_load(rdi, 0);
+        0x53;                          # push rbx
+        0xB8; 0x07; 0x00; 0x00; 0x00;  # mov eax, 7
+        0x31; 0xC9;                    # xor ecx, ecx  (sub-leaf 0)
+        0x0F; 0xA2;                    # cpuid
+        0x48; 0x89; 0x1F;              # mov [rdi], rbx
+        0x5B;                          # pop rbx
+    }
+    #endif
+    return 0;
+}
+
+# XGETBV is itself illegal unless CPUID.1:ECX.OSXSAVE is set: call it only after that check.
+fn dh_xcr0(out) {
+    #ifdef CYRIUS_ARCH_X86
+    asm {
+        param_load(rdi, 0);
+        0x31; 0xC9;                    # xor ecx, ecx  (XCR0)
+        0x0F; 0x01; 0xD0;              # xgetbv        (edx:eax = XCR0)
+        0x48; 0x89; 0x07;              # mov [rdi], rax
+    }
+    #endif
+    return 0;
+}
+
+# the rule, on the four register values (low 32 bits each): 1 iff AVX2 is usable.
+#   max_leaf >= 7; CPUID.1:ECX bit 27 (OSXSAVE) and bit 28 (AVX); XCR0 bits 1 and 2 (SSE and
+#   AVX state, both enabled by the OS); CPUID.7.0:EBX bit 5 (AVX2).
+#must_use
+fn dh_simd_avx2_rule(max_leaf, ecx1, xcr0, ebx7) {
+    if (max_leaf < 7) { return 0; }
+    if (((ecx1 >> 27) & 1) == 0) { return 0; }
+    if (((ecx1 >> 28) & 1) == 0) { return 0; }
+    if ((xcr0 & 6) != 6) { return 0; }
+    return (ebx7 >> 5) & 1;
+}
+
+# dhvani_simd_avx2_usable() -- 1 iff the 256-bit kernels may run here: the CPU has AVX2 and
+# the OS saves the ymm state. 0 on every non-x86 target. Probes the CPU on every call (the
+# gate below caches it).
+#must_use
+fn dhvani_simd_avx2_usable() {
+    store64(&_dh_cpuid_out, 0);
+    dh_cpuid0_eax(&_dh_cpuid_out);
+    var max_leaf = load64(&_dh_cpuid_out) & 0xFFFFFFFF;
+    if (max_leaf < 7) { return 0; }
+    store64(&_dh_cpuid_out, 0);
+    dh_cpuid1_ecx(&_dh_cpuid_out);
+    var ecx1 = load64(&_dh_cpuid_out) & 0xFFFFFFFF;
+    if (((ecx1 >> 27) & 1) == 0) { return 0; }   # no OSXSAVE: XGETBV would fault
+    store64(&_dh_cpuid_out, 0);
+    dh_xcr0(&_dh_cpuid_out);
+    var xcr0 = load64(&_dh_cpuid_out) & 0xFFFFFFFF;
+    store64(&_dh_cpuid_out, 0);
+    dh_cpuid7_ebx(&_dh_cpuid_out);
+    var ebx7 = load64(&_dh_cpuid_out) & 0xFFFFFFFF;
+    return dh_simd_avx2_rule(max_leaf, ecx1, xcr0, ebx7);
+}
 
 # Below this a row stays on 128-bit lanes: every 256-bit call pays a vzeroupper, which
 # loses to the 128-bit kernel on short rows (goonj ADR-0008 measured the crossover at ~64).
@@ -93,7 +200,11 @@ var DH_SIMD_WIDE_MIN = 64;
 #must_use
 fn dh_simd_wide_len(n) {
     if (n < DH_SIMD_WIDE_MIN) { return 0; }
-    if (dh_simd_wide == 2) { dh_simd_wide = simd_has_avx2(); }
+    if (dh_simd_wide == 2) {
+        # both must agree: the stdlib's CPUID bit, and the SDM check it skips
+        dh_simd_wide = 0;
+        if (simd_has_avx2() == 1) { dh_simd_wide = dhvani_simd_avx2_usable(); }
+    }
     if (dh_simd_wide == 0) { return 0; }
     return n & (0 - 4);
 }
@@ -184,6 +295,7 @@ fn dhvani_simd_add_buffers(dst, src) {
     return 0;
 }
 
+# the scalar parity oracle of dhvani_simd_add_buffers.
 fn dhvani_simd_add_buffers_scalar(dst, src) {
     var len = dh_imin(vec_len(dst), vec_len(src));
     var i = 0;
@@ -201,6 +313,7 @@ fn dhvani_simd_apply_gain(samples, gain) {
     return 0;
 }
 
+# the scalar parity oracle of dhvani_simd_apply_gain.
 fn dhvani_simd_apply_gain_scalar(samples, gain) {
     var len = vec_len(samples);
     var i = 0;
@@ -226,6 +339,7 @@ fn dhvani_simd_clamp(samples, min, max) {
     return 0;
 }
 
+# the scalar parity oracle of dhvani_simd_clamp.
 fn dhvani_simd_clamp_scalar(samples, min, max) {
     var len = vec_len(samples);
     var i = 0;
@@ -253,6 +367,7 @@ fn dhvani_simd_peak_abs(samples) {
     return peak;
 }
 
+# the scalar parity oracle of dhvani_simd_peak_abs.
 #must_use
 fn dhvani_simd_peak_abs_scalar(samples) {
     var len = vec_len(samples);
@@ -272,6 +387,7 @@ fn dhvani_simd_sum_of_squares(samples) {
     return dh_simd_row_dot(d, d, vec_len(samples));
 }
 
+# the scalar parity oracle of dhvani_simd_sum_of_squares.
 #must_use
 fn dhvani_simd_sum_of_squares_scalar(samples) {
     var len = vec_len(samples);
@@ -296,6 +412,7 @@ fn dhvani_simd_noise_gate(samples, threshold) {
     return 0;
 }
 
+# the scalar parity oracle of dhvani_simd_noise_gate.
 fn dhvani_simd_noise_gate_scalar(samples, threshold) {
     var len = vec_len(samples);
     var i = 0;
@@ -327,6 +444,7 @@ fn dhvani_simd_i16_to_f32(src, dst) {
     return 0;
 }
 
+# the scalar parity oracle of dhvani_simd_i16_to_f32.
 fn dhvani_simd_i16_to_f32_scalar(src, dst) {
     var len = dh_imin(vec_len(src), vec_len(dst));
     var i = 0;
@@ -354,6 +472,7 @@ fn dhvani_simd_f32_to_i16(src, dst) {
     return 0;
 }
 
+# the scalar parity oracle of dhvani_simd_f32_to_i16.
 fn dhvani_simd_f32_to_i16_scalar(src, dst) {
     var len = dh_imin(vec_len(src), vec_len(dst));
     var i = 0;
@@ -382,6 +501,7 @@ fn dhvani_simd_i24_to_f32(src, dst) {
     return 0;
 }
 
+# the scalar parity oracle of dhvani_simd_i24_to_f32.
 fn dhvani_simd_i24_to_f32_scalar(src, dst) {
     var len = dh_imin(vec_len(src), vec_len(dst));
     var i = 0;
@@ -409,6 +529,7 @@ fn dhvani_simd_f32_to_i24(src, dst) {
     return 0;
 }
 
+# the scalar parity oracle of dhvani_simd_f32_to_i24.
 fn dhvani_simd_f32_to_i24_scalar(src, dst) {
     var len = dh_imin(vec_len(src), vec_len(dst));
     var i = 0;
@@ -434,6 +555,7 @@ fn dhvani_simd_u8_to_f32(src, dst) {
     return 0;
 }
 
+# the scalar parity oracle of dhvani_simd_u8_to_f32.
 fn dhvani_simd_u8_to_f32_scalar(src, dst) {
     var len = dh_imin(vec_len(src), vec_len(dst));
     var i = 0;
@@ -464,6 +586,7 @@ fn dhvani_simd_f32_to_u8(src, dst) {
     return 0;
 }
 
+# the scalar parity oracle of dhvani_simd_f32_to_u8.
 fn dhvani_simd_f32_to_u8_scalar(src, dst) {
     var len = dh_imin(vec_len(src), vec_len(dst));
     var i = 0;
@@ -491,6 +614,7 @@ fn dhvani_simd_weighted_sum(samples, weights, out_sum, out_weight_sum) {
     return 0;
 }
 
+# the scalar parity oracle of dhvani_simd_weighted_sum.
 fn dhvani_simd_weighted_sum_scalar(samples, weights, out_sum, out_weight_sum) {
     var len = dh_imin(vec_len(samples), vec_len(weights));
     var sum = 0;            # +0.0
@@ -568,6 +692,7 @@ fn dhvani_simd_biquad_stereo(samples, coeffs, state) {
     return 0;
 }
 
+# the scalar parity oracle of dhvani_simd_biquad_stereo.
 fn dhvani_simd_biquad_stereo_scalar(samples, coeffs, state) {
     var b0 = vec_get(coeffs, 0);
     var b1 = vec_get(coeffs, 1);

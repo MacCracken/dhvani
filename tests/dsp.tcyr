@@ -70,10 +70,13 @@ assert(near(db_to_amplitude(f64_neg(6.02)), 0.5, 0.01), "-6 dB -> amp 0.5");
 # ---- soft_knee_gain ----
 test_group("soft_knee_gain");
 assert_eq(dhvani_dsp_soft_knee_gain(f64_neg(30.0), f64_neg(20.0), 0, f64_neg(0.75)), 0, "hard below threshold -> 0");
-assert(near(dhvani_dsp_soft_knee_gain(f64_neg(10.0), f64_neg(20.0), 0, f64_neg(0.75)), f64_neg(7.5), 0.01), "hard above -> -7.5");
-assert(near(dhvani_dsp_soft_knee_gain(f64_neg(20.0), f64_neg(20.0), 12.0, f64_neg(0.75)), f64_neg(1.125), 0.01), "quadratic mid -> -1.125");
+assert(near(dhvani_dsp_soft_knee_gain(f64_neg(10.0), f64_neg(20.0), 0, f64_neg(0.75)), f64_neg(7.5), 0.01),
+  "hard above -> -7.5");
+assert(near(dhvani_dsp_soft_knee_gain(f64_neg(20.0), f64_neg(20.0), 12.0, f64_neg(0.75)), f64_neg(1.125), 0.01),
+  "quadratic mid -> -1.125");
 assert_eq(dhvani_dsp_soft_knee_gain(f64_neg(25.0), f64_neg(20.0), 0, f64_neg(1.0)), 0, "zero knee below -> 0");
-assert(near(dhvani_dsp_soft_knee_gain(f64_neg(15.0), f64_neg(20.0), 0, f64_neg(1.0)), f64_neg(5.0), 0.01), "zero knee above -> -5");
+assert(near(dhvani_dsp_soft_knee_gain(f64_neg(15.0), f64_neg(20.0), 0, f64_neg(1.0)), f64_neg(5.0), 0.01),
+  "zero knee above -> -5");
 
 # ---- biquad_bypass (integration) ----
 test_group("biquad_bypass");

@@ -153,7 +153,8 @@ assert_eq(iroundtrip_ok(o24, b24, 5, 1), 1, "i24 roundtrip <=1");
 
 # ---- i24_packed_roundtrip ----
 test_group("i24_packed_roundtrip");
-var pks = vec_new(); vec_push(pks, 0); vec_push(pks, 0.5); vec_push(pks, f64_neg(0.5)); vec_push(pks, 1.0); vec_push(pks, f64_neg(1.0));
+var pks = vec_new(); vec_push(pks, 0); vec_push(pks, 0.5); vec_push(pks, f64_neg(0.5));
+vec_push(pks, 1.0); vec_push(pks, f64_neg(1.0));
 var packed = dhvani_convert_f32_to_i24_packed(pks);
 assert_eq(vec_len(packed), 15, "5 samples -> 15 bytes");
 var pback = dhvani_convert_i24_packed_to_f32(packed);
@@ -167,7 +168,8 @@ assert_eq(pok, 1, "packed roundtrip < 0.001");
 
 # ---- f64_f32_roundtrip ----
 test_group("f64_f32_roundtrip");
-var ff = vec_new(); vec_push(ff, 0); vec_push(ff, 0.5); vec_push(ff, f64_neg(0.5)); vec_push(ff, 1.0); vec_push(ff, f64_neg(1.0));
+var ff = vec_new(); vec_push(ff, 0); vec_push(ff, 0.5); vec_push(ff, f64_neg(0.5));
+vec_push(ff, 1.0); vec_push(ff, f64_neg(1.0));
 var ff64 = dh_vec_zeros(5);
 dhvani_convert_f32_to_f64(ff, ff64);
 var ffback = dh_vec_zeros(5);

@@ -257,6 +257,7 @@ confirm the link.
 | `dsp/multiband` (new) | — | 2.3.4 | — | buffer, dsp/biquad, dsp/compressor | **Not a port**: rust-old has no multiband compressor, so ADR 007 is the reference. LR4 tree crossover with allpass compensation, one `DhCompressor` per band; 256-frame internal chunks, 0 bytes per call; 99 assertions against the analytic allpass identity. |
 | `dsp/convolution` | 424 | D | 8 | analysis/fft, buffer | partitioned convolution; needs fft. |
 | `dsp/noise_reduction` | 283 | D | 6 | analysis/fft, buffer | spectral subtraction; needs fft. |
+| `stretch` (new) | — | 2.4.0 | — | buffer, analysis/fft, buffer/resample | **Not a port**: rust-old has no time stretch or pitch shift, so ADR 008 is the reference. Phase vocoder with identity phase locking; pitch = stretch + windowed-sinc read-back; offline (buffer → buffer); 66 assertions against analytic references. |
 | `analysis/stft` | 262 | D | 4 | analysis, buffer, error | 4 per-frame scratch → preallocate. |
 | `analysis/chroma` | 139 | D | 4 | analysis, buffer | chromagram. |
 | `midi/translate` | 210 | E | 10 | midi | note/CC translation; no alloc. Up-scaling is min-center-max, not the oracle's bit replication (ADR 005). |

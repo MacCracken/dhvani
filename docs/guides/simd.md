@@ -82,10 +82,18 @@ element in scalar code with the same rounding.
 
 ## Runtime dispatch
 
-`f64v256_*` is an illegal instruction without AVX2 (SIGILL), so the 256-bit path is
-chosen from CPUID: `simd_has_avx2()` from the stdlib `simd` leaf, probed once and
-cached in `dh_simd_wide`. It also answers 0 on every non-x86 target, which then takes
-the 2-lane NEON or portable path. Rows under 64 elements stay on 128-bit lanes, since
+`f64v256_*` is an illegal instruction unless the CPU has AVX2 **and** the OS saves the
+ymm state (SIGILL otherwise).
+- **The probe.** The 256-bit path opens only when both checks say yes. They are probed
+  once and cached in `dh_simd_wide`:
+  - the stdlib's `simd_has_avx2()`;
+  - dhvani's `dhvani_simd_avx2_usable()`, since 2.4.0.
+- **Why both.** The stdlib bit is CPUID.7.0:EBX bit 5 alone. dhvani adds the Intel SDM
+  check it skips: max leaf ≥ 7, OSXSAVE, AVX, and XCR0 & 6 == 6. Without that, the
+  stdlib gate opens under `qemu -cpu max,-xsave` and the kernel SIGILLs (cyrius issue
+  2026-11-19). Drop the local check once the stdlib has it.
+- **Other targets.** Both answer 0 on every non-x86 target, which then takes the 2-lane
+  NEON or portable path. Rows under 64 elements stay on 128-bit lanes, since
 each 256-bit call pays a `vzeroupper` that loses on short rows (goonj ADR-0008).
 
 ## Consuming the bundle

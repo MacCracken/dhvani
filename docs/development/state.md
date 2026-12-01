@@ -5,6 +5,19 @@
 
 ## Version
 
+**2.4.0** — **time stretch and pitch shift** (`src/stretch.cyr`, ADR 008), the first item of
+the 2.4.x "Advanced DSP" line.
+- It is an offline phase vocoder with identity phase locking. Pitch shift is a stretch
+  plus a windowed-sinc read-back.
+- A stationary sine keeps its frequency to 3e-6 and its level to 0.6% at 0.25–4×.
+
+Also in 2.4.0:
+- The 256-bit SIMD gate applies the Intel SDM OS check that the stdlib skips
+  (`dhvani_simd_avx2_usable`). This closes the SIGILL that qemu `-cpu max,-xsave`
+  reproduced.
+- The roadmap is reorganized into release lines (2.4.x – 2.x.x).
+- No dependency or toolchain change.
+
 **2.3.4** — the **multiband compressor** (`src/multiband.cyr`, ADR 007), the first
 "Advanced DSP" backlog item.
 - It uses LR4 crossovers in a tree, with allpass compensation and one `DhCompressor` per
@@ -160,6 +173,9 @@ externalized from the dist like the Wave F siblings; stdlib gained only `hashmap
 (the dictionary `map_*`) — not `mmap`/`bayan` (unreachable, DCE-prune). Parity `tests/g2p.tcyr` (14 one-for-one) +
 `tests/bundle_g2p.tcyr`. **Full CI suite: 1692 assertions across 64 top-level
 suites, all green on 6.4.12** (+ `tests/hw/device.tcyr`, HW-gated, excluded from CI).
+**As of 2.4.0: 67 suites green on 6.7.18**: 2,845 assertions headless (the CI shape).
+- New since 2.3.4: `tests/stretch.tcyr` (66), +16 simd for the AVX2 gate, +2 bundle.
+
 **As of 2.3.4: 66 suites green on 6.7.18**: 2,761 assertions headless (the CI shape).
 The additions since 2.3.3:
 - the new `tests/multiband.tcyr`, 99 assertions, and +2 in `tests/bundle.tcyr`;
@@ -187,8 +203,9 @@ constants (`DB_SCALE`/`DB_EXP`/`DB_GAIN_EXP`) encoding a wrong `ln(10)` — ~0.0
 error across 8 dhvani DSP modules. Fixed upstream (abaco 2.3.2), re-vendored;
 `dsp_reference` now tests the real shipped dB path.
 
-**Bundle:** `[lib].modules` = all 55 modules in L0→L4 order (54 ports + the 2.3.4
-multiband compressor); `cyrius distlib` → `dist/dhvani.cyr` (13.2k lines at 2.3.4). It **externalizes abaco + the 10 siblings**
+**Bundle:** `[lib].modules` = all 56 modules in L0→L4 order (54 ports, the 2.3.4
+multiband compressor and the 2.4.0 vocoder); `cyrius distlib` → `dist/dhvani.cyr` (13.7k
+lines at 2.4.0). It **externalizes abaco + the 10 siblings**
 — dhvani ships only its own auditable code; a consumer links the siblings for the
 features it uses (unused refs DCE-prune). Validated by `tests/bundle.tcyr` (core:
 abaco+dist) + `tests/bundle_synth.tcyr` (synthesis feature: naad chain+abaco+dist).
@@ -222,26 +239,26 @@ Per-module parity ledger + conventions: [`port-audit.md`](port-audit.md).
 
 One `tests/<module>.tcyr` per ported module, each Rust `#[test]` ported one-for-one
 (serde round-trip + Display tests dropped), plus the integration / dsp-reference /
-proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **66 suites, 2,761
-assertions headless** (2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
+proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **67 suites, 2,845
+assertions headless** (2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
 tests, dropped while only the scalar path existed, are ported since 2.3.2.
 
 ## Next
 
-See [`roadmap.md`](roadmap.md). The port shipped as 2.0.0 (2026-07-05); 2.1.x added device
-I/O, 2.2.0 g2p, and 2.3.2 the SIMD kernels. What is left:
+The release lines are in [`roadmap.md`](roadmap.md). Next up:
+- **2.4.1**: real-time time stretch and pitch shift. It includes the table-driven
+  read-back kernel that would also cut the offline pitch shift's 454 ms.
+- **2.4.2**: noise suppression.
+- **2.4.3**: multiband extras.
 
-- **Dep-blocked:** `voice_synth/bhava_bridge`, until bhava ports (bhava 2.0.0 is still Rust).
-- **Platform-blocked:** `ffi` (deliberate non-goal) and `capture/pw` (superseded in practice
-  by vani device I/O; ADR 004).
-- **Consumers:** jalwa is on the bundle (pinned at 2.2.4, verified against 2.3.4); moving
-  its pins is jalwa-side work. shruti / aethersafta are still Rust.
-- **Advanced DSP, demand-gated:** noise suppression, pitch shift / time stretch; multiband
-  extras (linear-phase crossover, sidechain, band solo, a graph node), ADR 007.
-- **SIMD, demand-gated:** `peak_abs` / `clamp` / `noise_gate` vectorize once Cyrius has
-  packed min/max/compare verbs; today they are walked.
-- **Open from the 2.3.3 sweep:**
-  - The stdlib `simd_has_avx2` lacks an OSXSAVE/XCR0 check. Upstream, filed 2026-11-19 as
-    cyrius `docs/development/issues/2026-11-19-simd-has-avx2-skips-the-os-check.md`.
-  - Closed since: convolution streaming (one block of latency, ADR 005), the streamed
-    onset/beat flux, and MIDI 2.0 min-center-max up-scaling (ADR 005).
+Then the 2.5.x MIDI line (SMF, sync, SysEx, MPE) and the 2.6.x formats / rates line.
+
+Waiting on something outside dhvani (2.x.x):
+- `voice_synth/bhava_bridge`, until bhava ports;
+- the stdlib AVX2 fix, which lets dhvani drop its local check;
+- packed min/max/compare verbs for `peak_abs` / `clamp` / `noise_gate`;
+- JACK and the FFI-gated backends;
+- consumers: jalwa is on the bundle at 2.2.4, and its pin move is jalwa-side work.
+  shruti, aethersafta and kiran are still Rust.
+
+Not planned: `ffi`, and `capture/pw` (superseded by vani, ADR 004).

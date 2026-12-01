@@ -132,6 +132,28 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.4.0 — time stretch and pitch shift (new rows, no A/B)
+
+`src/stretch.cyr` is new in 2.4.0 and offline (buffer to buffer), so its rows are
+absolute numbers. Each cell is the mean of two runs of `tests/bench_dsp.bcyr` in one
+session, on one second of stereo sine at 44.1 kHz with the default 2048-sample window.
+
+| per call (`tests/bench_dsp.bcyr`) | mean | × real time |
+|----------|------:|------:|
+| `stretch 1s st 1.25x` (55,125 output frames) | **137 ms** | 7.3× faster |
+| `pitch 1s st +3 st` (a 1.19× stretch, then the read-back) | **454 ms** | 2.2× faster |
+
+- **The stretch.** Per frame it does two 2048-point FFTs, plus one hypot, atan2, cos and sin
+  per bin, for 1,025 bins.
+- **The pitch shift.** It is the stretch plus a windowed-sinc read-back. The read-back is
+  about 70% of the time: 41 taps per output frame at +3 semitones, each with a fresh
+  Blackman-Harris weight (one sin and three cos).
+  - A precomputed polyphase kernel table would cut most of that.
+  - It is deferred to 2.4.1, whose real-time form needs one anyway, rather than trading
+    away the exact weights now.
+- **The AVX2 gate change** costs nothing per call: the probe runs once and is cached in
+  `dh_simd_wide`. The other rows moved only with the box's drift between runs.
+
 ## 2.3.4 — the multiband compressor (new rows, no A/B)
 
 `src/multiband.cyr` is new in 2.3.4, so there is no older tree to A/B it against. The rows
