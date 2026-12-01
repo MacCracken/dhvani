@@ -7,8 +7,8 @@
 # call here has the same signature in 2.3.2, so the file A/Bs across the two, except
 # the three compressor rows added in 2.3.4 (the multiband compressor is new there), the
 # two vocoder rows added in 2.4.0, the two stretcher rows added in 2.4.1, the two denoiser
-# rows added in 2.4.2 and the two multiband rows added in 2.4.3: drop those to run the file
-# on an older tree. Inputs
+# rows added in 2.4.2, the two multiband rows added in 2.4.3 and the two SMF rows added in
+# 2.5.0: drop those to run the file on an older tree. Inputs
 # are in-band sines so the in-place, repeated processing stays bounded. Links abaco +
 # the assembled bundle, as a consumer does.
 
@@ -42,6 +42,8 @@ var _strb = 0;
 var _dn = 0;
 var _mblp = 0;
 var _mbsc = 0;
+var _smfb = 0;
+var _smfp = 0;
 
 # row: svf lowpass, 512 stereo
 fn b_svf()  { return dhvani_svf_process(_svf, _st512); }
@@ -85,6 +87,10 @@ fn b_strt() { dhvani_stretcher_push(_strt, _st512); return dhvani_stretcher_pull
 fn b_mblp() { return dhvani_mbcomp_process(_mblp, _st512); }
 # row: IIR 3-band multiband keyed by a sidechain (the block itself), 512 stereo
 fn b_mbsc() { return dhvani_mbcomp_process_sidechain(_mbsc, _st512, _st512); }
+# row: parse a 10,000-event standard MIDI file
+fn b_smfp() { return dhvani_smf_parse(_smfb); }
+# row: write it back
+fn b_smfw() { return dhvani_smf_write(_smfp); }
 # row: noise suppression, 512 stereo
 fn b_dn()   { return dhvani_denoiser_process(_dn, _st512); }
 # row: noise suppression, 1 s stereo
@@ -142,6 +148,17 @@ fn main() {
     _mblp = dhvani_mbcomp_new_linear_phase(mbx, 44100, 2, 4095);
     _mbsc = dhvani_mbcomp_new(mbx, 44100, 2);
     dhvani_mbcomp_enable_sidechain(_mbsc);
+    var smf = dhvani_smf_new(1, 480);
+    dhvani_smf_add_track(smf);
+    dhvani_smf_add_tempo(smf, 0, 0, 500000);
+    var ev = 0;
+    while (ev < 5000) {
+        dhvani_smf_add_channel(smf, 0, ev * 120, 0x90, 36 + ev % 48, 100);
+        dhvani_smf_add_channel(smf, 0, ev * 120 + 100, 0x80, 36 + ev % 48, 64);
+        ev = ev + 1;
+    }
+    _smfb = dhvani_smf_write(smf);
+    _smfp = dhvani_smf_parse(_smfb);
 
     bench_block("svf lp stereo 512   ", &b_svf, 5000);
     bench_block("delay stereo 512    ", &b_dly, 5000);
@@ -166,6 +183,8 @@ fn main() {
     bench_block("denoise 1s stereo   ", &b_dn1s, 50);
     bench_block("mbcomp lp4095 st 512", &b_mblp, 2000);
     bench_block("mbcomp keyed st 512 ", &b_mbsc, 5000);
+    bench_block("smf parse 10k events", &b_smfp, 50);
+    bench_block("smf write 10k events", &b_smfw, 50);
     return 0;
 }
 

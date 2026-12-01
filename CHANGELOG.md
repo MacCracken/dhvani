@@ -7,6 +7,98 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.0] — Standard MIDI Files
+
+A Standard MIDI File reader and writer, a tempo map and clip conversion (ADR 012). This
+opens the 2.5.x "MIDI advanced" line. No dependency or toolchain change (cyrius 6.7.18).
+
+**70 suites, 3,172 assertions, all green headless** (the CI shape; 2.4.3 had 69 /
+3,034). New: `tests/smf.tcyr` (137) and +1 bundle.
+- `cyrius audit`: fmt, lint, tests and benches pass. Its docs check still fails, on the 464
+  older undocumented fns; 2.5.0 adds none.
+
+### Added — `src/smf.cyr` (ADR 012)
+
+- **The reader:** `dhvani_smf_parse(str)` / `dhvani_smf_parse_bytes(p, n)` return a parsed
+  file or 0, and `dhvani_smf_check` / `_check_bytes` give the reason as a `DH_SMF_ERR_*`
+  code (`dhvani_smf_error_name`).
+  - **Bounds.** Every byte, VLQ and chunk length is checked before it is read, and a track
+    is read only inside its chunk.
+  - **Strict** about the header and division, running status (cancelled by meta and
+    sysex), forbidden status bytes, data bytes ≥ 0x80, and the known metas' spec lengths.
+    A tempo of 0 is refused.
+  - **Tolerant** of long headers, unknown chunks, trailing bytes and a missing end of
+    track.
+  - **Caps:** 2^22 events and 2^40 ticks.
+  - **Copies:** the parsed file owns copies of its payloads.
+- **Reading the result:**
+  - the file: format, division, ppq, SMPTE fps and ticks per frame, track count;
+  - each event: tick, kind (`DH_SMF_EV_CHANNEL` / `_META` / `_SYSEX` / `_ESCAPE`), status,
+    channel, data bytes, meta type, payload.
+- **The builder and the writer:** `dhvani_smf_new(format, ppq)`, `_new_smpte`,
+  `add_track`, `add_channel`, `add_meta`, `add_tempo`, `add_sysex` (each validated as the
+  reader validates), and `dhvani_smf_write(smf)` returning a `Str`.
+  - The writer uses running status, repeating the status after a meta or sysex.
+  - It ends each track with one end of track.
+  - It sizes the output exactly and allocates it once.
+- **The tempo map:** every tempo meta of every track, from 120 BPM.
+  - `tempo_at`, `tick_to_seconds`, `tick_to_frame(tick, rate)` and its inverse
+    `frame_to_tick`.
+  - SMPTE divisions count fps × ticks-per-frame ticks per second (29 = 30000/1001).
+- **Clips:**
+  - `dhvani_smf_to_clip(smf, rate, name)` gives the notes (overlaps paired first in, first
+    out; open notes end with their track) and control changes of every track as a
+    `DhMidiClip`.
+  - `dhvani_smf_from_clip(clip, rate, ppq, us_per_quarter)` writes a clip as a format-0
+    file, with note-offs before note-ons at a shared tick.
+- **In the bundle:** `[lib].modules` lists 59 modules, `src/smf.cyr` after `src/midi.cyr`.
+  `tests/bundle.tcyr` writes a clip and reads it back.
+
+### Tests
+
+- **`tests/smf.tcyr`** (137 assertions, 7 groups). The references are the specification
+  and hand-assembled byte vectors:
+  - **Known files read field by field:** running status, a note-on at velocity 0, a
+    header with extra bytes, an unknown chunk, sysex, text, program change, pitch bend,
+    SMPTE.
+  - **Every strict prefix** of two valid files is refused as truncated.
+  - **Every error code has a case.** A message, meta or sysex cut by its own chunk end is
+    refused even with valid bytes after the chunk.
+  - **The writer:**
+    - a file built through the builder writes the expected bytes, and `write(parse(x))
+      == x`;
+    - a parsed file's re-write is a fixed point;
+    - the status byte is repeated after a meta and after a sysex;
+    - a caller's later end of track is kept.
+  - **Random mutants:** 3,000 of them never crash; check and parse agree on each, and each
+    one that parses re-writes to a fixed point.
+  - **The tempo map:**
+    - frames across a 120 → 240 BPM change;
+    - frame → tick inverting tick → frame;
+    - an SMPTE division;
+    - a tempo added later is picked up.
+  - **Clips:**
+    - known files to clips;
+    - first-in-first-out pairing of overlapping notes;
+    - open notes ending with their track;
+    - a clip → SMF → bytes → SMF → clip round trip, back-to-back notes on one key
+      included.
+  - **Mutation check.** Fourteen mutants are each caught:
+    - a 5-byte VLQ;
+    - no meta bound, no chunk bound, no data-byte bound;
+    - running status kept after a meta;
+    - no data-byte check;
+    - a 2-byte program change;
+    - no stop at end of track;
+    - a writer without running status;
+    - a writer keeping it after a meta;
+    - tempo metas ignored;
+    - last-in-first-out note pairing;
+    - note-offs after the note-ons;
+    - unsorted insertion.
+- **`tests/bench_dsp.bcyr`, two rows:** `smf parse 10k events` and `smf write 10k events`
+  (about 0.8 ms each).
+
 ## [2.4.3] — multiband extras: linear-phase crossover, sidechain, solo / mute, graph node
 
 The multiband compressor gets the four extras ADR 007 left open (ADR 011), which closes

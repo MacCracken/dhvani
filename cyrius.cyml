@@ -31,6 +31,7 @@ modules = [
     "src/lfo.cyr",
     "src/automation.cyr",
     "src/midi.cyr",
+    "src/smf.cyr",              # 2.5.0: Standard MIDI File reader / writer, tempo map (midi + str)
     "src/voice.cyr",
     "src/capture.cyr",
     "src/record.cyr",

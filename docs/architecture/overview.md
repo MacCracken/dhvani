@@ -40,6 +40,7 @@ src/
 ├── eq.cyr            ParametricEq (N-band cascade)
 ├── graphic_eq.cyr     GraphicEq
 ├── compressor.cyr     Compressor (envelope follower, soft knee, makeup gain)
+├── smf.cyr          Standard MIDI Files: reader, writer, tempo map, clip conversion (2.5.0, ADR 012)
 ├── multiband.cyr      MultibandCompressor (LR4 or linear-phase crossovers, a compressor per band, sidechain, solo / mute, graph node; ADR 007, 011)
 ├── stretch.cyr        time stretch + pitch shift (phase vocoder, offline; 2.4.0, ADR 008)
 ├── stretch_rt.cyr     Stretcher: the vocoder streamed, push / pull, alloc-free (2.4.1, ADR 009)

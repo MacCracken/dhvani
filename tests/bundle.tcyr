@@ -50,6 +50,9 @@ assert_eq(dhvani_graph_node_count(g), 0, "empty graph");
 test_group("bundle_midi");
 var clip = dhvani_midi_clip_new("t", 0, 44100);
 assert_eq(dhvani_midi_clip_duration(clip), 44100, "midi clip duration");
+dhvani_midi_clip_add_note(clip, 0, 22050, 60, 100, 0);
+var smf_b = dhvani_smf_write(dhvani_smf_from_clip(clip, 44100, 480, 500000));
+assert_eq(dhvani_smf_check(smf_b), DH_SMF_OK, "standard MIDI file written and read back (2.5.0)");
 
 # ---- ops::normalize (L2, needs loudness -- cross-layer within the bundle) ----
 test_group("bundle_ops");

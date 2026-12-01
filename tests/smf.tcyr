@@ -1,0 +1,497 @@
+# smf.tcyr -- tests for src/smf.cyr (new in 2.5.0; no rust-old oracle).
+# The reference is the SMF 1.0 specification. The vectors below are hand-assembled
+# files whose bytes follow the spec, written as hex. On top:
+#   - every strict prefix of a valid file is refused as truncated (the bytes past the cut
+#     are the real rest of the file, so a reader that looked past its length would often
+#     accept one);
+#   - every malformed case has its error code;
+#   - the writer's bytes for a known file are exact, and write(parse(x)) is a fixed point;
+#   - random mutations never crash, and whatever parses re-writes stably;
+#   - the tempo map and the clip conversions, against arithmetic done by hand.
+# Design: docs/decisions/012-standard-midi-files.md.
+
+include "src/error.cyr"
+include "src/midi.cyr"
+include "src/smf.cyr"
+
+alloc_init();
+
+# ---- helpers ----
+# the value of hex digit c, or -1
+fn hexval(c) {
+    if (c >= 48) { if (c <= 57) { return c - 48; } }
+    if (c >= 65) { if (c <= 70) { return c - 55; } }
+    if (c >= 97) { if (c <= 102) { return c - 87; } }
+    return 0 - 1;
+}
+# a Str of the bytes written as hex pairs in s (spaces ignored)
+fn hx(s) {
+    var n = 0;
+    var i = 0;
+    while (load8(s + i) != 0) { if (hexval(load8(s + i)) >= 0) { n = n + 1; } i = i + 1; }
+    var buf = alloc(n / 2 + 1);
+    var k = 0;
+    var hi = 0 - 1;
+    i = 0;
+    while (load8(s + i) != 0) {
+        var v = hexval(load8(s + i));
+        if (v >= 0) {
+            if (hi < 0) { hi = v; } else { store8(buf + k, hi * 16 + v); k = k + 1; hi = 0 - 1; }
+        }
+        i = i + 1;
+    }
+    return str_new(buf, k);
+}
+# the concatenation of Strs a and b
+fn cat(a, b) {
+    var n = str_len(a) + str_len(b);
+    var buf = alloc(n + 1);
+    var i = 0;
+    while (i < str_len(a)) { store8(buf + i, load8(str_data(a) + i)); i = i + 1; }
+    i = 0;
+    while (i < str_len(b)) { store8(buf + str_len(a) + i, load8(str_data(b) + i)); i = i + 1; }
+    return str_new(buf, n);
+}
+# 1 iff Strs a and b hold the same bytes
+fn same_bytes(a, b) {
+    if (a == 0) { return 0; }
+    if (b == 0) { return 0; }
+    if (str_len(a) != str_len(b)) { return 0; }
+    var i = 0;
+    while (i < str_len(a)) {
+        if ((load8(str_data(a) + i) & 0xFF) != (load8(str_data(b) + i) & 0xFF)) { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+# check() of a hex-written file
+fn chk(s) { return dhvani_smf_check(hx(s)); }
+# 1 iff two parsed files hold the same events (tick, kind, status, data, meta, payload)
+fn same_events(a, b) {
+    if (dhvani_smf_num_tracks(a) != dhvani_smf_num_tracks(b)) { return 0; }
+    var t = 0;
+    while (t < dhvani_smf_num_tracks(a)) {
+        if (dhvani_smf_track_len(a, t) != dhvani_smf_track_len(b, t)) { return 0; }
+        var i = 0;
+        while (i < dhvani_smf_track_len(a, t)) {
+            var x = dhvani_smf_event(a, t, i);
+            var y = dhvani_smf_event(b, t, i);
+            if (dhvani_smf_event_tick(x) != dhvani_smf_event_tick(y)) { return 0; }
+            if (dhvani_smf_event_kind(x) != dhvani_smf_event_kind(y)) { return 0; }
+            if (dhvani_smf_event_status(x) != dhvani_smf_event_status(y)) { return 0; }
+            if (dhvani_smf_event_data1(x) != dhvani_smf_event_data1(y)) { return 0; }
+            if (dhvani_smf_event_data2(x) != dhvani_smf_event_data2(y)) { return 0; }
+            if (dhvani_smf_event_meta_type(x) != dhvani_smf_event_meta_type(y)) { return 0; }
+            var pl = dhvani_smf_event_payload_len(x);
+            if (pl != dhvani_smf_event_payload_len(y)) { return 0; }
+            var k = 0;
+            while (k < pl) {
+                if (dhvani_smf_event_payload_byte(x, k) != dhvani_smf_event_payload_byte(y, k)) { return 0; }
+                k = k + 1;
+            }
+            i = i + 1;
+        }
+        t = t + 1;
+    }
+    return 1;
+}
+
+# V1: format 0, 96 ppq. Tempo 500000; C4 on at 0 (vel 100), off at 96 by a running-status
+# note-on at velocity 0; D4 on at 96 (running status, vel 80), off at 192 (0x80, vel 64).
+var V1 = "4D546864 00000006 0000 0001 0060
+          4D54726B 00000019
+          00 FF5103 07A120
+          00 90 3C 64
+          60 3C 00
+          00 3E 50
+          60 80 3E 40
+          00 FF2F00";
+
+# V2: format 1, 480 ppq. Track 0: tempo 500000 at 0, 250000 at 960, end at 1920. Track 1: a
+# note on channel 2 from 480 to 1440.
+var V2 = "4D546864 00000006 0001 0002 01E0
+          4D54726B 00000014
+          00 FF5103 07A120
+          8740 FF5103 03D090
+          8740 FF2F00
+          4D54726B 0000000E
+          8360 92 40 7F
+          8740 82 40 00
+          00 FF2F00";
+
+# V4: a header of length 8 (2 extra bytes), an unknown chunk, and a track with a sysex, a
+# text meta, a program change (one data byte), a pitch bend, and no end of track.
+var V4 = "4D546864 00000008 0000 0001 0078 ABCD
+          58464948 00000003 010203
+          4D54726B 00000016
+          00 F0 03 7E7FF7
+          00 FF03 05 5069616E6F
+          00 C5 05
+          10 E5 00 40";
+
+# ---- read_a_known_file ----
+test_group("read_a_known_file");
+var r1 = dhvani_smf_parse(hx(V1));
+assert_neq(r1, 0, "V1 parses");
+assert_eq(dhvani_smf_check(hx(V1)), DH_SMF_OK, "V1 checks");
+assert_eq(dhvani_smf_format(r1), 0, "format 0");
+assert_eq(dhvani_smf_ppq(r1), 96, "96 ppq");
+assert_eq(dhvani_smf_num_tracks(r1), 1, "one track");
+assert_eq(dhvani_smf_track_len(r1, 0), 6, "six events (end of track included)");
+var r1_e1 = dhvani_smf_event(r1, 0, 1);
+assert_eq(dhvani_smf_event_kind(r1_e1), DH_SMF_EV_CHANNEL, "event 1: a channel message");
+assert_eq(dhvani_smf_event_status(r1_e1), 0x90, "note on");
+assert_eq(dhvani_smf_event_data1(r1_e1) * 1000 + dhvani_smf_event_data2(r1_e1), 60100, "C4, velocity 100");
+var r1_e2 = dhvani_smf_event(r1, 0, 2);
+assert_eq(dhvani_smf_event_tick(r1_e2), 96, "event 2 at tick 96");
+assert_eq(dhvani_smf_event_status(r1_e2), 0x90, "running status carried the note-on");
+assert_eq(dhvani_smf_event_data2(r1_e2), 0, "velocity 0");
+var r1_e3 = dhvani_smf_event(r1, 0, 3);
+assert_eq(dhvani_smf_event_data1(r1_e3) * 1000 + dhvani_smf_event_data2(r1_e3), 62080, "running status again: D4 80");
+var r1_e4 = dhvani_smf_event(r1, 0, 4);
+assert_eq(dhvani_smf_event_status(r1_e4), 0x80, "explicit note-off");
+assert_eq(dhvani_smf_event_tick(r1_e4), 192, "at 192");
+assert_eq(dhvani_smf_event_channel(r1_e4), 0, "channel 0");
+var r1_e0 = dhvani_smf_event(r1, 0, 0);
+assert_eq(dhvani_smf_event_kind(r1_e0), DH_SMF_EV_META, "event 0: meta");
+assert_eq(dhvani_smf_event_meta_type(r1_e0), 0x51, "tempo");
+assert_eq(dhvani_smf_event_payload_byte(r1_e0, 1), 0xA1, "payload byte 1");
+assert_eq(dhvani_smf_event_payload_byte(r1_e0, 3), 0 - 1, "payload byte 3: out of range");
+assert_eq(dhvani_smf_event_channel(r1_e0), 0 - 1, "a meta has no channel");
+assert_eq(dhvani_smf_event(r1, 0, 6), 0, "event 6: out of range");
+assert_eq(dhvani_smf_event(r1, 1, 0), 0, "track 1: out of range");
+var r4 = dhvani_smf_parse(hx(V4));
+assert_neq(r4, 0, "V4 parses: long header skipped, unknown chunk skipped, no end of track");
+assert_eq(dhvani_smf_track_len(r4, 0), 4, "V4: four events");
+assert_eq(dhvani_smf_event_kind(dhvani_smf_event(r4, 0, 0)), DH_SMF_EV_SYSEX, "sysex");
+assert_eq(dhvani_smf_event_payload_len(dhvani_smf_event(r4, 0, 0)), 3, "sysex payload: 3 bytes");
+assert_eq(dhvani_smf_event_payload_byte(dhvani_smf_event(r4, 0, 1), 0), 0x50, "text meta payload 'P'");
+var r4_pc = dhvani_smf_event(r4, 0, 2);
+assert_eq(dhvani_smf_event_status(r4_pc) * 1000 + dhvani_smf_event_data1(r4_pc), 0xC5 * 1000 + 5,
+  "program change: one data byte");
+var r4_pb = dhvani_smf_event(r4, 0, 3);
+assert_eq(dhvani_smf_event_tick(r4_pb) * 100000 + dhvani_smf_event_data1(r4_pb) * 1000 + dhvani_smf_event_data2(r4_pb),
+  16 * 100000 + 64, "pitch bend at tick 16, LSB 0 MSB 64");
+var smpte = dhvani_smf_parse(hx("4D546864 00000006 0000 0001 E728 4D54726B 00000004 00FF2F00"));
+assert_eq(dhvani_smf_smpte_fps(smpte), 25, "SMPTE: 25 fps");
+assert_eq(dhvani_smf_ticks_per_frame(smpte), 40, "40 ticks per frame");
+assert_eq(dhvani_smf_ppq(smpte), 0, "no ppq");
+
+# ---- every_prefix_is_truncated ----
+test_group("every_prefix_is_truncated");
+# how many strict prefixes of hex file s are NOT refused as truncated (and not parsed)
+fn prefix_faults(s) {
+    var b = hx(s);
+    var bad = 0;
+    var n = 0;
+    while (n < str_len(b)) {
+        var rc = dhvani_smf_check_bytes(str_data(b), n);
+        if (rc != DH_SMF_ERR_TRUNCATED) { bad = bad + 1; }
+        if (dhvani_smf_parse_bytes(str_data(b), n) != 0) { bad = bad + 1; }
+        n = n + 1;
+    }
+    return bad;
+}
+assert_eq(prefix_faults(V1), 0, "V1: all 47 prefixes refused as truncated");
+assert_eq(prefix_faults(V2), 0, "V2: all prefixes refused");
+var v4_last = hx(V4);
+assert_eq(dhvani_smf_check_bytes(str_data(v4_last), str_len(v4_last) - 1), DH_SMF_ERR_TRUNCATED,
+  "V4 one byte short: truncated (the chunk length runs past)");
+
+# ---- malformed_files ----
+test_group("malformed_files");
+var TRK_EOT = "4D54726B 00000004 00FF2F00";
+# a 14-byte MThd header (length 6) with this format, track count and division
+fn hdr(fmt, ntrk, div) {
+    var b = alloc(14);
+    store8(b, 0x4D); store8(b + 1, 0x54); store8(b + 2, 0x68); store8(b + 3, 0x64);
+    store8(b + 4, 0); store8(b + 5, 0); store8(b + 6, 0); store8(b + 7, 6);
+    store8(b + 8, fmt >> 8); store8(b + 9, fmt & 0xFF);
+    store8(b + 10, ntrk >> 8); store8(b + 11, ntrk & 0xFF);
+    store8(b + 12, div >> 8); store8(b + 13, div & 0xFF);
+    return str_new(b, 14);
+}
+# a format-0, 96-ppq file around one track body given as hex (its length is filled in)
+fn trk(body) {
+    var b = hx(body);
+    var h = alloc(8);
+    store8(h, 0x4D); store8(h + 1, 0x54); store8(h + 2, 0x72); store8(h + 3, 0x6B);
+    store8(h + 4, 0); store8(h + 5, (str_len(b) >> 16) & 0xFF);
+    store8(h + 6, (str_len(b) >> 8) & 0xFF); store8(h + 7, str_len(b) & 0xFF);
+    return cat(hdr(0, 1, 96), cat(str_new(h, 8), b));
+}
+assert_eq(chk("4D546844 00000006 0000 0001 0060"), DH_SMF_ERR_HEADER, "magic MThD: header");
+assert_eq(chk("4D546864 00000005 0000 0001 00"), DH_SMF_ERR_HEADER, "header length 5");
+assert_eq(dhvani_smf_check(cat(hdr(3, 1, 96), hx(TRK_EOT))), DH_SMF_ERR_FORMAT, "format 3");
+assert_eq(dhvani_smf_check(cat(hdr(1, 0, 96), hx(TRK_EOT))), DH_SMF_ERR_FORMAT, "no tracks");
+assert_eq(dhvani_smf_check(cat(hdr(0, 2, 96), cat(hx(TRK_EOT), hx(TRK_EOT)))), DH_SMF_ERR_FORMAT, "format 0, 2 tracks");
+assert_eq(dhvani_smf_check(cat(hdr(1, 2, 96), hx(TRK_EOT))), DH_SMF_ERR_TRUNCATED, "2 tracks declared, 1 present");
+assert_eq(dhvani_smf_check(cat(hdr(0, 1, 0), hx(TRK_EOT))), DH_SMF_ERR_DIVISION, "division 0");
+assert_eq(dhvani_smf_check(cat(hdr(0, 1, 0xE928), hx(TRK_EOT))), DH_SMF_ERR_DIVISION, "SMPTE 23 fps");
+assert_eq(dhvani_smf_check(cat(hdr(0, 1, 0xE700), hx(TRK_EOT))), DH_SMF_ERR_DIVISION, "SMPTE 0 ticks per frame");
+assert_eq(dhvani_smf_check(cat(hdr(0, 1, 0xE301), hx(TRK_EOT))), DH_SMF_OK, "SMPTE 29 fps accepted");
+assert_eq(dhvani_smf_check(trk("FFFFFFFF00 90 3C 40")), DH_SMF_ERR_VLQ, "a 5-byte delta");
+assert_eq(dhvani_smf_check(trk("00 3C 40 00FF2F00")), DH_SMF_ERR_STATUS, "a data byte before any status");
+assert_eq(dhvani_smf_check(trk("00 90 3C 40 00 FF0100 00 3C 00")), DH_SMF_ERR_STATUS, "running status after a meta");
+assert_eq(dhvani_smf_check(trk("00 90 3C 40 00 F0 01 F7 00 3C 00")), DH_SMF_ERR_STATUS, "running status after a sysex");
+assert_eq(dhvani_smf_check(trk("00 F8")), DH_SMF_ERR_STATUS, "a real-time status byte");
+assert_eq(dhvani_smf_check(trk("00 F1 00")), DH_SMF_ERR_STATUS, "a system-common status byte");
+assert_eq(dhvani_smf_check(trk("00 90 3C C0")), DH_SMF_ERR_DATA, "a data byte >= 0x80");
+assert_eq(dhvani_smf_check(trk("00 C0 80")), DH_SMF_ERR_DATA, "program change data >= 0x80");
+assert_eq(dhvani_smf_check(trk("00 FF51 02 07A1")), DH_SMF_ERR_META, "tempo of length 2");
+assert_eq(dhvani_smf_check(trk("00 FF51 03 000000")), DH_SMF_ERR_META, "tempo of 0 us");
+assert_eq(dhvani_smf_check(trk("00 FF2F 01 00")), DH_SMF_ERR_META, "end of track of length 1");
+assert_eq(dhvani_smf_check(trk("00 FF58 03 040218")), DH_SMF_ERR_META, "time signature of length 3");
+assert_eq(dhvani_smf_check(trk("00 FF00 00 00FF2F00")), DH_SMF_OK, "sequence number of length 0 is allowed");
+assert_eq(dhvani_smf_check(trk("00 FF03 7F 41")), DH_SMF_ERR_TRUNCATED, "a meta length past the chunk");
+assert_eq(dhvani_smf_check(trk("00 FF2F00 0123456789")), DH_SMF_OK, "bytes after end of track are ignored");
+# a message cut by its own chunk's end, with valid-looking bytes after the chunk: the reader
+# must not take them (bytes after the declared tracks are otherwise ignored)
+assert_eq(dhvani_smf_check(cat(trk("00 90 3C"), hx("40 00FF2F00"))), DH_SMF_ERR_TRUNCATED,
+  "a channel message cut by the chunk end");
+assert_eq(dhvani_smf_check(cat(trk("00 FF"), hx("2F 00"))), DH_SMF_ERR_TRUNCATED, "a meta cut after FF");
+assert_eq(dhvani_smf_check(cat(trk("00 F0 03 7E"), hx("7F F7"))), DH_SMF_ERR_TRUNCATED, "a sysex cut by the chunk end");
+assert_eq(dhvani_smf_check(cat(trk("00 FF2F00"), hx("FFFFFF"))), DH_SMF_OK, "a valid file with trailing bytes");
+assert_eq(dhvani_smf_check(trk("00 90 3C 40")), DH_SMF_OK, "a track without end of track is accepted");
+# 4097 events of the largest delta pass 2^40 ticks
+var lim_i = 0;
+var lim_hex = alloc(4097 * 12 + 16);
+var lim_k = 0;
+# copy C string s to p + k; returns the new end
+fn put_hex(p, k, s) {
+    var i = 0;
+    while (load8(s + i) != 0) { store8(p + k + i, load8(s + i)); i = i + 1; }
+    return k + i;
+}
+lim_k = put_hex(lim_hex, lim_k, "00903C40");
+while (lim_i < 4097) { lim_k = put_hex(lim_hex, lim_k, "FFFFFF7F3C40"); lim_i = lim_i + 1; }
+store8(lim_hex + lim_k, 0);
+assert_eq(dhvani_smf_check(trk(lim_hex)), DH_SMF_ERR_LIMIT, "ticks past 2^40: limit");
+assert_eq(dhvani_smf_check(0), DH_SMF_ERR_TRUNCATED, "a null Str");
+assert_eq(dhvani_smf_parse(0), 0, "parse of a null Str");
+assert_streq(dhvani_smf_error_name(DH_SMF_ERR_META), "bad meta event", "error_name");
+
+# ---- writer_bytes_are_exact ----
+# Building V1's content through the builder writes V1's bytes; write(parse(x)) is x for a
+# canonical file and a fixed point for any parsed one.
+test_group("writer_bytes_are_exact");
+var w1 = dhvani_smf_new(0, 96);
+assert_eq(dhvani_smf_add_track(w1), 0, "track 0");
+assert_eq(dhvani_smf_add_track(w1), DH_SMF_ERR_ARG, "format 0: no second track");
+# added out of order: the builder keeps tick order (and the order of equal ticks)
+dhvani_smf_add_channel(w1, 0, 192, 0x80, 0x3E, 0x40);
+dhvani_smf_add_tempo(w1, 0, 0, 500000);
+dhvani_smf_add_channel(w1, 0, 0, 0x90, 0x3C, 100);
+dhvani_smf_add_channel(w1, 0, 96, 0x90, 0x3C, 0);
+dhvani_smf_add_channel(w1, 0, 96, 0x90, 0x3E, 80);
+var w1_bytes = dhvani_smf_write(w1);
+assert_eq(same_bytes(w1_bytes, hx(V1)), 1, "built V1 writes V1's bytes (running status, end of track)");
+assert_eq(same_bytes(dhvani_smf_write(r1), hx(V1)), 1, "write(parse(V1)) == V1");
+var w2 = dhvani_smf_write(dhvani_smf_parse(hx(V2)));
+assert_eq(same_bytes(w2, hx(V2)), 1, "write(parse(V2)) == V2");
+var w4 = dhvani_smf_write(r4);
+assert_eq(same_bytes(dhvani_smf_write(dhvani_smf_parse(w4)), w4), 1, "V4 re-written: a fixed point");
+assert_eq(same_events(dhvani_smf_parse(w4), r4) == 0, 1, "and its events gained the end of track the source lacked");
+assert_eq(dhvani_smf_track_len(dhvani_smf_parse(w4), 0), 5, "V4 written: its 4 events + end of track");
+var w4h = dhvani_smf_parse(w4);
+assert_eq(dhvani_smf_division(w4h), 0x78, "division kept");
+# argument checks
+assert_eq(dhvani_smf_add_channel(w1, 0, 0, 0x7F, 0, 0), DH_SMF_ERR_ARG, "status 0x7F");
+assert_eq(dhvani_smf_add_channel(w1, 0, 0, 0xF0, 0, 0), DH_SMF_ERR_ARG, "status 0xF0");
+assert_eq(dhvani_smf_add_channel(w1, 0, 0, 0x90, 128, 0), DH_SMF_ERR_ARG, "data 128");
+assert_eq(dhvani_smf_add_channel(w1, 0, 0 - 1, 0x90, 1, 1), DH_SMF_ERR_ARG, "tick -1");
+assert_eq(dhvani_smf_add_channel(w1, 1, 0, 0x90, 1, 1), DH_SMF_ERR_ARG, "track 1 of 1");
+assert_eq(dhvani_smf_add_channel(w1, 0, 0, 0xC0, 5, 200), DH_SMF_OK, "program change: data2 ignored");
+assert_eq(dhvani_smf_add_tempo(w1, 0, 0, 0), DH_SMF_ERR_ARG, "tempo 0");
+assert_eq(dhvani_smf_add_meta(w1, 0, 0, 0x51, alloc(2), 2), DH_SMF_ERR_META, "tempo meta of 2 bytes");
+assert_eq(dhvani_smf_add_meta(w1, 0, 0, 128, 0, 0), DH_SMF_ERR_ARG, "meta type 128");
+assert_eq(dhvani_smf_new(3, 96), 0, "format 3");
+assert_eq(dhvani_smf_new(1, 0), 0, "0 ppq");
+assert_eq(dhvani_smf_new(1, 32768), 0, "32768 ppq");
+assert_eq(dhvani_smf_new_smpte(0, 23, 40), 0, "SMPTE 23 fps");
+assert_eq(dhvani_smf_write(dhvani_smf_new(1, 96)), 0, "no track: nothing to write");
+# a meta or sysex between two messages of one status cancels running status: the writer
+# repeats the status byte, so the reader (which cancels too) takes the file back
+var w7 = dhvani_smf_new(0, 96);
+dhvani_smf_add_track(w7);
+dhvani_smf_add_channel(w7, 0, 0, 0x90, 60, 100);
+dhvani_smf_add_meta(w7, 0, 10, 0x01, str_data(hx("41")), 1);
+dhvani_smf_add_channel(w7, 0, 20, 0x90, 62, 100);
+dhvani_smf_add_sysex(w7, 0, 30, str_data(hx("7EF7")), 2);
+dhvani_smf_add_channel(w7, 0, 40, 0x90, 64, 100);
+var w7b = dhvani_smf_write(w7);
+assert_eq(same_bytes(w7b, hx("4D546864 00000006 0000 0001 0060 4D54726B 0000001A
+  00 90 3C 64  0A FF01 01 41  0A 90 3E 64  0A F0 02 7EF7  0A 90 40 64  00 FF2F00")), 1,
+  "status repeated after a meta and after a sysex");
+assert_neq(dhvani_smf_parse(w7b), 0, "and the reader takes it back");
+# a later end of track the caller adds keeps the trailing time
+var w5 = dhvani_smf_new(1, 96);
+dhvani_smf_add_track(w5);
+dhvani_smf_add_channel(w5, 0, 10, 0x90, 60, 1);
+dhvani_smf_add_meta(w5, 0, 500, 0x2F, 0, 0);
+var w5p = dhvani_smf_parse(dhvani_smf_write(w5));
+assert_eq(dhvani_smf_event_tick(dhvani_smf_event(w5p, 0, 1)), 500, "end of track kept at 500");
+assert_eq(dhvani_smf_track_len(w5p, 0), 2, "one end of track, not two");
+var w6 = dhvani_smf_new_smpte(1, 29, 80);
+dhvani_smf_add_track(w6);
+dhvani_smf_add_channel(w6, 0, 3, 0xE1, 0, 64);
+var w6p = dhvani_smf_parse(dhvani_smf_write(w6));
+assert_eq(dhvani_smf_smpte_fps(w6p) * 1000 + dhvani_smf_ticks_per_frame(w6p), 29080, "SMPTE division round-trips");
+
+# ---- mutations_never_crash ----
+# 3000 mutants of V2 and V4 (byte flips, truncations, inserted bytes): check and parse
+# agree, nothing crashes, and whatever parses re-writes to a fixed point.
+test_group("mutations_never_crash");
+var _seed = 4321;
+# next pseudo-random 31-bit value
+fn rnd() { _seed = (_seed * 1103515245 + 12345) & 0x7FFFFFFF; return _seed; }
+# a mutant of b: 1-3 random byte changes, maybe a truncation, maybe an inserted byte
+fn mutate(b) {
+    var n = str_len(b);
+    var out = alloc(n + 2);
+    var i = 0;
+    while (i < n) { store8(out + i, load8(str_data(b) + i)); i = i + 1; }
+    var len = n;
+    var k = 0;
+    var flips = 1 + rnd() % 3;
+    while (k < flips) { store8(out + rnd() % len, rnd() % 256); k = k + 1; }
+    if (rnd() % 4 == 0) { len = rnd() % len; }
+    if (rnd() % 4 == 0) {
+        if (len > 0) {
+            var at = rnd() % len;
+            var j = len;
+            while (j > at) { store8(out + j, load8(out + j - 1)); j = j - 1; }
+            store8(out + at, rnd() % 256);
+            len = len + 1;
+        }
+    }
+    return str_new(out, len);
+}
+var mu_disagree = 0;
+var mu_unstable = 0;
+var mu_parsed = 0;
+var mu_i = 0;
+while (mu_i < 3000) {
+    var mu_src = hx(V2);
+    if ((mu_i & 1) == 1) { mu_src = hx(V4); }
+    var mu = mutate(mu_src);
+    var mu_rc = dhvani_smf_check(mu);
+    var mu_p = dhvani_smf_parse(mu);
+    if ((mu_rc == DH_SMF_OK) != (mu_p != 0)) { mu_disagree = mu_disagree + 1; }
+    if (mu_p != 0) {
+        mu_parsed = mu_parsed + 1;
+        var mu_w = dhvani_smf_write(mu_p);
+        if (mu_w != 0) {
+            var mu_q = dhvani_smf_parse(mu_w);
+            if (mu_q == 0) { mu_unstable = mu_unstable + 1; }
+            else {
+                if (same_bytes(dhvani_smf_write(mu_q), mu_w) == 0) { mu_unstable = mu_unstable + 1; }
+            }
+        }
+    }
+    mu_i = mu_i + 1;
+}
+assert_eq(mu_disagree, 0, "check and parse agree on 3000 mutants");
+assert_eq(mu_unstable, 0, "every mutant that parses re-writes to a fixed point");
+assert_gt(mu_parsed, 100, "and many mutants still parse (the fixed-point check ran)");
+
+# ---- tempo_map ----
+# V2: 120 BPM to tick 960, then 240 BPM. 480 ppq at 48 kHz: 50 frames per tick, then 25.
+test_group("tempo_map");
+var tm = dhvani_smf_parse(hx(V2));
+assert_eq(dhvani_smf_tempo_at(tm, 0), 500000, "tempo at 0");
+assert_eq(dhvani_smf_tempo_at(tm, 959), 500000, "tempo at 959");
+assert_eq(dhvani_smf_tempo_at(tm, 960), 250000, "tempo at 960");
+assert_eq(dhvani_smf_tick_to_frame(tm, 480, 48000), 24000, "tick 480: 0.5 s");
+assert_eq(dhvani_smf_tick_to_frame(tm, 960, 48000), 48000, "tick 960: 1 s");
+assert_eq(dhvani_smf_tick_to_frame(tm, 1440, 48000), 60000, "tick 1440: 1.25 s (240 BPM after 960)");
+assert_eq(dhvani_smf_tick_to_frame(tm, 1920, 48000), 72000, "tick 1920: 1.5 s");
+assert_eq(dhvani_smf_frame_to_tick(tm, 60000, 48000), 1440, "frame 60000: tick 1440");
+assert_eq(dhvani_smf_frame_to_tick(tm, 24000, 48000), 480, "frame 24000: tick 480");
+assert_eq(dhvani_smf_frame_to_tick(tm, 0, 48000), 0, "frame 0: tick 0");
+var tm_bad = 0;
+var tm_t = 0;
+while (tm_t < 4000) {
+    if (dhvani_smf_frame_to_tick(tm, dhvani_smf_tick_to_frame(tm, tm_t, 48000), 48000) != tm_t) { tm_bad = tm_bad + 1; }
+    tm_t = tm_t + 7;
+}
+assert_eq(tm_bad, 0, "frame_to_tick(tick_to_frame(t)) = t across the tempo change");
+var tm_s = dhvani_smf_parse(hx("4D546864 00000006 0000 0001 E728 4D54726B 00000004 00FF2F00"));
+assert_eq(dhvani_smf_tick_to_frame(tm_s, 500, 48000), 24000, "SMPTE 25 x 40: 1000 ticks/s, tick 500 = 0.5 s");
+assert_eq(dhvani_smf_frame_to_tick(tm_s, 24000, 48000), 500, "and back");
+var tm_d = dhvani_smf_new(1, 96);
+dhvani_smf_add_track(tm_d);
+assert_eq(dhvani_smf_tick_to_frame(tm_d, 96, 48000), 24000, "no tempo meta: 120 BPM");
+dhvani_smf_add_tempo(tm_d, 0, 0, 1000000);
+assert_eq(dhvani_smf_tick_to_frame(tm_d, 96, 48000), 48000, "a tempo added later is picked up (60 BPM)");
+
+# ---- clips ----
+test_group("clips");
+var c1 = dhvani_smf_to_clip(r1, 48000, "v1");
+var c1n = dhvani_midi_clip_notes(c1);
+assert_eq(vec_len(c1n), 2, "V1: two notes");
+var c1a = vec_get(c1n, 0);
+assert_eq(dhvani_note_event_position(c1a), 0, "C4 at frame 0");
+assert_eq(dhvani_note_event_duration(c1a), 24000, "lasting 24000 frames (96 ticks at 120 BPM)");
+assert_eq(dhvani_note_event_note(c1a) * 1000 + dhvani_note_event_velocity(c1a), 60100, "C4 velocity 100");
+var c1b = vec_get(c1n, 1);
+assert_eq(dhvani_note_event_position(c1b) * 10 + dhvani_note_event_channel(c1b), 240000, "D4 at 24000, channel 0");
+assert_eq(dhvani_midi_clip_duration(c1), 48000, "clip duration: tick 192");
+var c2 = dhvani_smf_to_clip(dhvani_smf_parse(hx(V2)), 48000, "v2");
+var c2a = vec_get(dhvani_midi_clip_notes(c2), 0);
+assert_eq(dhvani_note_event_position(c2a), 24000, "V2: note at tick 480 = 24000");
+assert_eq(dhvani_note_event_duration(c2a), 36000, "to tick 1440 = 60000 (the tempo map spans tracks)");
+assert_eq(dhvani_note_event_channel(c2a), 2, "channel 2");
+assert_eq(dhvani_midi_clip_duration(c2), 72000, "duration: the conductor track's end at 1920");
+# overlapping notes on one key pair first in, first out; an open note ends with its track
+var ov = dhvani_smf_new(1, 96);
+dhvani_smf_add_track(ov);
+dhvani_smf_add_channel(ov, 0, 0, 0x90, 60, 10);
+dhvani_smf_add_channel(ov, 0, 96, 0x90, 60, 20);
+dhvani_smf_add_channel(ov, 0, 192, 0x80, 60, 0);
+dhvani_smf_add_channel(ov, 0, 288, 0x80, 60, 0);
+dhvani_smf_add_channel(ov, 0, 300, 0x91, 64, 30);
+dhvani_smf_add_channel(ov, 0, 384, 0xB1, 7, 100);
+var ovc = dhvani_smf_to_clip(ov, 48000, "ov");
+var ovn = dhvani_midi_clip_notes(ovc);
+assert_eq(vec_len(ovn), 3, "three notes");
+assert_eq(dhvani_note_event_duration(vec_get(ovn, 0)), 48000, "first on (vel 10) closed by the first off: 0 .. 192");
+assert_eq(dhvani_note_event_velocity(vec_get(ovn, 1)), 20, "second note velocity 20");
+assert_eq(dhvani_note_event_duration(vec_get(ovn, 1)), 48000, "96 .. 288");
+var ov3 = vec_get(ovn, 2);
+var ov3_end = dhvani_note_event_position(ov3) + dhvani_note_event_duration(ov3);
+assert_eq(ov3_end, 96000, "open note ends at the track's last tick, 384");
+var ovcc = vec_get(dhvani_midi_clip_control_changes(ovc), 0);
+assert_eq(dhvani_cc_controller(ovcc) * 1000 + dhvani_cc_value(ovcc), 7100, "CC 7 = 100 kept");
+assert_eq(dhvani_cc_channel(ovcc), 1, "on channel 1");
+# a clip round trip on the tick grid (250 frames per tick at 96 ppq, 120 BPM, 48 kHz)
+var rc0 = dhvani_midi_clip_new("rt", 0, 96000);
+dhvani_midi_clip_add_note(rc0, 0, 12000, 60, 90, 0);
+dhvani_midi_clip_add_note(rc0, 12000, 12000, 60, 70, 0);
+dhvani_midi_clip_add_note(rc0, 6000, 30000, 67, 40, 3);
+dhvani_midi_clip_add_cc(rc0, 2500, 64, 127, 3);
+var rs = dhvani_smf_from_clip(rc0, 48000, 96, 500000);
+var rc1 = dhvani_smf_to_clip(dhvani_smf_parse(dhvani_smf_write(rs)), 48000, "rt");
+var rn0 = dhvani_midi_clip_notes(rc0);
+var rn1 = dhvani_midi_clip_notes(rc1);
+var rt_ok = 1;
+if (vec_len(rn0) != vec_len(rn1)) { rt_ok = 0; }
+var rt_i = 0;
+while (rt_ok == 1 && rt_i < vec_len(rn0)) {
+    var a = vec_get(rn0, rt_i);
+    var b = vec_get(rn1, rt_i);
+    if (dhvani_note_event_position(a) != dhvani_note_event_position(b)) { rt_ok = 0; }
+    if (dhvani_note_event_duration(a) != dhvani_note_event_duration(b)) { rt_ok = 0; }
+    if (dhvani_note_event_note(a) != dhvani_note_event_note(b)) { rt_ok = 0; }
+    if (dhvani_note_event_velocity(a) != dhvani_note_event_velocity(b)) { rt_ok = 0; }
+    if (dhvani_note_event_channel(a) != dhvani_note_event_channel(b)) { rt_ok = 0; }
+    rt_i = rt_i + 1;
+}
+assert_eq(rt_ok, 1, "notes survive clip -> SMF -> bytes -> SMF -> clip (back-to-back same key included)");
+var rcc = vec_get(dhvani_midi_clip_control_changes(rc1), 0);
+assert_eq(dhvani_cc_position(rcc) * 10 + dhvani_cc_channel(rcc), 25003, "the CC too");
+assert_eq(dhvani_smf_from_clip(rc0, 48000, 0, 500000), 0, "from_clip: 0 ppq refused");
+assert_eq(dhvani_smf_from_clip(rc0, 48000, 96, 0), 0, "from_clip: tempo 0 refused");
+
+var rc = assert_summary();
+syscall(60, rc);

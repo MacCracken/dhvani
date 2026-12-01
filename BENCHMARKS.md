@@ -132,6 +132,20 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.5.0 — Standard MIDI Files (new rows, no A/B)
+
+`src/smf.cyr` is new in 2.5.0. The rows are two runs in one session. The file is format 1,
+480 ppq: one tempo meta and 10,000 note events on one track, 40,033 bytes. The status
+alternates between note-on and note-off, so running status saves nothing; each pair is 8
+bytes.
+
+| per call (`tests/bench_dsp.bcyr`) | mean (runs 1 / 2) | minimum | per event |
+|----------|------:|------:|------:|
+| `smf parse 10k events` (check + build the event list) | 799 / 809 µs | 777 / 780 µs | ~80 ns |
+| `smf write 10k events` (size pass + fill pass) | 805 / 818 µs | 798 / 804 µs | ~80 ns |
+
+Neither is a real-time path: both allocate their result.
+
 ## 2.4.3 — the multiband extras (same box, one session, interleaved)
 
 The 2.4.2 tag against the working tree, in the order 2.4.2 → new → 2.4.2 → new (load
