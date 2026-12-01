@@ -42,6 +42,7 @@ src/
 ├── compressor.cyr     Compressor (envelope follower, soft knee, makeup gain)
 ├── multiband.cyr      MultibandCompressor (LR4 crossovers + a compressor per band; 2.3.4, ADR 007)
 ├── stretch.cyr        time stretch + pitch shift (phase vocoder, offline; 2.4.0, ADR 008)
+├── stretch_rt.cyr     Stretcher: the vocoder streamed, push / pull, alloc-free (2.4.1, ADR 009)
 ├── limiter.cyr        EnvelopeLimiter (brick-wall)
 ├── reverb.cyr         Reverb (Schroeder/Freeverb, 4 combs + 2 allpasses)
 ├── delay.cyr          DelayLine + ModulatedDelay (chorus/flanger)

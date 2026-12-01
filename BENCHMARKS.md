@@ -132,6 +132,35 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.4.1 — the real-time stretcher and the table read-back (same box, one session, interleaved)
+
+The 2.4.0 tag against the working tree, run in the order 2.4.0 → new → 2.4.0 → new.
+- **Noise.** Another job held about two cores for part of the session (load average 6).
+  That inflated some runs' means: eq 3-band read 41–48 µs in two runs whose minimum was
+  24.2 µs. An isolation run put the same binary at 25.4 and then 49.0 µs.
+- **So the table gives per-row minimums**, which are robust to that. The vocoder rows run
+  5 iterations each, so their minimum is their mean.
+
+| per call (`tests/bench_dsp.bcyr`), minimum | 2.4.0 | new | change |
+|----------|------:|------:|--------:|
+| `pitch 1s st +3 st` (offline) | 482.6 / 596.3 ms | **181.5 / 182.8 ms** | 2.6–3.3× faster |
+| `stretch 1s st 1.25x` (offline) | 154.2 / 196.2 ms | 145.2 / 145.7 ms | same code (bit-identical output); the 2.4.0 runs caught the noise |
+| `eq 3-band stereo 512` | 24.2 / 24.0 µs | 24.2 / 25.7 µs | untouched |
+| `conv 4k-ir st 512` | 560.9 / 560.6 µs | 562.5 / 562.0 µs | untouched |
+| `mbcomp 3b st 512` | 225.4 / 225.1 µs | 224.7 / 224.5 µs | untouched |
+
+New rows (the two minimums):
+
+| per call | minimum | × real time |
+|----------|------:|------:|
+| `rt pitch +3 st 512`: `process()` of 512 stereo frames, primed | **1.53 ms** | 13% of one core (a block is 11.6 ms) |
+| `rt stretch 1.25 512`: push 512 stereo frames, pull up to 1,024 | **1.03 ms** | 9% |
+
+- **The offline pitch shift.** It was 70% read-back in 2.4.0. With the table kernel, a tap
+  is two loads and a multiply-add instead of a sin and three cos.
+- **The streaming rows** do the offline vocoder's arithmetic plus the FIFO copies, and
+  allocate nothing.
+
 ## 2.4.0 — time stretch and pitch shift (new rows, no A/B)
 
 `src/stretch.cyr` is new in 2.4.0 and offline (buffer to buffer), so its rows are

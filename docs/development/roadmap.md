@@ -1,12 +1,13 @@
 # dhvani — Roadmap
 
-> What is left after 2.3.4, in release order. What shipped is in
+> What is left after 2.4.1, in release order. What shipped is in
 > [`CHANGELOG.md`](../../CHANGELOG.md); live state in [`state.md`](state.md); per-module
 > parity in [`port-audit.md`](port-audit.md).
 >
 > The Rust → Cyrius port is complete as of 2.0.0, with every portable module ported and
 > tested against `rust-old/`. 2.1–2.3 added device I/O, g2p, SIMD, two hardening sweeps
-> and the multiband compressor.
+> and the multiband compressor. 2.4.0 added the offline phase vocoder (time stretch,
+> pitch shift; ADR 008), and 2.4.1 its real-time form (ADR 009).
 >
 > Rules for the work below:
 > - **No oracle.** None of it exists in `rust-old/`, so each new module gets an ADR that
@@ -16,30 +17,8 @@
 > - **One change at a time.** Every bullet is its own change, tested and benched before
 >   the next.
 
-## 2.4.x — Advanced DSP: time, pitch, noise
+## 2.4.x — Advanced DSP: noise suppression, multiband extras
 
-- **2.4.0 — Offline time stretch and pitch shift, and the AVX2 gate's OS check.**
-  - **AVX2 gate.** `dh_simd_wide_len` checks OSXSAVE, XCR0 and the maximum CPUID leaf
-    itself, until the stdlib fix lands.
-    - The stdlib bug is filed as cyrius
-      `docs/development/issues/2026-11-19-simd-has-avx2-skips-the-os-check.md`.
-    - Until then, a CPU that reports AVX2 on an OS that has not enabled the ymm state
-      gets SIGILL from the first 256-bit kernel.
-    - This is the last open item from the 2.3.3 sweep.
-  - **Time stretch and pitch shift.** A phase vocoder working buffer to buffer (ADR 008):
-    - `dhvani_time_stretch(buf, ratio)` for ratios 0.25–4×;
-    - `dhvani_pitch_shift(buf, semitones)` for ±24 semitones, keeping the length.
-
-    It is checked against analytic references:
-    - ratio 1 rebuilds the input;
-    - a stationary sine keeps its frequency and level when stretched;
-    - shifting by a factor p moves it to f·p at the same length.
-- **2.4.1 — Real-time time stretch and pitch shift.**
-  - A streaming processor: the caller pushes input blocks and pulls output, and the ratio
-    and pitch can change while it runs. It allocates nothing per block and reports its
-    latency.
-  - Identity phase locking, for a cleaner sound on music.
-  - The use cases are a player's speed control (jalwa) and a DAW's warp (shruti).
 - **2.4.2 — Noise suppression.**
   - A streaming suppressor that tracks the noise floor online (minimum statistics) and
     applies a smoothed Wiener-style gain. It allocates nothing per block and reports its

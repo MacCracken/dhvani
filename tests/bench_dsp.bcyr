@@ -5,14 +5,16 @@
 # compare-and-wrap rings), which hotpath.bcyr and bench_compare.bcyr did not cover; the
 # onset and tempo rows since the streamed flux (after 2.3.3). Every
 # call here has the same signature in 2.3.2, so the file A/Bs across the two, except
-# the three compressor rows added in 2.3.4 (the multiband compressor is new there) and
-# the two vocoder rows added in 2.4.0: drop those to run the file on an older tree. Inputs
+# the three compressor rows added in 2.3.4 (the multiband compressor is new there), the
+# two vocoder rows added in 2.4.0 and the two stretcher rows added in 2.4.1: drop those to
+# run the file on an older tree. Inputs
 # are in-band sines so the in-place, repeated processing stays bounded. Links abaco +
 # the assembled bundle, as a consumer does.
 
 include "lib/abaco.cyr"
 include "dist/dhvani.cyr"
 
+# run fp n times as the bench row `name` and print it
 fn bench_block(name, fp, n) {
     var b = bench_new(name);
     bench_run(b, fp, n);
@@ -33,25 +35,50 @@ var _nr = 0;
 var _pan = 0;
 var _comp = 0;
 var _mbc = 0;
+var _strp = 0;
+var _strt = 0;
+var _strb = 0;
 
+# row: svf lowpass, 512 stereo
 fn b_svf()  { return dhvani_svf_process(_svf, _st512); }
+# row: delay, 512 stereo
 fn b_dly()  { return dhvani_delay_process(_dly, _st512); }
+# row: modulated delay, 512 stereo
 fn b_mdly() { return dhvani_moddelay_process(_mdly, _st512); }
+# row: reverb, 512 stereo
 fn b_rev()  { return dhvani_reverb_process(_rev, _st512); }
+# row: 3-band EQ, 512 stereo
 fn b_eq()   { return dhvani_eq_process(_eq, _st512); }
+# row: 4096-tap convolution, 512 stereo
 fn b_conv() { return dhvani_conv_process(_conv, _st512); }
+# row: noise reduction, 4096 stereo
 fn b_nr()   { return dhvani_noise_reducer_process(_nr, _st4096, F64_HALF); }
+# row: panner, 512 stereo
 fn b_pan()  { return dhvani_pan_process(_pan, _st512); }
+# row: waveform summary, 1 s stereo
 fn b_wave() { return dhvani_waveform_compute(_st1s, 100); }
+# row: sinc resample to 48 kHz, 1 s stereo
 fn b_rsmp() { return dhvani_resample_sinc(_st1s, 48000, DH_RESAMPLE_GOOD); }
+# row: onset detection, 1 s stereo
 fn b_ons()  { return dhvani_detect_onsets(_st1s, 2048, 512, 0.3); }
+# row: tempo detection, 1 s stereo
 fn b_tmpo() { return dhvani_detect_tempo(_st1s, 60.0, 200.0); }
+# row: compressor, 512 stereo
 fn b_comp() { return dhvani_comp_process(_comp, _st512); }
+# row: 3-band multiband compressor, 512 stereo
 fn b_mbc()  { return dhvani_mbcomp_process(_mbc, _st512); }
+# row: the same, 1 s stereo
 fn b_mbc1s() { return dhvani_mbcomp_process(_mbc, _st1s); }
+# row: offline time stretch 1.25x, 1 s stereo
 fn b_tst()  { return dhvani_time_stretch(_st1s, 1.25); }
+# row: offline pitch shift +3 semitones, 1 s stereo
 fn b_psh()  { return dhvani_pitch_shift(_st1s, 3.0); }
+# row: real-time pitch +3 semitones, process() of 512 stereo
+fn b_strp() { return dhvani_stretcher_process(_strp, _st512); }
+# row: real-time stretch 1.25, push 512 then pull
+fn b_strt() { dhvani_stretcher_push(_strt, _st512); return dhvani_stretcher_pull(_strt, _strb); }
 
+# 440 Hz left / 660 Hz right at 0.5, frames long
 fn stereo_sine(frames, sr) {
     var v = vec_new();
     var i = 0;
@@ -64,6 +91,7 @@ fn stereo_sine(frames, sr) {
     return dhvani_buffer_from_interleaved(v, 2, sr);
 }
 
+# set up every processor, then run each row
 fn main() {
     alloc_init();
     _st512 = stereo_sine(512, 44100);
@@ -92,6 +120,12 @@ fn main() {
     vec_push(mbx, f64_from(200));
     vec_push(mbx, f64_from(2000));
     _mbc = dhvani_mbcomp_new(mbx, 44100, 2);
+    _strp = dhvani_stretcher_new(2, 44100, 2048, 512);
+    dhvani_stretcher_set_pitch_semitones(_strp, 3.0);
+    dhvani_stretcher_prime(_strp);
+    _strt = dhvani_stretcher_new(2, 44100, 2048, 1024);
+    dhvani_stretcher_set_stretch(_strt, 1.25);
+    _strb = dhvani_buffer_silence(2, 1024, 44100);
 
     bench_block("svf lp stereo 512   ", &b_svf, 5000);
     bench_block("delay stereo 512    ", &b_dly, 5000);
@@ -110,6 +144,8 @@ fn main() {
     bench_block("mbcomp 3b 1s stereo ", &b_mbc1s, 50);
     bench_block("stretch 1s st 1.25x ", &b_tst, 5);
     bench_block("pitch 1s st +3 st   ", &b_psh, 5);
+    bench_block("rt pitch +3 st 512  ", &b_strp, 2000);
+    bench_block("rt stretch 1.25 512 ", &b_strt, 2000);
     return 0;
 }
 

@@ -1,0 +1,466 @@
+# stretch_rt.tcyr -- tests for src/stretch_rt.cyr (new in 2.4.1; no rust-old oracle).
+# The reference is the offline vocoder (tests/stretch.tcyr checks that one analytically):
+# with fixed settings the stream must equal dhvani_time_stretch_win /
+# dhvani_pitch_shift_ratio_win bit for bit, whatever the push and pull block sizes. On top:
+# the real-time contract (prime, then full blocks; 0 bytes per call), the latency bound,
+# settings changed mid-stream, and the argument and finish rules.
+# Design: docs/decisions/009-realtime-time-pitch.md.
+
+include "src/error.cyr"
+include "src/simd.cyr"
+include "src/buffer.cyr"
+include "lib/abaco.cyr"
+include "src/analysis.cyr"
+include "src/fft.cyr"
+include "src/resample.cyr"
+include "src/stretch.cyr"
+include "src/stretch_rt.cyr"
+
+alloc_init();
+
+# ---- helpers ----
+# assert a < b, as f64
+fn assert_flt(a, b, name) { return assert(f64_lt(a, b) == 1, name); }
+var _seed = 2024;
+# deterministic noise in [-0.5, 0.5) (an LCG)
+fn noise() {
+    _seed = (_seed * 1103515245 + 12345) & 0x7FFFFFFF;
+    return f64_sub(f64_div(f64_from(_seed), 2147483648.0), F64_HALF);
+}
+# a buffer of noise(), interleaved
+fn noise_buf(frames, ch, sr) {
+    var v = dh_vec_zeros(frames * ch);
+    var i = 0;
+    while (i < frames * ch) { vec_set(v, i, noise()); i = i + 1; }
+    return dhvani_buffer_from_interleaved(v, ch, sr);
+}
+# amp * sin(2 pi freq i / sr) on every channel
+fn sine_buf(freq, amp, frames, ch, sr) {
+    var v = dh_vec_zeros(frames * ch);
+    var i = 0;
+    while (i < frames) {
+        var x = f64_mul(amp, f64_sin(f64_div(f64_mul(f64_mul(F64_TAU, freq), f64_from(i)), f64_from(sr))));
+        var c = 0;
+        while (c < ch) { vec_set(v, i * ch + c, x); c = c + 1; }
+        i = i + 1;
+    }
+    return dhvani_buffer_from_interleaved(v, ch, sr);
+}
+# 1 iff a and b hold the same sample bits
+fn same_bits(a, b) {
+    var x = dhvani_buffer_samples(a);
+    var y = dhvani_buffer_samples(b);
+    if (vec_len(x) != vec_len(y)) { return 0; }
+    var i = 0;
+    while (i < vec_len(x)) { if (vec_get(x, i) != vec_get(y, i)) { return 0; } i = i + 1; }
+    return 1;
+}
+# 1 iff every sample of b is finite
+fn all_finite(b) {
+    var s = dhvani_buffer_samples(b);
+    var i = 0;
+    while (i < vec_len(s)) { if (dhvani_is_finite(vec_get(s, i)) == 0) { return 0; } i = i + 1; }
+    return 1;
+}
+# frames [from, from + n) of src as a new buffer
+fn slice(src, from, n) {
+    var ch = DhAudioBuffer_channels(src);
+    var v = dh_vec_zeros(n * ch);
+    var s = dhvani_buffer_samples(src);
+    var k = 0;
+    while (k < n * ch) { vec_set(v, k, vec_get(s, from * ch + k)); k = k + 1; }
+    return dhvani_buffer_from_interleaved(v, ch, DhAudioBuffer_sample_rate(src));
+}
+# stream src through st: pushes of the sizes in `ps` (cycled), after each pulls of up to
+# `pull` frames until one comes back short; then finish and drain. Returns everything
+# pulled, as one buffer.
+fn stream_run(st, src, ps, pull) {
+    var ch = DhAudioBuffer_channels(src);
+    var n = DhAudioBuffer_frames(src);
+    var out = vec_new();
+    var pb = dhvani_buffer_silence(ch, pull, DhAudioBuffer_sample_rate(src));
+    var pv = dhvani_buffer_samples(pb);
+    var at = 0;
+    var i = 0;
+    while (at < n) {
+        var want = dh_imin(vec_get(ps, i % vec_len(ps)), n - at);
+        var piece = slice(src, at, want);
+        var took = dhvani_stretcher_push(st, piece);
+        at = at + took;
+        var got = pull;
+        while (got == pull) {
+            got = dhvani_stretcher_pull(st, pb);
+            var k = 0;
+            while (k < got * ch) { vec_push(out, vec_get(pv, k)); k = k + 1; }
+        }
+        i = i + 1;
+    }
+    dhvani_stretcher_finish(st);
+    var more = 1;
+    while (more > 0) {
+        more = dhvani_stretcher_pull(st, pb);
+        var k2 = 0;
+        while (k2 < more * ch) { vec_push(out, vec_get(pv, k2)); k2 = k2 + 1; }
+    }
+    return dhvani_buffer_from_interleaved(out, ch, DhAudioBuffer_sample_rate(src));
+}
+# a vec of push sizes
+fn sizes3(a, b, c) { var v = vec_new(); vec_push(v, a); vec_push(v, b); vec_push(v, c); return v; }
+# RMS of channel c over frames [from, to)
+fn rms_c(b, c, from, to) {
+    var s = dhvani_buffer_samples(b);
+    var ch = DhAudioBuffer_channels(b);
+    var acc = 0;
+    var i = from;
+    while (i < to) { var x = vec_get(s, i * ch + c); acc = f64_add(acc, f64_mul(x, x)); i = i + 1; }
+    return f64_sqrt(f64_div(acc, f64_from(to - from)));
+}
+# frequency of channel 0 over frames [from, to): interpolated positive zero crossings
+fn zc_freq(b, from, to) {
+    var s = dhvani_buffer_samples(b);
+    var ch = DhAudioBuffer_channels(b);
+    var first = 0;
+    var last = 0;
+    var cnt = 0;
+    var i = from + 1;
+    while (i < to) {
+        var x0 = vec_get(s, (i - 1) * ch);
+        var x1 = vec_get(s, i * ch);
+        if (f64_lt(x0, 0) == 1) {
+            if (f64_ge(x1, 0) == 1) {
+                var t = f64_add(f64_from(i - 1), f64_div(f64_neg(x0), f64_sub(x1, x0)));
+                if (cnt == 0) { first = t; }
+                last = t;
+                cnt = cnt + 1;
+            }
+        }
+        i = i + 1;
+    }
+    if (cnt < 2) { return 0; }
+    return f64_div(f64_mul(f64_from(cnt - 1), f64_from(DhAudioBuffer_sample_rate(b))), f64_sub(last, first));
+}
+# |got - want| / |want|
+fn rel_err(got, want) { return f64_abs(f64_div(f64_sub(got, want), want)); }
+
+var SR = 44100;
+var W = 1024;
+
+# ---- new_validates ----
+test_group("new_validates");
+var nv = dhvani_stretcher_new(2, SR, W, 512);
+assert_neq(nv, 0, "stereo, 1024 window, 512 blocks");
+assert_eq(dhvani_stretcher_channels(nv), 2, "channels");
+assert_eq(dhvani_stretcher_window_size(nv), W, "window_size");
+assert_eq(dhvani_stretcher_stretch(nv), 1.0, "stretch starts at 1");
+assert_eq(dhvani_stretcher_pitch(nv), 1.0, "pitch starts at 1");
+assert_eq(dhvani_stretcher_frames_in(nv) + dhvani_stretcher_frames_out(nv), 0, "nothing pushed or pulled");
+assert_eq(dhvani_stretcher_is_finished(nv), 0, "not finished");
+assert_eq(dhvani_stretcher_new(0, SR, W, 512), 0, "0 channels");
+assert_eq(dhvani_stretcher_new(1, 0, W, 512), 0, "rate 0");
+assert_eq(dhvani_stretcher_new(1, DH_MAX_SAMPLE_RATE + 1, W, 512), 0, "rate past the max");
+assert_eq(dhvani_stretcher_new(1, SR, 1000, 512), 0, "window not a power of two");
+assert_eq(dhvani_stretcher_new(1, SR, 128, 512), 0, "window under 256");
+assert_eq(dhvani_stretcher_new(1, SR, W, 0), 0, "max_block 0");
+assert_eq(dhvani_stretcher_new(1, SR, W, DH_STR_MAX_BLOCK + 1), 0, "max_block past the max");
+assert_eq(dhvani_stretcher_new(VEC_CAP_MAX, SR, W, 512), 0, "FIFOs too large for a vec");
+
+# ---- stream_equals_offline_stretch ----
+# Fixed stretch, pitch 1: the stream is dhvani_time_stretch_win, bit for bit, for push
+# blocks of 1 .. 3000 frames and pulls of 1 .. 4096.
+test_group("stream_equals_offline_stretch");
+var es_src = noise_buf(6000, 2, SR);
+# 1 iff streaming src at stretch r equals dhvani_time_stretch_win bit for bit
+fn stretch_matches(src, r, w, ps, pull) {
+    var st = dhvani_stretcher_new(DhAudioBuffer_channels(src), SR, w, 4096);
+    dhvani_stretcher_set_stretch(st, r);
+    return same_bits(stream_run(st, src, ps, pull), dhvani_time_stretch_win(src, r, w));
+}
+assert_eq(stretch_matches(es_src, 1.0, W, sizes3(512, 512, 512), 512), 1, "ratio 1, 512 blocks");
+assert_eq(stretch_matches(es_src, 1.25, W, sizes3(7, 300, 1), 64), 1, "ratio 1.25, ragged blocks");
+assert_eq(stretch_matches(es_src, 0.25, W, sizes3(3000, 17, 900), 4096), 1, "ratio 0.25, large pushes");
+assert_eq(stretch_matches(es_src, 4.0, W, sizes3(100, 100, 100), 1), 1, "ratio 4, pulls of 1");
+assert_eq(stretch_matches(es_src, 0.8, 2048, sizes3(256, 1024, 33), 700), 1, "ratio 0.8, window 2048");
+assert_eq(stretch_matches(noise_buf(3001, 1, SR), 1.7, 512, sizes3(1, 2, 3), 5), 1,
+  "mono, window 512, 1-3 frame pushes");
+
+# ---- stream_equals_offline_pitch ----
+test_group("stream_equals_offline_pitch");
+# 1 iff streaming src at pitch p equals dhvani_pitch_shift_ratio_win bit for bit
+fn pitch_matches(src, p, w, ps, pull) {
+    var st = dhvani_stretcher_new(DhAudioBuffer_channels(src), SR, w, 4096);
+    dhvani_stretcher_set_pitch(st, p);
+    return same_bits(stream_run(st, src, ps, pull), dhvani_pitch_shift_ratio_win(src, p, w));
+}
+assert_eq(pitch_matches(es_src, 1.5, W, sizes3(512, 512, 512), 512), 1, "pitch 1.5, 512 blocks");
+assert_eq(pitch_matches(es_src, 0.5, W, sizes3(7, 300, 1), 64), 1, "pitch 0.5, ragged blocks");
+assert_eq(pitch_matches(es_src, 4.0, W, sizes3(1000, 3, 77), 4096), 1, "pitch 4");
+assert_eq(pitch_matches(es_src, 0.25, W, sizes3(64, 64, 64), 3), 1, "pitch 0.25");
+assert_eq(pitch_matches(noise_buf(4000, 1, SR), f64_pow(2.0, f64_div(7.0, 12.0)), 2048, sizes3(480, 480, 480), 480), 1,
+  "+7 semitones, window 2048, mono");
+
+# ---- prime_gives_full_blocks ----
+# The real-time contract at stretch 1: after prime(), every process() of B frames returns
+# B, at any pitch; at pitch 1 the output is the input delayed by latency_frames().
+test_group("prime_gives_full_blocks");
+# primed at pitch p, the number of b-frame process() calls (of `blocks`) that came back short
+fn full_blocks(p, b, blocks) {
+    var st = dhvani_stretcher_new(2, SR, W, b);
+    dhvani_stretcher_set_pitch(st, p);
+    dhvani_stretcher_prime(st);
+    var src = noise_buf(b * blocks, 2, SR);
+    var short = 0;
+    var k = 0;
+    while (k < blocks) {
+        if (dhvani_stretcher_process(st, slice(src, k * b, b)) != b) { short = short + 1; }
+        k = k + 1;
+    }
+    return short;
+}
+assert_eq(full_blocks(1.0, 256, 40), 0, "pitch 1, 256-frame blocks");
+assert_eq(full_blocks(0.25, 64, 200), 0, "pitch 0.25, 64-frame blocks");
+assert_eq(full_blocks(0.5, 480, 40), 0, "pitch 0.5, 480-frame blocks");
+assert_eq(full_blocks(1.5, 128, 60), 0, "pitch 1.5, 128-frame blocks");
+assert_eq(full_blocks(4.0, 1000, 20), 0, "pitch 4, 1000-frame blocks");
+var dl = dhvani_stretcher_new(1, SR, W, 300);
+dhvani_stretcher_prime(dl);
+var dl_l = dhvani_stretcher_latency_frames(dl);
+var dl_src = noise_buf(300 * 30, 1, SR);
+var dl_out = dh_vec_zeros(300 * 30);
+var dl_k = 0;
+while (dl_k < 30) {
+    var dl_b = slice(dl_src, dl_k * 300, 300);
+    dhvani_stretcher_process(dl, dl_b);
+    var dl_i = 0;
+    var dl_bs = dhvani_buffer_samples(dl_b);
+    while (dl_i < 300) { vec_set(dl_out, dl_k * 300 + dl_i, vec_get(dl_bs, dl_i)); dl_i = dl_i + 1; }
+    dl_k = dl_k + 1;
+}
+var dl_err = 0;
+var dl_j = 0;
+while (dl_j < 300 * 30) {
+    var dl_want = 0;
+    if (dl_j >= dl_l) { dl_want = vec_get(dhvani_buffer_samples(dl_src), dl_j - dl_l); }
+    var dl_d = f64_abs(f64_sub(vec_get(dl_out, dl_j), dl_want));
+    if (f64_gt(dl_d, dl_err) == 1) { dl_err = dl_d; }
+    dl_j = dl_j + 1;
+}
+assert_flt(dl_err, 0.000000001, "pitch 1: the output is the input, latency_frames() late");
+
+# ---- latency_is_a_tight_bound ----
+# Push one frame at a time and pull all that is ready: the largest lookahead seen (input
+# frames pushed beyond output frame j + 1) is within the reported latency, and the report
+# is at most one analysis hop above it.
+test_group("latency_is_a_tight_bound");
+# the largest input lookahead seen, pushing one frame at a time at pitch p
+fn lookahead_seen(p) {
+    var st = dhvani_stretcher_new(1, SR, W, 64);
+    dhvani_stretcher_set_pitch(st, p);
+    var one = dhvani_buffer_silence(1, 1, SR);
+    var pb = dhvani_buffer_silence(1, 64, SR);
+    var worst = 0;
+    var pushed = 0;
+    while (pushed < 6000) {
+        vec_set(dhvani_buffer_samples(one), 0, noise());
+        pushed = pushed + dhvani_stretcher_push(st, one);
+        var before = dhvani_stretcher_frames_out(st);
+        var got = dhvani_stretcher_pull(st, pb);
+        var j = before;
+        while (j < before + got) {
+            var la = pushed - (j + 1);
+            if (la > worst) { worst = la; }
+            j = j + 1;
+        }
+    }
+    return worst;
+}
+# latency_frames() of a fresh stretcher at pitch p
+fn latency_at(p) {
+    var st = dhvani_stretcher_new(1, SR, W, 64);
+    dhvani_stretcher_set_pitch(st, p);
+    return dhvani_stretcher_latency_frames(st);
+}
+var lt_p = vec_new();
+vec_push(lt_p, 1.0);
+vec_push(lt_p, 0.5);
+vec_push(lt_p, 2.0);
+vec_push(lt_p, 0.25);
+var lt_bad = 0;
+var lt_loose = 0;
+var lt_i = 0;
+while (lt_i < vec_len(lt_p)) {
+    var lt_seen = lookahead_seen(vec_get(lt_p, lt_i));
+    var lt_rep = latency_at(vec_get(lt_p, lt_i));
+    if (lt_seen > lt_rep) { lt_bad = lt_bad + 1; }
+    var lt_hop = f64_to(f64_ceil(f64_div(f64_from(W / 4), vec_get(lt_p, lt_i))));
+    if (lt_rep - lt_seen > lt_hop + 2) { lt_loose = lt_loose + 1; }
+    lt_i = lt_i + 1;
+}
+assert_eq(lt_bad, 0, "seen lookahead never exceeds latency_frames() (pitch 1, 0.5, 2, 0.25)");
+assert_eq(lt_loose, 0, "latency_frames() within one analysis hop of what is seen");
+assert_eq(latency_at(1.0), W / 2 + W / 2 + 1, "pitch 1: N/2 + ceil(N/2 + 0.5)");
+
+# ---- settings_change_mid_stream ----
+# A 440 Hz sine: stretch 1 -> 1.5 a third of the way in, then pitch +12 two thirds in. Every
+# sample is finite, the level holds in each steady stretch, and after the pitch change the
+# tone is 880 Hz. The output length follows the last settings.
+test_group("settings_change_mid_stream");
+var sm = dhvani_stretcher_new(1, SR, W, 512);
+var sm_src = sine_buf(440.0, F64_HALF, 44100, 1, SR);
+var sm_out = vec_new();
+var sm_pb = dhvani_buffer_silence(1, 512, SR);
+var sm_at = 0;
+var sm_mark1 = 0;
+var sm_mark2 = 0;
+while (sm_at < 44100) {
+    if (sm_at == 14848) { dhvani_stretcher_set_stretch(sm, 1.5); sm_mark1 = vec_len(sm_out); }
+    if (sm_at == 29696) { dhvani_stretcher_set_pitch_semitones(sm, 12.0); sm_mark2 = vec_len(sm_out); }
+    sm_at = sm_at + dhvani_stretcher_push(sm, slice(sm_src, sm_at, dh_imin(512, 44100 - sm_at)));
+    var sm_got = 512;
+    while (sm_got == 512) {
+        sm_got = dhvani_stretcher_pull(sm, sm_pb);
+        var sm_k = 0;
+        while (sm_k < sm_got) { vec_push(sm_out, vec_get(dhvani_buffer_samples(sm_pb), sm_k)); sm_k = sm_k + 1; }
+    }
+}
+dhvani_stretcher_finish(sm);
+var sm_more = 1;
+while (sm_more > 0) {
+    sm_more = dhvani_stretcher_pull(sm, sm_pb);
+    var sm_k2 = 0;
+    while (sm_k2 < sm_more) { vec_push(sm_out, vec_get(dhvani_buffer_samples(sm_pb), sm_k2)); sm_k2 = sm_k2 + 1; }
+}
+var sm_b = dhvani_buffer_from_interleaved(sm_out, 1, SR);
+var sm_n = vec_len(sm_out);
+var sm_want_rms = f64_div(F64_HALF, f64_sqrt(2.0));
+assert_eq(all_finite(sm_b), 1, "every sample finite across the changes");
+assert_flt(rel_err(rms_c(sm_b, 0, 2048, sm_mark1 - 2048), sm_want_rms), 0.015, "level before the stretch change");
+assert_flt(rel_err(rms_c(sm_b, 0, sm_mark1 + 4096, sm_mark2 - 2048), sm_want_rms), 0.015, "level at stretch 1.5");
+assert_flt(rel_err(zc_freq(sm_b, sm_mark1 + 4096, sm_mark2 - 2048), 440.0), 0.0001, "still 440 Hz at stretch 1.5");
+assert_flt(rel_err(zc_freq(sm_b, sm_mark2 + 6144, sm_n - 2048), 880.0), 0.001, "880 Hz after +12 semitones");
+assert_flt(rel_err(rms_c(sm_b, 0, sm_mark2 + 6144, sm_n - 2048), sm_want_rms), 0.015, "level after the pitch change");
+var sm_expect = f64_add(f64_add(14848.0, f64_mul(14848.0, 1.5)), f64_mul(f64_from(44100 - 29696), 1.5));
+assert_flt(f64_abs(f64_sub(f64_from(sm_n), sm_expect)), 1100.0,
+  "length ~ 14848 + 1.5 x the rest (to within one window of lookahead)");
+
+# ---- process_allocates_nothing ----
+test_group("process_allocates_nothing");
+var al = dhvani_stretcher_new(2, SR, 2048, 512);
+dhvani_stretcher_set_pitch_semitones(al, 3.0);
+dhvani_stretcher_prime(al);
+var al_blk = noise_buf(512, 2, SR);
+var al_pb = dhvani_buffer_silence(2, 512, SR);
+var al_u = alloc_used();
+var al_k = 0;
+while (al_k < 100) {
+    dhvani_stretcher_process(al, al_blk);
+    if (al_k == 40) { dhvani_stretcher_set_pitch(al, 0.7); }
+    if (al_k == 60) { dhvani_stretcher_set_pitch_semitones(al, f64_neg(5.0)); }
+    al_k = al_k + 1;
+}
+dhvani_stretcher_set_stretch(al, 1.3);
+al_k = 0;
+while (al_k < 50) {
+    dhvani_stretcher_push(al, al_blk);
+    dhvani_stretcher_pull(al, al_pb);
+    al_k = al_k + 1;
+}
+var al_lat = dhvani_stretcher_latency_frames(al);
+dhvani_stretcher_finish(al);
+while (dhvani_stretcher_pull(al, al_pb) > 0) { al_k = al_k + 1; }
+dhvani_stretcher_reset(al);
+dhvani_stretcher_prime(al);
+assert_eq(alloc_used() - al_u, 0, "process / push / pull / setters / finish / reset / prime: 0 bytes");
+assert_gt(al_lat, 0, "latency read in the window");
+
+# ---- non_finite_input_reads_as_zero ----
+test_group("non_finite_input_reads_as_zero");
+var nf_a = noise_buf(3000, 2, SR);
+var nf_b = slice(nf_a, 0, 3000);
+vec_set(dhvani_buffer_samples(nf_a), 41, DH_NAN);
+vec_set(dhvani_buffer_samples(nf_a), 4001, DH_POS_INF);
+vec_set(dhvani_buffer_samples(nf_b), 41, 0);
+vec_set(dhvani_buffer_samples(nf_b), 4001, 0);
+var nf_s1 = dhvani_stretcher_new(2, SR, W, 512);
+var nf_s2 = dhvani_stretcher_new(2, SR, W, 512);
+dhvani_stretcher_set_pitch(nf_s1, 1.3);
+dhvani_stretcher_set_pitch(nf_s2, 1.3);
+var nf_o1 = stream_run(nf_s1, nf_a, sizes3(256, 256, 256), 256);
+assert_eq(all_finite(nf_o1), 1, "output finite");
+assert_eq(same_bits(nf_o1, stream_run(nf_s2, nf_b, sizes3(256, 256, 256), 256)), 1, "same bits as zeros there");
+
+# ---- channel_mismatch_refused ----
+test_group("channel_mismatch_refused");
+var cm = dhvani_stretcher_new(2, SR, W, 256);
+var cm_m = noise_buf(100, 1, SR);
+var cm_m0 = slice(cm_m, 0, 100);
+assert_eq(dhvani_stretcher_push(cm, cm_m), DHVANI_ERR_INVALID_CHANNELS, "push mono into stereo");
+assert_eq(dhvani_stretcher_pull(cm, cm_m), DHVANI_ERR_INVALID_CHANNELS, "pull into mono");
+assert_eq(dhvani_stretcher_process(cm, cm_m), DHVANI_ERR_INVALID_CHANNELS, "process mono");
+assert_eq(same_bits(cm_m, cm_m0), 1, "the buffer is untouched");
+assert_eq(dhvani_stretcher_frames_in(cm), 0, "nothing was taken");
+
+# ---- setters_validate ----
+test_group("setters_validate");
+var sv = dhvani_stretcher_new(1, SR, W, 256);
+assert_eq(dhvani_stretcher_set_stretch(sv, 0.2), DHVANI_ERR_INVALID_PARAMETER, "stretch 0.2");
+assert_eq(dhvani_stretcher_set_stretch(sv, DH_NAN), DHVANI_ERR_INVALID_PARAMETER, "stretch NaN");
+assert_eq(dhvani_stretcher_set_pitch(sv, 4.5), DHVANI_ERR_INVALID_PARAMETER, "pitch 4.5");
+assert_eq(dhvani_stretcher_set_pitch_semitones(sv, 25.0), DHVANI_ERR_INVALID_PARAMETER, "+25 semitones");
+assert_eq(dhvani_stretcher_set_stretch(sv, 4.0), DHVANI_ERR_NONE, "stretch 4");
+assert_eq(dhvani_stretcher_set_pitch(sv, 2.0), DHVANI_ERR_INVALID_PARAMETER, "pitch 2 at stretch 4: product 8");
+assert_eq(dhvani_stretcher_set_pitch(sv, 0.5), DHVANI_ERR_NONE, "pitch 0.5 at stretch 4: product 2");
+assert_eq(dhvani_stretcher_set_stretch(sv, 0.25), DHVANI_ERR_INVALID_PARAMETER, "stretch 0.25 at pitch 0.5: 0.125");
+assert_eq(dhvani_stretcher_stretch(sv), 4.0, "refused changes leave stretch");
+assert_eq(dhvani_stretcher_pitch(sv), 0.5, "refused changes leave pitch");
+assert_eq(dhvani_stretcher_process(sv, noise_buf(64, 1, SR)), DHVANI_ERR_INVALID_PARAMETER, "process needs stretch 1");
+
+# ---- finish_and_drain ----
+test_group("finish_and_drain");
+var fd = dhvani_stretcher_new(1, SR, W, 1000);
+dhvani_stretcher_set_stretch(fd, 1.5);
+assert_eq(dhvani_stretcher_push(fd, noise_buf(1001, 1, SR)), 1001, "push 1001 frames");
+dhvani_stretcher_finish(fd);
+assert_eq(dhvani_stretcher_is_finished(fd), 1, "finished");
+assert_eq(dhvani_stretcher_push(fd, noise_buf(10, 1, SR)), DHVANI_ERR_INVALID_PARAMETER, "push after finish");
+assert_eq(dhvani_stretcher_set_pitch(fd, 2.0), DHVANI_ERR_INVALID_PARAMETER, "set_pitch after finish");
+var fd_pb = dhvani_buffer_silence(1, 4000, SR);
+assert_eq(dhvani_stretcher_pull(fd, fd_pb), 1502, "drains round(1001 * 1.5) = 1502 frames");
+assert_eq(dhvani_stretcher_pull(fd, fd_pb), 0, "then 0");
+var fd_e = dhvani_stretcher_new(2, SR, W, 64);
+dhvani_stretcher_finish(fd_e);
+assert_eq(dhvani_stretcher_pull(fd_e, dhvani_buffer_silence(2, 64, SR)), 0, "an empty stream drains to nothing");
+
+# ---- backpressure ----
+# A push larger than the FIFOs takes what fits; pulling frees room; the result is still the
+# offline output.
+test_group("backpressure");
+var bp = dhvani_stretcher_new(1, SR, 256, 16);
+dhvani_stretcher_set_pitch(bp, 4.0);
+var bp_src = noise_buf(20000, 1, SR);
+var bp_took = dhvani_stretcher_push(bp, bp_src);
+assert_flt(f64_from(bp_took), 20000.0, "a 20000-frame push into a 16-block stretcher is taken in part");
+assert_gt(bp_took, 0, "but something is taken");
+var bp2 = dhvani_stretcher_new(1, SR, 256, 16);
+dhvani_stretcher_set_pitch(bp2, 4.0);
+var bp_want = dhvani_pitch_shift_ratio_win(bp_src, 4.0, 256);
+assert_eq(same_bits(stream_run(bp2, bp_src, sizes3(20000, 20000, 20000), 4096), bp_want), 1,
+  "pushing what is refused again later still gives the offline output");
+
+# ---- reset_matches_fresh ----
+test_group("reset_matches_fresh");
+var rs = dhvani_stretcher_new(2, SR, W, 512);
+dhvani_stretcher_set_pitch(rs, 1.25);
+var rs_tmp = stream_run(rs, noise_buf(2000, 2, SR), sizes3(300, 300, 300), 300);
+assert_gt(DhAudioBuffer_frames(rs_tmp), 0, "first run produced output");
+dhvani_stretcher_reset(rs);
+assert_eq(dhvani_stretcher_is_finished(rs), 0, "reset clears finish");
+assert_eq(dhvani_stretcher_pitch(rs), 1.25, "reset keeps the pitch");
+var rs_src = noise_buf(2500, 2, SR);
+var rs_fresh = dhvani_stretcher_new(2, SR, W, 512);
+dhvani_stretcher_set_pitch(rs_fresh, 1.25);
+var rs_want = stream_run(rs_fresh, rs_src, sizes3(100, 700, 50), 333);
+assert_eq(same_bits(stream_run(rs, rs_src, sizes3(100, 700, 50), 333), rs_want), 1,
+  "after reset: bit for bit a new stretcher");
+
+var rc = assert_summary();
+syscall(60, rc);

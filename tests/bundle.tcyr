@@ -30,6 +30,9 @@ assert_eq(dhvani_mbcomp_process(mbc, dhvani_buffer_silence(2, 300, 48000)), 0, "
 var tsb = dhvani_time_stretch(dhvani_buffer_silence(2, 1000, 48000), 1.5);
 assert_eq(dhvani_buffer_frames(tsb), 1500, "time stretch (L2, 2.4.0)");
 assert_eq(dhvani_buffer_frames(dhvani_pitch_shift(dhvani_buffer_silence(1, 700, 48000), 3.0)), 700, "pitch shift");
+var rts = dhvani_stretcher_new(2, 48000, 1024, 256);
+dhvani_stretcher_prime(rts);
+assert_eq(dhvani_stretcher_process(rts, dhvani_buffer_silence(2, 256, 48000)), 256, "real-time stretcher (L2, 2.4.1)");
 
 # ---- analysis: spectrum_dft (L1/L2) ----
 test_group("bundle_analysis");

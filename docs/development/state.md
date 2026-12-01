@@ -5,6 +5,16 @@
 
 ## Version
 
+**2.4.1** — **real-time time stretch and pitch shift** (`src/stretch_rt.cyr`, ADR 009).
+- It is a push / pull stretcher. It allocates nothing after `new()` and takes tempo and
+  pitch changes between calls.
+- With fixed settings it equals the offline vocoder bit for bit, for any block sizes.
+- `prime()` plus `process()` gives full blocks at a reported lookahead (2,049 frames at
+  pitch 1, 46 ms).
+- The pitch read-back is now table-driven, so the offline pitch shift is about 3× faster;
+  offline stretch is bit-identical to 2.4.0.
+- No dependency or toolchain change.
+
 **2.4.0** — **time stretch and pitch shift** (`src/stretch.cyr`, ADR 008), the first item of
 the 2.4.x "Advanced DSP" line.
 - It is an offline phase vocoder with identity phase locking. Pitch shift is a stretch
@@ -173,6 +183,9 @@ externalized from the dist like the Wave F siblings; stdlib gained only `hashmap
 (the dictionary `map_*`) — not `mmap`/`bayan` (unreachable, DCE-prune). Parity `tests/g2p.tcyr` (14 one-for-one) +
 `tests/bundle_g2p.tcyr`. **Full CI suite: 1692 assertions across 64 top-level
 suites, all green on 6.4.12** (+ `tests/hw/device.tcyr`, HW-gated, excluded from CI).
+**As of 2.4.1: 68 suites green on 6.7.18**: 2,922 assertions headless (the CI shape).
+- New since 2.4.0: `tests/stretch_rt.tcyr` (76) and +1 bundle.
+
 **As of 2.4.0: 67 suites green on 6.7.18**: 2,845 assertions headless (the CI shape).
 - New since 2.3.4: `tests/stretch.tcyr` (66), +16 simd for the AVX2 gate, +2 bundle.
 
@@ -203,9 +216,9 @@ constants (`DB_SCALE`/`DB_EXP`/`DB_GAIN_EXP`) encoding a wrong `ln(10)` — ~0.0
 error across 8 dhvani DSP modules. Fixed upstream (abaco 2.3.2), re-vendored;
 `dsp_reference` now tests the real shipped dB path.
 
-**Bundle:** `[lib].modules` = all 56 modules in L0→L4 order (54 ports, the 2.3.4
-multiband compressor and the 2.4.0 vocoder); `cyrius distlib` → `dist/dhvani.cyr` (13.7k
-lines at 2.4.0). It **externalizes abaco + the 10 siblings**
+**Bundle:** `[lib].modules` = all 57 modules in L0→L4 order: 54 ports, the 2.3.4
+multiband compressor, the 2.4.0 vocoder and the 2.4.1 stretcher. `cyrius distlib` →
+`dist/dhvani.cyr` (14.5k lines at 2.4.1). It **externalizes abaco + the 10 siblings**
 — dhvani ships only its own auditable code; a consumer links the siblings for the
 features it uses (unused refs DCE-prune). Validated by `tests/bundle.tcyr` (core:
 abaco+dist) + `tests/bundle_synth.tcyr` (synthesis feature: naad chain+abaco+dist).
@@ -239,15 +252,13 @@ Per-module parity ledger + conventions: [`port-audit.md`](port-audit.md).
 
 One `tests/<module>.tcyr` per ported module, each Rust `#[test]` ported one-for-one
 (serde round-trip + Display tests dropped), plus the integration / dsp-reference /
-proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **67 suites, 2,845
-assertions headless** (2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
+proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **68 suites, 2,922
+assertions headless** (2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
 tests, dropped while only the scalar path existed, are ported since 2.3.2.
 
 ## Next
 
 The release lines are in [`roadmap.md`](roadmap.md). Next up:
-- **2.4.1**: real-time time stretch and pitch shift. It includes the table-driven
-  read-back kernel that would also cut the offline pitch shift's 454 ms.
 - **2.4.2**: noise suppression.
 - **2.4.3**: multiband extras.
 

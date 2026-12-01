@@ -7,6 +7,115 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.1] — real-time time stretch and pitch shift
+
+The 2.4.0 phase vocoder, streamed (ADR 009). A push / pull processor allocates nothing
+after `new()`, takes tempo and pitch changes between calls, and with fixed settings
+reproduces the offline output bit for bit. The pitch read-back is now table-driven, which
+makes the offline pitch shift about 3× faster. No dependency or toolchain change (cyrius
+6.7.18).
+
+**68 suites, 2,922 assertions, all green headless** (the CI shape; 2.4.0 had 67 /
+2,845). New: `tests/stretch_rt.tcyr` (76) and +1 bundle.
+- `cyrius audit`: fmt, lint, tests and benches pass. Its docs check still fails, on 471
+  undocumented fns, down from 491. The 2.4.1 code documents every fn it adds.
+
+### Added — the real-time stretcher (`src/stretch_rt.cyr`, ADR 009)
+
+- **`dhvani_stretcher_new(channels, sample_rate, window_size, max_block)`** allocates
+  everything up front:
+  - the input FIFO, the stretched-sample FIFO and the overlap-add accumulator;
+  - per-channel phase rows;
+  - the vocoder scratch, warmed by one FFT so the twiddle table exists before the first
+    real call;
+  - the read-back kernel table.
+- **Streaming:**
+  - `push(buf)` and `pull(buf)` take and give blocks of any size and return frame counts.
+    A full FIFO takes part of a push; pull, then push the rest.
+  - `process(buf)` is push and pull in place, the effect form, for stretch 1.
+  - `prime()` pushes `latency_frames()` of silence, after which `process()` always returns
+    full blocks.
+  - `finish()` ends the input. Pull then drains to round(input × stretch) frames, then
+    returns 0. `reset()` returns to the stream start.
+- **Settings:**
+  - `set_stretch(ratio)`, `set_pitch(factor)` and `set_pitch_semitones(st)` each take
+    0.25–4 (±24 semitones), and their product must also stay in 0.25–4.
+  - A change takes effect from the next vocoder frame and output frame. The positions
+    carry on, so there is no jump.
+- **`latency_frames()`** is the input lookahead: ceil((reach + N/2) / (stretch × pitch) +
+  0.5) + N/2.
+  - 2,049 frames at pitch 1 with the default 2048 window, which is 46 ms at 44.1 kHz.
+  - Output frame 0 lines up with input frame 0, so there is no start delay to discard.
+- **Accessors:** `stretch`, `pitch`, `channels`, `window_size`, `frames_in`, `frames_out`,
+  `is_finished`.
+- **Bad input**, as offline:
+  - a non-finite pushed sample is taken as 0;
+  - a wrong channel count is refused untouched;
+  - a push, or a settings change, after `finish()` is refused.
+- **In the bundle:** `[lib].modules` lists 57 modules, `src/stretch_rt.cyr` after
+  `src/stretch.cyr`. `tests/bundle.tcyr` primes one and processes a block.
+
+### Changed — the offline vocoder shares its frame code and reads back from a table
+
+- **Shared frame code.** `src/stretch.cyr` factors out:
+  - `dh_pv_synth`: one frame on one channel's phase rows (FFT, identity phase locking,
+    inverse FFT, synthesis window);
+  - `dh_pv_read_one`: one read-back frame between absolute tap bounds.
+
+  The offline and streaming paths call the same code.
+- **Offline time stretch is bit-identical to 2.4.0**, for 6 ratios × 2 buffer shapes,
+  checked against the 2.4.0 sources side by side.
+- **The read-back kernel is a table:** the same Blackman-Harris windowed sinc, 1,024
+  entries per zero crossing, 128 KB, built once per process. A weight is a linear
+  interpolation, two loads instead of four trig calls.
+  - It is under 4e-7 of the peak weight from the direct value, and exact at whole
+    crossings, so pitch shift by 0 semitones still rebuilds the input.
+  - Offline pitch-shift output moves by at most 4.9e-7 on ±0.5 noise against 2.4.0.
+  - `pitch 1s st +3 st` drops from 483–596 ms to 182 ms.
+
+### Tests
+
+- **`tests/stretch_rt.tcyr`** (76 assertions, 13 groups). The reference is the offline
+  vocoder:
+  - **Bit for bit against offline.** The stream equals `dhvani_time_stretch_win` at
+    ratios 0.25–4 and `dhvani_pitch_shift_ratio_win` at factors 0.25–4.
+    - Pushes are 1–20000 frames and pulls 1–4096.
+    - Windows are 256, 512, 1024 and 2048, mono and stereo.
+  - **The real-time contract.**
+    - After `prime()`, every `process()` of 64–1000 frames returns full blocks at pitches
+      0.25–4.
+    - At pitch 1 the output is the input delayed by `latency_frames()` (≤ 1e-9).
+  - **The latency bound.** The lookahead actually seen never exceeds the report, and the
+    report is within one analysis hop of it (pitch 0.25, 0.5, 1, 2).
+  - **Settings changed mid-stream.** A 440 Hz sine goes from stretch 1 to 1.5, then +12
+    semitones:
+    - every sample is finite;
+    - the level is within 1.5% in each steady stretch;
+    - 440 Hz holds at 1.5×, and the tone reads 880 Hz after the shift;
+    - the length follows the settings.
+  - **Allocation.** 0 bytes across `process`, `push` / `pull`, every setter, `finish`,
+    `reset` and `prime`.
+  - **The rest:** non-finite input, channel mismatch, setter validation (the product
+    rule), finish-and-drain (1,001 frames at 1.5× give exactly 1,502),
+    backpressure, and reset bit for bit against a fresh stretcher.
+  - **Mutation check.** Twelve mutants are each caught:
+    - keeping the centring pad;
+    - a constant window normalization;
+    - no re-segmenting of the vocoder position;
+    - no re-segmenting of the read-back position;
+    - a latency without the read-back taps;
+    - no input sanitize;
+    - a too-tight FIFO discard;
+    - a floored or ignored output limit;
+    - the first-frame flag never cleared;
+    - no copy path at pitch 1;
+    - an allocation in the vocoder step.
+- **`tests/bench_dsp.bcyr`, two rows:**
+  - `rt pitch +3 st 512` (`process()`): 1.53 ms per 512-frame stereo block, about 13% of
+    one core in real time;
+  - `rt stretch 1.25 512` (push 512, pull): 1.03 ms.
+  - The 22 bench functions now carry doc comments.
+
 ## [2.4.0] — time stretch and pitch shift; the AVX2 gate checks the OS
 
 This opens the 2.4.x "Advanced DSP" line. It adds an offline phase vocoder (ADR 008), and

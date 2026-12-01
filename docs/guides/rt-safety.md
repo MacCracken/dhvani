@@ -21,6 +21,7 @@ Cyrius runs a **free-less bump allocator**: an allocation is never reclaimed, so
 | `Reverb` | `dsp::reverb` | `process()` — pre-allocated delay lines |
 | `ConvolutionReverb` | `dsp::convolution` | `process()`: struct-owned buffers, 0 bytes per block. It streams with one block of latency (`dhvani_conv_latency_frames`), so report it to compensation |
 | `StereoPanner` | `dsp::pan` | `process()` — stateless |
+| `Stretcher` | `stretch_rt` (2.4.1) | `push()` / `pull()` / `process()` and the setters: 0 bytes per call (FIFOs, phase rows and the kernel table are made in `new()`). Input lookahead `dhvani_stretcher_latency_frames()`; `prime()` then `process()` returns full blocks |
 | `Envelope` | `dsp::envelope` | `tick()` — pure arithmetic |
 | `Lfo` | `dsp::lfo` | `tick()` — pure arithmetic |
 | `Oscillator` | `dsp::oscillator` | `sample()` — pure arithmetic |
@@ -38,7 +39,7 @@ Cyrius runs a **free-less bump allocator**: an allocation is never reclaimed, so
 | `dhvani_buffer_silence()` | `buffer` | Constructor allocates |
 | `mix()` | `buffer` | Creates new output buffer |
 | `resample_linear()` / `resample_sinc()` | `buffer::resample` | Allocates output buffer |
-| `dhvani_time_stretch()` / `dhvani_pitch_shift()` | `stretch` (2.4.0) | Offline: allocates the output and O(window + output) scratch per call. The real-time form is roadmap 2.4.1 |
+| `dhvani_time_stretch()` / `dhvani_pitch_shift()` | `stretch` (2.4.0) | Offline: allocates the output and O(window + output) scratch per call. The real-time form is `Stretcher` (2.4.1) |
 | `Graph::compile()` | `graph` | Builds `ExecutionPlan` with `HashMap` allocation |
 | `GraphSwapHandle::swap()` | `graph` | Takes `Mutex` lock (blocks briefly) |
 | `ParametricEq::new()` | `dsp::eq` | Allocates band vector |

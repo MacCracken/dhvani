@@ -1,7 +1,8 @@
 # ADR 008: time stretch and pitch shift are a phase vocoder with identity phase locking
 
 ## Status
-**Accepted** (2026-11-20, 2.4.0). This is the first item of the 2.4.x "Advanced DSP" line
+**Accepted** (2026-11-20, 2.4.0). **Amended by ADR 009** (2.4.1): the per-frame code is
+shared with the real-time stretcher, and the pitch read-back reads its kernel from a table. This is the first item of the 2.4.x "Advanced DSP" line
 (`roadmap.md`). rust-old has no time stretch or pitch shift, so there is no oracle. This
 ADR is the reference that `src/stretch.cyr` and `tests/stretch.tcyr` hold to.
 
@@ -80,8 +81,8 @@ roadmap. dhvani already has the parts a frequency-domain method needs:
   stretch 1.25× and 454 ms to pitch-shift +3 semitones.
   - The pitch read-back dominates the second figure: every tap's weight costs four trig
     calls.
-  - A table-driven kernel (a polyphase table with interpolation) is the 2.4.1 fix. The
-    real-time form needs it anyway.
+  - The table-driven kernel landed in 2.4.1 (ADR 009). The same call takes 182 ms, and
+    offline stretch is unchanged.
 - **Known limits, all demand-gated follow-ups:**
   - Transients smear by about one window (46 ms at the default 2048 / 44.1 kHz); a
     smaller window trades tone smoothness for sharper attacks.

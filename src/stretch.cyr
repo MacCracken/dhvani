@@ -41,6 +41,9 @@ var DH_PV_WINDOW = 2048;        # default analysis/synthesis window (samples)
 var DH_PV_MIN_WINDOW = 256;
 var DH_PV_MAX_WINDOW = 65536;
 var DH_PV_SINC_HALF = 16;       # pitch resampler: windowed-sinc half-width, in zero crossings
+var DH_PV_SINC_RES = 1024;      # kernel table entries per zero crossing (2.4.1)
+var DH_PV_MAX_REACH = 64;       # taps either side at the steepest read-back (factor 4: 16 / (1/4))
+var _dh_pv_sinc_tab = 0;        # the kernel table, built once by dh_pv_sinc_table()
 
 #derive(accessors)
 struct DhPvScratch { window; real; imag; phase_in; phase_out; mag; phase_cur; peaks; peak_psi; }
@@ -106,14 +109,12 @@ fn dh_pv_apos(m, hs, ratio) {
     return f64_to(f64_floor(f64_add(f64_div(f64_mul(f64_from(m), f64_from(hs)), ratio), F64_HALF)));
 }
 
-# phase_out (the previous frame's synthesis phases) -> this frame's, with identity phase
-# locking. Reads mag / phase_cur (this frame) and phase_in (the previous frame's analysis
-# phases); ha is the analysis hop into this frame (>= 1).
-fn dh_pv_lock(sc, nb, ha, hs, bin_w) {
+# psp (the previous frame's synthesis phases) -> this frame's, with identity phase locking.
+# Reads mag / phase_cur (this frame) and php (the previous frame's analysis phases); ha is
+# the analysis hop into this frame (>= 1). php / psp are one channel's phase rows (nb).
+fn dh_pv_lock(sc, nb, ha, hs, bin_w, php, psp) {
     var magp = dh_vec_data(DhPvScratch_mag(sc));
     var curp = dh_vec_data(DhPvScratch_phase_cur(sc));
-    var php = dh_vec_data(DhPvScratch_phase_in(sc));
-    var psp = dh_vec_data(DhPvScratch_phase_out(sc));
     var pkp = dh_vec_data(DhPvScratch_peaks(sc));
     var ppp = dh_vec_data(DhPvScratch_peak_psi(sc));
     var step = f64_div(f64_from(hs), f64_from(ha));
@@ -170,10 +171,13 @@ fn dh_pv_lock(sc, nb, ha, hs, bin_w) {
     return 0;
 }
 
-# one channel: input channel c of `sp` (interleaved, ch channels, n frames) stretched by
-# `ratio` into channel c of `op` (interleaved, ch channels, out_frames frames). `acc` and
-# `norm` are zeroed by the caller and hold (frames_m - 1) * hs + N samples.
-fn dh_pv_channel(sc, sp, ch, c, n, ratio, nw, out_frames, nframes, acc, norm, op) {
+# one frame of the vocoder, on one channel's phase rows php / psp (nb = N/2 + 1 each). On
+# entry the scratch `real` holds the windowed analysis frame (imag is overwritten); on exit
+# it holds the synthesized frame, windowed and scaled, ready to overlap-add. `first` = 1
+# for a stream's first frame (it keeps its analysis phases); ha is the analysis hop into
+# this frame otherwise. Shared by the offline and the streaming paths, so both compute
+# the same bits.
+fn dh_pv_synth(sc, nw, php, psp, first, ha) {
     var hs = nw / 4;
     var half = nw / 2;
     var nb = half + 1;
@@ -182,11 +186,72 @@ fn dh_pv_channel(sc, sp, ch, c, n, ratio, nw, out_frames, nframes, acc, norm, op
     var im = DhPvScratch_imag(sc);
     var rp = dh_vec_data(re);
     var ip = dh_vec_data(im);
+    var inv_n = f64_div(1.0, f64_from(nw));
+    var bin_w = f64_div(F64_TAU, f64_from(nw));   # w_k = k * bin_w (radians per sample)
+    dhvani_fft_in_place(re, im);
+    # analysis magnitudes and phases, bins 0..N/2
+    var magp = dh_vec_data(DhPvScratch_mag(sc));
+    var curp = dh_vec_data(DhPvScratch_phase_cur(sc));
+    var k = 0;
+    while (k < nb) {
+        var xr = load64(rp + k * 8);
+        var xi = load64(ip + k * 8);
+        store64(magp + k * 8, f64_hypot(xr, xi));
+        store64(curp + k * 8, f64_atan2(xi, xr));
+        k = k + 1;
+    }
+    if (first == 1) {
+        k = 0;
+        while (k < nb) { store64(psp + k * 8, load64(curp + k * 8)); k = k + 1; }
+    } else {
+        dh_pv_lock(sc, nb, ha, hs, bin_w, php, psp);
+    }
+    k = 0;
+    while (k < nb) { store64(php + k * 8, load64(curp + k * 8)); k = k + 1; }
+    # the synthesis spectrum: magnitudes at the new phases, mirrored into N/2+1..N-1
+    k = 0;
+    while (k < nb) {
+        var mag = load64(magp + k * 8);
+        var out_ph = load64(psp + k * 8);
+        var yr = f64_mul(mag, f64_cos(out_ph));
+        var yi = f64_mul(mag, f64_sin(out_ph));
+        if (k == 0) { yi = 0; }
+        if (k == half) { yi = 0; }
+        store64(rp + k * 8, yr);
+        # inverse transform by conjugation: IFFT(X) = conj(FFT(conj(X))) / N
+        store64(ip + k * 8, f64_neg(yi));
+        if (k > 0) {
+            if (k < half) {
+                store64(rp + (nw - k) * 8, yr);
+                store64(ip + (nw - k) * 8, yi);
+            }
+        }
+        k = k + 1;
+    }
+    dhvani_fft_in_place(re, im);
+    # synthesis window, in place: real now holds the frame to overlap-add
+    var i = 0;
+    while (i < nw) {
+        store64(rp + i * 8, f64_mul(f64_mul(load64(rp + i * 8), inv_n), load64(wp + i * 8)));
+        i = i + 1;
+    }
+    return 0;
+}
+
+# one channel: input channel c of `sp` (interleaved, ch channels, n frames) stretched by
+# `ratio` into channel c of `op` (interleaved, ch channels, out_frames frames). `acc` and
+# `norm` are zeroed by the caller and hold (frames_m - 1) * hs + N samples.
+fn dh_pv_channel(sc, sp, ch, c, n, ratio, nw, out_frames, nframes, acc, norm, op) {
+    var hs = nw / 4;
+    var half = nw / 2;
+    var wp = dh_vec_data(DhPvScratch_window(sc));
+    var re = DhPvScratch_real(sc);
+    var im = DhPvScratch_imag(sc);
+    var rp = dh_vec_data(re);
+    var ip = dh_vec_data(im);
     var php = dh_vec_data(DhPvScratch_phase_in(sc));
     var psp = dh_vec_data(DhPvScratch_phase_out(sc));
     var ap = dh_vec_data(acc);
-    var inv_n = f64_div(1.0, f64_from(nw));
-    var bin_w = f64_div(F64_TAU, f64_from(nw));   # w_k = k * bin_w (radians per sample)
     var a_prev = 0;
     var m = 0;
     while (m < nframes) {
@@ -206,53 +271,12 @@ fn dh_pv_channel(sc, sp, ch, c, n, ratio, nw, out_frames, nframes, acc, norm, op
             store64(ip + i * 8, 0);
             i = i + 1;
         }
-        dhvani_fft_in_place(re, im);
-        # analysis magnitudes and phases, bins 0..N/2
-        var magp = dh_vec_data(DhPvScratch_mag(sc));
-        var curp = dh_vec_data(DhPvScratch_phase_cur(sc));
-        var k = 0;
-        while (k < nb) {
-            var xr = load64(rp + k * 8);
-            var xi = load64(ip + k * 8);
-            store64(magp + k * 8, f64_hypot(xr, xi));
-            store64(curp + k * 8, f64_atan2(xi, xr));
-            k = k + 1;
-        }
-        if (m == 0) {
-            k = 0;
-            while (k < nb) { store64(psp + k * 8, load64(curp + k * 8)); k = k + 1; }
-        } else {
-            dh_pv_lock(sc, nb, a - a_prev, hs, bin_w);
-        }
-        k = 0;
-        while (k < nb) { store64(php + k * 8, load64(curp + k * 8)); k = k + 1; }
-        # the synthesis spectrum: magnitudes at the new phases, mirrored into N/2+1..N-1
-        k = 0;
-        while (k < nb) {
-            var mag = load64(magp + k * 8);
-            var out_ph = load64(psp + k * 8);
-            var yr = f64_mul(mag, f64_cos(out_ph));
-            var yi = f64_mul(mag, f64_sin(out_ph));
-            if (k == 0) { yi = 0; }
-            if (k == half) { yi = 0; }
-            store64(rp + k * 8, yr);
-            # inverse transform by conjugation: IFFT(X) = conj(FFT(conj(X))) / N
-            store64(ip + k * 8, f64_neg(yi));
-            if (k > 0) {
-                if (k < half) {
-                    store64(rp + (nw - k) * 8, yr);
-                    store64(ip + (nw - k) * 8, yi);
-                }
-            }
-            k = k + 1;
-        }
-        dhvani_fft_in_place(re, im);
-        # synthesis window + overlap-add at m * hs
+        dh_pv_synth(sc, nw, php, psp, m == 0, a - a_prev);
+        # overlap-add the synthesized frame at m * hs
         var base = ap + m * hs * 8;
         i = 0;
         while (i < nw) {
-            var y = f64_mul(f64_mul(load64(rp + i * 8), inv_n), load64(wp + i * 8));
-            store64(base + i * 8, f64_add(load64(base + i * 8), y));
+            store64(base + i * 8, f64_add(load64(base + i * 8), load64(rp + i * 8)));
             i = i + 1;
         }
         a_prev = a;
@@ -347,61 +371,117 @@ fn dhvani_time_stretch_win(buf, ratio, window_size) {
 #must_use
 fn dhvani_time_stretch(buf, ratio) { return dhvani_time_stretch_win(buf, ratio, DH_PV_WINDOW); }
 
-# read `src` (ch channels, src_frames frames) back at `factor` samples per output sample
-# into a new n-frame buffer: windowed sinc, low-passed at 1/factor when factor > 1, each
-# output normalized by its weight sum. The weights are computed once per output frame
-# and shared by the channels.
+# The read-back kernel as a table (2.4.1): the Blackman-Harris windowed sinc
+# (dhvani_resample_windowed_sinc) at DH_PV_SINC_RES points per zero crossing over
+# [0, DH_PV_SINC_HALF], plus one 0 guard entry. A weight is a linear interpolation between
+# two entries, so a tap costs two loads instead of a sin and three cos; at a whole number
+# of crossings it is the table entry itself, the direct value bit for bit. The interpolation
+# error is under 4e-7 of the peak weight (h'' <= pi^2 / 3, step 1/1024). Built once per
+# process, on first use; the real-time processor builds it in new(), never in process.
+#must_use
+fn dh_pv_sinc_table() {
+    if (_dh_pv_sinc_tab != 0) { return _dh_pv_sinc_tab; }
+    var n = DH_PV_SINC_HALF * DH_PV_SINC_RES + 2;
+    var t = dh_vec_zeros(n);
+    if (vec_len(t) != n) { return 0; }
+    var hw = f64_from(DH_PV_SINC_HALF);
+    var res = f64_from(DH_PV_SINC_RES);
+    var i = 0;
+    while (i < n - 1) {
+        vec_set(t, i, dhvani_resample_windowed_sinc(f64_div(f64_from(i), res), hw));
+        i = i + 1;
+    }
+    _dh_pv_sinc_tab = t;
+    return t;
+}
+
+# the kernel at u zero crossings from the centre (any sign), from the table at tp
+#must_use
+fn dh_pv_weight(tp, u) {
+    var a = f64_mul(f64_abs(u), f64_from(DH_PV_SINC_RES));
+    var i = f64_to(f64_floor(a));
+    if (i >= DH_PV_SINC_HALF * DH_PV_SINC_RES) { return 0; }
+    var w0 = load64(tp + i * 8);
+    var w1 = load64(tp + (i + 1) * 8);
+    return f64_add(w0, f64_mul(f64_sub(w1, w0), f64_sub(a, f64_from(i))));
+}
+
+# the read-back cutoff for a factor: 1, or 1/factor when shifting up (anti-alias)
+#must_use
+fn dh_pv_read_fs(factor) {
+    if (f64_gt(factor, 1.0) == 1) { return f64_div(1.0, factor); }
+    return 1.0;
+}
+
+# taps either side of the centre for cutoff fs
+#must_use
+fn dh_pv_read_reach(fs) { return f64_to(f64_ceil(f64_div(f64_from(DH_PV_SINC_HALF), fs))); }
+
+# one output frame of the read-back at source position `pos`: the source sample with
+# absolute index t is at dp + (t - d0) * ch * 8, and only taps t in [lo, hi] are used.
+# The weights go to the row at wp (2 * reach + 1 slots), are shared by the channels, and
+# each output is normalized by their sum (0 when the sum is under 1e-6, or not finite).
+# Writes ch samples at op. Shared by the offline and the streaming paths.
+fn dh_pv_read_one(dp, d0, lo, hi, pos, fs, reach, wp, op, ch) {
+    var tp = dh_vec_data(_dh_pv_sinc_tab);
+    var centre = f64_to(f64_floor(pos));
+    var first = centre - reach;
+    if (first < lo) { first = lo; }
+    var last = centre + reach;
+    if (last > hi) { last = hi; }
+    var cnt = last - first + 1;
+    var c = 0;
+    if (cnt < 1) {
+        while (c < ch) { store64(op + c * 8, 0); c = c + 1; }
+        return 0;
+    }
+    var wsum = 0;
+    var t = 0;
+    while (t < cnt) {
+        var w = dh_pv_weight(tp, f64_mul(f64_sub(pos, f64_from(first + t)), fs));
+        store64(wp + t * 8, w);
+        wsum = f64_add(wsum, w);
+        t = t + 1;
+    }
+    var ok = f64_gt(f64_abs(wsum), 0.000001);
+    var base = dp + (first - d0) * ch * 8;
+    while (c < ch) {
+        var y = 0;
+        if (ok == 1) {
+            var acc = 0;
+            t = 0;
+            while (t < cnt) {
+                acc = f64_add(acc, f64_mul(load64(base + (t * ch + c) * 8), load64(wp + t * 8)));
+                t = t + 1;
+            }
+            y = f64_div(acc, wsum);
+            if (dhvani_is_finite(y) == 0) { y = 0; }
+        }
+        store64(op + c * 8, y);
+        c = c + 1;
+    }
+    return 0;
+}
+
+# read `src` (ch channels) back at `factor` samples per output sample into a new n-frame
+# buffer: output j is dh_pv_read_one at position j * factor over the whole source.
 #must_use
 fn dh_pv_read_at(src, factor, n) {
     var ch = DhAudioBuffer_channels(src);
     var sf = DhAudioBuffer_frames(src);
     var sp = dh_vec_data(DhAudioBuffer_samples(src));
-    var fs = 1.0;
-    if (f64_gt(factor, 1.0) == 1) { fs = f64_div(1.0, factor); }
-    var hw = f64_from(DH_PV_SINC_HALF);
-    var reach = f64_to(f64_ceil(f64_div(hw, fs)));
-    var taps = 2 * reach + 1;
+    if (dh_pv_sinc_table() == 0) { return 0; }
+    var fs = dh_pv_read_fs(factor);
+    var reach = dh_pv_read_reach(fs);
     var out = dh_vec_zeros(n * ch);
-    var wrow = dh_vec_zeros(taps);
+    var wrow = dh_vec_zeros(2 * reach + 1);
     if (vec_len(out) != n * ch) { return 0; }
-    if (vec_len(wrow) != taps) { return 0; }
+    if (vec_len(wrow) != 2 * reach + 1) { return 0; }
     var op = dh_vec_data(out);
     var wp = dh_vec_data(wrow);
     var j = 0;
     while (j < n) {
-        var pos = f64_mul(f64_from(j), factor);
-        var centre = f64_to(f64_floor(pos));
-        var first = centre - reach;
-        if (first < 0) { first = 0; }
-        var last = centre + reach;
-        if (last > sf - 1) { last = sf - 1; }
-        var cnt = last - first + 1;
-        var wsum = 0;
-        var t = 0;
-        while (t < cnt) {
-            var x = f64_mul(f64_sub(pos, f64_from(first + t)), fs);
-            var w = dhvani_resample_windowed_sinc(x, hw);
-            store64(wp + t * 8, w);
-            wsum = f64_add(wsum, w);
-            t = t + 1;
-        }
-        if (cnt > 0) {
-            if (f64_gt(f64_abs(wsum), 0.000001) == 1) {
-                var c = 0;
-                while (c < ch) {
-                    var acc = 0;
-                    t = 0;
-                    while (t < cnt) {
-                        acc = f64_add(acc, f64_mul(load64(sp + ((first + t) * ch + c) * 8), load64(wp + t * 8)));
-                        t = t + 1;
-                    }
-                    var y = f64_div(acc, wsum);
-                    if (dhvani_is_finite(y) == 0) { y = 0; }
-                    store64(op + (j * ch + c) * 8, y);
-                    c = c + 1;
-                }
-            }
-        }
+        dh_pv_read_one(sp, 0, 0, sf - 1, f64_mul(f64_from(j), factor), fs, reach, wp, op + j * ch * 8, ch);
         j = j + 1;
     }
     var ob = alloc(sizeof(DhAudioBuffer));
