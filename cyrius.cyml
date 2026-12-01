@@ -61,6 +61,7 @@ modules = [
     "src/noise_reduction.cyr",
     "src/stretch.cyr",          # 2.4.0: phase-vocoder time stretch + pitch shift (fft + resample)
     "src/stretch_rt.cyr",       # 2.4.1: the same vocoder, streamed (push / pull, alloc-free)
+    "src/denoise.cyr",          # 2.4.2: streaming noise suppression (minimum statistics + Wiener)
     "src/eq.cyr",
     "src/deesser.cyr",
     "src/multiband.cyr",        # 2.3.4: LR4 crossovers + a compressor per band (biquad + compressor)

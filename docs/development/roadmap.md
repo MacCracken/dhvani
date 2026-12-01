@@ -1,13 +1,14 @@
 # dhvani — Roadmap
 
-> What is left after 2.4.1, in release order. What shipped is in
+> What is left after 2.4.2, in release order. What shipped is in
 > [`CHANGELOG.md`](../../CHANGELOG.md); live state in [`state.md`](state.md); per-module
 > parity in [`port-audit.md`](port-audit.md).
 >
 > The Rust → Cyrius port is complete as of 2.0.0, with every portable module ported and
 > tested against `rust-old/`. 2.1–2.3 added device I/O, g2p, SIMD, two hardening sweeps
 > and the multiband compressor. 2.4.0 added the offline phase vocoder (time stretch,
-> pitch shift; ADR 008), and 2.4.1 its real-time form (ADR 009).
+> pitch shift; ADR 008), 2.4.1 its real-time form (ADR 009), and 2.4.2 streaming noise
+> suppression (ADR 010).
 >
 > Rules for the work below:
 > - **No oracle.** None of it exists in `rust-old/`, so each new module gets an ADR that
@@ -17,14 +18,8 @@
 > - **One change at a time.** Every bullet is its own change, tested and benched before
 >   the next.
 
-## 2.4.x — Advanced DSP: noise suppression, multiband extras
+## 2.4.x — Advanced DSP: multiband extras
 
-- **2.4.2 — Noise suppression.**
-  - A streaming suppressor that tracks the noise floor online (minimum statistics) and
-    applies a smoothed Wiener-style gain. It allocates nothing per block and reports its
-    latency.
-  - The 2.0 `noise_reduction` port is different: it needs the whole buffer to estimate
-    its floor.
 - **2.4.3 — Multiband extras** (demand-gated; ADR 007 lists them): a sidechain input,
   band solo and mute, a graph-node wrapper, and a linear-phase (FIR) crossover with its
   latency reported.

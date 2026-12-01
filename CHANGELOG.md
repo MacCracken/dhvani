@@ -7,6 +7,87 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.2] — streaming noise suppression
+
+A live noise suppressor (ADR 010). It tracks the noise floor per bin with minimum
+statistics and applies a decision-directed Wiener gain, in place, at a fixed N − 1 latency,
+allocating nothing per block. No dependency or toolchain change (cyrius 6.7.18).
+
+**69 suites, 2,979 assertions, all green headless** (the CI shape; 2.4.1 had 68 /
+2,922). New: `tests/denoise.tcyr` (56) and +1 bundle.
+- `cyrius audit`: fmt, lint, tests and benches pass. Its docs check still fails, on the 471
+  older undocumented fns; 2.4.2 adds none.
+
+### Added — the noise suppressor (`src/denoise.cyr`, ADR 010)
+
+- **`dhvani_denoiser_new(channels, sample_rate, window_size)`** takes a power-of-two window
+  of 128–16384 (default 1024, 21 ms at 48 kHz). The reduction starts at 20 dB.
+- **`process(buf)`**:
+  - works in place on blocks of any size; output sample j is input sample
+    j − (`latency_frames()` = N − 1), cleaned;
+  - gives the same bits for any block split;
+  - refuses a wrong channel count untouched; bypassed, it leaves the buffer and its state
+    alone.
+- **Settings and readouts:**
+  - `set_reduction_db(0..80)`; 0 dB is an exact delay;
+  - `noise_db(bin)` and `gain_db(bin)`, NaN out of range;
+  - `num_bins`, `reset`, `set_bypass` / `is_bypassed`, `channels`, `window_size`.
+- **How it works:**
+  - **STFT:** a sine window for analysis and synthesis, hop N/2. Their product is Hann,
+    which sums to 1, so the reconstruction is exact.
+  - **Noise floor:** per bin, the channel-mean power, smoothed (α 0.85). Its minimum over
+    the last 96 frames (8 × 12 sub-windows), × 2.0, is the estimate.
+  - **Gain:** Wiener on the decision-directed a priori SNR (α 0.98, floor −30 dB),
+    clamped to [−reduction, 0 dB], shared by all channels.
+- **The bias factor 2.0 (+3.01 dB) is calibrated.**
+  - Over 20 s of white noise at levels 1 to 0.001 and windows 512–2048, the raw minimum
+    sat 2.99–3.06 dB under the true power.
+  - With the factor, the estimate is within −0.05 to +0.02 dB.
+- **Limits** (ADR 010):
+  - a tone held longer than the ~1 s search window counts as noise;
+  - past about 30 dB the setting stops biting on stationary noise (40 dB set gives
+    29.6 dB), the decision-directed residual.
+- **Bad input:**
+  - a NaN or ±Inf sample is taken as 0;
+  - a frame power over 1e30 is held there, so the floor cannot reach Inf;
+  - a non-finite accumulator or output sample becomes 0.
+- **In the bundle:** `[lib].modules` lists 58 modules, `src/denoise.cyr` after
+  `src/stretch_rt.cyr`. `tests/bundle.tcyr` runs one.
+
+### Tests
+
+- **`tests/denoise.tcyr`** (56 assertions, 12 groups). There is no oracle; the references
+  are analytic or statistical:
+  - **Identity:** 0 dB reduction is an exact delay (≤ 1e-12, windows 256–4096, mono and
+    stereo), and an impulse lands exactly N − 1 later.
+  - **Unbiased floor:** the noise estimate sits within 0.5 dB of the true white-noise power
+    at levels 1 and 0.001 and windows 512–2048.
+  - **The reduction:** noise alone comes out at the setting (10 and 20 dB, ±1.5 dB) and
+    past 28 dB at 40.
+  - **Tone bursts** keep their level within 1 dB, and the gaps come down 20 dB.
+  - **Level steps:** after a +12 dB step the estimate still shows the old floor at 0.5 s and
+    is on the new one at 1.5 s. After −12 dB it is within 4 dB at 0.3 s.
+  - **Real time:** any block split gives the same bits, and 0 bytes per call.
+  - **Stereo:** equal channels each come out as the mono output, and a silent channel
+    stays 0.
+  - **The rest:** NaN, Inf and max-magnitude input; settings validation and bypass; reset
+    bit for bit against a fresh suppressor.
+  - **Mutation check.** Eleven mutants are each caught:
+    - no bias factor;
+    - a Hann window in place of the sine window;
+    - a queue one sample short;
+    - no sub-window ring;
+    - power from channel 0 only;
+    - no decision-directed term;
+    - no gain floor;
+    - no input sanitize;
+    - no accumulator sanitize;
+    - an allocation per frame;
+    - sub-windows that never close.
+- **`tests/bench_dsp.bcyr`, two rows:**
+  - `denoise stereo 512`: 0.48 ms per block;
+  - `denoise 1s stereo`: 41.0 ms per second of audio, about 4% of one core.
+
 ## [2.4.1] — real-time time stretch and pitch shift
 
 The 2.4.0 phase vocoder, streamed (ADR 009). A push / pull processor allocates nothing

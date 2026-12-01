@@ -132,6 +132,22 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.4.2 — the noise suppressor (new rows, no A/B)
+
+`src/denoise.cyr` is new in 2.4.2. The rows below are two runs of `tests/bench_dsp.bcyr` in
+one session (load average 3; the other rows matched earlier sessions, e.g. eq 3-band 24.2 µs
+minimum). The input is a stereo sine at 44.1 kHz, window 1024, reduction 20 dB.
+
+| per call | mean (runs 1 / 2) | minimum | × real time |
+|----------|------:|------:|------:|
+| `denoise stereo 512` | 476.8 / 477.4 µs | 455.6 / 454.0 µs | 4.1% of one core (a block is 11.6 ms) |
+| `denoise 1s stereo` | 41.03 / 41.06 ms | 40.93 / 40.91 ms | 4.1% |
+
+- **Per frame** (one every 512 samples), each channel does a 1024-point FFT and an inverse.
+  The 513 bins do the minimum search (8 compares), the decision-directed gain (a few
+  divides) and the gain multiply.
+- **Allocation.** It allocates nothing per call (`tests/denoise.tcyr`).
+
 ## 2.4.1 — the real-time stretcher and the table read-back (same box, one session, interleaved)
 
 The 2.4.0 tag against the working tree, run in the order 2.4.0 → new → 2.4.0 → new.

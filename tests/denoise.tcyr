@@ -1,0 +1,374 @@
+# denoise.tcyr -- tests for src/denoise.cyr (new in 2.4.2; no rust-old oracle).
+# The references are analytic or statistical (docs/decisions/010-noise-suppression.md):
+#   - at 0 dB reduction the output is the input, latency_frames() late (to rounding);
+#   - on white noise of variance s2 a bin's power is s2 * N/2 (sine window), and the noise
+#     estimate must sit on it: the bias factor was calibrated for that, -0.05 .. +0.02 dB;
+#   - noise alone comes out at the reduction set; a tone burst keeps its level;
+#   - the floor follows a level step down at once and up within the 96-frame search.
+# Tolerances come from a calibration over 20 s runs (see the ADR).
+
+include "src/error.cyr"
+include "src/simd.cyr"
+include "src/buffer.cyr"
+include "lib/abaco.cyr"
+include "src/analysis.cyr"
+include "src/fft.cyr"
+include "src/denoise.cyr"
+
+alloc_init();
+
+# ---- helpers ----
+# assert a < b, as f64
+fn assert_flt(a, b, name) { return assert(f64_lt(a, b) == 1, name); }
+var _seed = 31337;
+# deterministic uniform noise in [-0.5, 0.5) (variance 1/12)
+fn noise() {
+    _seed = (_seed * 1103515245 + 12345) & 0x7FFFFFFF;
+    return f64_sub(f64_div(f64_from(_seed), 2147483648.0), F64_HALF);
+}
+# n frames of noise() * amp on ch channels (channel c of frame i is its own draw)
+fn noise_vec(n, ch, amp) {
+    var v = dh_vec_zeros(n * ch);
+    var i = 0;
+    while (i < n * ch) { vec_set(v, i, f64_mul(noise(), amp)); i = i + 1; }
+    return v;
+}
+# a buffer over vec v
+fn buf_of(v, ch) { return dhvani_buffer_from_interleaved(v, ch, 48000); }
+# a buffer copy of vec v
+fn buf_copy(v, ch) { return dhvani_buffer_from_interleaved(dh_vec_copy(v), ch, 48000); }
+# 1 iff vecs a and b hold the same bits
+fn same_vec(a, b) {
+    if (vec_len(a) != vec_len(b)) { return 0; }
+    var i = 0;
+    while (i < vec_len(a)) { if (vec_get(a, i) != vec_get(b, i)) { return 0; } i = i + 1; }
+    return 1;
+}
+# 1 iff every slot of v is finite
+fn all_finite(v) {
+    var i = 0;
+    while (i < vec_len(v)) { if (dhvani_is_finite(vec_get(v, i)) == 0) { return 0; } i = i + 1; }
+    return 1;
+}
+# RMS of v (mono) over [from, to)
+fn rms_range(v, from, to) {
+    var a = 0;
+    var j = from;
+    while (j < to) { a = f64_add(a, f64_mul(vec_get(v, j), vec_get(v, j))); j = j + 1; }
+    return f64_sqrt(f64_div(a, f64_from(to - from)));
+}
+# 10 log10(x)
+fn db10(x) { return f64_mul(10.0, f64_div(f64_ln(x), f64_ln(10.0))); }
+# a new mono suppressor at 48 kHz with window nw and reduction red dB
+fn mk(nw, red) {
+    var d = dhvani_denoiser_new(1, 48000, nw);
+    dhvani_denoiser_set_reduction_db(d, red);
+    return d;
+}
+# process vec v (ch channels) through d in blocks of `blk` frames; returns the output vec
+fn run_blocks(d, v, ch, blk) {
+    var n = vec_len(v) / ch;
+    var out = dh_vec_zeros(n * ch);
+    var at = 0;
+    while (at < n) {
+        var m = dh_imin(blk, n - at);
+        var piece = dh_vec_zeros(m * ch);
+        var k = 0;
+        while (k < m * ch) { vec_set(piece, k, vec_get(v, at * ch + k)); k = k + 1; }
+        dhvani_denoiser_process(d, buf_of(piece, ch));
+        k = 0;
+        while (k < m * ch) { vec_set(out, at * ch + k, vec_get(piece, k)); k = k + 1; }
+        at = at + m;
+    }
+    return out;
+}
+# the mean over bins 1 .. N/2 - 1 of the noise estimate minus the true white-noise power
+# (amp^2 / 12 * N/2), in dB
+fn floor_offset(d, nw, amp) {
+    var want = db10(f64_mul(f64_div(f64_mul(amp, amp), 12.0), f64_from(nw / 2)));
+    var s = 0;
+    var k = 1;
+    while (k < nw / 2) { s = f64_add(s, f64_sub(dhvani_denoiser_noise_db(d, k), want)); k = k + 1; }
+    return f64_div(s, f64_from(nw / 2 - 1));
+}
+
+var SR = 48000;
+
+# ---- new_validates ----
+test_group("new_validates");
+var nv = dhvani_denoiser_new(2, SR, 1024);
+assert_neq(nv, 0, "stereo, 1024");
+assert_eq(dhvani_denoiser_channels(nv), 2, "channels");
+assert_eq(dhvani_denoiser_window_size(nv), 1024, "window_size");
+assert_eq(dhvani_denoiser_num_bins(nv), 513, "num_bins = N/2 + 1");
+assert_eq(dhvani_denoiser_latency_frames(nv), 1023, "latency = N - 1");
+assert_eq(dhvani_denoiser_reduction_db(nv), 20.0, "20 dB by default");
+assert_eq(dhvani_denoiser_is_bypassed(nv), 0, "not bypassed");
+assert_eq(dhvani_denoiser_new(0, SR, 1024), 0, "0 channels");
+assert_eq(dhvani_denoiser_new(1, 0, 1024), 0, "rate 0");
+assert_eq(dhvani_denoiser_new(1, DH_MAX_SAMPLE_RATE + 1, 1024), 0, "rate past the max");
+assert_eq(dhvani_denoiser_new(1, SR, 1000), 0, "window not a power of two");
+assert_eq(dhvani_denoiser_new(1, SR, 64), 0, "window under 128");
+assert_eq(dhvani_denoiser_new(1, SR, 32768), 0, "window over 16384");
+assert_eq(dhvani_denoiser_new(VEC_CAP_MAX, SR, 1024), 0, "rows too large for a vec");
+assert_eq(dhvani_is_finite(dhvani_denoiser_noise_db(nv, 513)), 0, "noise_db past the last bin: NaN");
+assert_eq(dhvani_is_finite(dhvani_denoiser_gain_db(nv, 0 - 1)), 0, "gain_db of bin -1: NaN");
+
+# ---- reduction_zero_is_a_delay ----
+# At 0 dB every gain is 1: the output is the input, N - 1 samples late, to rounding.
+test_group("reduction_zero_is_a_delay");
+# the largest |output - input delayed N - 1| at 0 dB reduction, window nw, blocks of blk
+fn delay_err(nw, ch, blk) {
+    var d = dhvani_denoiser_new(ch, SR, nw);
+    dhvani_denoiser_set_reduction_db(d, 0);
+    var v = noise_vec(6000, ch, 1.0);
+    var o = run_blocks(d, v, ch, blk);
+    var l = nw - 1;
+    var m = 0;
+    var j = 0;
+    while (j < 6000 * ch) {
+        var want = 0;
+        if (j >= l * ch) { want = vec_get(v, j - l * ch); }
+        var e = f64_abs(f64_sub(vec_get(o, j), want));
+        if (f64_gt(e, m) == 1) { m = e; }
+        j = j + 1;
+    }
+    return m;
+}
+assert_flt(delay_err(1024, 1, 512), 0.000000000001, "mono, window 1024");
+assert_flt(delay_err(256, 2, 100), 0.000000000001, "stereo, window 256");
+assert_flt(delay_err(4096, 1, 4096), 0.000000000001, "window 4096");
+var im_v = dh_vec_zeros(3000);
+vec_set(im_v, 10, 1.0);
+var im_o = run_blocks(mk(1024, 0), im_v, 1, 333);
+assert_flt(f64_abs(f64_sub(vec_get(im_o, 10 + 1023), 1.0)), 0.000000000001, "an impulse lands exactly N - 1 later");
+assert_flt(f64_abs(vec_get(im_o, 10 + 1022)), 0.000000000001, "and not a sample earlier");
+
+# ---- noise_floor_is_unbiased ----
+# 6 s of white noise: the estimate, averaged over the bins and over the last 4 s, sits on
+# the true power within 0.5 dB, at levels 1 .. 0.001 and windows 512 .. 2048.
+test_group("noise_floor_is_unbiased");
+# |mean noise-estimate error| (dB) over 4 s of white noise at amp, after a 2 s warm-up
+fn floor_err(nw, amp) {
+    var d = mk(nw, 20.0);
+    var blk = dh_vec_zeros(1000);
+    var s = 0;
+    var cnt = 0;
+    var b = 0;
+    while (b < 288) {
+        var i = 0;
+        while (i < 1000) { vec_set(blk, i, f64_mul(noise(), amp)); i = i + 1; }
+        dhvani_denoiser_process(d, buf_of(blk, 1));
+        if (b >= 96) { s = f64_add(s, floor_offset(d, nw, amp)); cnt = cnt + 1; }
+        b = b + 1;
+    }
+    return f64_abs(f64_div(s, f64_from(cnt)));
+}
+assert_flt(floor_err(1024, 1.0), 0.5, "level 1, window 1024");
+assert_flt(floor_err(1024, 0.001), 0.5, "level 0.001 (-60 dB), window 1024");
+assert_flt(floor_err(512, 0.1), 0.5, "window 512");
+assert_flt(floor_err(2048, 0.1), 0.5, "window 2048");
+
+# ---- noise_alone_comes_out_at_the_reduction ----
+test_group("noise_alone_comes_out_at_the_reduction");
+# output / input RMS of 4 s of white noise at reduction red dB, over the last 2 s
+fn noise_gain(red) {
+    var v = noise_vec(SR * 4, 1, 0.1);
+    var o = run_blocks(mk(1024, red), v, 1, 480);
+    return f64_div(rms_range(o, SR * 2, SR * 4), rms_range(v, SR * 2 - 1023, SR * 4 - 1023));
+}
+var na_20 = noise_gain(20.0);
+assert_flt(f64_abs(f64_sub(db10(f64_mul(na_20, na_20)), f64_neg(20.0))), 1.5, "20 dB set: noise down 20 dB (+-1.5)");
+var na_10 = noise_gain(10.0);
+assert_flt(f64_abs(f64_sub(db10(f64_mul(na_10, na_10)), f64_neg(10.0))), 1.5, "10 dB set: noise down 10 dB (+-1.5)");
+# Past about 30 dB the setting stops biting on stationary noise: a random noise peak gets
+# the decision-directed gain (about 0.02 x (gamma - 1) / (1 + ...), up to 0.1), not the floor.
+# Measured: 30 -> 27.6 dB, 40 -> 29.6, 60 -> 29.7 (ADR 010).
+var na_40 = noise_gain(40.0);
+assert_flt(db10(f64_mul(na_40, na_40)), f64_neg(28.0), "40 dB set: noise down past 28 dB");
+
+# ---- tone_bursts_keep_their_level ----
+# 1 kHz bursts at 0.3, 250 ms on / 250 ms off, over noise at 0.03 (about 30 dB SNR): the
+# bursts come through within 1 dB, the gaps at the reduction.
+test_group("tone_bursts_keep_their_level");
+var tb_n = SR * 6;
+var tb_clean = dh_vec_zeros(tb_n);
+var tb_noise = noise_vec(tb_n, 1, 0.03);
+var tb_mix = dh_vec_zeros(tb_n);
+var tb_i = 0;
+while (tb_i < tb_n) {
+    var tb_g = 0;
+    if (((tb_i / 12000) % 2) == 0) { tb_g = 0.3; }
+    var tb_ph = f64_div(f64_mul(f64_mul(F64_TAU, 1000.0), f64_from(tb_i)), f64_from(SR));
+    vec_set(tb_clean, tb_i, f64_mul(tb_g, f64_sin(tb_ph)));
+    vec_set(tb_mix, tb_i, f64_add(vec_get(tb_clean, tb_i), vec_get(tb_noise, tb_i)));
+    tb_i = tb_i + 1;
+}
+var tb_o = run_blocks(mk(1024, 20.0), tb_mix, 1, 512);
+var tb_on_o = 0;
+var tb_on_c = 0;
+var tb_off_o = 0;
+var tb_off_n = 0;
+var tb_j = SR * 2;
+while (tb_j < tb_n) {
+    var tb_p = (tb_j - 1023) % 24000;
+    if (tb_p > 2048) {
+        if (tb_p < 12000 - 2048) {
+            tb_on_o = f64_add(tb_on_o, f64_mul(vec_get(tb_o, tb_j), vec_get(tb_o, tb_j)));
+            tb_on_c = f64_add(tb_on_c, f64_mul(vec_get(tb_clean, tb_j - 1023), vec_get(tb_clean, tb_j - 1023)));
+        }
+    }
+    if (tb_p > 14048) {
+        if (tb_p < 21952) {
+            tb_off_o = f64_add(tb_off_o, f64_mul(vec_get(tb_o, tb_j), vec_get(tb_o, tb_j)));
+            tb_off_n = f64_add(tb_off_n, f64_mul(vec_get(tb_noise, tb_j - 1023), vec_get(tb_noise, tb_j - 1023)));
+        }
+    }
+    tb_j = tb_j + 1;
+}
+var tb_on_db = db10(f64_div(tb_on_o, tb_on_c));
+var tb_off_db = db10(f64_div(tb_off_o, tb_off_n));
+assert_flt(f64_abs(tb_on_db), 1.0, "bursts within 1 dB of the clean tone");
+assert_flt(f64_abs(f64_add(tb_off_db, 20.0)), 1.5, "gaps down 20 dB (+-1.5)");
+
+# ---- floor_follows_level_steps ----
+# Noise at 0.03, then 0.12 (+12 dB) for 1.5 s, then 0.03 again. Up: the minimum search holds
+# the old floor until it ages out, so the estimate is within 3 dB of the new level only
+# after about 96 frames (1.02 s), and on it by 1.5 s. Down: within 4 dB after 0.3 s.
+test_group("floor_follows_level_steps");
+var fs_d = mk(1024, 20.0);
+var fs_blk = dh_vec_zeros(480);
+var fs_lo = db10(f64_mul(f64_div(0.0009, 12.0), 512.0));
+var fs_hi = f64_add(fs_lo, db10(16.0));
+var fs_at_05 = 0;
+var fs_at_15 = 0;
+var fs_down_03 = 0;
+var fs_down_20 = 0;
+var fs_b = 0;
+while (fs_b < 600) {
+    var fs_amp = 0.03;
+    if (fs_b >= 300) { fs_amp = 0.12; }
+    if (fs_b >= 450) { fs_amp = 0.03; }
+    var fs_q = 0;
+    while (fs_q < 480) { vec_set(fs_blk, fs_q, f64_mul(noise(), fs_amp)); fs_q = fs_q + 1; }
+    dhvani_denoiser_process(fs_d, buf_of(fs_blk, 1));
+    var fs_e = f64_add(floor_offset(fs_d, 1024, fs_amp), 0);
+    if (fs_b == 349) { fs_at_05 = fs_e; }
+    if (fs_b == 449) { fs_at_15 = fs_e; }
+    if (fs_b == 479) { fs_down_03 = fs_e; }
+    if (fs_b == 599) { fs_down_20 = fs_e; }
+    fs_b = fs_b + 1;
+}
+assert_flt(fs_at_05, f64_neg(6.0), "0.5 s after +12 dB: still the old floor (the minimum holds)");
+assert_flt(f64_abs(fs_at_15), 1.0, "1.5 s after +12 dB: on the new floor");
+assert_flt(f64_abs(fs_down_03), 4.0, "0.3 s after -12 dB: within 4 dB");
+assert_flt(f64_abs(fs_down_20), 1.0, "1.5 s after -12 dB: on the floor");
+
+# ---- block_size_does_not_matter ----
+test_group("block_size_does_not_matter");
+var bs_v = noise_vec(9000, 2, 0.2);
+var bs_ref = run_blocks(dhvani_denoiser_new(2, SR, 512), bs_v, 2, 9000);
+assert_eq(same_vec(run_blocks(dhvani_denoiser_new(2, SR, 512), bs_v, 2, 1), bs_ref), 1, "blocks of 1: same bits");
+assert_eq(same_vec(run_blocks(dhvani_denoiser_new(2, SR, 512), bs_v, 2, 7), bs_ref), 1, "blocks of 7");
+assert_eq(same_vec(run_blocks(dhvani_denoiser_new(2, SR, 512), bs_v, 2, 256), bs_ref), 1, "blocks of the hop");
+assert_eq(same_vec(run_blocks(dhvani_denoiser_new(2, SR, 512), bs_v, 2, 1000), bs_ref), 1, "blocks of 1000");
+
+# ---- process_allocates_nothing ----
+test_group("process_allocates_nothing");
+var al = dhvani_denoiser_new(2, SR, 1024);
+var al_b = buf_of(noise_vec(512, 2, 0.1), 2);
+dhvani_denoiser_process(al, al_b);
+var al_u = alloc_used();
+var al_k = 0;
+while (al_k < 200) {
+    dhvani_denoiser_process(al, al_b);
+    if (al_k == 100) { dhvani_denoiser_set_reduction_db(al, 12.0); }
+    al_k = al_k + 1;
+}
+dhvani_denoiser_reset(al);
+dhvani_denoiser_process(al, al_b);
+assert_eq(alloc_used() - al_u, 0, "200 stereo blocks, a setter, a reset: 0 bytes");
+
+# ---- stereo_is_linked ----
+# One gain per bin from the channel-mean power: two equal channels come out as the mono run
+# of that channel, bit for bit; a silent channel stays exactly 0.
+test_group("stereo_is_linked");
+var sl_m = noise_vec(6000, 1, 0.1);
+var sl_s = dh_vec_zeros(12000);
+var sl_z = dh_vec_zeros(12000);
+var sl_i = 0;
+while (sl_i < 6000) {
+    vec_set(sl_s, sl_i * 2, vec_get(sl_m, sl_i));
+    vec_set(sl_s, sl_i * 2 + 1, vec_get(sl_m, sl_i));
+    vec_set(sl_z, sl_i * 2, vec_get(sl_m, sl_i));
+    sl_i = sl_i + 1;
+}
+var sl_mo = run_blocks(mk(512, 20.0), sl_m, 1, 300);
+var sl_so = run_blocks(dhvani_denoiser_new(2, SR, 512), sl_s, 2, 300);
+var sl_zo = run_blocks(dhvani_denoiser_new(2, SR, 512), sl_z, 2, 300);
+var sl_ok = 1;
+var sl_silent = 1;
+sl_i = 0;
+while (sl_i < 6000) {
+    if (vec_get(sl_so, sl_i * 2) != vec_get(sl_mo, sl_i)) { sl_ok = 0; }
+    if (vec_get(sl_so, sl_i * 2 + 1) != vec_get(sl_mo, sl_i)) { sl_ok = 0; }
+    if (vec_get(sl_zo, sl_i * 2 + 1) != 0) { sl_silent = 0; }
+    sl_i = sl_i + 1;
+}
+assert_eq(sl_ok, 1, "equal channels: each is the mono output");
+assert_eq(sl_silent, 1, "a silent channel stays 0");
+assert_eq(dhvani_denoiser_process(dhvani_denoiser_new(2, SR, 512), buf_of(noise_vec(10, 1, 0.1), 1)),
+  DHVANI_ERR_INVALID_CHANNELS, "mono into a stereo suppressor: refused");
+
+# ---- bad_input ----
+test_group("bad_input");
+var bi_a = noise_vec(5000, 1, 0.1);
+var bi_z = dh_vec_copy(bi_a);
+vec_set(bi_a, 77, DH_NAN);
+vec_set(bi_a, 3000, DH_POS_INF);
+vec_set(bi_z, 77, 0);
+vec_set(bi_z, 3000, 0);
+var bi_oa = run_blocks(mk(512, 20.0), bi_a, 1, 256);
+assert_eq(all_finite(bi_oa), 1, "NaN / Inf in: finite out");
+assert_eq(same_vec(bi_oa, run_blocks(mk(512, 20.0), bi_z, 1, 256)), 1, "same bits as zeros there");
+var bi_h = dh_vec_zeros(2048);
+var bi_i = 0;
+while (bi_i < 2048) {
+    var bi_x = 0x7FEFFFFFFFFFFFFF;
+    if ((bi_i & 1) == 1) { bi_x = f64_neg(bi_x); }
+    vec_set(bi_h, bi_i, bi_x);
+    bi_i = bi_i + 1;
+}
+var bi_d = mk(512, 20.0);
+var bi_ho = run_blocks(bi_d, bi_h, 1, 512);
+assert_eq(all_finite(bi_ho), 1, "max-magnitude input: finite out");
+assert_eq(dhvani_is_finite(dhvani_denoiser_noise_db(bi_d, 100)), 1, "and a finite noise estimate");
+
+# ---- settings ----
+test_group("settings");
+var st = mk(512, 20.0);
+assert_eq(dhvani_denoiser_set_reduction_db(st, f64_neg(1.0)), DHVANI_ERR_INVALID_PARAMETER, "-1 dB refused");
+assert_eq(dhvani_denoiser_set_reduction_db(st, 80.5), DHVANI_ERR_INVALID_PARAMETER, "80.5 dB refused");
+assert_eq(dhvani_denoiser_set_reduction_db(st, DH_NAN), DHVANI_ERR_INVALID_PARAMETER, "NaN refused");
+assert_eq(dhvani_denoiser_reduction_db(st), 20.0, "refused values change nothing");
+assert_eq(dhvani_denoiser_set_reduction_db(st, 80.0), DHVANI_ERR_NONE, "80 dB accepted");
+dhvani_denoiser_set_bypass(st, 1);
+var st_v = noise_vec(700, 1, 0.1);
+var st_b = buf_copy(st_v, 1);
+dhvani_denoiser_process(st, st_b);
+assert_eq(same_vec(dhvani_buffer_samples(st_b), st_v), 1, "bypassed: untouched");
+assert_eq(dhvani_denoiser_is_bypassed(st), 1, "is_bypassed");
+
+# ---- reset_matches_fresh ----
+test_group("reset_matches_fresh");
+var rs = mk(512, 15.0);
+var rs_tmp = run_blocks(rs, noise_vec(4000, 1, 0.3), 1, 500);
+assert_eq(vec_len(rs_tmp), 4000, "first run");
+dhvani_denoiser_reset(rs);
+var rs_v = noise_vec(5000, 1, 0.05);
+assert_eq(same_vec(run_blocks(rs, rs_v, 1, 300), run_blocks(mk(512, 15.0), rs_v, 1, 300)), 1,
+  "after reset: bit for bit a new suppressor");
+assert_eq(dhvani_denoiser_reduction_db(rs), 15.0, "reset keeps the reduction");
+
+var rc = assert_summary();
+syscall(60, rc);

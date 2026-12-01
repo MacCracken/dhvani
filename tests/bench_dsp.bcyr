@@ -6,8 +6,8 @@
 # onset and tempo rows since the streamed flux (after 2.3.3). Every
 # call here has the same signature in 2.3.2, so the file A/Bs across the two, except
 # the three compressor rows added in 2.3.4 (the multiband compressor is new there), the
-# two vocoder rows added in 2.4.0 and the two stretcher rows added in 2.4.1: drop those to
-# run the file on an older tree. Inputs
+# two vocoder rows added in 2.4.0, the two stretcher rows added in 2.4.1 and the two
+# denoiser rows added in 2.4.2: drop those to run the file on an older tree. Inputs
 # are in-band sines so the in-place, repeated processing stays bounded. Links abaco +
 # the assembled bundle, as a consumer does.
 
@@ -38,6 +38,7 @@ var _mbc = 0;
 var _strp = 0;
 var _strt = 0;
 var _strb = 0;
+var _dn = 0;
 
 # row: svf lowpass, 512 stereo
 fn b_svf()  { return dhvani_svf_process(_svf, _st512); }
@@ -77,6 +78,10 @@ fn b_psh()  { return dhvani_pitch_shift(_st1s, 3.0); }
 fn b_strp() { return dhvani_stretcher_process(_strp, _st512); }
 # row: real-time stretch 1.25, push 512 then pull
 fn b_strt() { dhvani_stretcher_push(_strt, _st512); return dhvani_stretcher_pull(_strt, _strb); }
+# row: noise suppression, 512 stereo
+fn b_dn()   { return dhvani_denoiser_process(_dn, _st512); }
+# row: noise suppression, 1 s stereo
+fn b_dn1s() { return dhvani_denoiser_process(_dn, _st1s); }
 
 # 440 Hz left / 660 Hz right at 0.5, frames long
 fn stereo_sine(frames, sr) {
@@ -126,6 +131,7 @@ fn main() {
     _strt = dhvani_stretcher_new(2, 44100, 2048, 1024);
     dhvani_stretcher_set_stretch(_strt, 1.25);
     _strb = dhvani_buffer_silence(2, 1024, 44100);
+    _dn = dhvani_denoiser_new(2, 44100, 1024);
 
     bench_block("svf lp stereo 512   ", &b_svf, 5000);
     bench_block("delay stereo 512    ", &b_dly, 5000);
@@ -146,6 +152,8 @@ fn main() {
     bench_block("pitch 1s st +3 st   ", &b_psh, 5);
     bench_block("rt pitch +3 st 512  ", &b_strp, 2000);
     bench_block("rt stretch 1.25 512 ", &b_strt, 2000);
+    bench_block("denoise stereo 512  ", &b_dn, 2000);
+    bench_block("denoise 1s stereo   ", &b_dn1s, 50);
     return 0;
 }
 
