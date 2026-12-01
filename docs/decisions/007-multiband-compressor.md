@@ -1,7 +1,9 @@
 # ADR 007: the multiband compressor is LR4 crossovers in a tree, one compressor per band
 
 ## Status
-**Accepted** (2026-11-20, 2.3.4). The user picked the multiband compressor as the first
+**Accepted** (2026-11-20, 2.3.4). **Amended by ADR 011** (2.4.3), which adds a linear-phase
+crossover, a sidechain, band solo / mute and a graph node. The extras listed under
+Consequences below are done there. The user picked the multiband compressor as the first
 "Advanced DSP" backlog item. rust-old has no multiband compressor, so there is no oracle
 to match. This ADR is the reference that `src/multiband.cyr` and `tests/multiband.tcyr`
 hold to.

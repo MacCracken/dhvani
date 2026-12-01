@@ -5,6 +5,14 @@
 
 ## Version
 
+**2.4.3** — **multiband extras** (ADR 011), which close the 2.4.x "Advanced DSP" line.
+- **Linear-phase crossover:** windowed-sinc lowpasses on the partitioned convolver,
+  telescoping into bands. Uncompressed it is a pure delay of 256 + (taps − 1) / 2.
+- **Sidechain:** a twin splitter for the key, and `dhvani_comp_process_keyed`.
+- **Band solo / mute.**
+- **A graph-node wrapper.**
+- The IIR path is bit-identical to 2.4.2. No dependency or toolchain change.
+
 **2.4.2** — **streaming noise suppression** (`src/denoise.cyr`, ADR 010).
 - **The noise floor:** minimum statistics per bin. The bias factor is calibrated on white
   noise, which leaves the floor estimate within 0.05 dB of the truth.
@@ -193,6 +201,9 @@ externalized from the dist like the Wave F siblings; stdlib gained only `hashmap
 (the dictionary `map_*`) — not `mmap`/`bayan` (unreachable, DCE-prune). Parity `tests/g2p.tcyr` (14 one-for-one) +
 `tests/bundle_g2p.tcyr`. **Full CI suite: 1692 assertions across 64 top-level
 suites, all green on 6.4.12** (+ `tests/hw/device.tcyr`, HW-gated, excluded from CI).
+**As of 2.4.3: 69 suites green on 6.7.18**: 3,034 assertions headless (the CI shape).
+- New since 2.4.2: +55 in `tests/multiband.tcyr` (99 -> 154) for the extras.
+
 **As of 2.4.2: 69 suites green on 6.7.18**: 2,979 assertions headless (the CI shape).
 - New since 2.4.1: `tests/denoise.tcyr` (56) and +1 bundle.
 
@@ -265,15 +276,14 @@ Per-module parity ledger + conventions: [`port-audit.md`](port-audit.md).
 
 One `tests/<module>.tcyr` per ported module, each Rust `#[test]` ported one-for-one
 (serde round-trip + Display tests dropped), plus the integration / dsp-reference /
-proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **69 suites, 2,979
-assertions headless** (2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
+proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **69 suites, 3,034
+assertions headless** (2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
 tests, dropped while only the scalar path existed, are ported since 2.3.2.
 
 ## Next
 
-The release lines are in [`roadmap.md`](roadmap.md). Next up:
-- **2.4.3**: multiband extras (demand-gated).
-- Then the 2.5.x MIDI line, starting with Standard MIDI File read/write.
+The release lines are in [`roadmap.md`](roadmap.md). The 2.4.x line is done. Next up is the
+2.5.x MIDI line, starting with 2.5.0, Standard MIDI File read/write.
 
 Then the 2.5.x MIDI line (SMF, sync, SysEx, MPE) and the 2.6.x formats / rates line.
 

@@ -11,6 +11,11 @@ include "lib/abaco.cyr"
 include "src/dsp.cyr"
 include "src/biquad.cyr"
 include "src/compressor.cyr"
+include "src/analysis.cyr"
+include "src/fft.cyr"
+include "src/resample.cyr"
+include "src/convolution.cyr"
+include "src/graph.cyr"
 include "src/multiband.cyr"
 
 alloc_init();
@@ -494,6 +499,315 @@ var rs_b2 = copy_buf(rs_b1);
 dhvani_mbcomp_process(rs_mb, rs_b1);
 dhvani_mbcomp_process(make_active(dhvani_mbcomp_new(xs3(150.0, 1500.0, 7000.0), 48000, 2)), rs_b2);
 assert_eq(same_bits(rs_b1, rs_b2), 1, "after reset: bit for bit a new instance");
+
+# ==== 2.4.3: solo / mute, sidechain, linear-phase crossover, graph node (ADR 011) ====
+
+# ---- solo_and_mute ----
+# Each band soloed in turn: the three outputs add up to the full output (the bands are what
+# the sum is made of). Mute takes a band out, soloed or not; all muted is silence.
+test_group("solo_and_mute");
+# transparent 3 bands (200 / 2000 Hz) with these solo flags and band 0 muted or not
+fn solo_out(src, s0, s1, s2, mute0) {
+    var m = make_transparent(dhvani_mbcomp_new(xs2(200.0, 2000.0), 48000, 2));
+    dhvani_mbcomp_set_band_solo(m, 0, s0);
+    dhvani_mbcomp_set_band_solo(m, 1, s1);
+    dhvani_mbcomp_set_band_solo(m, 2, s2);
+    dhvani_mbcomp_set_band_mute(m, 0, mute0);
+    var b = copy_buf(src);
+    dhvani_mbcomp_process(m, b);
+    return b;
+}
+# the sample-wise sum of three buffers, as a new buffer
+fn sum3(a, b, c) {
+    var o = copy_buf(a);
+    var os = dhvani_buffer_samples(o);
+    var i = 0;
+    while (i < vec_len(os)) {
+        var bv = vec_get(dhvani_buffer_samples(b), i);
+        var cv = vec_get(dhvani_buffer_samples(c), i);
+        var v = f64_add(f64_add(vec_get(os, i), bv), cv);
+        vec_set(os, i, v);
+        i = i + 1;
+    }
+    return o;
+}
+var so_src = noise_buf(3000, 2, 48000);
+var so_all = solo_out(so_src, 0, 0, 0, 0);
+var so_b0 = solo_out(so_src, 1, 0, 0, 0);
+var so_b1 = solo_out(so_src, 0, 1, 0, 0);
+var so_b2 = solo_out(so_src, 0, 0, 1, 0);
+assert_flt(max_diff(sum3(so_b0, so_b1, so_b2), so_all), 0.000000000001, "the three solos add up to the full output");
+var so_zero = dhvani_buffer_silence(2, 3000, 48000);
+assert_eq(same_bits(solo_out(so_src, 1, 0, 0, 1), so_zero), 1, "solo + mute on the same band: silence (mute wins)");
+var so_m = make_transparent(dhvani_mbcomp_new(xs2(200.0, 2000.0), 48000, 2));
+dhvani_mbcomp_set_band_mute(so_m, 0, 1);
+dhvani_mbcomp_set_band_mute(so_m, 1, 1);
+dhvani_mbcomp_set_band_mute(so_m, 2, 1);
+var so_mb = copy_buf(so_src);
+dhvani_mbcomp_process(so_m, so_mb);
+assert_eq(same_bits(so_mb, so_zero), 1, "every band muted: silence");
+assert_eq(dhvani_mbcomp_band_is_muted(so_m, 1), 1, "band_is_muted");
+assert_eq(dhvani_mbcomp_band_is_solo(so_m, 1), 0, "band_is_solo");
+assert_eq(dhvani_mbcomp_set_band_solo(so_m, 3, 1), DHVANI_ERR_INVALID_PARAMETER, "solo band 3 of 3: refused");
+assert_eq(dhvani_mbcomp_set_band_mute(so_m, 0 - 1, 1), DHVANI_ERR_INVALID_PARAMETER, "mute band -1: refused");
+assert_eq(dhvani_mbcomp_band_is_solo(so_m, 9), 0, "readout out of range: 0");
+# a 60 Hz sine soloed in band 0 comes through; soloed in band 2 it does not
+var so_low = sine_buf(60.0, F64_HALF, 24000, 2, 48000);
+var so_l0 = solo_out(so_low, 1, 0, 0, 0);
+var so_l2 = solo_out(so_low, 0, 0, 1, 0);
+var so_want = f64_div(F64_HALF, f64_sqrt(2.0));
+var so_lv = f64_div(rms_tail(so_l0, 14400, 24000), so_want);
+assert_flt(f64_abs(f64_sub(so_lv, 1.0)), 0.01, "60 Hz, band 0 soloed: at its level");
+assert_flt(f64_div(rms_tail(so_l2, 14400, 24000), so_want), 0.01, "60 Hz, band 2 soloed: under -40 dB");
+# a muted band's compressor keeps running
+var so_c = make_transparent(dhvani_mbcomp_new(xs2(200.0, 2000.0), 48000, 2));
+dhvani_mbcomp_set_band_params(so_c, 0, hard_params());
+dhvani_mbcomp_set_band_mute(so_c, 0, 1);
+dhvani_mbcomp_process(so_c, sine_buf(60.0, F64_HALF, 4800, 2, 48000));
+assert_flt(dhvani_mbcomp_band_gain_reduction_db(so_c, 0), f64_neg(20.0),
+  "a muted band still compresses (its envelope stays current)");
+var so_u = alloc_used();
+dhvani_mbcomp_set_band_solo(so_c, 1, 1);
+dhvani_mbcomp_set_band_mute(so_c, 1, 0);
+assert_eq(alloc_used() - so_u, 0, "solo / mute setters: 0 bytes");
+
+# ---- sidechain ----
+test_group("sidechain");
+var sk = make_active(dhvani_mbcomp_new(xs2(200.0, 2000.0), 48000, 2));
+var sk_b = noise_buf(900, 2, 48000);
+var sk_b0 = copy_buf(sk_b);
+assert_eq(dhvani_mbcomp_process_sidechain(sk, sk_b, copy_buf(sk_b)), DHVANI_ERR_INVALID_PARAMETER,
+  "before enable_sidechain: refused");
+assert_eq(same_bits(sk_b, sk_b0), 1, "and untouched");
+assert_eq(dhvani_mbcomp_enable_sidechain(sk), DHVANI_ERR_NONE, "enable_sidechain");
+assert_eq(dhvani_mbcomp_enable_sidechain(sk), DHVANI_ERR_NONE, "enabling twice is a no-op");
+# keyed by itself = process, bit for bit (IIR and FIR)
+fn self_keyed_matches(m1, m2) {
+    dhvani_mbcomp_enable_sidechain(m1);
+    var ok = 1;
+    var r = 0;
+    while (r < 4) {
+        var a = noise_buf(700 + r * 133, 2, 48000);
+        var b = copy_buf(a);
+        dhvani_mbcomp_process_sidechain(m1, a, copy_buf(a));
+        dhvani_mbcomp_process(m2, b);
+        if (same_bits(a, b) == 0) { ok = 0; }
+        r = r + 1;
+    }
+    return ok;
+}
+var sk_i1 = make_active(dhvani_mbcomp_new(xs3(150.0, 1500.0, 7000.0), 48000, 2));
+var sk_i2 = make_active(dhvani_mbcomp_new(xs3(150.0, 1500.0, 7000.0), 48000, 2));
+assert_eq(self_keyed_matches(sk_i1, sk_i2), 1, "IIR: keyed by itself = process");
+var sk_f1 = make_active(dhvani_mbcomp_new_linear_phase(xs2(300.0, 3000.0), 48000, 2, 511));
+var sk_f2 = make_active(dhvani_mbcomp_new_linear_phase(xs2(300.0, 3000.0), 48000, 2, 511));
+assert_eq(self_keyed_matches(sk_f1, sk_f2), 1, "FIR: keyed by itself = process");
+# ducking: a quiet 6 kHz tone (under the threshold) is pulled down by a loud 6 kHz key, not
+# by a loud 60 Hz key or a silent one
+fn ducked_level(key_freq, key_amp) {
+    var m = make_transparent(dhvani_mbcomp_new(xs2(200.0, 2000.0), 48000, 2));
+    dhvani_mbcomp_set_band_params(m, 2, dhvani_compparams_new(f64_neg(30.0), 10.0, 1.0, 50.0, 0, 0, 1.0));
+    dhvani_mbcomp_enable_sidechain(m);
+    var main = sine_buf(6000.0, 0.01, 24000, 2, 48000);
+    var want = rms_tail(main, 14400, 24000);
+    var key = sine_buf(key_freq, key_amp, 24000, 2, 48000);
+    dhvani_mbcomp_process_sidechain(m, main, key);
+    return f64_div(rms_tail(main, 14400, 24000), want);
+}
+assert_flt(ducked_level(6000.0, F64_HALF), 0.3, "loud 6 kHz key: the 6 kHz band ducks past 10 dB");
+assert_flt(f64_abs(f64_sub(ducked_level(6000.0, 0), 1.0)), 0.002, "silent key: the tone passes");
+assert_flt(f64_abs(f64_sub(ducked_level(60.0, F64_HALF), 1.0)), 0.002, "loud 60 Hz key: band 2 is not keyed by band 0");
+var sk_short = noise_buf(899, 2, 48000);
+var sk_b2 = copy_buf(sk_b0);
+assert_eq(dhvani_mbcomp_process_sidechain(sk, sk_b2, sk_short), DHVANI_ERR_LENGTH_MISMATCH,
+  "key shorter than the buffer");
+assert_eq(dhvani_mbcomp_process_sidechain(sk, sk_b2, noise_buf(900, 1, 48000)), DHVANI_ERR_INVALID_CHANNELS,
+  "key with the wrong channel count");
+assert_eq(same_bits(sk_b2, sk_b0), 1, "refusals leave the buffer untouched");
+var sk_k = noise_buf(1024, 2, 48000);
+var sk_m = noise_buf(1024, 2, 48000);
+var sk_u = alloc_used();
+dhvani_mbcomp_process_sidechain(sk, sk_m, sk_k);
+dhvani_mbcomp_process_sidechain(sk, sk_m, sk_k);
+assert_eq(alloc_used() - sk_u, 0, "process_sidechain: 0 bytes");
+
+# ---- linear_phase ----
+test_group("linear_phase");
+assert_eq(dhvani_mbcomp_new_linear_phase(xs1(1000.0), 48000, 1, 1024), 0, "even taps refused");
+assert_eq(dhvani_mbcomp_new_linear_phase(xs1(1000.0), 48000, 1, 61), 0, "61 taps refused (under 63)");
+assert_eq(dhvani_mbcomp_new_linear_phase(xs1(1000.0), 48000, 1, 65537), 0, "65537 taps refused");
+assert_eq(dhvani_mbcomp_new_linear_phase(xs2(2000.0, 200.0), 48000, 1, 1023), 0, "bad crossovers refused");
+var lp4 = dhvani_mbcomp_new_linear_phase(xs2(200.0, 2000.0), 48000, 2, 4095);
+assert_eq(dhvani_mbcomp_latency_frames(lp4), 256 + 2047, "latency = 256 + (taps - 1) / 2");
+assert_eq(dhvani_mbcomp_is_linear_phase(lp4), 1, "is_linear_phase");
+assert_eq(dhvani_mbcomp_latency_frames(dhvani_mbcomp_new(xs1(1000.0), 48000, 1)), 0, "the IIR crossover: no latency");
+assert_eq(dhvani_mbcomp_is_linear_phase(dhvani_mbcomp_new(xs1(1000.0), 48000, 1)), 0, "IIR: not linear phase");
+# uncompressed, the bands telescope: the output is the input, latency_frames() late
+fn lp_delay_err(xs, ch, taps) {
+    var m = make_transparent(dhvani_mbcomp_new_linear_phase(xs, 48000, ch, taps));
+    var l = dhvani_mbcomp_latency_frames(m);
+    var src = noise_buf(l + 3000, ch, 48000);
+    var b = copy_buf(src);
+    dhvani_mbcomp_process(m, b);
+    var e = 0;
+    var j = 0;
+    var bs = dhvani_buffer_samples(b);
+    var ss = dhvani_buffer_samples(src);
+    while (j < (l + 3000) * ch) {
+        var want = 0;
+        if (j >= l * ch) { want = vec_get(ss, j - l * ch); }
+        var d = f64_abs(f64_sub(vec_get(bs, j), want));
+        if (f64_gt(d, e) == 1) { e = d; }
+        j = j + 1;
+    }
+    return e;
+}
+assert_flt(lp_delay_err(xs1(1000.0), 1, 1023), 0.000000001, "2 bands mono, 1023 taps: a pure delay");
+assert_flt(lp_delay_err(xs2(200.0, 2000.0), 2, 2047), 0.000000001, "3 bands stereo, 2047 taps");
+assert_flt(lp_delay_err(xs3(150.0, 1500.0, 7000.0), 2, 4095), 0.000000001, "4 bands stereo, 4095 taps");
+assert_flt(lp_delay_err(xs_n(DH_MBC_MAX_BANDS - 1), 1, 511), 0.000000001, "8 bands mono, 511 taps");
+# a soloed band's impulse response is symmetric about the latency: linear phase
+var lp_s = make_transparent(dhvani_mbcomp_new_linear_phase(xs2(500.0, 4000.0), 48000, 1, 1023));
+dhvani_mbcomp_set_band_solo(lp_s, 1, 1);
+var lp_iv = dh_vec_zeros(4096);
+vec_set(lp_iv, 0, 1.0);
+var lp_ib = dhvani_buffer_from_interleaved(lp_iv, 1, 48000);
+dhvani_mbcomp_process(lp_s, lp_ib);
+var lp_c = dhvani_mbcomp_latency_frames(lp_s);
+var lp_asym = 0;
+var lp_m = 1;
+while (lp_m <= 511) {
+    var lp_d = f64_abs(f64_sub(vec_get(lp_iv, lp_c + lp_m), vec_get(lp_iv, lp_c - lp_m)));
+    if (f64_gt(lp_d, lp_asym) == 1) { lp_asym = lp_d; }
+    lp_m = lp_m + 1;
+}
+assert_flt(lp_asym, 0.000000000001, "band 1 impulse response: symmetric about the latency");
+assert_flt(f64_abs(vec_get(lp_iv, lp_c + 600)), 0.000000000001, "and zero past half the FIR");
+# each lowpass is scaled to DC gain 1: band 0 soloed passes a constant at exactly its level
+var lp_dc = make_transparent(dhvani_mbcomp_new_linear_phase(xs2(500.0, 4000.0), 48000, 1, 1023));
+dhvani_mbcomp_set_band_solo(lp_dc, 0, 1);
+var lp_dv = dh_vec_zeros(4096);
+var lp_di = 0;
+while (lp_di < 4096) { vec_set(lp_dv, lp_di, F64_HALF); lp_di = lp_di + 1; }
+dhvani_mbcomp_process(lp_dc, dhvani_buffer_from_interleaved(lp_dv, 1, 48000));
+assert_flt(f64_abs(f64_sub(vec_get(lp_dv, 4000), F64_HALF)), 0.000000000001, "band 0 soloed: DC passes at gain 1");
+# a fresh instance's first process allocates nothing (the convolvers' channel state is
+# made in the constructor)
+var lp_fresh = dhvani_mbcomp_new_linear_phase(xs2(500.0, 4000.0), 48000, 2, 1023);
+var lp_fb = noise_buf(600, 2, 48000);
+var lp_fu = alloc_used();
+dhvani_mbcomp_process(lp_fresh, lp_fb);
+assert_eq(alloc_used() - lp_fu, 0, "the first process of a new linear-phase instance: 0 bytes");
+# compression stays in its band
+fn lp_band_level(band, freq) {
+    var m = make_transparent(dhvani_mbcomp_new_linear_phase(xs2(200.0, 2000.0), 48000, 2, 4095));
+    dhvani_mbcomp_set_band_params(m, band, hard_params());
+    var b = sine_buf(freq, F64_HALF, 30000, 2, 48000);
+    dhvani_mbcomp_process(m, b);
+    return f64_div(rms_tail(b, 18000, 30000), f64_div(F64_HALF, f64_sqrt(2.0)));
+}
+assert_flt(lp_band_level(0, 60.0), 0.2, "low band compressed: 60 Hz pulled down");
+assert_flt(f64_abs(f64_sub(lp_band_level(0, 6000.0), 1.0)), 0.001, "low band compressed: 6 kHz at its level");
+assert_flt(f64_abs(f64_sub(lp_band_level(2, 60.0), 1.0)), 0.001, "high band compressed: 60 Hz at its level");
+# block size, allocation, reset
+var lp_src = noise_buf(5000, 2, 48000);
+var lp_one = copy_buf(lp_src);
+dhvani_mbcomp_process(make_active(dhvani_mbcomp_new_linear_phase(xs2(300.0, 3000.0), 48000, 2, 1023)), lp_one);
+var lp_ck = vec_new();
+vec_push(lp_ck, 1);
+vec_push(lp_ck, 7);
+vec_push(lp_ck, 257);
+vec_push(lp_ck, 1000);
+var lp_sm = make_active(dhvani_mbcomp_new_linear_phase(xs2(300.0, 3000.0), 48000, 2, 1023));
+var lp_split = split_run(lp_sm, lp_src, lp_ck);
+assert_eq(same_bits(lp_one, lp_split), 1, "host blocks of 1 .. 1000: same output bits");
+var lp_al = make_active(dhvani_mbcomp_new_linear_phase(xs2(300.0, 3000.0), 48000, 2, 1023));
+var lp_ab = noise_buf(2048, 2, 48000);
+dhvani_mbcomp_process(lp_al, lp_ab);
+var lp_x2 = xs2(400.0, 4000.0);
+var lp_u = alloc_used();
+dhvani_mbcomp_process(lp_al, lp_ab);
+dhvani_mbcomp_set_crossovers(lp_al, lp_x2);
+dhvani_mbcomp_process(lp_al, lp_ab);
+dhvani_mbcomp_reset(lp_al);
+assert_eq(alloc_used() - lp_u, 0, "process, set_crossovers (same taps), reset: 0 bytes");
+var lp_r1 = noise_buf(3000, 2, 48000);
+var lp_r2 = copy_buf(lp_r1);
+dhvani_mbcomp_process(lp_al, lp_r1);
+dhvani_mbcomp_process(make_active(dhvani_mbcomp_new_linear_phase(xs2(400.0, 4000.0), 48000, 2, 1023)), lp_r2);
+assert_eq(same_bits(lp_r1, lp_r2), 1, "after reset: bit for bit a new instance at the moved crossovers");
+
+# ---- graph_node ----
+# The node in a graph gives what direct processing gives, bit for bit; with the sidechain
+# enabled its second input is the key.
+test_group("graph_node");
+# a source node: copies its state vec into the output
+fn gsrc_process(state, inputs, output) {
+    var os = dhvani_buffer_samples(output);
+    var n = dh_imin(vec_len(os), vec_len(state));
+    var i = 0;
+    while (i < n) { vec_set(os, i, vec_get(state, i)); i = i + 1; }
+    return 0;
+}
+var gn_main = dhvani_buffer_samples(noise_buf(512, 2, 48000));
+var gn_key = dhvani_buffer_samples(noise_buf(512, 2, 48000));
+var gn_mb = make_active(dhvani_mbcomp_new(xs2(200.0, 2000.0), 48000, 2));
+var gn_twin = make_active(dhvani_mbcomp_new(xs2(200.0, 2000.0), 48000, 2));
+var gn_node = dhvani_mbcomp_graph_node(gn_mb);
+assert_eq(dhvani_graph_node_num_inputs(gn_node), 1, "one input without a sidechain");
+assert_eq(dhvani_graph_node_latency(gn_node), 0, "IIR node latency 0");
+var gn_g = dhvani_graph_new();
+var gn_s = dhvani_node_id_next();
+var gn_m = dhvani_node_id_next();
+dhvani_graph_add_node(gn_g, gn_s, dhvani_graph_node_new(&gsrc_process, gn_main, 0, 1, 0, 0, 0, 0, "src"));
+dhvani_graph_add_node(gn_g, gn_m, gn_node);
+dhvani_graph_connect(gn_g, gn_s, gn_m);
+var gn_plan = dhvani_graph_compile(gn_g);
+var gn_proc = dhvani_graph_proc_new(2, 48000, 512);
+dhvani_swap_handle_swap(dhvani_graph_proc_swap_handle(gn_proc), gn_plan);
+var gn_ok = 1;
+var gn_c = 0;
+while (gn_c < 3) {
+    var gn_out = dhvani_graph_proc_process(gn_proc);
+    var gn_ref = dhvani_buffer_from_interleaved(dh_vec_copy(gn_main), 2, 48000);
+    dhvani_mbcomp_process(gn_twin, gn_ref);
+    if (same_bits(gn_out, gn_ref) == 0) { gn_ok = 0; }
+    gn_c = gn_c + 1;
+}
+assert_eq(gn_ok, 1, "3 graph cycles: the node's output is direct processing, bit for bit");
+assert_eq(dhvani_plan_set_bypass(gn_plan, gn_m, 1), 1, "the node supports bypass");
+var gn_byp = dhvani_graph_proc_process(gn_proc);
+var gn_in = dhvani_buffer_from_interleaved(dh_vec_copy(gn_main), 2, 48000);
+assert_eq(same_bits(gn_byp, gn_in), 1, "bypassed: the input copied through");
+# keyed node: main connected first, key second
+var gk_mb = make_active(dhvani_mbcomp_new_linear_phase(xs2(300.0, 3000.0), 48000, 2, 511));
+var gk_twin = make_active(dhvani_mbcomp_new_linear_phase(xs2(300.0, 3000.0), 48000, 2, 511));
+dhvani_mbcomp_enable_sidechain(gk_mb);
+dhvani_mbcomp_enable_sidechain(gk_twin);
+var gk_node = dhvani_mbcomp_graph_node(gk_mb);
+assert_eq(dhvani_graph_node_num_inputs(gk_node), 2, "two inputs with the sidechain");
+assert_eq(dhvani_graph_node_latency(gk_node), 256 + 255, "FIR node latency = latency_frames()");
+var gk_g = dhvani_graph_new();
+var gk_a = dhvani_node_id_next();
+var gk_k = dhvani_node_id_next();
+var gk_n = dhvani_node_id_next();
+dhvani_graph_add_node(gk_g, gk_a, dhvani_graph_node_new(&gsrc_process, gn_main, 0, 1, 0, 0, 0, 0, "main"));
+dhvani_graph_add_node(gk_g, gk_k, dhvani_graph_node_new(&gsrc_process, gn_key, 0, 1, 0, 0, 0, 0, "key"));
+dhvani_graph_add_node(gk_g, gk_n, gk_node);
+dhvani_graph_connect(gk_g, gk_a, gk_n);
+dhvani_graph_connect(gk_g, gk_k, gk_n);
+var gk_proc = dhvani_graph_proc_new(2, 48000, 512);
+dhvani_swap_handle_swap(dhvani_graph_proc_swap_handle(gk_proc), dhvani_graph_compile(gk_g));
+var gk_ok = 1;
+var gk_c = 0;
+while (gk_c < 3) {
+    var gk_out = dhvani_graph_proc_process(gk_proc);
+    var gk_ref = dhvani_buffer_from_interleaved(dh_vec_copy(gn_main), 2, 48000);
+    dhvani_mbcomp_process_sidechain(gk_twin, gk_ref, dhvani_buffer_from_interleaved(gn_key, 2, 48000));
+    if (same_bits(gk_out, gk_ref) == 0) { gk_ok = 0; }
+    gk_c = gk_c + 1;
+}
+assert_eq(gk_ok, 1, "keyed node: process_sidechain, bit for bit");
 
 var rc = assert_summary();
 syscall(60, rc);

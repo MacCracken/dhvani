@@ -31,6 +31,7 @@ fn dhvani_compparams_new(threshold_db, ratio, attack_ms, release_ms, makeup_gain
     DhCompressorParams_set_mix(p, mix);
     return p;
 }
+# default params: -20 dB threshold, 4:1, 10 ms attack, 100 ms release, no makeup or knee, full wet.
 #must_use
 fn dhvani_compparams_default() { return dhvani_compparams_new(f64_neg(20.0), 4.0, 10.0, 100.0, 0, 0, 1.0); }
 
@@ -81,7 +82,19 @@ fn dhvani_comp_compute_gain(self, env_db) {
 # process(buf) -- compress in place. The gain curve's slope, threshold and knee are read
 # once per block (dhvani_comp_compute_gain's values, same bits), and the samples are
 # walked in place.
-fn dhvani_comp_process(self, buf) {
+fn dhvani_comp_process(self, buf) { return dh_comp_run(self, buf, buf); }
+
+# process_keyed(buf, key) -- compress buf in place with the detector on `key` (a sidechain,
+# 2.4.3): frame t's envelope comes from key frame t's peak, the gain goes to buf frame t.
+# The key may have any channel count; min(buf frames, key frames) frames are walked. With
+# key = buf (or a copy of it) this is process(buf), bit for bit.
+fn dhvani_comp_process_keyed(self, buf, key) {
+    if (key == 0) { return 0; }
+    return dh_comp_run(self, buf, key);
+}
+
+# the compressor loop, detector on key (key == buf for process)
+fn dh_comp_run(self, buf, key) {
     var p = DhCompressor_params(self);
     if (f64_le(DhCompressorParams_ratio(p), 1.0) == 1) { return 0; }
     if (DhCompressor_bypassed(self) == 1) { return 0; }
@@ -90,6 +103,10 @@ fn dhvani_comp_process(self, buf) {
     var frames = DhAudioBuffer_frames(buf);
     if (ch < 1) { return 0; }
     frames = dh_imin(frames, vec_len(samples) / ch);
+    var kch = DhAudioBuffer_channels(key);
+    if (kch < 1) { return 0; }
+    var ksamples = DhAudioBuffer_samples(key);
+    frames = dh_imin(frames, dh_imin(DhAudioBuffer_frames(key), vec_len(ksamples) / kch));
     if (frames < 1) { return 0; }
     # abaco's time_constant takes the rate as an f64 (Rust: `sample_rate as f32`
     # inside abaco::dsp::time_constant). The stored rate is an integer; passed raw
@@ -107,20 +124,24 @@ fn dhvani_comp_process(self, buf) {
     var env_db = DhCompressor_envelope_db(self);
     var gain_db = 0;
     var stride = ch * 8;
+    var kstride = kch * 8;
     var fp = dh_vec_data(samples);
+    var kp = dh_vec_data(ksamples);
     var end = fp + frames * stride;
     while (fp < end) {
         var fe = fp + stride;
-        # frame peak over the finite samples (a NaN or Inf never reaches the detector)
+        # frame peak over the key's finite samples (a NaN or Inf never reaches the detector)
         var peak = 0;
-        var q = fp;
-        while (q < fe) {
+        var q = kp;
+        var ke = kp + kstride;
+        while (q < ke) {
             var a = f64_abs(load64(q));
             if (f64_lt(a, DH_POS_INF) == 1) {
                 if (f64_gt(a, peak) == 1) { peak = a; }
             }
             q = q + 8;
         }
+        kp = ke;
         var input_db = f64_max(amplitude_to_db(peak), floor_db);
         var coeff = release_coeff;
         if (f64_gt(input_db, env_db) == 1) { coeff = attack_coeff; }
@@ -151,16 +172,22 @@ fn dhvani_comp_process(self, buf) {
     return 0;
 }
 
+# gain_reduction_db() -- the last frame's gain (dB, <= 0 without makeup).
 #inline
 #must_use
 fn dhvani_comp_gain_reduction_db(self) { return DhCompressor_gain_reduction_db(self); }
+# envelope_db() -- the detector envelope (dB; -120 at rest).
 #inline
 #must_use
 fn dhvani_comp_envelope_db(self) { return DhCompressor_envelope_db(self); }
+# set_bypass(bypassed) -- 1: process() leaves buffers untouched; 0: process.
 fn dhvani_comp_set_bypass(self, bypassed) { DhCompressor_set_bypassed(self, bypassed); return 0; }
+# is_bypassed() -- 1 / 0.
 #must_use
 fn dhvani_comp_is_bypassed(self) { if (DhCompressor_bypassed(self) == 1) { return 1; } return 0; }
+# set_sample_rate(sample_rate) -- the rate the attack and release times are taken at.
 fn dhvani_comp_set_sample_rate(self, sample_rate) { DhCompressor_set_sample_rate(self, sample_rate); return 0; }
+# reset() -- envelope back to -120 dB, gain reduction to 0.
 fn dhvani_comp_reset(self) {
     DhCompressor_set_envelope_db(self, f64_neg(120.0));
     DhCompressor_set_gain_reduction_db(self, 0);

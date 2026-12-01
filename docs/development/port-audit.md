@@ -254,7 +254,7 @@ confirm the link.
 | `buffer/ops` | 236 | B | 7 | buffer, error, (analysis) | crossfade → out-slice; `normalize_to_lufs` gated on analysis (defer that fn). |
 | `dsp/eq` | 465 | C | 14 | buffer, dsp/biquad | `BandType`→codes; `process()` dry clone → struct scratch. |
 | `dsp/deesser` | 323 | C | 7 | buffer, dsp/biquad | `mem::take` swap → explicit reuse; needs `FilterType::BandPass` code. |
-| `dsp/multiband` (new) | — | 2.3.4 | — | buffer, dsp/biquad, dsp/compressor | **Not a port**: rust-old has no multiband compressor, so ADR 007 is the reference. LR4 tree crossover with allpass compensation, one `DhCompressor` per band; 256-frame internal chunks, 0 bytes per call; 99 assertions against the analytic allpass identity. |
+| `dsp/multiband` (new) | — | 2.3.4 | — | buffer, dsp/biquad, dsp/compressor, resample, convolution, graph | **Not a port**: rust-old has no multiband compressor, so ADR 007 is the reference. LR4 tree crossover with allpass compensation, one `DhCompressor` per band; 256-frame internal chunks, 0 bytes per call. 2.4.3 (ADR 011): linear-phase FIR crossover, sidechain (`dhvani_comp_process_keyed`), band solo / mute, graph node; IIR path bit-identical to 2.4.2. 154 assertions. |
 | `dsp/convolution` | 424 | D | 8 | analysis/fft, buffer | partitioned convolution; needs fft. |
 | `dsp/noise_reduction` | 283 | D | 6 | analysis/fft, buffer | spectral subtraction; needs fft. |
 | `denoise` (new) | — | 2.4.2 | — | buffer, analysis/fft | **Not a port**: ADR 010. Streaming suppressor (minimum-statistics floor, decision-directed Wiener gain, sine-window STFT at hop N/2, latency N − 1); the 2.0 `noise_reduction` port stays for whole-buffer cleanup; 56 assertions. |

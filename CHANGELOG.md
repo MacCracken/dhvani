@@ -7,6 +7,97 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.3] — multiband extras: linear-phase crossover, sidechain, solo / mute, graph node
+
+The multiband compressor gets the four extras ADR 007 left open (ADR 011), which closes
+the 2.4.x "Advanced DSP" line. The 2.3.4 IIR path does not move a bit. No dependency or
+toolchain change (cyrius 6.7.18).
+
+**69 suites, 3,034 assertions, all green headless** (the CI shape; 2.4.2 had 69 /
+2,979). The new ones are the 55 in `tests/multiband.tcyr`.
+- `cyrius audit`: fmt, lint, tests and benches pass. Its docs check still fails, on 464
+  older undocumented fns, down from 471.
+
+### Added — the multiband extras (`src/multiband.cyr`, ADR 011)
+
+- **`dhvani_mbcomp_new_linear_phase(crossovers, sample_rate, channels, taps)`**: a
+  linear-phase crossover.
+  - **Design.** One windowed-sinc lowpass per crossover (`taps` odd, 63–65535, DC gain 1)
+    on the partitioned convolver. The bands are the differences of the lowpasses (the top
+    band is the delayed input minus the last), so they telescope.
+  - **Uncompressed it is a pure delay.** `dhvani_mbcomp_latency_frames()` = 256 +
+    (taps − 1) / 2, which is 2,303 frames (48 ms at 48 kHz) for 4095 taps. The IIR
+    crossover reports 0.
+  - `dhvani_mbcomp_is_linear_phase()`.
+- **A sidechain.**
+  - `dhvani_mbcomp_enable_sidechain()` is a setup call that builds a twin splitter.
+  - `dhvani_mbcomp_process_sidechain(buf, key)` gives each band's detector the key's same
+    band. Keyed by itself, it equals `process()` bit for bit.
+  - The key needs the instance's channel count and at least the buffer's frames, or it is
+    refused with the buffer untouched.
+  - In `src/compressor.cyr`, **`dhvani_comp_process_keyed(buf, key)`** is the compressor
+    with its detector on another buffer. `dhvani_comp_process` is now that loop keyed by
+    its own buffer, and its guard test (bit-identical to the 2.3.2 loop) passes.
+- **Band solo and mute:** `set_band_solo`, `set_band_mute`, `band_is_solo`,
+  `band_is_muted`.
+  - Mute wins over solo, and no audible band is silence.
+  - A muted band's compressor keeps running.
+  - The setters allocate nothing.
+- **A graph node: `dhvani_mbcomp_graph_node()`.**
+  - Input 0 is the signal, and input 1 is the key once the sidechain is enabled (connect
+    the signal first).
+  - The node supports bypass, and its latency is the compressor's.
+- **The module is now built on a splitter object** (IIR or FIR), shared by the main path
+  and the key path.
+  - The IIR path is bit-identical to 2.4.2. It was checked against the 2.4.2 module side
+    by side over 1–7 crossovers, mono and stereo, blocks of 1–777 frames,
+    `set_crossovers`, `set_sample_rate` and `reset`.
+  - The module now draws on resample, convolution and graph.
+- **Documentation.** The seven undocumented compressor accessors now have doc comments.
+
+### Tests
+
+- **`tests/multiband.tcyr`** (154 assertions, was 99; four new groups):
+  - **`solo_and_mute`:**
+    - the three single-band solos sum to the full output (≤ 1e-12);
+    - solo + mute on one band, or every band muted, is silence;
+    - a 60 Hz tone soloed in band 0 holds its level, and soloed in band 2 it is under
+      −40 dB;
+    - a muted band still compresses; the setters allocate 0 bytes.
+  - **`sidechain`:**
+    - refused before `enable_sidechain`;
+    - keyed by itself it equals `process` bit for bit, IIR and FIR;
+    - a loud 6 kHz key ducks a quiet 6 kHz tone past 10 dB, while a silent key or a loud
+      60 Hz key leaves it within 0.2%;
+    - shape errors are refused untouched; 0 bytes per call.
+  - **`linear_phase`:**
+    - argument rules and the latency formula;
+    - a pure delay uncompressed (≤ 1e-9, 2–8 bands, 511–4095 taps);
+    - a soloed band's impulse response symmetric about the latency (≤ 1e-12);
+    - band 0 passing DC at gain 1;
+    - band-local compression;
+    - host blocks of 1–1000 frames giving the same bits;
+    - 0 bytes on the first `process` and on `process` / `set_crossovers` / `reset`;
+    - reset equal to a fresh instance.
+  - **`graph_node`:**
+    - three graph cycles match direct processing bit for bit;
+    - plan bypass copies the input;
+    - a keyed node with a linear-phase compressor matches `process_sidechain` bit for bit;
+    - the node's port count and latency.
+  - **Mutation check.** Twelve mutants are each caught:
+    - mute ignored, solo ignored, no silence when nothing is audible;
+    - the self-keyed compressor used even when a key is given;
+    - the key bands shifted;
+    - the FIR delay one sample off;
+    - the top band not subtracted;
+    - no DC normalization of the lowpasses;
+    - no convolver pre-allocation;
+    - the node ignoring its key;
+    - the node not copying its input;
+    - a wrong band difference.
+- **`tests/bench_dsp.bcyr`, two rows:** `mbcomp lp4095 st 512` and `mbcomp keyed st 512`
+  (`BENCHMARKS.md`).
+
 ## [2.4.2] — streaming noise suppression
 
 A live noise suppressor (ADR 010). It tracks the noise floor per bin with minimum

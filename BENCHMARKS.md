@@ -132,6 +132,29 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.4.3 — the multiband extras (same box, one session, interleaved)
+
+The 2.4.2 tag against the working tree, in the order 2.4.2 → new → 2.4.2 → new (load
+average about 2). Each cell is the row's minimum.
+
+| per call (`tests/bench_dsp.bcyr`), minimum | 2.4.2 | new | change |
+|----------|------:|------:|--------:|
+| `comp stereo 512` (the loop now keyed by its own buffer) | 42.8 / 41.7 µs | 42.2 / 41.4 µs | none |
+| `mbcomp 3b st 512` (IIR, now through the splitter) | 211.8 / 211.4 µs | 217.4 / 209.6 µs | within noise |
+| `mbcomp 3b 1s stereo` | 23.63 / 23.65 ms | 23.35 / 23.33 ms | −1.2% |
+| `eq 3-band stereo 512` (untouched) | 23.3 / 22.7 µs | 22.8 / 22.9 µs | none |
+
+New rows:
+
+| per call | minimum | × real time at 44.1 kHz |
+|----------|------:|------:|
+| `mbcomp lp4095 st 512`: linear phase, 3 bands, 4095 taps | **1.45 ms** | 12.5% of one core |
+| `mbcomp keyed st 512`: IIR, 3 bands, keyed by a sidechain | **285 µs** | 2.5% |
+
+- **The linear-phase crossover** runs two partitioned convolutions (one per crossover) of
+  16 partitions each, per channel. The keyed path adds a second IIR split, about 35% over
+  the 211 µs unkeyed.
+
 ## 2.4.2 — the noise suppressor (new rows, no A/B)
 
 `src/denoise.cyr` is new in 2.4.2. The rows below are two runs of `tests/bench_dsp.bcyr` in
