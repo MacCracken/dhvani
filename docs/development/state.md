@@ -398,12 +398,20 @@ tests, dropped while only the scalar path existed, are ported since 2.3.2.
 
 ## Next
 
-The release lines are in [`roadmap.md`](roadmap.md). The 2.4.x and 2.5.x lines are done,
-and the 2.6.x line is closed: 2.6.0 (G.711 and i8), 2.6.1 (high sample rates), 2.6.2
-(oversampling) and 2.6.3 (the close-out sweep). Next is planning the next line. What the
-roadmap holds is demand-gated (DSD, ambisonics) or waiting on something outside dhvani
-(the 2.x.x table); the sweep's untaken candidates (CHANGELOG `[2.6.3]`, *Not taken*) are
-inputs to it.
+The release lines are in [`roadmap.md`](roadmap.md). The 2.4.x, 2.5.x and 2.6.x lines are
+done (2.6.3 closed 2.6.x). Five lines were scheduled on 2026-12-01, in this order (the
+roadmap says why):
+- **2.7.x, debt** (no sweep): phase-vocoder offline memory, the 2.6.3 sweep's untaken
+  refactors, then the docs debt;
+- **2.8.x, the live path:** a streaming resampler, low-latency filter options, then
+  graph-node forms;
+- **2.9.x, MIDI completeness;**
+- **2.10.x, phase-vocoder quality;**
+- **2.11.x, formats and spatial audio.**
+
+Each feature line closes with a sweep. Next is **2.7.0, the phase-vocoder offline
+memory**: O(span) → O(window), about 1.8 GB saved on a 10-minute ×4 pitch shift, with the
+2.6.3 output as the oracle.
 
 Waiting on something outside dhvani (2.x.x):
 - `voice_synth/bhava_bridge`, until bhava ports;
