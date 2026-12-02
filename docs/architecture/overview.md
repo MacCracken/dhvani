@@ -33,6 +33,7 @@ src/
 ├── convert.cyr        i16/i24/i32/f32/f64/u8/i8, interleaved/planar, mono/stereo, 5.1 downmix
 ├── g711.cyr           G.711 A-law / µ-law codecs and converters, 16-bit scale (2.6.0, ADR 016)
 ├── resample.cyr       Linear + sinc resampling (Blackman-Harris window)
+├── resample_hq.cyr    Multi-stage resampling: halfband stages + a polyphase stage, to a stated spec (2.6.1, ADR 017)
 ├── dither.cyr         Dither for bit-depth reduction
 │   dsp layer
 ├── dsp.cyr            noise_gate, hard_limiter, normalize, dB conversions

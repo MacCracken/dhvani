@@ -224,6 +224,7 @@ confirm the link.
 | `buffer/convert` | 499 | A | 20 | error, buffer, simd | i16/i24/i32/u8↔f32 sign-extend + saturating casts in i64; every converter allocs → out-slice. 2.6.0 adds i8↔f32 (ADR 016; not in the oracle). |
 | `g711` (new) | — | 2.6.0 | — | simd, error | **Not a port**: ADR 016 (reference: ITU-T G.711, 16-bit scale and decision-value convention as G.191). A-law / µ-law encode / decode, i16 and f32 buffer forms; checked against a model of Tables 1a / 2a over all 256 octets and 65,536 inputs, plus the Recommendation's milliwatt and §3.2 anchors; 93 assertions. |
 | `buffer/resample` | 287 | A | 8 | error, buffer, simd, (analysis) | linear + windowed-sinc; scalar path only. Spectrum-DFT test gated on analysis. |
+| `resample_hq` (new) | — | 2.6.1 | — | resample, buffer, simd | **Not a port**: ADR 017. Multi-stage resampling: halfband ÷2 / ×2 stages plus one exact-phase polyphase stage, Kaiser-designed to a spec per quality (60 / 100 / 130 dB) and measured on tones across 8 – 768 kHz; 84 assertions. `tests/high_rate.tcyr` (17) pins loudness, biquad and SVF at up to 768 kHz. |
 | `buffer/dither` | 114 | A | 5 | — | TPDF + noise-shaped; u32 xorshift mask; out-slice. |
 | `dsp/mod` | 335 | B | 19 | buffer, simd, clock | facade re-exports → flat namespace; `soft_knee_gain`; scalar path only. |
 | `dsp/biquad` | 512 | B | 15 | buffer, simd | RBJ design; `FilterType` payload (`gain_db`) threaded separately. States alloc at ctor only. |

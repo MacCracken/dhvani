@@ -74,6 +74,9 @@ assert_eq(dhvani_mpe_rx_voice_semitones(mpe_rx, dhvani_voice_manager_voice(mpe_v
 # ---- formats (2.6.0) ----
 test_group("bundle_formats");
 assert_eq(dhvani_g711_ulaw_decode(dhvani_g711_ulaw_encode(0 - 30076)), 0 - 30076, "G.711 mu-law round trip (2.6.0)");
+var hr_b = dhvani_buffer_silence(1, 768, 768000);
+var hr_o = dhvani_resample_multistage(hr_b, 44100, DH_RESAMPLE_GOOD);
+assert_eq(DhAudioBuffer_frames(hr_o), 45, "multistage 768 -> 44.1 kHz: 768 frames -> 45 (2.6.1)");
 
 # ---- ops::normalize (L2, needs loudness -- cross-layer within the bundle) ----
 test_group("bundle_ops");

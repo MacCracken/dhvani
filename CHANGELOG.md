@@ -7,6 +7,104 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.6.1] — High sample rates: multi-stage resampling, 44.1 – 768 kHz checks
+
+Resampling for large ratios, to a stated and tested spec (ADR 017), and checks that the
+rate-dependent core holds at up to 768 kHz. No dependency or toolchain change (cyrius
+6.7.18).
+
+**76 suites, 3,911 assertions, all green headless** (the CI shape; 2.6.0 had 74 /
+3,809). New: `tests/resample_hq.tcyr` (84), `tests/high_rate.tcyr` (17) and +1
+bundle.
+- `cyrius audit`: fmt, lint, tests and benches pass. Its docs check still fails, on the 464
+  older undocumented fns; 2.6.1 adds none.
+
+### Added — `src/resample_hq.cyr` (ADR 017)
+
+- **`dhvani_resample_multistage(buf, target_rate, quality)`.** It has
+  `dhvani_resample_sinc`'s contract: the same refusals, a clone at the same rate,
+  silence for no frames, and output frame j at source time j / target.
+  - **The plan:** halfband stages, each halving or doubling the rate, plus at most one
+    fractional stage with its ratio in (1/2, 2).
+    - Down: the halvings first, so the fractional stage runs at the lowest rates.
+    - Up: the fractional stage first, then the doublings.
+    - 768 → 44.1 kHz is four halvings to 48 kHz, then 48 → 44.1.
+    - `dhvani_resample_hq_stages(src, target)` reports the halfband count.
+  - **The spec per quality** (`dhvani_resample_hq_stopband_db` / `_passband`): aliases,
+    images and passband error at least 60 / 100 / 130 dB down (DRAFT / GOOD / BEST),
+    flat to 0.80 / 0.90 / 0.95 of the lower Nyquist.
+  - **The filters:** every stage is a Kaiser-windowed linear-phase FIR designed 20 dB
+    beyond the spec, since passband ripple adds across stages.
+  - **The fractional stage:** a polyphase sinc with exact integer phase tracking. Its
+    table holds every phase exactly when the reduced ratio has ≤ 2048 phases, which
+    covers every pair of standard rates; otherwise it interpolates at 2048 points per
+    sample.
+  - **Linear and time-invariant:** the edges are zero-padded, with no per-frame
+    normalization.
+  - **Exact by construction:**
+    - power-of-two doublings keep every source sample bit for bit;
+    - the output length is ceil(frames · target / source) in integers: 48000 frames for
+      one second of 44.1 → 48 kHz, where the oracle path's f64 length gives 48001.
+- **In the bundle:** `[lib].modules` lists 64 modules, with `src/resample_hq.cyr` after
+  `src/resample.cyr`. `tests/bundle.tcyr` resamples 768 → 44.1 kHz.
+
+### Tests
+
+- **`tests/resample_hq.tcyr`** (84 assertions, 6 groups). A passband tone must come
+  out as the same tone at the new rate, so the rms of (output − ideal sine) is the whole
+  error; a stopband tone must come out A dB down.
+  - **Plan:** stage counts at the boundaries (exactly 2×, just under 2× and 1/2, 1 Hz →
+    768 kHz), refusals, and the spec values.
+  - **spec_down / spec_up:** 768 ↔ 44.1 kHz at all three qualities, with passband tones
+    up to the band edge and stopband tones from just above Nyquist to 370 kHz.
+  - **spec_other:**
+    - 48 ↔ 44.1 kHz;
+    - 44.1 → 44.101 kHz, the interpolated table, at GOOD and BEST;
+    - 44.1 ↔ 8 kHz, with 11.025 kHz between stages;
+    - exact ×8 and ÷8 at 96 ↔ 768 kHz;
+    - 705.6 → 22.05 kHz, five halvings.
+  - **Contract:** clone, silence, the refusals, integer output lengths, the last
+    upsampled frames being computed rather than padding, and the vec length.
+  - **Exact:**
+    - doublings keep every source sample;
+    - DC gain within 10⁻⁶;
+    - stereo bit for bit as each channel alone;
+    - linearity within 10⁻¹²;
+    - time invariance: an impulse shifted one phase period gives the same output
+      shifted, bit for bit;
+    - the impulse peak at the right output frame.
+  - **Mutation check:** 34 mutants: 33 are caught.
+    - **Two needed new tests:**
+      - a dropped outermost tap, caught by the impulse-symmetry check;
+      - a removed Kaiser |x| > 1 guard, whose NaN table entries are read only near the
+        start of a 44.1 → 44.101 kHz output, caught by the all-finite check.
+    - **One is equivalent:** the halving stage's `lo >= 0` against `lo > 0`, where `lo` is
+      always odd.
+- **`tests/high_rate.tcyr`** (17):
+  - EBU R128 loudness of a −20 dBFS 997 Hz sine within 0.01 LU across 44.1, 48, 96, 192,
+    384, 705.6 and 768 kHz;
+  - at 768 kHz, a 38 Hz Q 0.5 high-pass (−6.02 dB at the corner) and a 1 kHz low-pass
+    (−3.01 dB at the corner, −40 dB a decade up), with the SVF agreeing with the biquad;
+  - the 768 kHz buffer bound.
+- **`tests/bench_dsp.bcyr`, four rows:** 
+  - `rs hq 768k->44.1k 1s`: 1 s mono, multistage GOOD, 125–132 ms;
+  - `rs sinc 768k->44.1k 1s`: the same through the single-stage sinc path, 2.49–2.94 s,
+    about 20× slower;
+  - `rs hq 1s st 48k`: 1 s stereo 44.1 → 48 kHz, multistage GOOD, 98–121 ms (the
+    existing `resample 1s st 48k` sinc row: 162–267 ms);
+  - `rs hq 44.1k->768k 1s`: 118–120 ms.
+
+### Found in passing (not changed)
+
+- **`dhvani_resample_sinc` (the oracle's resampler)** sizes its window in source samples
+  while its kernel argument is in output-rate units when downsampling. At 768 → 44.1 kHz
+  the window is nearly flat, giving about 31 dB of alias rejection at GOOD.
+- **Its output length** is computed in f64 (48001 frames for one second of 44.1 →
+  48 kHz).
+
+Both are rust-old's behaviour, so changing either is an ADR 005 divergence, to be made as
+its own change. `dhvani_resample_multistage` is the path for large ratios.
+
 ## [2.6.0] — G.711 A-law / µ-law and i8 conversions
 
 The telephone codecs and signed 8-bit PCM (ADR 016), from ITU-T Recommendation G.711. This

@@ -1,0 +1,104 @@
+# high_rate.tcyr -- the rate-dependent core at 44.1 .. 768 kHz (new in 2.6.1).
+# DH_MAX_SAMPLE_RATE is 768 kHz. These checks pin that the pieces whose coefficients
+# depend on the rate are right across the range, not only at 44.1 / 48 kHz:
+#   - EBU R128 loudness of the same signal reads the same at every rate (its K-weighting
+#     is two biquads designed at the buffer's rate);
+#   - biquad and SVF responses at 768 kHz match their designs, where a 38 Hz corner is
+#     5e-5 of the sample rate (poles within 3e-4 of the unit circle);
+#   - the buffer constructors take 768 kHz and refuse more.
+# Resampling across the range is in tests/resample_hq.tcyr. Design:
+# docs/decisions/017-multistage-resampling.md.
+
+include "src/error.cyr"
+include "src/simd.cyr"
+include "src/buffer.cyr"
+include "lib/abaco.cyr"
+include "src/analysis.cyr"
+include "src/biquad.cyr"
+include "src/svf.cyr"
+include "src/loudness.cyr"
+
+alloc_init();
+
+# ---- helpers ----
+# a mono buffer: amp * sin(2 pi hz i / sr), n frames
+fn tone(sr, n, hz, amp) {
+    var v = vec_new();
+    var i = 0;
+    while (i < n) {
+        vec_push(v, f64_mul(amp, f64_sin(f64_div(f64_mul(F64_TAU, f64_mul(hz, f64_from(i))), f64_from(sr)))));
+        i = i + 1;
+    }
+    return dhvani_buffer_from_interleaved(v, 1, sr);
+}
+# the amplitude of the hz component over frames [a, b), Hann-windowed single-bin DFT
+fn amp_at(buf, hz, a, b) {
+    var s = DhAudioBuffer_samples(buf);
+    var sr = f64_from(DhAudioBuffer_sample_rate(buf));
+    var re = 0;
+    var im = 0;
+    var wsum = 0;
+    var i = a;
+    while (i < b) {
+        var w = f64_mul(0.5, f64_sub(1.0, f64_cos(f64_div(f64_mul(F64_TAU, f64_from(i - a)), f64_from(b - a)))));
+        var ph = f64_div(f64_mul(F64_TAU, f64_mul(hz, f64_from(i))), sr);
+        var x = f64_mul(vec_get(s, i), w);
+        re = f64_add(re, f64_mul(x, f64_cos(ph)));
+        im = f64_add(im, f64_mul(x, f64_sin(ph)));
+        wsum = f64_add(wsum, w);
+        i = i + 1;
+    }
+    return f64_div(f64_mul(2.0, f64_sqrt(f64_add(f64_mul(re, re), f64_mul(im, im)))), wsum);
+}
+# 20 log10(x)
+fn db(x) { return f64_mul(20.0, f64_div(f64_ln(x), f64_ln(10.0))); }
+# 1 iff |a - b| < tol
+fn near(a, b, tol) { return f64_lt(f64_abs(f64_sub(a, b)), tol); }
+# the gain in dB of filter kind (0 biquad HP 38 Hz Q 0.5, 1 biquad LP 1 kHz, 2 SVF LP
+# 1 kHz) at hz, sr, measured on the second half of a half-second tone
+fn gain_db(sr, hz, kind) {
+    var n = sr / 2;
+    var b = tone(sr, n, hz, 0.5);
+    if (kind == 0) { dhvani_biquad_process(dhvani_biquad_new(DH_BQ_HIGHPASS, 0, 38.0, 0.5, sr, 1), b); }
+    elif (kind == 1) { dhvani_biquad_process(dhvani_biquad_new(DH_BQ_LOWPASS, 0, 1000.0, 0.707, sr, 1), b); }
+    else { dhvani_svf_process(dhvani_svf_new(DH_SVF_LOWPASS, 1000.0, 0.707, 0, sr, 1), b); }
+    return db(f64_div(amp_at(b, hz, n / 2, n), 0.5));
+}
+# integrated loudness of 3 s of a 997 Hz sine at -20 dBFS peak, at rate sr
+fn lufs_at(sr) {
+    return dhvani_r128_integrated_lufs(dhvani_loudness_measure_r128(tone(sr, sr * 3, 997.0, 0.1)));
+}
+var TOL_001 = 0x3F847AE147AE147B;   # 0.01
+var TOL_002 = 0x3F947AE147AE147B;   # 0.02
+
+# ---- loudness ----
+test_group("loudness");
+var ld_ref = lufs_at(48000);
+assert(f64_lt(ld_ref, f64_neg(20.0)), "a -20 dBFS sine reads below -20 LUFS");
+assert(near(lufs_at(44100), ld_ref, TOL_001), "44.1 kHz reads as 48 kHz within 0.01 LU");
+assert(near(lufs_at(96000), ld_ref, TOL_001), "96 kHz");
+assert(near(lufs_at(192000), ld_ref, TOL_001), "192 kHz");
+assert(near(lufs_at(384000), ld_ref, TOL_001), "384 kHz");
+assert(near(lufs_at(705600), ld_ref, TOL_001), "705.6 kHz");
+assert(near(lufs_at(768000), ld_ref, TOL_001), "768 kHz");
+
+# ---- filters_768k ----
+test_group("filters_768k");
+assert(near(gain_db(768000, 38.0, 0), f64_neg(6.0206), TOL_002), "HP 38 Hz, Q 0.5: -6.02 dB at the corner");
+assert(near(gain_db(768000, 1000.0, 0), 0, TOL_002), "HP 38 Hz: flat at 1 kHz");
+assert(near(gain_db(768000, 10.0, 0), gain_db(48000, 10.0, 0), TOL_002), "HP 38 Hz at 10 Hz: as at 48 kHz");
+assert(near(gain_db(768000, 1000.0, 1), f64_neg(3.0103), TOL_002), "LP 1 kHz: -3.01 dB at the corner");
+assert(near(gain_db(768000, 10000.0, 1), f64_neg(40.0), 0x3FB999999999999A), "LP 1 kHz: -40 dB a decade up (0.1)");
+assert(near(gain_db(768000, 1000.0, 2), f64_neg(3.0103), TOL_002), "SVF LP 1 kHz: -3.01 dB at the corner");
+assert(near(gain_db(768000, 10000.0, 2), gain_db(768000, 10000.0, 1), TOL_002), "SVF LP: as the biquad a decade up");
+
+# ---- bounds ----
+test_group("bounds");
+var bd_v = vec_new();
+vec_push(bd_v, 0);
+assert(dhvani_buffer_from_interleaved(bd_v, 1, 768000) != 0, "768 kHz is a buffer rate");
+assert_eq(dhvani_buffer_from_interleaved(bd_v, 1, 768001), 0, "768001 Hz is not");
+assert_eq(DH_MAX_SAMPLE_RATE, 768000, "the maximum is 768 kHz");
+
+var rc = assert_summary();
+syscall(60, rc);

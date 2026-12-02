@@ -43,6 +43,7 @@ modules = [
     "src/g711.cyr",             # 2.6.0: G.711 A-law / mu-law codecs and converters (simd helpers)
     "src/dither.cyr",
     "src/resample.cyr",
+    "src/resample_hq.cyr",      # 2.6.1: multi-stage resampling, halfband + polyphase (resample)
     "src/waveform.cyr",
     "src/zcr.cyr",
     "src/pan.cyr",

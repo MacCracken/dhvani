@@ -9,7 +9,8 @@
 # two vocoder rows added in 2.4.0, the two stretcher rows added in 2.4.1, the two denoiser
 # rows added in 2.4.2, the two multiband rows added in 2.4.3, the two SMF rows added in 2.5.0,
 # the two sync rows added in 2.5.1, the two SysEx rows added in 2.5.2, the two MPE rows
-# added in 2.5.3 and the two G.711 rows added in 2.6.0: drop those to run the file on an
+# added in 2.5.3, the two G.711 rows added in 2.6.0 and the four resampling rows added in
+# 2.6.1 (three multistage, one sinc for comparison): drop those to run the file on an
 # older tree. Inputs
 # are in-band sines so the in-place, repeated processing stays bounded. Links abaco +
 # the assembled bundle, as a consumer does.
@@ -62,6 +63,8 @@ var _mpb = 0;      # 16-byte write buffer
 var _g7f = 0;      # 4096 mono float samples (a 440 Hz sine at 0.8)
 var _g7c = 0;      # 4096 codes
 var _g7d = 0;      # 4096 decoded floats
+var _hr768 = 0;    # 1 s mono at 768 kHz (a 1 kHz sine at 0.5)
+var _hr441 = 0;    # 1 s mono at 44.1 kHz (the same)
 
 # row: svf lowpass, 512 stereo
 fn b_svf()  { return dhvani_svf_process(_svf, _st512); }
@@ -169,6 +172,14 @@ fn b_mpn() {
 fn b_g7a() { dhvani_convert_f32_to_alaw(_g7f, _g7c); return dhvani_convert_alaw_to_f32(_g7c, _g7d); }
 # row: 4096 float samples to mu-law and back
 fn b_g7u() { dhvani_convert_f32_to_ulaw(_g7f, _g7c); return dhvani_convert_ulaw_to_f32(_g7c, _g7d); }
+# row: 1 s stereo 44.1 -> 48 kHz, multistage GOOD (compare `resample 1s st 48k`, the sinc path)
+fn b_rhq()  { return dhvani_resample_multistage(_st1s, 48000, DH_RESAMPLE_GOOD); }
+# row: 1 s mono 768 -> 44.1 kHz, multistage GOOD
+fn b_rhqd() { return dhvani_resample_multistage(_hr768, 44100, DH_RESAMPLE_GOOD); }
+# row: the same through the single-stage sinc path, for comparison
+fn b_rsnd() { return dhvani_resample_sinc(_hr768, 44100, DH_RESAMPLE_GOOD); }
+# row: 1 s mono 44.1 -> 768 kHz, multistage GOOD
+fn b_rhqu() { return dhvani_resample_multistage(_hr441, 768000, DH_RESAMPLE_GOOD); }
 # row: noise suppression, 512 stereo
 fn b_dn()   { return dhvani_denoiser_process(_dn, _st512); }
 # row: noise suppression, 1 s stereo
@@ -260,6 +271,20 @@ fn main() {
     _g7f = vec_new();
     _g7c = vec_new();
     _g7d = vec_new();
+    var hrv = vec_new();
+    var hri = 0;
+    while (hri < 768000) {
+        vec_push(hrv, f64_mul(0.5, f64_sin(f64_div(f64_mul(F64_TAU, f64_from(hri * 1000)), 768000.0))));
+        hri = hri + 1;
+    }
+    _hr768 = dhvani_buffer_from_interleaved(hrv, 1, 768000);
+    var hrw = vec_new();
+    hri = 0;
+    while (hri < 44100) {
+        vec_push(hrw, f64_mul(0.5, f64_sin(f64_div(f64_mul(F64_TAU, f64_from(hri * 1000)), 44100.0))));
+        hri = hri + 1;
+    }
+    _hr441 = dhvani_buffer_from_interleaved(hrw, 1, 44100);
     var g7i = 0;
     while (g7i < 4096) {
         vec_push(_g7f, f64_mul(0.8, f64_sin(f64_div(f64_mul(F64_TAU, f64_from(g7i * 440)), 8000.0))));
@@ -301,6 +326,10 @@ fn main() {
     bench_block("mpe 15-note chord rt", &b_mpn, 5000);
     bench_block("g711 alaw rt 4096    ", &b_g7a, 2000);
     bench_block("g711 ulaw rt 4096    ", &b_g7u, 2000);
+    bench_block("rs hq 1s st 48k      ", &b_rhq, 10);
+    bench_block("rs hq 768k->44.1k 1s ", &b_rhqd, 10);
+    bench_block("rs sinc 768k->44.1k 1s", &b_rsnd, 3);
+    bench_block("rs hq 44.1k->768k 1s ", &b_rhqu, 10);
     return 0;
 }
 

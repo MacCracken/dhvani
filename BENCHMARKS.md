@@ -132,6 +132,22 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.6.1 — multi-stage resampling (new rows, against the sinc path)
+
+`src/resample_hq.cyr` is new in 2.6.1. Three runs were taken in one session (two bench
+runs and the audit's) at a load average of 7, so the table gives the range. Each row is
+one timed batch, the bench's mean over its iterations.
+
+| per call (`tests/bench_dsp.bcyr`) | multistage, GOOD | sinc path, GOOD |
+|----------|------:|------:|
+| 1 s mono, 768 → 44.1 kHz | 125–132 ms (`rs hq 768k->44.1k 1s`) | 2.49–2.94 s (`rs sinc 768k->44.1k 1s`) |
+| 1 s stereo, 44.1 → 48 kHz | 98–121 ms (`rs hq 1s st 48k`) | 162–267 ms (`resample 1s st 48k`) |
+| 1 s mono, 44.1 → 768 kHz | 118–120 ms (`rs hq 44.1k->768k 1s`) | — |
+
+At 768 → 44.1 kHz the multistage path is about 20× faster, and it meets a 100 dB spec where
+the sinc path's alias rejection is about 31 dB (ADR 017). The sinc path's cost grows with
+the ratio; the multistage path's is set by the fractional stage at the low rate.
+
 ## 2.6.0 — G.711 (new rows, no A/B)
 
 `src/g711.cyr` is new in 2.6.0. Two runs were taken in one session while another job held

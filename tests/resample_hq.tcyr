@@ -1,0 +1,311 @@
+# resample_hq.tcyr -- tests for src/resample_hq.cyr (new in 2.6.1; no rust-old oracle).
+# The resampler states a spec per quality: aliases, images and passband error at least
+# A dB down (DRAFT 60, GOOD 100, BEST 130), flat to a fraction of the lower Nyquist
+# (0.80 / 0.90 / 0.95). The spec groups measure it on tones:
+#   - a passband tone must come out as the same tone at the new rate, so the rms of
+#     (output - ideal sine), against the tone's rms, is the whole error (ripple, images,
+#     aliases, misalignment);
+#   - a stopband tone (above the lower Nyquist) must come out at least A dB down.
+# Edges are excluded (each stage takes the signal as silent outside the buffer).
+# Design: docs/decisions/017-multistage-resampling.md.
+
+include "src/error.cyr"
+include "src/simd.cyr"
+include "src/buffer.cyr"
+include "src/resample.cyr"
+include "src/resample_hq.cyr"
+
+alloc_init();
+
+# ---- helpers ----
+# a mono buffer: amp * sin(2 pi hz i / sr), n frames
+fn tone(sr, n, hz, amp) {
+    var v = vec_new();
+    var i = 0;
+    while (i < n) {
+        vec_push(v, f64_mul(amp, f64_sin(f64_div(f64_mul(F64_TAU, f64_mul(hz, f64_from(i))), f64_from(sr)))));
+        i = i + 1;
+    }
+    return dhvani_buffer_from_interleaved(v, 1, sr);
+}
+# 20 log10(x), floored at -400 dB
+fn db(x) {
+    if (f64_gt(x, 0) == 0) { return f64_neg(400.0); }
+    return f64_mul(20.0, f64_div(f64_ln(x), f64_ln(10.0)));
+}
+# rms of (output - the ideal tone at the output rate) over frames [a, b), against the
+# tone's rms, in dB
+fn resid_db(o, hz, amp, a, b) {
+    var s = DhAudioBuffer_samples(o);
+    var sr = f64_from(DhAudioBuffer_sample_rate(o));
+    var acc = 0;
+    var i = a;
+    while (i < b) {
+        var ideal = f64_mul(amp, f64_sin(f64_div(f64_mul(F64_TAU, f64_mul(hz, f64_from(i))), sr)));
+        var e = f64_sub(vec_get(s, i), ideal);
+        acc = f64_add(acc, f64_mul(e, e));
+        i = i + 1;
+    }
+    return db(f64_div(f64_sqrt(f64_div(acc, f64_from(b - a))), f64_div(amp, F64_SQRT2)));
+}
+# rms of the output over [a, b) against a tone of amplitude amp, in dB
+fn level_db(o, amp, a, b) {
+    var s = DhAudioBuffer_samples(o);
+    var acc = 0;
+    var i = a;
+    while (i < b) { acc = f64_add(acc, f64_mul(vec_get(s, i), vec_get(s, i))); i = i + 1; }
+    return db(f64_div(f64_sqrt(f64_div(acc, f64_from(b - a))), f64_div(amp, F64_SQRT2)));
+}
+# the error of a passband tone through sr_in -> sr_out, in dB, the outer eighths excluded
+fn pass_err(sr_in, sr_out, n_in, hz, q) {
+    var o = dhvani_resample_multistage(tone(sr_in, n_in, hz, 0.5), sr_out, q);
+    var n = DhAudioBuffer_frames(o);
+    return resid_db(o, hz, 0.5, n / 8, n - n / 8);
+}
+# the level of a stopband tone through sr_in -> sr_out, in dB, the outer eighths excluded
+fn stop_lvl(sr_in, sr_out, n_in, hz, q) {
+    var o = dhvani_resample_multistage(tone(sr_in, n_in, hz, 0.5), sr_out, q);
+    var n = DhAudioBuffer_frames(o);
+    return level_db(o, 0.5, n / 8, n - n / 8);
+}
+# 1 iff x dB is at least `spec` dB down
+fn down_by(x, spec) { return f64_le(x, f64_neg(spec)); }
+
+# ---- plan ----
+test_group("plan");
+assert_eq(dhvani_resample_hq_stages(768000, 44100), 4, "768k -> 44.1k: four halvings to 48k");
+assert_eq(dhvani_resample_hq_stages(44100, 768000), 4, "44.1k -> 768k: to 48k, four doublings");
+assert_eq(dhvani_resample_hq_stages(768000, 22050), 5, "768k -> 22.05k: five halvings to 24k");
+assert_eq(dhvani_resample_hq_stages(96000, 48000), 1, "an exact halving");
+assert_eq(dhvani_resample_hq_stages(48000, 768000), 4, "an exact x16");
+assert_eq(dhvani_resample_hq_stages(48000, 44100), 0, "a ratio near 1: no halfband stage");
+assert_eq(dhvani_resample_hq_stages(44100, 88199), 0, "just under 2x: no halfband stage");
+assert_eq(dhvani_resample_hq_stages(44100, 88200), 1, "exactly 2x: one");
+assert_eq(dhvani_resample_hq_stages(88200, 44101), 0, "just under 1/2: none");
+assert_eq(dhvani_resample_hq_stages(1, 768000), 19, "1 Hz -> 768 kHz: 2^19 <= 768000");
+assert_eq(dhvani_resample_hq_stages(0, 48000), 0 - 1, "source 0");
+assert_eq(dhvani_resample_hq_stages(48000, 768001), 0 - 1, "target past the maximum");
+assert_eq(dhvani_resample_hq_stages(768001, 48000), 0 - 1, "source past the maximum");
+assert_eq(dhvani_resample_hq_stages(48000, 0 - 5), 0 - 1, "negative target");
+assert_eq(dhvani_resample_hq_stopband_db(DH_RESAMPLE_DRAFT), 60.0, "DRAFT 60 dB");
+assert_eq(dhvani_resample_hq_stopband_db(DH_RESAMPLE_GOOD), 100.0, "GOOD 100 dB");
+assert_eq(dhvani_resample_hq_stopband_db(DH_RESAMPLE_BEST), 130.0, "BEST 130 dB");
+assert_eq(dhvani_resample_hq_stopband_db(9), 100.0, "an unknown quality is GOOD");
+assert_eq(dhvani_resample_hq_passband(DH_RESAMPLE_DRAFT), 0.8, "DRAFT flat to 0.80");
+assert_eq(dhvani_resample_hq_passband(DH_RESAMPLE_GOOD), 0.9, "GOOD flat to 0.90");
+assert_eq(dhvani_resample_hq_passband(DH_RESAMPLE_BEST), 0.95, "BEST flat to 0.95");
+assert_eq(dhvani_resample_hq_passband(0 - 1), 0.9, "an unknown quality is GOOD");
+
+# ---- spec_down: 768 kHz -> 44.1 kHz ----
+test_group("spec_down");
+assert(down_by(pass_err(768000, 44100, 96000, 1000.0, DH_RESAMPLE_DRAFT), 60.0), "DRAFT 1 kHz");
+assert(down_by(pass_err(768000, 44100, 96000, 17000.0, DH_RESAMPLE_DRAFT), 60.0), "DRAFT 17 kHz (edge 17.64)");
+assert(down_by(stop_lvl(768000, 44100, 96000, 22500.0, DH_RESAMPLE_DRAFT), 60.0), "DRAFT alias of 22.5 kHz");
+assert(down_by(stop_lvl(768000, 44100, 96000, 100000.0, DH_RESAMPLE_DRAFT), 60.0), "DRAFT alias of 100 kHz");
+assert(down_by(pass_err(768000, 44100, 96000, 1000.0, DH_RESAMPLE_GOOD), 100.0), "GOOD 1 kHz");
+assert(down_by(pass_err(768000, 44100, 96000, 19500.0, DH_RESAMPLE_GOOD), 100.0), "GOOD 19.5 kHz (edge 19.85)");
+assert(down_by(stop_lvl(768000, 44100, 96000, 22100.0, DH_RESAMPLE_GOOD), 100.0), "GOOD alias of 22.1 kHz");
+assert(down_by(stop_lvl(768000, 44100, 96000, 30000.0, DH_RESAMPLE_GOOD), 100.0), "GOOD alias of 30 kHz");
+assert(down_by(stop_lvl(768000, 44100, 96000, 100000.0, DH_RESAMPLE_GOOD), 100.0), "GOOD alias of 100 kHz");
+assert(down_by(stop_lvl(768000, 44100, 96000, 370000.0, DH_RESAMPLE_GOOD), 100.0), "GOOD alias of 370 kHz");
+assert(down_by(pass_err(768000, 44100, 96000, 1000.0, DH_RESAMPLE_BEST), 130.0), "BEST 1 kHz");
+assert(down_by(pass_err(768000, 44100, 96000, 20500.0, DH_RESAMPLE_BEST), 130.0), "BEST 20.5 kHz (edge 20.95)");
+assert(down_by(stop_lvl(768000, 44100, 96000, 22100.0, DH_RESAMPLE_BEST), 130.0), "BEST alias of 22.1 kHz");
+assert(down_by(stop_lvl(768000, 44100, 96000, 30000.0, DH_RESAMPLE_BEST), 130.0), "BEST alias of 30 kHz");
+
+# ---- spec_up: 44.1 kHz -> 768 kHz (the error includes every image) ----
+test_group("spec_up");
+assert(down_by(pass_err(44100, 768000, 5512, 17000.0, DH_RESAMPLE_DRAFT), 60.0), "DRAFT 17 kHz");
+assert(down_by(pass_err(44100, 768000, 5512, 1000.0, DH_RESAMPLE_GOOD), 100.0), "GOOD 1 kHz");
+assert(down_by(pass_err(44100, 768000, 5512, 19500.0, DH_RESAMPLE_GOOD), 100.0), "GOOD 19.5 kHz");
+assert(down_by(pass_err(44100, 768000, 5512, 20500.0, DH_RESAMPLE_BEST), 130.0), "BEST 20.5 kHz");
+
+# ---- spec_other: other ratios and both table paths ----
+test_group("spec_other");
+assert(down_by(pass_err(48000, 44100, 24000, 19000.0, DH_RESAMPLE_GOOD), 100.0), "48 -> 44.1 kHz (no halfband)");
+assert(down_by(pass_err(44100, 48000, 22050, 19000.0, DH_RESAMPLE_GOOD), 100.0), "44.1 -> 48 kHz");
+assert(down_by(pass_err(44100, 44101, 22050, 15000.0, DH_RESAMPLE_GOOD), 100.0),
+  "44.1 -> 44.101 kHz (interpolated table)");
+assert(down_by(pass_err(44100, 44101, 22050, 15000.0, DH_RESAMPLE_BEST), 130.0), "the same at BEST");
+assert(down_by(pass_err(44100, 8000, 44100, 3000.0, DH_RESAMPLE_GOOD), 100.0), "44.1 -> 8 kHz (11.025 kHz between)");
+assert(down_by(pass_err(8000, 44100, 8000, 3000.0, DH_RESAMPLE_GOOD), 100.0), "8 -> 44.1 kHz");
+# every output sample of a finite input is finite, edges included (the interpolated table
+# reads its outermost entries near frame 2072 here)
+fn finite_all(o) {
+    var s = DhAudioBuffer_samples(o);
+    var i = 0;
+    while (i < vec_len(s)) {
+        if (dhvani_is_finite(vec_get(s, i)) == 0) { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+assert_eq(finite_all(dhvani_resample_multistage(tone(44100, 22050, 15000.0, 0.5), 44101, DH_RESAMPLE_GOOD)), 1,
+  "44.1 -> 44.101 kHz: every sample finite");
+assert_eq(finite_all(dhvani_resample_multistage(tone(44100, 22050, 15000.0, 0.5), 44101, DH_RESAMPLE_BEST)), 1,
+  "the same at BEST");
+assert(down_by(pass_err(96000, 768000, 9600, 40000.0, DH_RESAMPLE_GOOD), 100.0), "96 -> 768 kHz (exact x8)");
+assert(down_by(pass_err(768000, 96000, 76800, 40000.0, DH_RESAMPLE_GOOD), 100.0), "768 -> 96 kHz (exact /8)");
+assert(down_by(stop_lvl(768000, 96000, 76800, 60000.0, DH_RESAMPLE_GOOD), 100.0), "768 -> 96 kHz alias of 60 kHz");
+assert(down_by(pass_err(705600, 22050, 70560, 9000.0, DH_RESAMPLE_BEST), 130.0), "705.6 -> 22.05 kHz (5 halvings)");
+
+# ---- contract ----
+test_group("contract");
+var ct_b = tone(48000, 1000, 440.0, 0.5);
+var ct_c = dhvani_resample_multistage(ct_b, 48000, DH_RESAMPLE_GOOD);
+assert(ct_c != ct_b, "same rate: a new buffer");
+assert_eq(DhAudioBuffer_frames(ct_c), 1000, "same rate: the frames");
+assert_eq(vec_get(DhAudioBuffer_samples(ct_c), 123), vec_get(DhAudioBuffer_samples(ct_b), 123),
+  "same rate: the samples");
+var ct_e = dhvani_resample_multistage(dhvani_buffer_silence(2, 0, 44100), 96000, DH_RESAMPLE_GOOD);
+assert_eq(DhAudioBuffer_frames(ct_e), 0, "no frames: no frames");
+assert_eq(DhAudioBuffer_channels(ct_e), 2, "no frames: the channels");
+assert_eq(DhAudioBuffer_sample_rate(ct_e), 96000, "no frames: the target rate");
+assert_eq(dhvani_resample_multistage(ct_b, 0, DH_RESAMPLE_GOOD), 0, "target 0");
+assert_eq(dhvani_resample_multistage(ct_b, 768001, DH_RESAMPLE_GOOD), 0, "target past the maximum");
+var ct_bad = tone(48000, 100, 440.0, 0.5);
+DhAudioBuffer_set_sample_rate(ct_bad, 0);
+assert_eq(dhvani_resample_multistage(ct_bad, 44100, DH_RESAMPLE_GOOD), 0, "source 0");
+DhAudioBuffer_set_sample_rate(ct_bad, 48000);
+DhAudioBuffer_set_frames(ct_bad, 101);
+assert_eq(dhvani_resample_multistage(ct_bad, 44100, DH_RESAMPLE_GOOD), 0, "a vec shorter than frames");
+DhAudioBuffer_set_frames(ct_bad, 100);
+DhAudioBuffer_set_channels(ct_bad, 0);
+assert_eq(dhvani_resample_multistage(ct_bad, 44100, DH_RESAMPLE_GOOD), 0, "no channels");
+# the length is ceil(frames * target / source), in integers
+fn len_of(frames, sr_in, sr_out) {
+    var o = dhvani_resample_multistage(dhvani_buffer_silence(1, frames, sr_in), sr_out, DH_RESAMPLE_DRAFT);
+    return DhAudioBuffer_frames(o);
+}
+assert_eq(len_of(44100, 44100, 48000), 48000, "1 s at 44.1 kHz is 48000 frames at 48 kHz");
+assert_eq(len_of(147, 44100, 48000), 160, "147 frames -> 160 exactly");
+assert_eq(len_of(148, 44100, 48000), 162, "148 frames -> ceil(161.09) = 162");
+assert_eq(len_of(1000, 768000, 44100), 58, "1000 frames at 768k -> ceil(57.42)");
+assert_eq(len_of(1, 768000, 44100), 1, "one frame -> one frame");
+assert_eq(len_of(7, 44100, 768000), 122, "7 frames -> ceil(121.9)");
+assert_eq(len_of(3, 48000, 768000), 48, "3 frames x16");
+# the last frames of an upsampling are computed, not padding: 7 frames of DC at 44.1 kHz
+# -> 122 at 768 kHz. Frames 112 .. 121 come from the 8th frame before the doublings
+# (source time 6.43 .. 6.95): around the band-limited step down at 6.5, so frame 112 is
+# still well up and frame 121 small but not 0
+var ct_dc = vec_new();
+var ct_k = 0;
+while (ct_k < 7) { vec_push(ct_dc, 1.0); ct_k = ct_k + 1; }
+var ct_up = dhvani_resample_multistage(dhvani_buffer_from_interleaved(ct_dc, 1, 44100), 768000, DH_RESAMPLE_GOOD);
+assert(f64_gt(vec_get(DhAudioBuffer_samples(ct_up), 112), 0.25), "frame 112 carries the signal");
+assert(f64_gt(f64_abs(vec_get(DhAudioBuffer_samples(ct_up), 121)), 0.001), "the last frame is computed, not padding");
+assert(f64_gt(vec_get(DhAudioBuffer_samples(ct_up), 60), 0.9), "the middle is near 1");
+var ct_o = dhvani_resample_multistage(tone(44100, 441, 100.0, 0.5), 22050, DH_RESAMPLE_GOOD);
+assert_eq(DhAudioBuffer_sample_rate(ct_o), 22050, "the target rate is set");
+assert_eq(vec_len(DhAudioBuffer_samples(ct_o)), 221, "the vec holds frames * channels");
+
+# ---- exact ----
+test_group("exact");
+# doublings keep every source sample: y[2^k j] = x[j] exactly when no fractional stage runs
+var ex_b = tone(48000, 300, 997.0, 0.7);
+var ex_o = dhvani_resample_multistage(ex_b, 768000, DH_RESAMPLE_GOOD);
+var ex_bad = 0;
+var ex_j = 0;
+while (ex_j < 300) {
+    var ex_x = vec_get(DhAudioBuffer_samples(ex_b), ex_j);
+    if (vec_get(DhAudioBuffer_samples(ex_o), 16 * ex_j) != ex_x) { ex_bad = ex_bad + 1; }
+    ex_j = ex_j + 1;
+}
+assert_eq(ex_bad, 0, "48 -> 768 kHz keeps every source sample at 16 j, bit for bit");
+# DC in the middle comes out at 1 within the spec
+var ex_v = vec_new();
+var ex_i = 0;
+while (ex_i < 20000) { vec_push(ex_v, 1.0); ex_i = ex_i + 1; }
+var ex_dc = dhvani_resample_multistage(dhvani_buffer_from_interleaved(ex_v, 1, 768000), 44100, DH_RESAMPLE_GOOD);
+var ex_mid = vec_get(DhAudioBuffer_samples(ex_dc), DhAudioBuffer_frames(ex_dc) / 2);
+assert(f64_lt(f64_abs(f64_sub(ex_mid, 1.0)), 0x3EB0C6F7A0B5ED8D), "DC gain 1 within 1e-6 (100 dB)");
+# stereo: each channel exactly as the same signal alone
+var st_l = tone(96000, 4000, 1000.0, 0.5);
+var st_r = tone(96000, 4000, 7000.0, 0.3);
+var st_v = vec_new();
+var st_i = 0;
+while (st_i < 4000) {
+    vec_push(st_v, vec_get(DhAudioBuffer_samples(st_l), st_i));
+    vec_push(st_v, vec_get(DhAudioBuffer_samples(st_r), st_i));
+    st_i = st_i + 1;
+}
+var st_o = dhvani_resample_multistage(dhvani_buffer_from_interleaved(st_v, 2, 96000), 44100, DH_RESAMPLE_GOOD);
+var st_ol = dhvani_resample_multistage(st_l, 44100, DH_RESAMPLE_GOOD);
+var st_or = dhvani_resample_multistage(st_r, 44100, DH_RESAMPLE_GOOD);
+var st_bad = 0;
+st_i = 0;
+while (st_i < DhAudioBuffer_frames(st_ol)) {
+    var st_s = DhAudioBuffer_samples(st_o);
+    if (vec_get(st_s, 2 * st_i) != vec_get(DhAudioBuffer_samples(st_ol), st_i)) { st_bad = st_bad + 1; }
+    if (vec_get(st_s, 2 * st_i + 1) != vec_get(DhAudioBuffer_samples(st_or), st_i)) { st_bad = st_bad + 1; }
+    st_i = st_i + 1;
+}
+assert_eq(DhAudioBuffer_frames(st_o), DhAudioBuffer_frames(st_ol), "stereo: the length");
+assert_eq(st_bad, 0, "stereo: each channel bit for bit as alone (96 -> 44.1 kHz)");
+# linear and time-invariant: a sum resamples to the sum of the parts, and the edges
+# are zero-padded, so an impulse anywhere gives the same response, shifted
+var lt_a = tone(44100, 2000, 3000.0, 0.4);
+var lt_b = tone(44100, 2000, 11000.0, 0.2);
+var lt_s = vec_new();
+var lt_i = 0;
+while (lt_i < 2000) {
+    vec_push(lt_s, f64_add(vec_get(DhAudioBuffer_samples(lt_a), lt_i), vec_get(DhAudioBuffer_samples(lt_b), lt_i)));
+    lt_i = lt_i + 1;
+}
+var lt_os = dhvani_resample_multistage(dhvani_buffer_from_interleaved(lt_s, 1, 44100), 192000, DH_RESAMPLE_GOOD);
+var lt_oa = dhvani_resample_multistage(lt_a, 192000, DH_RESAMPLE_GOOD);
+var lt_ob = dhvani_resample_multistage(lt_b, 192000, DH_RESAMPLE_GOOD);
+var lt_max = 0;
+lt_i = 0;
+while (lt_i < DhAudioBuffer_frames(lt_os)) {
+    var lt_parts = f64_add(vec_get(DhAudioBuffer_samples(lt_oa), lt_i), vec_get(DhAudioBuffer_samples(lt_ob), lt_i));
+    var lt_d = f64_abs(f64_sub(vec_get(DhAudioBuffer_samples(lt_os), lt_i), lt_parts));
+    if (f64_gt(lt_d, lt_max) == 1) { lt_max = lt_d; }
+    lt_i = lt_i + 1;
+}
+assert(f64_lt(lt_max, 0x3D719799812DEA11), "linear: the sum's output is the outputs' sum within 1e-12");
+# an impulse at frame 1000 and at frame 1147 (147 source frames = 160 at 48 kHz, a whole
+# period of the 147 / 160 phase cycle): the same response, 160 frames later
+fn impulse_at(at) {
+    var v = vec_new();
+    var i = 0;
+    while (i < 3000) { if (i == at) { vec_push(v, 1.0); } else { vec_push(v, 0); } i = i + 1; }
+    return dhvani_resample_multistage(dhvani_buffer_from_interleaved(v, 1, 44100), 48000, DH_RESAMPLE_GOOD);
+}
+var ti_a = impulse_at(1000);
+var ti_b = impulse_at(1147);
+var ti_bad = 0;
+var ti_i = 800;
+while (ti_i < 1500) {
+    var ti_y = vec_get(DhAudioBuffer_samples(ti_b), ti_i + 160);
+    if (vec_get(DhAudioBuffer_samples(ti_a), ti_i) != ti_y) { ti_bad = ti_bad + 1; }
+    ti_i = ti_i + 1;
+}
+assert_eq(ti_bad, 0, "time-invariant: a shift by one phase period shifts the output exactly");
+# the kernel is symmetric: an impulse at source frame 1470 (= 147 x 10) lands exactly on
+# output frame 1600, so the response either side mirrors bit for bit, out to its last tap
+var sy = impulse_at(1470);
+var sy_bad = 0;
+var sy_nz = 0;
+var sy_m = 1;
+while (sy_m < 300) {
+    var sy_r = vec_get(DhAudioBuffer_samples(sy), 1600 + sy_m);
+    if (sy_r != vec_get(DhAudioBuffer_samples(sy), 1600 - sy_m)) { sy_bad = sy_bad + 1; }
+    if (sy_r != 0) { sy_nz = sy_m; }
+    sy_m = sy_m + 1;
+}
+assert_eq(sy_bad, 0, "the impulse response mirrors exactly about the impulse");
+assert(sy_nz > 50, "and reaches well out (the kernel's half-length)");
+# the impulse response is centred: the output frame nearest the impulse holds the peak
+var ti_pk = 0;
+var ti_pi = 0;
+ti_i = 0;
+while (ti_i < DhAudioBuffer_frames(ti_a)) {
+    var ti_v = f64_abs(vec_get(DhAudioBuffer_samples(ti_a), ti_i));
+    if (f64_gt(ti_v, ti_pk) == 1) { ti_pk = ti_v; ti_pi = ti_i; }
+    ti_i = ti_i + 1;
+}
+assert_eq(ti_pi, 1088, "zero phase: frame 1000 at 44.1 kHz peaks at 1088.4 -> 1088 at 48 kHz");
+
+var rc = assert_summary();
+syscall(60, rc);
