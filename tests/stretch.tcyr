@@ -343,5 +343,26 @@ var nf_p = dhvani_pitch_shift(nf_b, f64_neg(3.0));
 assert_eq(all_finite(nf_p), 1, "pitch output finite");
 assert_eq(same_bits(nf_p, dhvani_pitch_shift(nf_z, f64_neg(3.0))), 1, "pitch: same bits as zeros there");
 
+# ---- sweep_2_6_3 ----
+test_group("sweep_2_6_3");
+# 8 samples of +-f64::MAX inside a tone: one frame's FFT overflows, its NaN phases are
+# cleared, and the rest of the buffer comes out as the clean buffer's (2.6.2: silent)
+var hy_clean = sine_buf(440.0, 0.5, 48000, 1, 48000);
+var hy_dirty = sine_buf(440.0, 0.5, 48000, 1, 48000);
+var hy_i = 0;
+while (hy_i < 8) {
+    var hy_x = 0x7FEFFFFFFFFFFFFF;
+    if ((hy_i & 1) == 1) { hy_x = f64_neg(hy_x); }
+    vec_set(dhvani_buffer_samples(hy_dirty), 10000 + hy_i, hy_x);
+    hy_i = hy_i + 1;
+}
+var hy_oc = dhvani_time_stretch(hy_clean, 1.25);
+var hy_od = dhvani_time_stretch(hy_dirty, 1.25);
+assert(f64_gt(rms_c(hy_od, 0, 30000, 50000), 0.3), "time stretch: the tone after the overflow survives (2.6.2: 0)");
+assert(f64_lt(f64_abs(f64_sub(rms_c(hy_od, 0, 30000, 50000), rms_c(hy_oc, 0, 30000, 50000))), 0.01),
+  "at the clean buffer's level");
+var hy_pd = dhvani_pitch_shift(hy_dirty, 3.0);
+assert(f64_gt(rms_c(hy_pd, 0, 30000, 40000), 0.3), "pitch shift: the same");
+
 var rc = assert_summary();
 syscall(60, rc);

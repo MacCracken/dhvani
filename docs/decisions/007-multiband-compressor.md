@@ -48,9 +48,15 @@ behaviour, in particular what the processor does to a signal when no band compre
    - `new()` allocates every filter, compressor and scratch buffer. `process()` walks the
      host block in chunks of `DH_MBC_CHUNK` (256) frames through that scratch, so it
      allocates nothing for any host block size.
-   - Chunking never changes the output: every stage is a per-frame recurrence whose state
-     carries across chunks. The suite checks this bit for bit against host blocks of 1,
-     7, 255, 256, 257 and 1000 frames.
+   - Chunking never changes the output of finite, non-overflowing input: every stage is a
+     per-frame recurrence whose state carries across chunks. The suite checks this bit
+     for bit against host blocks of 1, 7, 255, 256, 257 and 1000 frames.
+   - **The exception (2.6.3):** after a finite sample large enough to overflow a filter,
+     the band biquads clear their non-finite state at the end of the chunk, as every
+     dhvani biquad clears it at the end of its block (ADR 005). Chunks follow the host's
+     blocks, so how long that band stays 0 depends on them: up to 255 frames with
+     256-frame blocks, none with 1-frame blocks. Non-finite input is unaffected, since it
+     enters as 0.
    - `set_crossovers`, `set_band_params`, `set_sample_rate` and `reset` allocate nothing.
      The filters are redesigned in place and keep their state, as a biquad `set_params`
      does.

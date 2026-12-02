@@ -54,7 +54,7 @@ var DH_SMF_DEFAULT_TEMPO = 500000;     # us per quarter note before the first te
 struct DhSmfEvent { tick; kind; status; data1; data2; meta; payload; plen; }
 
 #derive(accessors)
-struct DhSmf { format; division; tracks; nevents; tempo_ticks; tempo_us; tempo_dirty; }
+struct DhSmf { format; division; tracks; nevents; tempo_ticks; tempo_us; tempo_sec; tempo_dirty; }
 
 # ---- small byte helpers ----
 
@@ -90,6 +90,7 @@ fn dh_smf_meta_len(t) {
 # DH_SMF_OK, or DH_SMF_ERR_META when meta t of length n (payload at p) breaks the spec
 #must_use
 fn dh_smf_meta_ok(t, p, n) {
+    if (t > 0x7F) { return DH_SMF_ERR_META; }   # SMF 1.0: a meta type is less than 128 (2.6.3)
     var want = dh_smf_meta_len(t);
     if (want >= 0) {
         if (n != want) {
@@ -307,6 +308,7 @@ fn dh_smf_alloc(format, division) {
     DhSmf_set_nevents(s, 0);
     DhSmf_set_tempo_ticks(s, vec_new());
     DhSmf_set_tempo_us(s, vec_new());
+    DhSmf_set_tempo_sec(s, vec_new());
     DhSmf_set_tempo_dirty(s, 1);
     return s;
 }
@@ -462,9 +464,13 @@ fn dhvani_smf_new_smpte(format, fps, ticks_per_frame) {
     return dh_smf_alloc(format, ((256 - fps) << 8) | ticks_per_frame);
 }
 
-# add_track() -- a new empty track; its index, or DH_SMF_ERR_ARG (format 0 holds one track).
+# add_track() -- a new empty track; its index, or DH_SMF_ERR_ARG (format 0 holds one track;
+# a file holds at most 65535) or DH_SMF_ERR_LIMIT (no event slot left for its end of track).
 fn dhvani_smf_add_track(s) {
-    if (DhSmf_format(s) == 0) { if (vec_len(DhSmf_tracks(s)) >= 1) { return DH_SMF_ERR_ARG; } }
+    var nt = vec_len(DhSmf_tracks(s));
+    if (DhSmf_format(s) == 0) { if (nt >= 1) { return DH_SMF_ERR_ARG; } }
+    if (nt >= 0xFFFF) { return DH_SMF_ERR_ARG; }   # the header's track count is 16 bits
+    if (DhSmf_nevents(s) + nt >= DH_SMF_MAX_EVENTS) { return DH_SMF_ERR_LIMIT; }
     vec_push(DhSmf_tracks(s), vec_new());
     return vec_len(DhSmf_tracks(s)) - 1;
 }
@@ -481,7 +487,7 @@ fn dh_smf_insert(s, t, e) {
         else { vec_set(tr, i, left); vec_set(tr, i - 1, e); i = i - 1; }
     }
     DhSmf_set_nevents(s, DhSmf_nevents(s) + 1);
-    DhSmf_set_tempo_dirty(s, 1);
+    if (DhSmfEvent_kind(e) == DH_SMF_EV_META) { if (DhSmfEvent_meta(e) == 0x51) { DhSmf_set_tempo_dirty(s, 1); } }
     return 0;
 }
 
@@ -492,7 +498,8 @@ fn dh_smf_slot_ok(s, t, tick) {
     if (t >= vec_len(DhSmf_tracks(s))) { return DH_SMF_ERR_ARG; }
     if (tick < 0) { return DH_SMF_ERR_ARG; }
     if (tick >= DH_SMF_MAX_TICK) { return DH_SMF_ERR_ARG; }
-    if (DhSmf_nevents(s) >= DH_SMF_MAX_EVENTS) { return DH_SMF_ERR_LIMIT; }
+    # the writer adds one end of track per track, which the reader counts: keep a slot each
+    if (DhSmf_nevents(s) + vec_len(DhSmf_tracks(s)) >= DH_SMF_MAX_EVENTS) { return DH_SMF_ERR_LIMIT; }
     return DH_SMF_OK;
 }
 
@@ -592,7 +599,8 @@ fn dh_smf_is_eot(e) {
     return 1;
 }
 
-# one track's body: its size in bytes (d = 0), or written at d (returns the size too). The
+# one track's body: its size in bytes (d = 0), or written at d (returns the size too); -1
+# when a delta does not fit a 4-byte VLQ (2^28 ticks or more between two events). The
 # delta of each event is from the previous written event; running status for a channel
 # message whose status repeats with no meta / sysex between; one end of track at the end.
 #must_use
@@ -609,6 +617,7 @@ fn dh_smf_track_body(tr, d) {
         if (tick > end_tick) { end_tick = tick; }
         if (dh_smf_is_eot(e) == 0) {
             var delta = tick - prev;
+            if (delta > 0x0FFFFFFF) { return 0 - 1; }
             prev = tick;
             if (d != 0) { dh_smf_put_vlq(d + size, delta); }
             size = size + dh_smf_vlq_len(delta);
@@ -649,6 +658,7 @@ fn dh_smf_track_body(tr, d) {
     }
     # end of track at the last tick (or a later end-of-track the caller added)
     var delta2 = end_tick - prev;
+    if (delta2 > 0x0FFFFFFF) { return 0 - 1; }
     if (d != 0) { dh_smf_put_vlq(d + size, delta2); }
     size = size + dh_smf_vlq_len(delta2);
     if (d != 0) {
@@ -659,8 +669,10 @@ fn dh_smf_track_body(tr, d) {
     return size + 3;
 }
 
-# write() -- the file as bytes (a Str), or 0: no track, or format 0 with more than one.
-# The size is computed first and the output allocated once.
+# write() -- the file as bytes (a Str), or 0: no track, format 0 with more than one, more
+# than 65535, or 2^28 ticks or more between two events of a track (a delta past the
+# 4-byte VLQ; ticks themselves may reach DH_SMF_MAX_TICK). The size is computed first and
+# the output allocated once.
 #must_use
 fn dhvani_smf_write(s) {
     var tracks = DhSmf_tracks(s);
@@ -668,9 +680,16 @@ fn dhvani_smf_write(s) {
     if (nt < 1) { return 0; }
     if (nt > 0xFFFF) { return 0; }
     if (DhSmf_format(s) == 0) { if (nt != 1) { return 0; } }
+    var lens = vec_new();
     var total = 14;
     var t = 0;
-    while (t < nt) { total = total + 8 + dh_smf_track_body(vec_get(tracks, t), 0); t = t + 1; }
+    while (t < nt) {
+        var tl = dh_smf_track_body(vec_get(tracks, t), 0);
+        if (tl < 0) { return 0; }
+        vec_push(lens, tl);
+        total = total + 8 + tl;
+        t = t + 1;
+    }
     var buf = alloc(total + 1);
     if (buf == 0) { return 0; }
     dh_smf_put_be(buf, 0x4D546864, 4);
@@ -682,7 +701,7 @@ fn dhvani_smf_write(s) {
     t = 0;
     while (t < nt) {
         var tr = vec_get(tracks, t);
-        var len = dh_smf_track_body(tr, 0);
+        var len = vec_get(lens, t);
         dh_smf_put_be(buf + at, 0x4D54726B, 4);
         dh_smf_put_be(buf + at + 4, len, 4);
         var wrote = dh_smf_track_body(tr, buf + at + 8);
@@ -721,8 +740,41 @@ fn dh_smf_tempo_build(s) {
         }
         t = t + 1;
     }
+    # seconds at each tempo change (metrical divisions), summed in order exactly as
+    # tick_to_seconds' walk did, so the lookups below return the same bits
+    var ts = DhSmf_tempo_sec(s);
+    vec_truncate(ts, 0);
+    if (dhvani_smf_ppq(s) > 0) {
+        var qn = f64_mul(1000000.0, f64_from(dhvani_smf_ppq(s)));
+        var sec = 0;
+        var at = 0;
+        var us0 = DH_SMF_DEFAULT_TEMPO;
+        var k = 0;
+        while (k < vec_len(tt)) {
+            var tk = vec_get(tt, k);
+            if (tk > at) {
+                sec = f64_add(sec, f64_div(f64_mul(f64_from(tk - at), f64_from(us0)), qn));
+                at = tk;
+            }
+            vec_push(ts, sec);
+            us0 = vec_get(tu, k);
+            k = k + 1;
+        }
+    }
     DhSmf_set_tempo_dirty(s, 0);
     return 0;
+}
+
+# the number of entries of the ascending tick list tt below tick (binary search)
+#must_use
+fn dh_smf_count_lt(tt, tick) {
+    var lo = 0;
+    var hi = vec_len(tt);
+    while (lo < hi) {
+        var mid = (lo + hi) / 2;
+        if (vec_get(tt, mid) < tick) { lo = mid + 1; } else { hi = mid; }
+    }
+    return lo;
 }
 
 # put (tick, us) into the sorted tempo lists: after earlier ticks, replacing an equal tick
@@ -759,15 +811,9 @@ fn dh_smf_smpte_tps(s) {
 fn dhvani_smf_tempo_at(s, tick) {
     if (dhvani_smf_ppq(s) == 0) { return DH_SMF_DEFAULT_TEMPO; }
     dh_smf_tempo_build(s);
-    var tt = DhSmf_tempo_ticks(s);
-    var us = DH_SMF_DEFAULT_TEMPO;
-    var i = 0;
-    while (i < vec_len(tt)) {
-        if (vec_get(tt, i) > tick) { return us; }
-        us = vec_get(DhSmf_tempo_us(s), i);
-        i = i + 1;
-    }
-    return us;
+    var i = dh_smf_count_lt(DhSmf_tempo_ticks(s), tick + 1);   # the changes at or before tick
+    if (i == 0) { return DH_SMF_DEFAULT_TEMPO; }
+    return vec_get(DhSmf_tempo_us(s), i - 1);
 }
 
 # tick_to_seconds(tick) -- seconds from the start to tick (f64), through the tempo map.
@@ -777,36 +823,34 @@ fn dhvani_smf_tick_to_seconds(s, tick) {
     if (dhvani_smf_ppq(s) == 0) { return f64_div(f64_from(tick), dh_smf_smpte_tps(s)); }
     dh_smf_tempo_build(s);
     var tt = DhSmf_tempo_ticks(s);
-    var tu = DhSmf_tempo_us(s);
     var qn = f64_mul(1000000.0, f64_from(dhvani_smf_ppq(s)));
     var sec = 0;
     var at = 0;
     var us = DH_SMF_DEFAULT_TEMPO;
-    var i = 0;
-    while (i < vec_len(tt)) {
-        var tk = vec_get(tt, i);
-        if (tk >= tick) { break; }
-        if (tk > at) {
-            sec = f64_add(sec, f64_div(f64_mul(f64_from(tk - at), f64_from(us)), qn));
-            at = tk;
-        }
-        us = vec_get(tu, i);
-        i = i + 1;
+    var i = dh_smf_count_lt(tt, tick);   # the last change before tick is i - 1
+    if (i > 0) {
+        sec = vec_get(DhSmf_tempo_sec(s), i - 1);
+        at = vec_get(tt, i - 1);
+        us = vec_get(DhSmf_tempo_us(s), i - 1);
     }
     return f64_add(sec, f64_div(f64_mul(f64_from(tick - at), f64_from(us)), qn));
 }
 
-# tick_to_frame(tick, sample_rate) -- the sample frame of tick, rounded half away from zero.
+# tick_to_frame(tick, sample_rate) -- the sample frame of tick, rounded half away from zero;
+# DH_SMF_ERR_ARG for a sample rate below 1.
 #must_use
 fn dhvani_smf_tick_to_frame(s, tick, sample_rate) {
+    if (sample_rate < 1) { return DH_SMF_ERR_ARG; }
     var x = f64_mul(dhvani_smf_tick_to_seconds(s, tick), f64_from(sample_rate));
     return f64_to(f64_floor(f64_add(x, F64_HALF)));
 }
 
 # frame_to_tick(frame, sample_rate) -- the tick of a sample frame (the inverse of
-# tick_to_frame through the tempo map), rounded half away from zero.
+# tick_to_frame through the tempo map), rounded half away from zero; DH_SMF_ERR_ARG for a
+# sample rate below 1.
 #must_use
 fn dhvani_smf_frame_to_tick(s, frame, sample_rate) {
+    if (sample_rate < 1) { return DH_SMF_ERR_ARG; }
     if (frame <= 0) { return 0; }
     var target = f64_div(f64_from(frame), f64_from(sample_rate));
     if (dhvani_smf_ppq(s) == 0) {
@@ -814,22 +858,23 @@ fn dhvani_smf_frame_to_tick(s, frame, sample_rate) {
     }
     dh_smf_tempo_build(s);
     var tt = DhSmf_tempo_ticks(s);
-    var tu = DhSmf_tempo_us(s);
+    var ts = DhSmf_tempo_sec(s);
     var qn = f64_mul(1000000.0, f64_from(dhvani_smf_ppq(s)));
     var sec = 0;
     var at = 0;
     var us = DH_SMF_DEFAULT_TEMPO;
-    var i = 0;
-    while (i < vec_len(tt)) {
-        var tk = vec_get(tt, i);
-        if (tk > at) {
-            var seg = f64_div(f64_mul(f64_from(tk - at), f64_from(us)), qn);
-            if (f64_ge(f64_add(sec, seg), target) == 1) { break; }
-            sec = f64_add(sec, seg);
-            at = tk;
-        }
-        us = vec_get(tu, i);
-        i = i + 1;
+    # the first change whose running seconds reach target (they never decrease; a change at
+    # tick 0 sits at 0 seconds, under any target > 0): the segment before it holds target
+    var lo = 0;
+    var hi = vec_len(ts);
+    while (lo < hi) {
+        var mid = (lo + hi) / 2;
+        if (f64_lt(vec_get(ts, mid), target) == 1) { lo = mid + 1; } else { hi = mid; }
+    }
+    if (lo > 0) {
+        sec = vec_get(ts, lo - 1);
+        at = vec_get(tt, lo - 1);
+        us = vec_get(DhSmf_tempo_us(s), lo - 1);
     }
     var rest = f64_div(f64_mul(f64_sub(target, sec), qn), f64_from(us));
     return at + f64_to(f64_floor(f64_add(rest, F64_HALF)));
@@ -838,23 +883,42 @@ fn dhvani_smf_frame_to_tick(s, frame, sample_rate) {
 # ---- clips ----
 
 # to_clip(sample_rate, name) -- the notes and control changes of every track as a
-# DhMidiClip at sample_rate (positions in frames through the tempo map, from 0).
+# DhMidiClip at sample_rate (positions in frames through the tempo map, from 0); 0 for a
+# sample rate below 1.
 #   - A note-on (velocity > 0) opens a note; the next note-off, or note-on at velocity 0,
 #     for the same channel and key closes the earliest open one (first in, first out).
 #   - A note still open at the end of its track ends at the track's last tick.
 #   - The clip's duration reaches the last tick of any track.
 #   - Other events (pitch bend, pressure, program, meta, sysex) are not kept: the clip
 #     holds notes and control changes only.
+# Open notes are kept per key, in lists threaded through arrays (2.6.3): a close is O(1)
+# and the track's leftovers close in the order they opened, as before.
 #must_use
 fn dhvani_smf_to_clip(s, sample_rate, name) {
+    if (sample_rate < 1) { return 0; }
     var clip = dhvani_midi_clip_new(name, 0, 0);
-    var open = vec_new();   # (key, start tick, velocity) triples, flat
+    # open note entries, in opening order: key, start tick, velocity, next entry with the
+    # same key (-1 = none), alive
+    var okey = vec_new();
+    var otick = vec_new();
+    var ovel = vec_new();
+    var onext = vec_new();
+    var oalive = vec_new();
+    var head = alloc(2048 * 8);   # per key: the earliest open entry
+    var tail = alloc(2048 * 8);   # per key: the latest open entry
+    var stamp = alloc(2048 * 8);  # per key: t + 1 when head / tail belong to track t
+    var k = 0;
+    while (k < 2048) { store64(stamp + k * 8, 0); k = k + 1; }
     var last_frame = 0;
     var tracks = DhSmf_tracks(s);
     var t = 0;
     while (t < vec_len(tracks)) {
         var tr = vec_get(tracks, t);
-        vec_truncate(open, 0);
+        vec_truncate(okey, 0);
+        vec_truncate(otick, 0);
+        vec_truncate(ovel, 0);
+        vec_truncate(onext, 0);
+        vec_truncate(oalive, 0);
         var end_tick = 0;
         var i = 0;
         while (i < vec_len(tr)) {
@@ -867,24 +931,53 @@ fn dhvani_smf_to_clip(s, sample_rate, name) {
                 var ch = st & 0x0F;
                 var d1 = DhSmfEvent_data1(e);
                 var d2 = DhSmfEvent_data2(e);
+                var key = ch * 128 + d1;
                 var on = 0;
                 var off = 0;
                 if (hi == 0x90) { if (d2 > 0) { on = 1; } else { off = 1; } }
                 if (hi == 0x80) { off = 1; }
                 if (on == 1) {
-                    vec_push(open, ch * 128 + d1);
-                    vec_push(open, tick);
-                    vec_push(open, d2);
+                    var ne = vec_len(okey);
+                    vec_push(okey, key);
+                    vec_push(otick, tick);
+                    vec_push(ovel, d2);
+                    vec_push(onext, 0 - 1);
+                    vec_push(oalive, 1);
+                    var hd = 0 - 1;
+                    if (load64(stamp + key * 8) == t + 1) { hd = load64(head + key * 8); }
+                    if (hd < 0) {
+                        store64(head + key * 8, ne);
+                        store64(stamp + key * 8, t + 1);
+                    } else {
+                        vec_set(onext, load64(tail + key * 8), ne);
+                    }
+                    store64(tail + key * 8, ne);
                 }
-                if (off == 1) { dh_smf_close(s, clip, open, ch * 128 + d1, tick, sample_rate); }
+                if (off == 1) {
+                    if (load64(stamp + key * 8) == t + 1) {
+                        var h = load64(head + key * 8);
+                        if (h >= 0) {
+                            dh_smf_close_entry(s, clip, key, vec_get(otick, h), vec_get(ovel, h), tick, sample_rate);
+                            vec_set(oalive, h, 0);
+                            store64(head + key * 8, vec_get(onext, h));
+                        }
+                    }
+                }
                 if (hi == 0xB0) {
                     dhvani_midi_clip_add_cc(clip, dhvani_smf_tick_to_frame(s, tick, sample_rate), d1, d2, ch);
                 }
             }
             i = i + 1;
         }
-        # notes left open end with the track
-        while (vec_len(open) > 0) { dh_smf_close(s, clip, open, vec_get(open, 0), end_tick, sample_rate); }
+        # notes left open end with the track, in the order they opened
+        var j = 0;
+        while (j < vec_len(okey)) {
+            if (vec_get(oalive, j) == 1) {
+                var lk = vec_get(okey, j);
+                dh_smf_close_entry(s, clip, lk, vec_get(otick, j), vec_get(ovel, j), end_tick, sample_rate);
+            }
+            j = j + 1;
+        }
         var ef = dhvani_smf_tick_to_frame(s, end_tick, sample_rate);
         if (ef > last_frame) { last_frame = ef; }
         t = t + 1;
@@ -893,33 +986,31 @@ fn dhvani_smf_to_clip(s, sample_rate, name) {
     return clip;
 }
 
-# close the earliest open note with this key (if any) at tick: add it to the clip
-fn dh_smf_close(s, clip, open, key, tick, sample_rate) {
-    var n = vec_len(open) / 3;
-    var i = 0;
-    while (i < n) {
-        if (vec_get(open, i * 3) == key) {
-            var start = vec_get(open, i * 3 + 1);
-            var vel = vec_get(open, i * 3 + 2);
-            var f0 = dhvani_smf_tick_to_frame(s, start, sample_rate);
-            var f1 = dhvani_smf_tick_to_frame(s, tick, sample_rate);
-            dhvani_midi_clip_add_note(clip, f0, f1 - f0, key % 128, vel, key / 128);
-            # remove the triple, keeping the order of the rest
-            var j = i * 3;
-            while (j + 3 < vec_len(open)) { vec_set(open, j, vec_get(open, j + 3)); j = j + 1; }
-            vec_truncate(open, vec_len(open) - 3);
-            return 1;
-        }
-        i = i + 1;
-    }
+# one closed note into the clip: key (channel * 128 + note), from start to tick
+fn dh_smf_close_entry(s, clip, key, start, vel, tick, sample_rate) {
+    var f0 = dhvani_smf_tick_to_frame(s, start, sample_rate);
+    var f1 = dhvani_smf_tick_to_frame(s, tick, sample_rate);
+    dhvani_midi_clip_add_note(clip, f0, f1 - f0, key % 128, vel, key / 128);
+    return 0;
+}
+
+# ascending order of two from_clip sort keys (tick << 22 | sequence)
+fn dh_smf_cmp_key(a, b) {
+    if (a < b) { return 0 - 1; }
+    if (a > b) { return 1; }
     return 0;
 }
 
 # from_clip(clip, sample_rate, ppq, us_per_quarter) -- a format-0 SMF of the clip's notes
 # and control changes at one tempo (a tempo meta at tick 0). Frames become ticks through
 # that tempo, rounded half away from zero, so a position lands on the tick grid. Each note
-# is a note-on and a note-off (0x80, velocity 64); at a shared tick the note-offs come
-# first. 0 on a bad ppq or tempo.
+# is a note-on and a note-off (0x80, velocity 64). At a shared tick, the note-offs of
+# earlier notes come first, then the note-ons, then the note-offs of notes that rounded to
+# 0 ticks (so each comes after its own note-on), then the control changes. The clip's
+# duration is the track's end. 0 on a bad ppq, tempo or rate, or when an event does not fit
+# the file (a tick past DH_SMF_MAX_TICK, or more than DH_SMF_MAX_EVENTS events).
+# The events are placed by one sort on (tick, order of the passes above), the order the
+# per-event insert gave, instead of inserting each (2.6.3: O(n log n), was O(n^2)).
 #must_use
 fn dhvani_smf_from_clip(clip, sample_rate, ppq, us_per_quarter) {
     var s = dhvani_smf_new(0, ppq);
@@ -928,37 +1019,98 @@ fn dhvani_smf_from_clip(clip, sample_rate, ppq, us_per_quarter) {
     if (us_per_quarter > 0xFFFFFF) { return 0; }
     if (sample_rate < 1) { return 0; }
     dhvani_smf_add_track(s);
-    dhvani_smf_add_tempo(s, 0, 0, us_per_quarter);
+    if (dhvani_smf_add_tempo(s, 0, 0, us_per_quarter) != DH_SMF_OK) { return 0; }
     var notes = DhMidiClip_notes(clip);
+    var ccs = DhMidiClip_control_changes(clip);
     var n = vec_len(notes);
+    var m = vec_len(ccs);
+    # the tempo, the events and an end of track, plus the track's own end of track
+    if (2 * n + m + 3 > DH_SMF_MAX_EVENTS) { return 0; }
+    var on_t = vec_new();
+    var off_t = vec_new();
     var i = 0;
     while (i < n) {
         var e = vec_get(notes, i);
-        var end = DhNoteEvent_position(e) + DhNoteEvent_duration(e);
-        var ch = DhNoteEvent_channel(e) & 0x0F;
-        var off_tick = dhvani_smf_frame_to_tick(s, end, sample_rate);
-        dhvani_smf_add_channel(s, 0, off_tick, 0x80 | ch, DhNoteEvent_note(e) & 0x7F, 64);
+        var t0 = dhvani_smf_frame_to_tick(s, DhNoteEvent_position(e), sample_rate);
+        var t1 = dhvani_smf_frame_to_tick(s, DhNoteEvent_position(e) + DhNoteEvent_duration(e), sample_rate);
+        if (t0 < 0) { return 0; }
+        if (t1 >= DH_SMF_MAX_TICK) { return 0; }
+        vec_push(on_t, t0);
+        vec_push(off_t, t1);
         i = i + 1;
     }
-    i = 0;
-    while (i < n) {
-        var e2 = vec_get(notes, i);
-        var ch2 = DhNoteEvent_channel(e2) & 0x0F;
-        var vel = DhNoteEvent_velocity(e2) & 0x7F;
-        if (vel == 0) { vel = 1; }
-        dhvani_smf_add_channel(s, 0, dhvani_smf_frame_to_tick(s, DhNoteEvent_position(e2), sample_rate), 0x90 | ch2,
-          DhNoteEvent_note(e2) & 0x7F, vel);
-        i = i + 1;
+    # events in pass order: (tick, status, d1, d2)
+    var ev_tick = vec_new();
+    var ev_st = vec_new();
+    var ev_d1 = vec_new();
+    var ev_d2 = vec_new();
+    var pass = 0;
+    while (pass < 3) {
+        i = 0;
+        while (i < n) {
+            var ne = vec_get(notes, i);
+            var ch = DhNoteEvent_channel(ne) & 0x0F;
+            var key = DhNoteEvent_note(ne) & 0x7F;
+            var zero = 0;
+            if (vec_get(off_t, i) == vec_get(on_t, i)) { zero = 1; }
+            if (pass == 1) {
+                var vel = DhNoteEvent_velocity(ne) & 0x7F;
+                if (vel == 0) { vel = 1; }
+                vec_push(ev_tick, vec_get(on_t, i));
+                vec_push(ev_st, 0x90 | ch);
+                vec_push(ev_d1, key);
+                vec_push(ev_d2, vel);
+            } elif (pass == 0) {
+                if (zero == 0) {
+                    vec_push(ev_tick, vec_get(off_t, i));
+                    vec_push(ev_st, 0x80 | ch);
+                    vec_push(ev_d1, key);
+                    vec_push(ev_d2, 64);
+                }
+            } else {
+                if (zero == 1) {
+                    vec_push(ev_tick, vec_get(off_t, i));
+                    vec_push(ev_st, 0x80 | ch);
+                    vec_push(ev_d1, key);
+                    vec_push(ev_d2, 64);
+                }
+            }
+            i = i + 1;
+        }
+        pass = pass + 1;
     }
-    var ccs = DhMidiClip_control_changes(clip);
     i = 0;
-    while (i < vec_len(ccs)) {
+    while (i < m) {
         var c = vec_get(ccs, i);
         var cc_tick = dhvani_smf_frame_to_tick(s, DhControlChange_position(c), sample_rate);
-        var cc_status = 0xB0 | (DhControlChange_channel(c) & 0x0F);
-        var cc_num = DhControlChange_controller(c) & 0x7F;
-        dhvani_smf_add_channel(s, 0, cc_tick, cc_status, cc_num, DhControlChange_value(c) & 0x7F);
+        if (cc_tick < 0) { return 0; }
+        if (cc_tick >= DH_SMF_MAX_TICK) { return 0; }
+        vec_push(ev_tick, cc_tick);
+        vec_push(ev_st, 0xB0 | (DhControlChange_channel(c) & 0x0F));
+        vec_push(ev_d1, DhControlChange_controller(c) & 0x7F);
+        vec_push(ev_d2, DhControlChange_value(c) & 0x7F);
         i = i + 1;
+    }
+    var keys = vec_new();
+    i = 0;
+    while (i < vec_len(ev_tick)) { vec_push(keys, (vec_get(ev_tick, i) << 22) | i); i = i + 1; }
+    vec_sort_by(keys, &dh_smf_cmp_key);
+    i = 0;
+    while (i < vec_len(keys)) {
+        var q = vec_get(keys, i) & 0x3FFFFF;
+        var qt = vec_get(ev_tick, q);
+        var rc = dhvani_smf_add_channel(s, 0, qt, vec_get(ev_st, q), vec_get(ev_d1, q), vec_get(ev_d2, q));
+        if (rc != DH_SMF_OK) { return 0; }
+        i = i + 1;
+    }
+    # the clip's duration as the end of track (the writer ends at the latest of it and the
+    # last event)
+    var dur = DhMidiClip_duration(clip);
+    if (dur > 0) {
+        var dt = dhvani_smf_frame_to_tick(s, dur, sample_rate);
+        if (dt < 0) { return 0; }
+        if (dt >= DH_SMF_MAX_TICK) { return 0; }
+        if (dhvani_smf_add_meta(s, 0, dt, 0x2F, 0, 0) != DH_SMF_OK) { return 0; }
     }
     return s;
 }

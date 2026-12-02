@@ -132,6 +132,32 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.6.3 — the close-out sweep (A/B against 2.6.2)
+
+The same `tests/bench_dsp.bcyr` and `tests/hotpath.bcyr`, run against the committed
+2.6.2 bundle and the 2.6.3 one. There were four runs per side: two with 2.6.3 first, two
+with 2.6.2 first. The load average was about 1.9 for the first three pairs and rose to 5
+in the last, which is left out of the ratios below. Each ratio is 2.6.2 / 2.6.3 per run,
+so above 1 means 2.6.3 is faster.
+
+| row | runs 1 / 2 / 3 | why |
+|-----|---------------:|-----|
+| `comp stereo 512` | 1.65 / 1.61 / 1.65 | below the knee the gain is exactly +0 dB, so the `exp` is skipped (same bits) |
+| `mbcomp 3b st 512` | 1.31 / 1.27 / 1.30 | each band's compressor |
+| `mbcomp keyed st 512` | 1.20 / 1.15 / 1.22 | the same |
+| `smf write 10k events` | 1.37 / 1.32 / 1.36 | each track is sized once, not twice |
+| `denoise stereo 512` | 0.95 / 0.91 / 0.95 | see the FFT rows below |
+| `onsets` / `tempo 1s` | 0.95–0.97 | see below |
+| `stretch 1s st 1.25x` / `rt stretch 1.25 512` | 0.94–0.96 | see below; the stretcher also clears non-finite phases |
+| `fft spectrum 1024` (hotpath) | 0.94 / 0.97 / 0.98 | `fft.cyr` is identical in both bundles |
+| `mtc qf 512 (29.97df)` | 0.94 / 0.98 / 0.97 | two new bound checks on a 150 ns call |
+| every other row | 0.96–1.04 | untouched, or the change is per call |
+
+**The FFT-heavy rows run 2–8% slower, and the FFT itself is one of them.** Its code is
+the same in both bundles, so this is the layout of the larger bundle, not a change to the
+work. The denoiser sits at the bottom of that band, and its own change is one branch a
+frame.
+
 ## 2.6.2 — the oversampler (new rows)
 
 `src/oversample.cyr` is new in 2.6.2. Three runs were taken in one session (two bench runs

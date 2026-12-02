@@ -83,7 +83,8 @@ fn dhvani_resample_sinc(buf, target_rate, quality) {
     if (frames == 0) { return dhvani_buffer_silence(ch, 0, target_rate); }
 
     var ratio = f64_div(f64_from(target_rate), f64_from(src_rate));
-    var new_frames = f64_to(f64_ceil(f64_mul(f64_from(frames), ratio)));
+    # ceil(frames * target / source), exact in integers (2.6.3, ADR 005)
+    var new_frames = (frames * target_rate + src_rate - 1) / src_rate;
     if (new_frames > VEC_CAP_MAX / ch) { return 0; }
     var half_width = dhvani_resample_kernel_half_width(quality);
     # downsampling scales the kernel to avoid aliasing.
@@ -109,6 +110,11 @@ fn dhvani_resample_sinc(buf, target_rate, quality) {
         var src_center = f64_to(f64_floor(src_pos));
         var frac = f64_sub(src_pos, f64_from(src_center));
         var scaled_half = f64_to(f64_ceil(f64_div(f64_from(half_width), filter_scale)));
+        # The window spans the kernel in x's own units: scaled_half source samples are
+        # scaled_half * kernel_scale in x. rust-old passed scaled_half (source units)
+        # while x is scaled, so downsampling saw only the window's flat middle (2.6.3,
+        # ADR 005); kernel_scale is 1 when upsampling, so that case is unchanged.
+        var win_half = f64_mul(f64_from(scaled_half), kernel_scale);
         # this frame's weights, for the taps inside the buffer (a contiguous run from
         # first_valid, since the buffer's indices are)
         var kernel_len = 0;
@@ -120,7 +126,7 @@ fn dhvani_resample_sinc(buf, target_rate, quality) {
                 if (src_idx < frames) {
                     if (kernel_len == 0) { first_valid = src_idx; }
                     var x = f64_mul(f64_sub(f64_from(i), frac), kernel_scale);
-                    store64(wp + kernel_len * 8, dhvani_resample_windowed_sinc(x, f64_from(scaled_half)));
+                    store64(wp + kernel_len * 8, dhvani_resample_windowed_sinc(x, win_half));
                     kernel_len = kernel_len + 1;
                 }
             }
@@ -169,7 +175,8 @@ fn dhvani_resample_sinc_scalar(buf, target_rate, quality) {
     if (frames == 0) { return dhvani_buffer_silence(ch, 0, target_rate); }
 
     var ratio = f64_div(f64_from(target_rate), f64_from(src_rate));
-    var new_frames = f64_to(f64_ceil(f64_mul(f64_from(frames), ratio)));
+    # ceil(frames * target / source), exact in integers (2.6.3, ADR 005)
+    var new_frames = (frames * target_rate + src_rate - 1) / src_rate;
     if (new_frames > VEC_CAP_MAX / ch) { return 0; }
     var half_width = dhvani_resample_kernel_half_width(quality);
     # downsampling scales the kernel to avoid aliasing.
@@ -187,6 +194,7 @@ fn dhvani_resample_sinc_scalar(buf, target_rate, quality) {
         var src_center = f64_to(f64_floor(src_pos));
         var frac = f64_sub(src_pos, f64_from(src_center));
         var scaled_half = f64_to(f64_ceil(f64_div(f64_from(half_width), filter_scale)));
+        var win_half = f64_mul(f64_from(scaled_half), kernel_scale);   # as the default path
         var c = 0;
         while (c < ch) {
             var sum = 0;
@@ -197,7 +205,7 @@ fn dhvani_resample_sinc_scalar(buf, target_rate, quality) {
                 if (src_idx >= 0) {
                     if (src_idx < frames) {
                         var x = f64_mul(f64_sub(f64_from(i), frac), kernel_scale);
-                        var w = dhvani_resample_windowed_sinc(x, f64_from(scaled_half));
+                        var w = dhvani_resample_windowed_sinc(x, win_half);
                         sum = f64_add(sum, f64_mul(vec_get(src, src_idx * ch + c), w));
                         weight_sum = f64_add(weight_sum, w);
                     }

@@ -462,5 +462,78 @@ var rs_want = stream_run(rs_fresh, rs_src, sizes3(100, 700, 50), 333);
 assert_eq(same_bits(stream_run(rs, rs_src, sizes3(100, 700, 50), 333), rs_want), 1,
   "after reset: bit for bit a new stretcher");
 
+# ---- sweep_2_6_3 ----
+test_group("sweep_2_6_3");
+# finish() after a tempo change with input still buffered: the end is mapped through the
+# frame where the new tempo starts, not the output frame already pulled. 8000 frames of
+# noise are pushed without pulling, the stretch changes, 2000 frames of a 0.9 sine follow.
+# n1 frames of noise, then n2 of a 0.9 sine at 1 kHz
+fn sw_src(n1, n2) {
+    var v = dh_vec_zeros(n1 + n2);
+    var i = 0;
+    while (i < n1) { vec_set(v, i, f64_mul(0.4, noise())); i = i + 1; }
+    while (i < n1 + n2) {
+        vec_set(v, i, f64_mul(0.9, f64_sin(f64_div(f64_mul(f64_mul(F64_TAU, 1000.0), f64_from(i)), 44100.0))));
+        i = i + 1;
+    }
+    return dhvani_buffer_from_interleaved(v, 1, 44100);
+}
+# sw_src through a stretcher: s1, then s2 for the last 2000 frames, pushed with no pull
+fn sw_run(s1, s2) {
+    var st = dhvani_stretcher_new(1, 44100, 1024, 16384);
+    dhvani_stretcher_set_stretch(st, s1);
+    var src = sw_src(8000, 2000);
+    dhvani_stretcher_push(st, slice(src, 0, 8000));
+    dhvani_stretcher_set_stretch(st, s2);
+    dhvani_stretcher_push(st, slice(src, 8000, 2000));
+    dhvani_stretcher_finish(st);
+    var out = vec_new();
+    var pb = dhvani_buffer_silence(1, 1000, 44100);
+    var more = 1;
+    while (more > 0) {
+        more = dhvani_stretcher_pull(st, pb);
+        var k = 0;
+        while (k < more) { vec_push(out, vec_get(dhvani_buffer_samples(pb), k)); k = k + 1; }
+    }
+    return out;
+}
+var sw_a = sw_run(1.0, 2.0);
+var sw_tz = 0;
+while (vec_get(sw_a, vec_len(sw_a) - 1 - sw_tz) == 0) { sw_tz = sw_tz + 1; }
+assert(sw_tz < 64, "stretch 1 -> 2 with a backlog: no padded tail (2.6.2: 7680 zero frames)");
+var sw_b = sw_run(2.0, 1.0);
+var sw_bn = vec_len(sw_b);
+var sw_acc = 0;
+var sw_i = sw_bn - 800;
+while (sw_i < sw_bn) { sw_acc = f64_add(sw_acc, f64_mul(vec_get(sw_b, sw_i), vec_get(sw_b, sw_i))); sw_i = sw_i + 1; }
+assert(f64_gt(f64_sqrt(f64_div(sw_acc, 800.0)), 0.5),
+  "stretch 2 -> 1 with a backlog: the closing sine reaches the end (2.6.2 cut it)");
+# process() with a block past max_block takes it all, in chunks
+var sp_st = dhvani_stretcher_new(1, 48000, 256, 16);
+dhvani_stretcher_prime(sp_st);
+var sp_in = sine_buf(440.0, 0.5, 8192, 1, 48000);
+assert_eq(dhvani_stretcher_process(sp_st, sp_in), 8192, "an 8192-frame block at max_block 16: 8192 back (2.6.2: 2048)");
+assert_eq(dhvani_stretcher_frames_in(sp_st), 8192 + dhvani_stretcher_latency_frames(sp_st), "every input frame taken");
+var sp_next = sine_buf(440.0, 0.5, 16, 1, 48000);
+assert_eq(dhvani_stretcher_process(sp_st, sp_next), 16, "and the next small block is full");
+# samples near f64::MAX overflow one frame's FFT; the phases do not carry NaN onward
+var hx_clean = sine_buf(440.0, 0.5, 40000, 1, 48000);
+var hx_dirty = sine_buf(440.0, 0.5, 40000, 1, 48000);
+var hx_i = 0;
+while (hx_i < 8) {
+    var hx_x = 0x7FEFFFFFFFFFFFFF;
+    if ((hx_i & 1) == 1) { hx_x = f64_neg(hx_x); }
+    vec_set(dhvani_buffer_samples(hx_dirty), 10000 + hx_i, hx_x);
+    hx_i = hx_i + 1;
+}
+var hx_rc = dhvani_stretcher_new(1, 48000, 1024, 512);
+var hx_rd = dhvani_stretcher_new(1, 48000, 1024, 512);
+dhvani_stretcher_set_pitch(hx_rc, 1.5);
+dhvani_stretcher_set_pitch(hx_rd, 1.5);
+var hx_oc = stream_run(hx_rc, hx_clean, sizes3(512, 512, 512), 512);
+var hx_od = stream_run(hx_rd, hx_dirty, sizes3(512, 512, 512), 512);
+assert(f64_gt(rms_c(hx_od, 0, 30000, 40000), 0.3), "real time: the stream after the overflow is not silent (2.6.2: 0)");
+assert_eq(all_finite(hx_od), 1, "and every sample is finite");
+
 var rc = assert_summary();
 syscall(60, rc);

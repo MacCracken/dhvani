@@ -330,5 +330,19 @@ while (ea_at < vec_len(ea_w)) { dhvani_ump_sysex_rx_words(ea, ea_w, ea_at); ea_a
 assert_eq(alloc_used() - ea_u, 0, "assembling a 4000-byte SysEx8 message: 0 bytes");
 assert_eq(dhvani_ump_sysex_msg_len(ea), 4000, "and it is whole");
 
+# ---- sweep_2_6_3 ----
+test_group("sweep_2_6_3");
+# an overflowed message that a new start abandons is one lost message, counted once
+# (SysEx7 words: 3 << 28 | group << 24 | status << 20 | bytes << 16 | d0 << 8 | d1)
+var dd = dhvani_ump_sysex_rx_new(8, 2);
+assert_eq(dhvani_ump_sysex_rx_packet(dd, 0x30160102, 0x03040506, 0, 0), DH_SYSEX_NONE, "group 0: a 6-byte start");
+assert_eq(dhvani_ump_sysex_rx_packet(dd, 0x30260708, 0x090A0B0C, 0, 0), DH_SYSEX_ERR_OVERFLOW,
+  "a continue past max_len 8");
+assert_eq(dhvani_ump_sysex_dropped(dd), 1, "counted once at the overflow");
+assert_eq(dhvani_ump_sysex_rx_packet(dd, 0x30020D0E, 0, 0, 0), DH_SYSEX_DONE, "a new complete message on group 0");
+assert_eq(dhvani_ump_sysex_dropped(dd), 1, "still one lost (2.6.2 counted 2)");
+assert_eq(dhvani_ump_sysex_rx_packet(dd, 0x30120102, 0, 0, 0), DH_SYSEX_NONE, "a start in progress");
+assert_eq(dhvani_ump_sysex_rx_packet(dd, 0x30020304, 0, 0, 0), DH_SYSEX_DONE, "abandoned by a complete");
+assert_eq(dhvani_ump_sysex_dropped(dd), 2, "an abandoned message in progress is counted");
 var rc = assert_summary();
 syscall(60, rc);

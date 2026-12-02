@@ -342,7 +342,8 @@ while (bi_i < 2048) {
 var bi_d = mk(512, 20.0);
 var bi_ho = run_blocks(bi_d, bi_h, 1, 512);
 assert_eq(all_finite(bi_ho), 1, "max-magnitude input: finite out");
-assert_eq(dhvani_is_finite(dhvani_denoiser_noise_db(bi_d, 100)), 1, "and a finite noise estimate");
+assert(f64_lt(dhvani_denoiser_noise_db(bi_d, 100), f64_neg(1000.0)),
+  "and no noise estimate: overflowed frames are not noise evidence (2.6.3)");
 
 # ---- settings ----
 test_group("settings");
@@ -369,6 +370,41 @@ var rs_v = noise_vec(5000, 1, 0.05);
 assert_eq(same_vec(run_blocks(rs, rs_v, 1, 300), run_blocks(mk(512, 15.0), rs_v, 1, 300)), 1,
   "after reset: bit for bit a new suppressor");
 assert_eq(dhvani_denoiser_reduction_db(rs), 15.0, "reset keeps the reduction");
+
+# ---- sweep_2_6_3 ----
+test_group("sweep_2_6_3");
+# one f64::MAX sample in a tone-burst stream: the frame overflows, but it is not noise
+# evidence, so the stream after it comes out as the clean stream's (2.6.2 held the noise
+# estimate near +210 dB and pulled the next ~3 s to the floor, 17-19.5 dB down)
+var sp_n = 48000 * 4;
+var sp_t0 = 48000;
+var sp_a = dh_vec_zeros(sp_n);
+var sp_b = dh_vec_zeros(sp_n);
+var sp_i = 0;
+while (sp_i < sp_n) {
+    var sp_x = f64_mul(0.03, noise());
+    if (((sp_i / 12000) % 2) == 0) {
+        var sp_ph = f64_div(f64_mul(F64_TAU, f64_mul(1000.0, f64_from(sp_i))), 48000.0);
+        sp_x = f64_add(sp_x, f64_mul(0.3, f64_sin(sp_ph)));
+    }
+    vec_set(sp_a, sp_i, sp_x);
+    vec_set(sp_b, sp_i, sp_x);
+    sp_i = sp_i + 1;
+}
+vec_set(sp_a, sp_t0, 0x7FEFFFFFFFFFFFFF);
+vec_set(sp_b, sp_t0, 0);
+var sp_oa = run_blocks(dhvani_denoiser_new(1, 48000, 1024), sp_a, 1, 512);
+var sp_ob = run_blocks(dhvani_denoiser_new(1, 48000, 1024), sp_b, 1, 512);
+var sp_worst = 0;
+var sp_w = 0;
+while (sp_w < 8) {
+    var sp_from = sp_t0 + 4096 + sp_w * 12000;
+    var sp_ra = rms_range(sp_oa, sp_from, sp_from + 12000);
+    var sp_d = f64_abs(db10(f64_div(sp_ra, rms_range(sp_ob, sp_from, sp_from + 12000))));
+    if (f64_gt(sp_d, sp_worst) == 1) { sp_worst = sp_d; }
+    sp_w = sp_w + 1;
+}
+assert_flt(sp_worst, 0.5, "after the spike, every 0.25 s window within 0.5 dB of the clean stream");
 
 var rc = assert_summary();
 syscall(60, rc);

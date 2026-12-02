@@ -149,10 +149,11 @@ fn dh_rsm_halfband(a, dc) {
 }
 
 # Halve the rate: n frames of ch channels at x -> ceil(n / 2) frames, y[j] centred on
-# x[2j], zero outside. Returns the new sample vec.
+# x[2j], zero outside. Returns the new sample vec, or 0 when it cannot be allocated.
 fn dh_rsm_decimate(x, n, ch, taps) {
     var no = (n + 1) / 2;
     var y = dh_vec_zeros(no * ch);
+    if (vec_len(y) != no * ch) { return 0; }
     var xp = dh_vec_data(x);
     var yp = dh_vec_data(y);
     var nt = vec_len(taps);
@@ -182,32 +183,37 @@ fn dh_rsm_decimate(x, n, ch, taps) {
     return y;
 }
 
-# Double the rate: n frames -> 2n, y[2j] = x[j], y[2j + 1] the halfband interpolation at
-# x position j + 1/2, zero outside. Returns the new sample vec.
-fn dh_rsm_interpolate(x, n, ch, taps) {
-    var y = dh_vec_zeros(2 * n * ch);
+# Double the rate: n frames -> the first nm of the 2n (nm <= 2n; the last stage stops at
+# the output length), y[2j] = x[j], y[2j + 1] the halfband interpolation at x position
+# j + 1/2, zero outside. Returns the new sample vec, or 0 when it cannot be allocated.
+fn dh_rsm_interpolate(x, n, ch, taps, nm) {
+    var y = dh_vec_zeros(nm * ch);
+    if (vec_len(y) != nm * ch) { return 0; }
     var xp = dh_vec_data(x);
     var yp = dh_vec_data(y);
     var nt = vec_len(taps);
     var tp = dh_vec_data(taps);
     var j = 0;
     while (j < n) {
+        if (2 * j >= nm) { break; }
         var c = 0;
         while (c < ch) {
             store64(yp + (2 * j * ch + c) * 8, load64(xp + (j * ch + c) * 8));
-            var acc = 0;
-            var t = 0;
-            while (t < nt) {
-                # offset m = 2t + 1 in the doubled stream: x[j - t] and x[j + 1 + t]
-                var s = 0;
-                var lo = j - t;
-                var hi = j + 1 + t;
-                if (lo >= 0) { s = load64(xp + (lo * ch + c) * 8); }
-                if (hi < n) { s = f64_add(s, load64(xp + (hi * ch + c) * 8)); }
-                acc = f64_add(acc, f64_mul(load64(tp + t * 8), s));
-                t = t + 1;
+            if (2 * j + 1 < nm) {
+                var acc = 0;
+                var t = 0;
+                while (t < nt) {
+                    # offset m = 2t + 1 in the doubled stream: x[j - t] and x[j + 1 + t]
+                    var s = 0;
+                    var lo = j - t;
+                    var hi = j + 1 + t;
+                    if (lo >= 0) { s = load64(xp + (lo * ch + c) * 8); }
+                    if (hi < n) { s = f64_add(s, load64(xp + (hi * ch + c) * 8)); }
+                    acc = f64_add(acc, f64_mul(load64(tp + t * 8), s));
+                    t = t + 1;
+                }
+                store64(yp + ((2 * j + 1) * ch + c) * 8, f64_mul(2.0, acc));
             }
-            store64(yp + ((2 * j + 1) * ch + c) * 8, f64_mul(2.0, acc));
             c = c + 1;
         }
         j = j + 1;
@@ -226,6 +232,7 @@ fn dh_rsm_fractional(x, n, ch, p, q, no, c, hl, a) {
     # the kernel table: tab[m] = h(m / res), m = 0 .. ceil(hl * res), plus a 0 guard
     var tn = f64_to(f64_ceil(f64_mul(hl, f64_from(res)))) + 2;
     var tab = dh_vec_zeros(tn);
+    if (vec_len(tab) != tn) { return 0; }
     var b = dh_rsm_kaiser_beta(a);
     var i0b = dh_rsm_bessel_i0(b);
     var c2 = f64_mul(2.0, c);
@@ -240,8 +247,10 @@ fn dh_rsm_fractional(x, n, ch, p, q, no, c, hl, a) {
     var hlp = f64_to(f64_floor(f64_mul(hl, f64_from(p))));   # half-length in 1/p units
     var maxk = 2 * (hlp / p) + 3;
     var wrow = dh_vec_zeros(maxk);
+    if (vec_len(wrow) != maxk) { return 0; }
     var wp = dh_vec_data(wrow);
     var y = dh_vec_zeros(no * ch);
+    if (vec_len(y) != no * ch) { return 0; }
     var xp = dh_vec_data(x);
     var yp = dh_vec_data(y);
     var j = 0;
@@ -286,27 +295,13 @@ fn dh_rsm_fractional(x, n, ch, p, q, no, c, hl, a) {
     return y;
 }
 
-# The first `want` frames of an n-frame sample vec (zero-padded when n < want), as a new vec.
-fn dh_rsm_trim(x, n, want, ch) {
-    var y = dh_vec_zeros(want * ch);
-    var m = n;
-    if (m > want) { m = want; }
-    var xp = dh_vec_data(x);
-    var yp = dh_vec_data(y);
-    var i = 0;
-    while (i < m * ch) {
-        store64(yp + i * 8, load64(xp + i * 8));
-        i = i + 1;
-    }
-    return y;
-}
-
 # ---- the plan ----
 
 # resample_multistage(buf, target_rate, quality) -- buf resampled to target_rate by the
 # plan above, as a new buffer; or 0 for the shapes dhvani_resample_sinc refuses (a rate
-# outside 1 .. DH_MAX_SAMPLE_RATE, no channels, a vec shorter than frames * channels) or
-# an output too large for a vec. Same rate gives a clone, no frames gives silence.
+# outside 1 .. DH_MAX_SAMPLE_RATE, no channels, a vec shorter than frames * channels), an
+# output too large for a vec, or a stage whose storage cannot be allocated. Same rate gives
+# a clone, no frames gives silence.
 #must_use
 fn dhvani_resample_multistage(buf, target_rate, quality) {
     if (dh_resample_rates_ok(buf, target_rate) == 0) { return 0; }
@@ -331,6 +326,7 @@ fn dhvani_resample_multistage(buf, target_rate, quality) {
             var lo = f64_mul(rate, 0.5);
             var dc = f64_div(f64_sub(lo, f64_mul(2.0, fp)), rate);
             x = dh_rsm_decimate(x, n, ch, dh_rsm_halfband(a, dc));
+            if (x == 0) { return 0; }
             n = (n + 1) / 2;
             rate = lo;
             s = s + 1;
@@ -348,6 +344,7 @@ fn dhvani_resample_multistage(buf, target_rate, quality) {
             var cdn = f64_mul(f64_mul(f64_add(pb, 1.0), 0.25), r);
             var dcdn = f64_mul(f64_mul(f64_sub(1.0, pb), 0.5), r);
             x = dh_rsm_fractional(x, n, ch, p, q, nout, cdn, dh_rsm_half_len(a, dcdn), a);
+            if (x == 0) { return 0; }
         }
     } else {
         var fpu = f64_mul(pb, f64_mul(f64_from(src), 0.5));
@@ -363,6 +360,7 @@ fn dhvani_resample_multistage(buf, target_rate, quality) {
             var cup = f64_mul(f64_add(pb, 1.0), 0.25);
             var dcup = f64_mul(f64_sub(1.0, pb), 0.5);
             x = dh_rsm_fractional(x, n, ch, pu, qu, nf, cup, dh_rsm_half_len(a, dcup), a);
+            if (x == 0) { return 0; }
         }
         n = nf;
         var rate_u = f64_mul(f64_from(target_rate), f64_div(1.0, f64_from(1 << k)));
@@ -370,12 +368,16 @@ fn dhvani_resample_multistage(buf, target_rate, quality) {
         while (su < k) {
             var hi = f64_mul(rate_u, 2.0);
             var dcu = f64_div(f64_sub(rate_u, f64_mul(2.0, fpu)), hi);
-            x = dh_rsm_interpolate(x, n, ch, dh_rsm_halfband(a, dcu));
-            n = 2 * n;
+            # the last doubling writes only the nout frames kept (2.6.3: it wrote all 2n,
+            # up to 2^k - 1 past nout, then copied nout of them)
+            var nm = 2 * n;
+            if (su == k - 1) { nm = nout; }
+            x = dh_rsm_interpolate(x, n, ch, dh_rsm_halfband(a, dcu), nm);
+            if (x == 0) { return 0; }
+            n = nm;
             rate_u = hi;
             su = su + 1;
         }
-        if (n != nout) { x = dh_rsm_trim(x, n, nout, ch); }
     }
     var ob = alloc(sizeof(DhAudioBuffer));
     DhAudioBuffer_set_samples(ob, x);

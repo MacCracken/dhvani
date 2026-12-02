@@ -178,5 +178,18 @@ var bpsg = dhvani_stftproc_compute(bproc, bbuf, 128);
 var bpref = ref_stft_frames(dhvani_stft_hann_window(256), 256, bbuf, 128);
 assert_eq(frames_bit_equal(dhvani_spectrogram_frames(bpsg), bpref), 1, "stftproc frames bit-identical");
 
+# ---- sweep_2_6_3 ----
+test_group("sweep_2_6_3");
+# no frame fits: the empty spectrogram, without building the window first
+var sx_v = vec_new();
+var sx_i = 0;
+while (sx_i < 10) { vec_push(sx_v, 0.1); sx_i = sx_i + 1; }
+var sx_b = dhvani_buffer_from_interleaved(sx_v, 1, 48000);
+var sx_u = alloc_used();
+var sx_s = dhvani_stft(sx_b, 4194304, 1024);
+assert(alloc_used() - sx_u < 1024, "10 samples at a 2^22 window: under 1 KB (2.6.2: 32 MB)");
+assert_eq(vec_len(DhSpectrogram_frames(sx_s)), 0, "and no frames");
+assert_eq(DhSpectrogram_num_bins(sx_s), 2097152, "the bins of that window");
+
 var rc = assert_summary();
 syscall(60, rc);

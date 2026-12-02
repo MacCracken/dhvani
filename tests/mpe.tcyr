@@ -728,5 +728,19 @@ dhvani_mpe_rx_set_zone(na_rx, DH_MPE_ZONE_UPPER, 3);
 assert_eq(alloc_used() - na_u, 0, "5000 notes through sender, writers and receiver: 0 bytes");
 assert(f64_gt(na_acc, 0), "the frequencies were read");
 
+# ---- sweep_2_6_3 ----
+test_group("sweep_2_6_3");
+# a full pool's DH_MPE_RX_FULL, looked up, is a null voice: the readers give 0, not a crash
+var sv_vm = dhvani_voice_manager_new(1, DH_STEAL_NONE);
+var sv = dhvani_mpe_rx_new(sv_vm);
+dhvani_mpe_rx_short(sv, 0x91, 60, 100);
+var sv_full = dhvani_mpe_rx_short(sv, 0x92, 62, 100);
+assert_eq(sv_full, DH_MPE_RX_FULL, "the pool is full");
+var sv_v = dhvani_voice_manager_voice(sv_vm, sv_full);
+assert_eq(sv_v, 0, "its voice is null");
+assert_eq(dhvani_mpe_rx_voice_semitones(sv, sv_v), 0, "semitones 0 (2.6.2: SIGSEGV)");
+assert_eq(dhvani_mpe_rx_voice_pitch(sv, sv_v), 0, "pitch 0");
+assert_eq(dhvani_mpe_rx_voice_frequency(sv, sv_v), 0, "frequency 0");
+
 var rc = assert_summary();
 syscall(60, rc);

@@ -164,5 +164,38 @@ assert_eq(dhvani_resample_sinc(us_lie, 48000, DH_RESAMPLE_GOOD), 0, "frames past
 assert_eq(dhvani_resample_sinc_scalar(us_lie, 48000, DH_RESAMPLE_GOOD), 0, "frames past the vec, scalar");
 assert(dhvani_resample_sinc(us_b, 48000, DH_RESAMPLE_GOOD) != 0, "a valid shape still resamples");
 
+# ---- adr005_2_6_3 ----
+test_group("adr005_2_6_3");
+# the output length is ceil(frames * target / source) exactly: the f64 form gave 48001
+# for one second of 44.1 -> 48 kHz (48000 / 44100 is inexact)
+var lx_b = dhvani_buffer_silence(1, 44100, 44100);
+assert_eq(DhAudioBuffer_frames(dhvani_resample_sinc(lx_b, 48000, DH_RESAMPLE_DRAFT)), 48000,
+  "1 s 44.1 -> 48 kHz: 48000");
+assert_eq(DhAudioBuffer_frames(dhvani_resample_sinc_scalar(lx_b, 48000, DH_RESAMPLE_DRAFT)), 48000, "scalar path too");
+assert_eq(DhAudioBuffer_frames(dhvani_buffer_resample_linear(lx_b, 48000)), 48000, "linear too");
+var lx_c = dhvani_buffer_silence(1, 147, 44100);
+assert_eq(DhAudioBuffer_frames(dhvani_resample_sinc(lx_c, 48000, DH_RESAMPLE_DRAFT)), 160, "147 frames -> 160 exactly");
+assert_eq(DhAudioBuffer_frames(dhvani_buffer_resample_linear(lx_c, 48000)), 160, "linear: 160");
+# downsampling: the window spans the kernel in the kernel argument's units. At 768 ->
+# 44.1 kHz GOOD, a 30 kHz tone's alias was 31.5 dB down (the window's flat middle only);
+# with the taper it is past 50 dB
+fn alias_rms_db(fp_out) {
+    var s = DhAudioBuffer_samples(fp_out);
+    var n = DhAudioBuffer_frames(fp_out);
+    var acc = 0;
+    var i = n / 4;
+    while (i < n - n / 4) { acc = f64_add(acc, f64_mul(vec_get(s, i), vec_get(s, i))); i = i + 1; }
+    var rms = f64_sqrt(f64_div(acc, f64_from(n - n / 2)));
+    return f64_mul(20.0, f64_div(f64_ln(f64_div(rms, f64_div(0.5, F64_SQRT2))), f64_ln(10.0)));
+}
+var ax_v = make_sine(38400, 30000.0, 768000);
+var ax_i = 0;
+while (ax_i < 38400) { vec_set(ax_v, ax_i, f64_mul(0.5, vec_get(ax_v, ax_i))); ax_i = ax_i + 1; }
+var ax_b = dhvani_buffer_from_interleaved(ax_v, 1, 768000);
+assert(f64_lt(alias_rms_db(dhvani_resample_sinc(ax_b, 44100, DH_RESAMPLE_GOOD)), f64_neg(50.0)),
+  "768 -> 44.1 kHz GOOD: a 30 kHz tone's alias past 50 dB down");
+assert(f64_lt(alias_rms_db(dhvani_resample_sinc_scalar(ax_b, 44100, DH_RESAMPLE_GOOD)), f64_neg(50.0)),
+  "the scalar path the same");
+
 var rc = assert_summary();
 syscall(60, rc);

@@ -1,9 +1,8 @@
 # ADR 005: Hardening divergences from the oracle
 
 ## Status
-**Accepted** (2026-11-18, dhvani 2.3.3). Extended 2026-11-19 with the MIDI 1.0 → 2.0
-upscaling section (unreleased; its tests are named in the CHANGELOG `[Unreleased]`
-section).
+**Accepted** (2026-11-18, dhvani 2.3.3). Extended with the MIDI 1.0 → 2.0 upscaling
+section, which shipped in 2.3.4, and with the 2.6.3 section (the 2.6.x close-out sweep).
 
 ## Context
 
@@ -145,6 +144,55 @@ the CHANGELOG `[2.3.3]` section.
   - Total latency is fixed at compile time.
 - **Level meter:** `dhvani_meter_level_new` takes an integer sample rate, like every
   other constructor, and refuses a window under one frame or a rate past 768 kHz.
+
+### Added in 2.6.3 (the 2.6.x close-out sweep)
+
+Found while building 2.6.0 and 2.6.1, and fixed as their own change. Each has a
+regression test that fails on the 2.6.2 sources.
+- **`f32_to_u8` maps a NaN to 128, silence.** Rust's `NaN as u8` is 0, which for
+  unsigned 8-bit PCM is full-scale negative, so one bad sample was a full-scale click.
+  The `_scalar` oracle form changes with it, so the two stay bit-identical.
+  - The signed converters (i16, i24, i32) already give 0 for a NaN, as `NaN as iN` does.
+    That rests on this toolchain's `f64_to(NaN)` being 0, so `tests/simd.tcyr` now pins
+    it.
+- **`resample_sinc`'s window spans its kernel when downsampling.**
+  - The oracle scaled the kernel argument into output-rate units (x = (i − frac) ×
+    ratio) but sized the Blackman-Harris window in source samples (`scaled_half`). So
+    the window saw only its flat middle, at ratio 0.057 t ran from 0.47 to 0.53, and the
+    kernel was close to a truncated sinc.
+  - The window's half-width is now `scaled_half × kernel_scale`, in x's own units.
+    Upsampling (kernel_scale 1) is unchanged bit for bit.
+  - **Measured at 768 → 44.1 kHz:**
+
+    | GOOD | before | after |
+    |---|---:|---:|
+    | alias of a 30 kHz tone | −31.5 dB | −53.6 dB |
+    | alias of a 100 kHz tone | −61 dB | −154 dB |
+    | alias of a 26 kHz tone, just above Nyquist | −31.8 dB | −20.6 dB |
+    | gain at 21 kHz | −1.2 dB | −3.9 dB |
+
+    At BEST the 30 kHz alias goes from −63 to −140 dB.
+  - **The trade-off near Nyquist is the design's own.** With a working taper, the short
+    kernel's transition band straddles the target Nyquist, as it always did when
+    upsampling: the 20 kHz image at 44.1 → 768 kHz GOOD is −12 dB. `resample_multistage`
+    (ADR 017) is the path with a stated spec.
+- **The compressor and limiter refuse parameters that latched them.** rust-old's
+  `validate` accepted +Inf attack and release times, and took threshold, makeup and mix
+  unchecked. rust-old's abaco turned an Inf time into a finite coefficient. dhvani's abaco
+  `time_constant` returns NaN for an Inf time or a rate below 1. That NaN went into the
+  detector's envelope and stayed, so compression was off until `reset()`, and a NaN
+  makeup or mix muted every sample through the non-finite-output rule.
+  - Now `validate` requires attack, release and knee finite and ≥ 0, threshold and makeup
+    finite, and mix not NaN. Mix is still clamped to 0..1, as before.
+  - The constructors refuse a rate outside 1 .. 768 kHz, and `set_sample_rate` refuses
+    one, keeping the old rate.
+  - A non-finite envelope is reset at the end of its block, as the rule above has it for
+    filter state. Valid parameters cannot make one.
+  - The multiband compressor's `set_band_params` goes through the same `validate`.
+- **Resampled lengths are exact.** `resample_sinc`, `_sinc_scalar` and
+  `resample_linear` computed ceil(frames × ratio) in f64, and 48000 / 44100 is inexact.
+  So one second of 44.1 → 48 kHz came out as 48001 frames, and 147 frames as 161. The
+  length is now ceil(frames × target / source) in integers: 48000 and 160.
 
 ### Convolution streams with one block of latency (user decision, 2026-11-18)
 

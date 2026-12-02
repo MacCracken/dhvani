@@ -7,6 +7,228 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.6.3] — the 2.6.x close-out: three ADR 005 fixes and a P(-1) sweep
+
+2.6.3 has two parts:
+- **The three oracle divergences found while building 2.6.0 and 2.6.1.**
+- **A P(-1) sweep of everything since the 2.3.3 sweep:** the 11 modules added in
+  2.3.4 – 2.6.2 and the existing files those releases changed, 19 files and about 6.7k
+  lines.
+
+The method is the 2.3.3 one. Five parallel audits read the code by module group:
+dynamics; time / pitch; SMF / SysEx; sync / MPE; formats / rates. Every claim was then
+proven with a probe before it was fixed, and every fix has a regression test that fails
+on the 2.6.2 sources. Oracle divergences are recorded in ADR 005, and the other
+behaviour changes in their module's ADR (*Amended in 2.6.3*). No dependency or toolchain
+change (cyrius 6.7.18).
+
+**77 suites, 4,137 assertions, all green headless** (the CI shape; 2.6.2 had 77 / 4,005).
+The 132 new assertions sit in `sweep_2_6_3` / `nan_to_pcm` / `adr005_2_6_3` groups across
+15 suites.
+- **Checked against 2.6.2:** run on the 2.6.2 sources, every new group fails in the
+  way it should. `resample_hq` fails to compile (the stage's new argument), `mpe` and
+  `oversample` stop on SIGSEGV, and `midi_sync` stops when the old tick loop runs out of
+  memory.
+- `cyrius audit`: fmt, lint, tests and benches pass. Its docs check still fails, now on 463 older undocumented fns (464 before: `dhvani_lim_set_sample_rate` gained its doc comment).
+
+### Fixed — ADR 005 (oracle divergences)
+
+- **`dhvani_simd_f32_to_u8` maps a NaN to 128, silence.** Rust's `NaN as u8` is 0,
+  full-scale negative for unsigned 8-bit: a click. The `_scalar` oracle form changes with
+  it. The signed converters already give 0 (`f64_to(NaN)` is 0 on this toolchain), and
+  that is now pinned by a test.
+- **`dhvani_resample_sinc` windows its kernel in the right units when downsampling.**
+  The Blackman-Harris window was sized in source samples while the kernel argument is
+  in output-rate units. At 768 → 44.1 kHz only its flat middle was used.
+
+  | 768 → 44.1 kHz, GOOD | before | after |
+  |---|---:|---:|
+  | alias of a 30 kHz tone | −31.5 dB | −53.6 dB |
+  | alias of a 100 kHz tone | −61 dB | −154 dB |
+  | alias of a 26 kHz tone, just above Nyquist | −31.8 dB | −20.6 dB |
+  | gain at 21 kHz | −1.2 dB | −3.9 dB |
+
+  At BEST the 30 kHz alias goes from −63 to −140 dB.
+  - With the taper working, the short kernel's transition band straddles Nyquist, as it
+    always did when upsampling. Upsampling is unchanged bit for bit.
+  - `dhvani_resample_multistage` (ADR 017) is the path with a stated spec.
+- **Resampled lengths are exact.** `resample_sinc`, `_sinc_scalar` and `resample_linear`
+  computed ceil(frames × ratio) in f64. One second of 44.1 → 48 kHz gave 48001 frames,
+  and 147 frames gave 161. The length is now ceil(frames × target / source) in integers.
+- **The compressor and limiter refuse parameters that latched them.**
+  - **The cause:** dhvani's abaco `time_constant` is NaN for an Inf time or a rate below
+    1. rust-old's `validate` took +Inf attack and release, and NaN threshold, makeup and
+    mix. The NaN stayed in the envelope, so compression was off until `reset()`, and a
+    NaN makeup or mix muted the output.
+  - **`validate` now requires** attack, release and knee finite and ≥ 0, threshold and
+    makeup finite, and mix not NaN.
+  - **Rates:** the constructors and `set_sample_rate` refuse a rate outside
+    1 .. 768 kHz.
+  - **The envelope:** a non-finite one is reset at the end of its block.
+
+### Fixed — P-1 (memory safety, process abort, wrong output on valid input)
+
+- **`dhvani_resample_multistage` overflowed the heap near the vec cap.** The last
+  doubling wrote 2n frames, then copied the nout it kept. For 58 s of 5.1 at 44.1 →
+  768 kHz, 2n × 6 passed the cap, `dh_vec_zeros` gave an empty vec, and the stage wrote
+  past it. The last stage now writes exactly nout frames, and every stage checks its
+  allocation.
+- **`DhOversampler`:**
+  - **Allocation:** `new()` stored through a failed allocation when `max_block` was near
+    2^26 (SIGSEGV). It now checks every allocation and returns 0.
+  - **The top buffer:** a processor that swapped its vec made the next `up()` write past
+    that vec's end. `up()` now re-attaches its own storage, channels and rate, and
+    `down()` refuses a swapped buffer.
+- **SMF:**
+  - `from_clip` wrote a zero-length note's off before its on, so the note stuck to the
+    next off on that key (a drum hit held for a second).
+  - The writer emitted 5-byte VLQs for gaps of 2^28 ticks or more, a file its own reader
+    refused.
+  - `from_clip` dropped a note past `DH_SMF_MAX_TICK` without a word.
+- **The real-time stretcher's `finish()` after a tempo change with buffered input.** It
+  mis-mapped the end by (s_new − s_old) × the backlog:
+  - stretch 1 → 2 after 8000 buffered frames ended in 7,680 frames of padding;
+  - 2 → 1 cut the input's last 2,000 frames.
+
+  It now maps through the frame where the new settings start (ADR 009).
+- **The MIDI clock follower:**
+  - **One clock ahead.** `apply()` placed a running slave at the next clock's position
+    (1000 samples at 120 BPM / 48 kHz). It now uses the last clock's, and running starts
+    at the first clock after start / continue (MIDI 1.0).
+  - **Pauses in the tempo.** The interval across a stop / continue entered the tempo
+    mean: a 10 s pause read 5.7 BPM and moved the slave 2 million samples. Transport
+    messages now break the chain.
+- **`dhvani_midisync_clock_ticks_into` never returned** for a clock rate below 1 or a
+  sub-sample tick (it allocated until memory ran out). Both now give no ticks.
+
+### Fixed — P-2 (hostile or edge input)
+
+- **SMF CPU denial of service.** `to_clip` and `from_clip` were O(n²):
+
+  | input | before | after |
+  |---|---:|---:|
+  | 20,000 note-ons never closed (a 60 KB file), `to_clip` | about 8 s | 5 ms |
+  | 4,000 tempo changes under 4,000 notes, `to_clip` | 224 ms | 2.4 ms |
+  | 10,000 notes, `from_clip` | 2.7 s | 11.5 ms |
+
+  The fixes are per-key open-note lists, binary-searched tempo prefix sums (bit-identical
+  to the walk), and one sort in `from_clip`.
+- **Rate guards:** `smf_tick_to_frame` / `_frame_to_tick` took a sample rate of 0
+  (`frame_to_tick` gave 2^63 − 1), and `to_clip` the same.
+- **`dhvani_mtc_qf_into` hung** for a start past about 7.7e13 samples, where its
+  arithmetic overflowed. MTC sample positions are now bounded at 2^45 (1.45 years at
+  768 kHz), and `count_to_samples` refuses an overflowing count.
+- **A NaN stayed in the oversampler's stage histories** for 9 later blocks at 2× and 10
+  at 4×. It is now cleared at the block end (ADR 005's rule).
+- **`dhvani_oversampler_new` with 2^62 channels** divided by zero (SIGFPE).
+- **Samples near f64::MAX silenced the phase vocoder for good.** NaN phases spread
+  through the phase locking to every later frame, offline and real time. Non-finite
+  phases are now cleared.
+- **One f64::MAX sample pulled the denoiser to its floor for about 3 s** (17–19.5 dB
+  down). Overflowed frames now skip the noise tracker.
+- **`dhvani_stft` built its window before checking for a frame.** That was 32 MB for a
+  10-sample buffer at a 2^22 window; it now allocates 192 bytes.
+- **`dhvani_mpe_rx_voice_frequency` (and `_semitones`, `_pitch`) crashed on a null
+  voice,** which is what `voice_manager_voice` gives for `DH_MPE_RX_FULL`. They now
+  return 0.
+- **The clock follower ignored ticks at negative sample times.**
+
+### Fixed — P-3 (contracts, docs)
+
+- **SysEx:** `dhvani_ump_sysex_dropped` counted an overflowed message twice when a new
+  start abandoned it. `sysex_rx_len`'s doc now covers an aborted fragment.
+- **SMF:**
+  - **Reader / builder agreement:** the reader now refuses meta types ≥ 0x80 (SMF 1.0),
+    as the builder did.
+  - **Caps:** the builder keeps an event slot per track for the end of track the writer
+    adds, so a capped file re-reads; `add_track` stops at 65535.
+  - **Duration:** `from_clip` writes the clip's duration as the end of track.
+- **MTC:** `dhvani_mtc_from_samples` returns −1 on bad arguments (0 is the timecode
+  00:00:00:00); `mtc_follow_position_samples` returns −1 for a rate below 1.
+- **Multiband:**
+  - **Frames:** a negative frames field returned a raw error code; it is now 0 frames.
+  - **Docs:** ADR 007's "chunking never changes the output" now says it holds for
+    finite, non-overflowing input.
+- **The stretcher's `process()`** dropped input past `max_block`; it now chunks.
+- **`dhvani_oversampler_down`** accepted a second call for one `up()`.
+- **ADR 005's header** called its 2.3.4 section unreleased.
+
+### Changed — refactor and optimization (bit-identical)
+
+- **SMF:**
+  - **Tempo lookups:** `tempo_at`, `tick_to_seconds` and `frame_to_tick` binary-search
+    prefix sums. They are checked against a copy of the 2.6.2 walk on 40 random tempo
+    maps × 200 lookups.
+  - **`write()`** sizes each track once.
+  - **The tempo map** is marked dirty only by a tempo meta, so `from_clip`'s lookups no
+    longer rebuild it per event.
+- **The compressor skips the `exp` below its knee.** The gain is exactly +0 dB there,
+  and `db_to_amplitude(+0)` is exactly 1.0.
+- **`dhvani_resample_multistage`** drops its final trim copy.
+- **The MTC follower** loses its dead piece mask and unread arrival sample.
+
+### Changed — behaviour callers can see
+
+- `dhvani_simd_f32_to_u8(NaN)` is 128.
+- The sinc resamplers' downsampling response and every resampler's output length (as
+  above).
+- `dhvani_comp_new` / `dhvani_lim_new` return 0 for a rate outside 1 .. 768 kHz. Their
+  `set_sample_rate` returns `DHVANI_ERR_INVALID_SAMPLE_RATE` there, and `validate` refuses
+  the values above.
+- **SMF:**
+  - `smf_tick_to_frame` / `_frame_to_tick` return `DH_SMF_ERR_ARG`, and `smf_to_clip`
+    returns 0, for a rate below 1;
+  - `smf_write` returns 0 for a 2^28-tick gap;
+  - `smf_from_clip` returns 0 for an event that does not fit;
+  - the reader refuses meta types ≥ 0x80;
+  - `smf_add_track` refuses a 65536th track.
+- **The clock follower:** `clockfollow_is_running` is 1 from the first clock after a
+  start / continue, and `clockfollow_apply` places a running slave at the last clock.
+- `dhvani_mtc_from_samples` returns −1 on bad arguments.
+- `dhvani_stretcher_process` chunks past `max_block`.
+- `dhvani_oversampler_down` is once per `up()`.
+
+### Tests
+
+- **Regression groups** (`sweep_2_6_3`, plus `nan_to_pcm` in simd and `adr005_2_6_3` in
+  resample) in compressor, limiter, multiband, denoise, stretch, stretch_rt, stft, smf,
+  sysex, midi_sync, mpe, resample, resample_hq, oversample and simd. Each one pins a
+  finding above.
+- **Two existing tests changed with the behaviour they pinned:**
+  - compressor's NaN-envelope precondition now expects the block-end reset;
+  - denoise's all-overflow stream now expects no noise estimate.
+- **One test was corrected:** midi_sync's generator → follower position now expects the
+  master's position at the last clock. It had encoded the one-clock offset.
+
+### Verified
+
+- **Bench A/B, 2.6.2 against 2.6.3:** four interleaved runs per side, two with each side first, in `BENCHMARKS.md`.
+  - **Faster:**
+    - `comp stereo 512` 1.65× (the skipped `exp`);
+    - multiband 1.19–1.30×, since every band runs the compressor;
+    - `smf write 10k events` 1.33×.
+  - **Unchanged:** rows that 2.6.3 did not touch are within ±3%.
+  - **Slower: the FFT-heavy rows**, by 2–8%:
+    - denoise, onsets, tempo, stretch, and `fft spectrum 1024`.
+    - That includes the FFT row, whose code is identical in both bundles. This is code
+      layout in the larger bundle, not the changes. The denoiser is at the bottom of the
+      band, and its own change is one branch a frame.
+  - **Slower: `mtc qf 512`**, 2–6%: two new bound checks on a 150 ns call.
+- `dist/dhvani.cyr` regenerated (19,616 lines).
+
+### Not taken (candidates the audits listed)
+
+- **Phase vocoder memory.** The offline vocoder's span-long accumulators could use the
+  real-time path's window-sized ones. That is a large memory saving, about 1.8 GB for a
+  10-minute ×4 pitch shift. It is left for a release of its own, with a bench.
+- **Smaller wins, unmeasured or marginal:**
+  - direct G.711 i16 loops;
+  - a single NaN scrub in the multiband FIR split;
+  - denoiser locals;
+  - a single-pass MPE Reset All Controllers;
+  - a running clock-follower sum;
+  - the stretcher's per-sample accessor hoist.
+
 ## [2.6.2] — Oversampled DSP: streaming 2× / 4× oversampler, tanh saturator
 
 Nonlinear stages can run at 2× or 4× the rate, so their harmonics are filtered out instead

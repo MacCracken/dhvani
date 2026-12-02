@@ -809,5 +809,25 @@ while (gk_c < 3) {
 }
 assert_eq(gk_ok, 1, "keyed node: process_sidechain, bit for bit");
 
+# ---- sweep_2_6_3 ----
+test_group("sweep_2_6_3");
+# a negative frames field is 0 frames: 0 returned, nothing touched (2.6.2 returned it raw)
+var swm_x = vec_new();
+vec_push(swm_x, 1000.0);
+var swm = dhvani_mbcomp_new(swm_x, 48000, 1);
+var swm_v = vec_new();
+vec_push(swm_v, 0.5);
+vec_push(swm_v, 0.5);
+var swm_b = dhvani_buffer_from_interleaved(swm_v, 1, 48000);
+DhAudioBuffer_set_frames(swm_b, 0 - 5);
+assert_eq(dhvani_mbcomp_process(swm, swm_b), 0, "frames -5: 0 (2.6.2: -5)");
+DhAudioBuffer_set_frames(swm_b, 0 - 4);
+assert_eq(dhvani_mbcomp_process(swm, swm_b), 0, "frames -4: 0, not INVALID_CHANNELS");
+assert_eq(vec_get(swm_v, 0), 0.5, "untouched");
+# a band given an Inf release is refused, and keeps working
+var swm_p = dhvani_compparams_default();
+DhCompressorParams_set_release_ms(swm_p, DH_POS_INF);
+assert_eq(dhvani_mbcomp_set_band_params(swm, 0, swm_p), DHVANI_ERR_INVALID_PARAMETER, "a band's Inf release refused");
+
 var rc = assert_summary();
 syscall(60, rc);

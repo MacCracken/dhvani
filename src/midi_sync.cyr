@@ -31,6 +31,9 @@ var DH_MTC_2997DF = 2;
 var DH_MTC_30 = 3;
 var DH_MTC_DF_10MIN = 17982;          # 29.97 drop-frame frames per ten minutes
 var DH_MTC_DF_MIN = 1798;             # ... per dropped minute (1800 - 2)
+# 2^45 samples (1.45 years at 768 kHz): below it the MTC sample-position arithmetic
+# (x 4 x 30000) stays inside i64
+var DH_MTC_MAX_SAMPLES = 0x200000000000;
 
 # ---- MIDI clock ----
 
@@ -50,14 +53,18 @@ fn dh_msync_tick_at(k, len) {
 # clock_ticks_into(clock, frames, out) -- the MIDI clock ticks (F8) inside the next
 # `frames` samples of the clock's timeline, from its current position: out is refilled with
 # each tick's offset into the block (0 .. frames - 1), in order. Returns the count. No ticks
-# at a tempo <= 0 or for frames < 1. The clock is read, not advanced.
+# at a tempo <= 0, a clock rate < 1, a tick shorter than one sample (a tempo past
+# rate x 60 / 24 BPM: 120000 BPM at 48 kHz) or for frames < 1, so a call yields at most
+# one tick a sample. The clock is read, not advanced.
 fn dhvani_midisync_clock_ticks_into(clock, frames, out) {
     vec_truncate(out, 0);
     if (frames < 1) { return 0; }
     var bpm = dhvani_clock_tempo_bpm(clock);
     if (f64_gt(bpm, 0) == 0) { return 0; }
     if (dhvani_is_finite(bpm) == 0) { return 0; }
+    if (dhvani_clock_sample_rate(clock) < 1) { return 0; }   # 2.6.3: rate 0 looped forever
     var len = dh_msync_tick_len(dhvani_clock_sample_rate(clock), bpm);
+    if (f64_lt(len, 1.0) == 1) { return 0; }                # 2.6.3: as did a sub-sample tick
     var pos = dhvani_clock_position_samples(clock);
     var k = f64_to(f64_floor(f64_div(f64_from(pos), len)));
     if (k < 0) { k = 0; }
@@ -118,7 +125,10 @@ fn dhvani_midisync_spp_to_samples(pos, sample_rate, bpm) {
 # ---- the clock follower ----
 
 #derive(accessors)
-struct DhClockFollow { sample_rate; last_tick; iv; n_iv; iv_head; running; clocks; spp_state; spp_lsb; }
+struct DhClockFollow {
+    sample_rate; last_tick; have_last; iv; n_iv; iv_head;
+    running; armed; played; clocks; spp_state; spp_lsb;
+}
 
 # clockfollow_new(sample_rate) -- a follower with no tempo yet, stopped at song position 0;
 # 0 for a rate < 1.
@@ -137,7 +147,10 @@ fn dhvani_clockfollow_new(sample_rate) {
 
 # clockfollow_reset() -- forget the tempo, stop, song position 0.
 fn dhvani_clockfollow_reset(f) {
-    DhClockFollow_set_last_tick(f, 0 - 1);
+    DhClockFollow_set_last_tick(f, 0);
+    DhClockFollow_set_have_last(f, 0);
+    DhClockFollow_set_armed(f, 0);
+    DhClockFollow_set_played(f, 0);
     DhClockFollow_set_n_iv(f, 0);
     DhClockFollow_set_iv_head(f, 0);
     DhClockFollow_set_running(f, 0);
@@ -147,10 +160,13 @@ fn dhvani_clockfollow_reset(f) {
     return 0;
 }
 
-# a tick arrived at sample `at`
+# a tick arrived at sample `at`. The interval from the last tick feeds the tempo (any
+# sample values, negative too; a transport message breaks the chain, so a pause is not an
+# interval). While running a tick plays the song position `clocks` and moves it on; the
+# first tick after start / continue starts the running.
 fn dh_cf_tick(f, at) {
     var last = DhClockFollow_last_tick(f);
-    if (last >= 0) {
+    if (DhClockFollow_have_last(f) == 1) {
         var d = at - last;
         if (d > 0) {
             var head = DhClockFollow_iv_head(f);
@@ -160,22 +176,42 @@ fn dh_cf_tick(f, at) {
         }
     }
     DhClockFollow_set_last_tick(f, at);
-    if (DhClockFollow_running(f) == 1) { DhClockFollow_set_clocks(f, DhClockFollow_clocks(f) + 1); }
+    DhClockFollow_set_have_last(f, 1);
+    if (DhClockFollow_armed(f) == 1) {
+        DhClockFollow_set_armed(f, 0);
+        DhClockFollow_set_running(f, 1);
+    }
+    if (DhClockFollow_running(f) == 1) {
+        DhClockFollow_set_clocks(f, DhClockFollow_clocks(f) + 1);
+        DhClockFollow_set_played(f, 1);
+    }
+    return 0;
+}
+
+# start / continue (arm = 1) or stop (arm = 0): not running until the next clock, no clock
+# played yet, and no interval across the change
+fn dh_cf_transport(f, arm) {
+    DhClockFollow_set_running(f, 0);
+    DhClockFollow_set_armed(f, arm);
+    DhClockFollow_set_played(f, 0);
+    DhClockFollow_set_have_last(f, 0);
     return 0;
 }
 
 # clockfollow_byte(b, at_sample) -- one received MIDI byte and the sample it arrived at.
-#   F8 clock (a tempo sample; the song position advances while running), FA start (song
-#   position 0, running), FB continue, FC stop, F2 + two data bytes song position (a
-#   realtime byte F8 - FF may come between them; any other status cancels it). Other bytes
-#   are ignored. Returns 0.
+#   F8 clock (a tempo sample; while running it plays the song position, which then moves
+#   on), FA start (song position 0) and FB continue: running begins at the next clock, as
+#   MIDI 1.0 has a receiver start on the first clock after them; FC stop; F2 + two data
+#   bytes song position (a realtime byte F8 - FF may come between them; any other status
+#   cancels it). Start, continue and stop also break the tempo's interval chain, so the
+#   time across a pause is not an interval. Other bytes are ignored. Returns 0.
 fn dhvani_clockfollow_byte(f, b, at_sample) {
     var x = b & 0xFF;
     if (x >= 0xF8) {
         if (x == 0xF8) { dh_cf_tick(f, at_sample); }
-        if (x == 0xFA) { DhClockFollow_set_running(f, 1); DhClockFollow_set_clocks(f, 0); }
-        if (x == 0xFB) { DhClockFollow_set_running(f, 1); }
-        if (x == 0xFC) { DhClockFollow_set_running(f, 0); }
+        if (x == 0xFA) { dh_cf_transport(f, 1); DhClockFollow_set_clocks(f, 0); }
+        if (x == 0xFB) { dh_cf_transport(f, 1); }
+        if (x == 0xFC) { dh_cf_transport(f, 0); }
         return 0;
     }
     if (x >= 0x80) {
@@ -211,22 +247,28 @@ fn dhvani_clockfollow_bpm(f) {
 #must_use
 fn dhvani_clockfollow_position_beats(f) { return f64_div(f64_from(DhClockFollow_clocks(f)), 24.0); }
 
-# clockfollow_clocks() -- the song position in MIDI clocks.
+# clockfollow_clocks() -- the song position in MIDI clocks: the position the next clock
+# plays (so after a start and n clocks, n; the last one played was n - 1).
 #must_use
 fn dhvani_clockfollow_clocks(f) { return DhClockFollow_clocks(f); }
 
-# clockfollow_is_running() -- 1 between start / continue and stop.
+# clockfollow_is_running() -- 1 from the first clock after a start / continue until a stop.
 #must_use
 fn dhvani_clockfollow_is_running(f) { return DhClockFollow_running(f); }
 
 # clockfollow_apply(clock) -- move an AudioClock to what was received: the tempo (when one
-# is known), the position (the song position at that tempo) and the running state. 0.
+# is known), the position and the running state. The position is the master's at the last
+# clock, the one it played (clocks - 1), while running; stopped or waiting for the first
+# clock after a start / continue, it is the cue, the position the next clock plays (2.6.3:
+# it was always clocks, one clock ahead of the master while running). 0.
 fn dhvani_clockfollow_apply(f, clock) {
     var bpm = dhvani_clockfollow_bpm(f);
     if (dhvani_is_finite(bpm) == 1) {
         dhvani_clock_set_tempo(clock, bpm);
         var len = dh_msync_tick_len(dhvani_clock_sample_rate(clock), bpm);
-        var x = f64_mul(f64_from(DhClockFollow_clocks(f)), len);
+        var at = DhClockFollow_clocks(f);
+        if (DhClockFollow_running(f) == 1) { if (DhClockFollow_played(f) == 1) { at = at - 1; } }
+        var x = f64_mul(f64_from(at), len);
         DhAudioClock_set_position_samples(clock, f64_to(f64_floor(f64_add(x, F64_HALF))));
     }
     if (DhClockFollow_running(f) == 1) { dhvani_clock_start(clock); } else { dhvani_clock_stop(clock); }
@@ -356,6 +398,7 @@ fn dhvani_mtc_count_from_samples(samples, sample_rate, rate) {
     if (dh_mtc_nominal(rate) == 0) { return 0 - 1; }
     if (sample_rate < 1) { return 0 - 1; }
     if (samples < 0) { return 0 - 1; }
+    if (samples > DH_MTC_MAX_SAMPLES) { return 0 - 1; }   # past it, samples x num overflows
     return (samples * dh_mtc_num(rate)) / (sample_rate * dh_mtc_den(rate));
 }
 
@@ -367,14 +410,16 @@ fn dhvani_mtc_count_to_samples(n, sample_rate, rate) {
     if (num == 0) { return 0 - 1; }
     if (sample_rate < 1) { return 0 - 1; }
     if (n < 0) { return 0 - 1; }
+    if (n > 0x7FFFFFFFFFFFFFFF / (4 * sample_rate * dh_mtc_den(rate))) { return 0 - 1; }   # overflow
     return (n * sample_rate * dh_mtc_den(rate) + num - 1) / num;
 }
 
-# mtc_from_samples(samples, sample_rate, rate) -- the timecode of the frame holding a sample.
+# mtc_from_samples(samples, sample_rate, rate) -- the timecode of the frame holding a sample;
+# -1 on bad arguments (2.6.3: it returned 0, which is the timecode 00:00:00:00).
 #must_use
 fn dhvani_mtc_from_samples(samples, sample_rate, rate) {
     var n = dhvani_mtc_count_from_samples(samples, sample_rate, rate);
-    if (n < 0) { return 0; }
+    if (n < 0) { return 0 - 1; }
     return dhvani_mtc_from_count(n, rate);
 }
 
@@ -426,6 +471,8 @@ fn dhvani_mtc_qf_into(start, frames, sample_rate, rate, offsets, bytes) {
     if (sample_rate < 1) { return 0; }
     if (frames < 1) { return 0; }
     if (start < 0) { return 0; }
+    if (start > DH_MTC_MAX_SAMPLES) { return 0; }          # 2.6.3: past it the walk never ended
+    if (frames > DH_MTC_MAX_SAMPLES - start) { return 0; }
     var q = (start * 4 * dh_mtc_num(rate)) / (sample_rate * dh_mtc_den(rate));
     while (q > 0) {
         if (dh_mtc_qf_at(q - 1, sample_rate, rate) < start) { break; }
@@ -446,7 +493,7 @@ fn dhvani_mtc_qf_into(start, frames, sample_rate, rate, offsets, bytes) {
 }
 
 #derive(accessors)
-struct DhMtcFollow { nib; have; expect; tc; rate; valid; at; }
+struct DhMtcFollow { nib; expect; tc; rate; valid; }
 
 # mtc_follow_new() -- a quarter-frame follower with no timecode yet.
 #must_use
@@ -456,12 +503,10 @@ fn dhvani_mtc_follow_new() {
     var i = 0;
     while (i < 8) { vec_push(nib, 0); i = i + 1; }
     DhMtcFollow_set_nib(f, nib);
-    DhMtcFollow_set_have(f, 0);
     DhMtcFollow_set_expect(f, 0);
     DhMtcFollow_set_tc(f, 0);
     DhMtcFollow_set_rate(f, 0);
     DhMtcFollow_set_valid(f, 0);
-    DhMtcFollow_set_at(f, 0);
     return f;
 }
 
@@ -474,22 +519,19 @@ fn dhvani_mtc_follow_qf(f, data, at_sample) {
     var piece = d >> 4;
     var nib = d & 0x0F;
     if (piece == 0) {
-        DhMtcFollow_set_have(f, 1);
         DhMtcFollow_set_expect(f, 1);
         vec_set(DhMtcFollow_nib(f), 0, nib);
         return 0;
     }
+    # pieces are taken only in order 0, 1 .. 7, so reaching 7 means all eight arrived
     if (piece != DhMtcFollow_expect(f)) {
-        DhMtcFollow_set_have(f, 0);
         DhMtcFollow_set_expect(f, 0);
         return 0;
     }
     vec_set(DhMtcFollow_nib(f), piece, nib);
-    DhMtcFollow_set_have(f, DhMtcFollow_have(f) | (1 << piece));
     DhMtcFollow_set_expect(f, piece + 1);
     if (piece < 7) { return 0; }
     DhMtcFollow_set_expect(f, 0);
-    if (DhMtcFollow_have(f) != 0xFF) { return 0; }
     var nb = DhMtcFollow_nib(f);
     var fr = vec_get(nb, 0) | ((vec_get(nb, 1) & 0x01) << 4);
     var se = vec_get(nb, 2) | ((vec_get(nb, 3) & 0x03) << 4);
@@ -501,7 +543,6 @@ fn dhvani_mtc_follow_qf(f, data, at_sample) {
     DhMtcFollow_set_tc(f, tc);
     DhMtcFollow_set_rate(f, rate);
     DhMtcFollow_set_valid(f, 1);
-    DhMtcFollow_set_at(f, at_sample);
     return 1;
 }
 
@@ -521,6 +562,7 @@ fn dhvani_mtc_follow_is_valid(f) { return DhMtcFollow_valid(f); }
 #must_use
 fn dhvani_mtc_follow_position_samples(f, sample_rate) {
     if (DhMtcFollow_valid(f) == 0) { return 0 - 1; }
+    if (sample_rate < 1) { return 0 - 1; }   # 2.6.3: 0 / a negative position
     var rate = DhMtcFollow_rate(f);
     var n = dhvani_mtc_to_count(DhMtcFollow_tc(f), rate);
     return dh_mtc_qf_at(n * 4 + 7, sample_rate, rate);

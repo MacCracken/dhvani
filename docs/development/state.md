@@ -5,6 +5,32 @@
 
 ## Version
 
+**2.6.3** — **The 2.6.x close-out.** Three ADR 005 fixes, plus a P(-1) sweep of the 19 files
+changed since 2.3.3: five parallel audits, every claim probed, and every fix with a
+regression test that fails on 2.6.2.
+- **ADR 005:**
+  - u8 NaN is silence;
+  - `resample_sinc` windows its kernel right when downsampling;
+  - exact resampled lengths;
+  - the compressor and limiter refuse the Inf / NaN parameters and rates that latched
+    them.
+- **P-1:**
+  - a heap overflow in `resample_multistage` near the vec cap;
+  - oversampler allocation and top-buffer swap crashes;
+  - stuck zero-length notes and unreadable VLQs in SMF;
+  - the stretcher's `finish()` after a tempo change with a backlog;
+  - the clock follower one clock ahead and confused by pauses;
+  - a tick generator that never returned.
+- **P-2 / P-3:**
+  - O(n²) SMF paths (8 s → 5 ms on a 60 KB hostile file);
+  - MTC overflow hangs;
+  - NaN in the oversampler's histories and the vocoder's phases;
+  - the denoiser after an overflow;
+  - the STFT's 32 MB window;
+  - MPE's null voice;
+  - SysEx's double count, and error returns.
+- No dependency or toolchain change.
+
 **2.6.2** — **Oversampled DSP** (`src/oversample.cyr`, ADR 018).
 - **`DhOversampler`:** streaming 2× / 4× with up / down / process(fp, state), on 2.6.1's
   halfbands. Its latency is a whole number of frames, and it allocates nothing per block.
@@ -265,6 +291,9 @@ externalized from the dist like the Wave F siblings; stdlib gained only `hashmap
 (the dictionary `map_*`) — not `mmap`/`bayan` (unreachable, DCE-prune). Parity `tests/g2p.tcyr` (14 one-for-one) +
 `tests/bundle_g2p.tcyr`. **Full CI suite: 1692 assertions across 64 top-level
 suites, all green on 6.4.12** (+ `tests/hw/device.tcyr`, HW-gated, excluded from CI).
+**As of 2.6.3: 77 suites green on 6.7.18**: 4,137 assertions headless (the CI shape).
+- New since 2.6.2: 132 regression assertions in 15 suites (the close-out sweep).
+
 **As of 2.6.2: 77 suites green on 6.7.18**: 4,005 assertions headless (the CI shape).
 - New since 2.6.1: `tests/oversample.tcyr` (92) and +2 bundle.
 
@@ -329,7 +358,7 @@ error across 8 dhvani DSP modules. Fixed upstream (abaco 2.3.2), re-vendored;
 multiband compressor, the 2.4.0 vocoder, the 2.4.1 stretcher, the 2.4.2 suppressor, the
 2.5.0 SMF module, the 2.5.1 sync module, the 2.5.2 SysEx module, the 2.5.3 MPE module, the
 2.6.0 G.711 module, the 2.6.1 multistage resampler and the 2.6.2 oversampler.
-`cyrius distlib` → `dist/dhvani.cyr` (19.3k lines at 2.6.2). It **externalizes abaco + the 10 siblings**
+`cyrius distlib` → `dist/dhvani.cyr` (19.6k lines at 2.6.3). It **externalizes abaco + the 10 siblings**
 — dhvani ships only its own auditable code; a consumer links the siblings for the
 features it uses (unused refs DCE-prune). Validated by `tests/bundle.tcyr` (core:
 abaco+dist) + `tests/bundle_synth.tcyr` (synthesis feature: naad chain+abaco+dist).
@@ -363,16 +392,18 @@ Per-module parity ledger + conventions: [`port-audit.md`](port-audit.md).
 
 One `tests/<module>.tcyr` per ported module, each Rust `#[test]` ported one-for-one
 (serde round-trip + Display tests dropped), plus the integration / dsp-reference /
-proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **77 suites, 4,005
-assertions headless** (3,911 at 2.6.1, 3,809 at 2.6.0, 3,715 at 2.5.3, 3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
+proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **77 suites, 4,137
+assertions headless** (4,005 at 2.6.2, 3,911 at 2.6.1, 3,809 at 2.6.0, 3,715 at 2.5.3, 3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
 tests, dropped while only the scalar path existed, are ported since 2.3.2.
 
 ## Next
 
 The release lines are in [`roadmap.md`](roadmap.md). The 2.4.x and 2.5.x lines are done,
-and the planned 2.6.x items shipped: 2.6.0 (G.711 and i8), 2.6.1 (high sample rates) and
-2.6.2 (oversampling). What remains is demand-gated (DSD, ambisonics) or waiting on
-something outside dhvani (the 2.x.x table).
+and the 2.6.x line is closed: 2.6.0 (G.711 and i8), 2.6.1 (high sample rates), 2.6.2
+(oversampling) and 2.6.3 (the close-out sweep). Next is planning the next line. What the
+roadmap holds is demand-gated (DSD, ambisonics) or waiting on something outside dhvani
+(the 2.x.x table); the sweep's untaken candidates (CHANGELOG `[2.6.3]`, *Not taken*) are
+inputs to it.
 
 Waiting on something outside dhvani (2.x.x):
 - `voice_synth/bhava_bridge`, until bhava ports;

@@ -72,3 +72,10 @@ A receiver must not grow without bound, and must not allocate on the MIDI input 
   - MIDI-CI and the universal SysEx message catalogue (device inquiry and the rest), which
     are content inside a payload, not framing;
   - MPE, which is 2.5.3.
+
+## Amended in 2.6.3 (the 2.6.x close-out sweep)
+
+- **`dropped()` counts a lost message once.** A message that overflowed was counted then.
+  It was counted again when a new start or complete on its key abandoned it. An abandoned
+  message still in progress is counted, as before.
+- **Docs:** `sysex_rx_len` reads the fragment an abort left, until the next F0.

@@ -91,8 +91,8 @@ fn dhvani_sysex_rx_byte(r, b) {
     return DH_SYSEX_NONE;
 }
 
-# sysex_rx_len() -- the payload length of the last completed message (or of the one in
-# progress).
+# sysex_rx_len() -- the payload length of the last completed message, of the one in
+# progress, or of the fragment an abort left (readable until the next F0).
 #must_use
 fn dhvani_sysex_rx_len(r) { return DhSysexRx_len(r); }
 # sysex_rx_at(i) -- payload byte i, or -1 out of range.
@@ -423,9 +423,12 @@ fn dhvani_ump_sysex_rx_packet(r, w0, w1, w2, w3) {
     var s = dh_ump_find(r, kind, group, stream);
     if (status == 0 || status == 1) {
         if (s >= 0) {
-            # a new message on this group / stream abandons the one in progress
+            # a new message on this group / stream abandons the one in progress; one that
+            # overflowed (state 2) was counted then, so it is not counted twice (2.6.3)
+            if (vec_get(DhUmpSysexRx_sstate(r), s) == 1) {
+                DhUmpSysexRx_set_dropped(r, DhUmpSysexRx_dropped(r) + 1);
+            }
             vec_set(DhUmpSysexRx_sstate(r), s, 0);
-            DhUmpSysexRx_set_dropped(r, DhUmpSysexRx_dropped(r) + 1);
         }
         s = dh_ump_free_slot(r);
         if (s < 0) { return DH_SYSEX_ERR_NO_SLOT; }

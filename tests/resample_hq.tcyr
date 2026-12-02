@@ -307,5 +307,26 @@ while (ti_i < DhAudioBuffer_frames(ti_a)) {
 }
 assert_eq(ti_pi, 1088, "zero phase: frame 1000 at 44.1 kHz peaks at 1088.4 -> 1088 at 48 kHz");
 
+# ---- sweep_2_6_3 ----
+test_group("sweep_2_6_3");
+# the last doubling writes only the frames kept: dh_rsm_interpolate takes the count. (2.6.2
+# wrote all 2n and trimmed, overflowing the heap when 2n * channels passed the vec cap,
+# as for 58 s of 5.1 at 44.1 -> 768 kHz; that output is too large to rebuild in the suite.)
+var ir_x = vec_new();
+var ir_i = 0;
+while (ir_i < 20) { vec_push(ir_x, f64_from(ir_i)); ir_i = ir_i + 1; }
+var ir_taps = dh_rsm_halfband(120.0, 0.25);
+var ir_full = dh_rsm_interpolate(ir_x, 10, 2, ir_taps, 20);
+var ir_cut = dh_rsm_interpolate(ir_x, 10, 2, ir_taps, 17);
+assert_eq(vec_len(ir_full), 40, "10 stereo frames doubled: 20 frames");
+assert_eq(vec_len(ir_cut), 34, "asked for 17: exactly 17 frames");
+var ir_bad = 0;
+ir_i = 0;
+while (ir_i < 34) { if (vec_get(ir_cut, ir_i) != vec_get(ir_full, ir_i)) { ir_bad = ir_bad + 1; } ir_i = ir_i + 1; }
+assert_eq(ir_bad, 0, "and they are the first 17 of the 20, bit for bit");
+# end to end, lengths that are not a multiple of the doubling: still exact
+assert_eq(len_of(44101, 44100, 768000), 768018, "44101 frames 44.1 -> 768 kHz: 768018");
+assert_eq(len_of(5, 22050, 705600), 160, "5 frames x32: 160");
+
 var rc = assert_summary();
 syscall(60, rc);

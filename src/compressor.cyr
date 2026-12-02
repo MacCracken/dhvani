@@ -47,13 +47,20 @@ fn dh_compparams_copy(dst, src) {
     return dst;
 }
 
-# validate -- ratio>=1, attack/release/knee >= 0 (NaN rejected).
+# validate -- ratio >= 1 (+Inf allowed: a limiter); attack, release and knee finite and
+# >= 0; threshold and makeup finite; mix not NaN (it is clamped to 0..1). NaN is rejected
+# everywhere. 2.6.3 (ADR 005): the times, knee, threshold, makeup and mix were unchecked
+# for Inf / NaN, and abaco's time_constant is NaN for an Inf time, which latched the
+# detector at NaN; a NaN makeup or mix muted every sample.
 #must_use
 fn dhvani_compparams_validate(p) {
     if (dh_in_range(DhCompressorParams_ratio(p), 1.0, DH_POS_INF) == 0)    { return DHVANI_ERR_INVALID_PARAMETER; }
-    if (dh_in_range(DhCompressorParams_attack_ms(p), 0, DH_POS_INF) == 0)  { return DHVANI_ERR_INVALID_PARAMETER; }
-    if (dh_in_range(DhCompressorParams_release_ms(p), 0, DH_POS_INF) == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
-    if (dh_in_range(DhCompressorParams_knee_db(p), 0, DH_POS_INF) == 0)    { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (dh_in_range(DhCompressorParams_attack_ms(p), 0, DH_MAX_F64) == 0)  { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (dh_in_range(DhCompressorParams_release_ms(p), 0, DH_MAX_F64) == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (dh_in_range(DhCompressorParams_knee_db(p), 0, DH_MAX_F64) == 0)    { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (dhvani_is_finite(DhCompressorParams_threshold_db(p)) == 0)        { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (dhvani_is_finite(DhCompressorParams_makeup_gain_db(p)) == 0)      { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (dh_in_range(DhCompressorParams_mix(p), DH_NEG_INF, DH_POS_INF) == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
     return DHVANI_ERR_NONE;
 }
 
@@ -62,6 +69,8 @@ fn dhvani_compparams_validate(p) {
 #must_use
 fn dhvani_comp_new(params, sample_rate) {
     if (dhvani_is_err(dhvani_compparams_validate(params)) == 1) { return 0; }
+    if (sample_rate < 1) { return 0; }                    # 2.6.3: time_constant is NaN there
+    if (sample_rate > DH_MAX_SAMPLE_RATE) { return 0; }
     var self = alloc(sizeof(DhCompressor));
     DhCompressor_set_params(self, dh_compparams_copy(alloc(sizeof(DhCompressorParams)), params));
     DhCompressor_set_envelope_db(self, f64_neg(120.0));
@@ -149,7 +158,10 @@ fn dh_comp_run(self, buf, key) {
         gain_db = dhvani_dsp_soft_knee_gain(env_db, threshold, knee, slope);
         q = fp;
         if (dhvani_is_finite(gain_db) == 1) {
-            var gain_lin = f64_mul(db_to_amplitude(gain_db), makeup_lin);
+            # below the knee the gain is exactly +0 dB: db_to_amplitude(+0) is exactly 1.0,
+            # and 1.0 x makeup is makeup, so the exp is skipped with the same bits (2.6.3)
+            var gain_lin = makeup_lin;
+            if (gain_db != 0) { gain_lin = f64_mul(db_to_amplitude(gain_db), makeup_lin); }
             while (q < fe) {
                 var dry_sample = load64(q);
                 var wet_sample = f64_mul(dry_sample, gain_lin);
@@ -168,6 +180,8 @@ fn dh_comp_run(self, buf, key) {
         fp = fe;
     }
     DhCompressor_set_gain_reduction_db(self, gain_db);
+    # a non-finite envelope never outlives its block (ADR 005); valid params cannot make one
+    if (dhvani_is_finite(env_db) == 0) { env_db = floor_db; }
     DhCompressor_set_envelope_db(self, env_db);
     return 0;
 }
@@ -186,7 +200,14 @@ fn dhvani_comp_set_bypass(self, bypassed) { DhCompressor_set_bypassed(self, bypa
 #must_use
 fn dhvani_comp_is_bypassed(self) { if (DhCompressor_bypassed(self) == 1) { return 1; } return 0; }
 # set_sample_rate(sample_rate) -- the rate the attack and release times are taken at.
-fn dhvani_comp_set_sample_rate(self, sample_rate) { DhCompressor_set_sample_rate(self, sample_rate); return 0; }
+# set_sample_rate(sample_rate) -- 0, or DHVANI_ERR_INVALID_SAMPLE_RATE (unchanged) outside
+# 1 .. DH_MAX_SAMPLE_RATE.
+fn dhvani_comp_set_sample_rate(self, sample_rate) {
+    if (sample_rate < 1) { return DHVANI_ERR_INVALID_SAMPLE_RATE; }
+    if (sample_rate > DH_MAX_SAMPLE_RATE) { return DHVANI_ERR_INVALID_SAMPLE_RATE; }
+    DhCompressor_set_sample_rate(self, sample_rate);
+    return 0;
+}
 # reset() -- envelope back to -120 dB, gain reduction to 0.
 fn dhvani_comp_reset(self) {
     DhCompressor_set_envelope_db(self, f64_neg(120.0));

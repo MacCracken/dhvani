@@ -493,5 +493,193 @@ assert_eq(dhvani_cc_position(rcc) * 10 + dhvani_cc_channel(rcc), 25003, "the CC 
 assert_eq(dhvani_smf_from_clip(rc0, 48000, 0, 500000), 0, "from_clip: 0 ppq refused");
 assert_eq(dhvani_smf_from_clip(rc0, 48000, 96, 0), 0, "from_clip: tempo 0 refused");
 
+# ---- sweep_2_6_3 (the 2.6.x close-out sweep) ----
+test_group("sweep_2_6_3");
+var _ts[16];
+# microseconds of CLOCK_MONOTONIC
+fn now_us() { syscall(228, 1, &_ts); return load64(&_ts) * 1000000 + load64(&_ts + 8) / 1000; }
+# a note that rounds to 0 ticks is written on, then off: it no longer sticks to the next off
+var zc = dhvani_midi_clip_new("z", 0, 0);
+dhvani_midi_clip_add_note(zc, 0, 0, 36, 100, 9);
+dhvani_midi_clip_add_note(zc, 24000, 24000, 38, 100, 9);
+DhMidiClip_set_duration(zc, 112000);
+var zs = dhvani_smf_from_clip(zc, 48000, 96, 500000);
+assert_eq(dhvani_smf_event_status(dhvani_smf_event(zs, 0, 1)), 0x99, "tick 0: the note-on first");
+assert_eq(dhvani_smf_event_status(dhvani_smf_event(zs, 0, 2)), 0x89, "then its own note-off");
+var zback = dhvani_smf_to_clip(dhvani_smf_parse(dhvani_smf_write(zs)), 48000, "z");
+var zn0 = vec_get(DhMidiClip_notes(zback), 0);
+assert_eq(DhNoteEvent_note(zn0), 36, "the kick comes back first");
+assert_eq(DhNoteEvent_duration(zn0), 0, "with duration 0 (2.6.2: 48000, held to the next kick off)");
+assert_eq(DhMidiClip_duration(zback), 112000, "the clip's duration survives (2.6.2: 48000)");
+var gc = dhvani_midi_clip_new("g", 0, 0);
+dhvani_midi_clip_add_note(gc, 0, 6000, 60, 100, 0);
+DhMidiClip_set_duration(gc, 96000);
+var gback = dhvani_smf_to_clip(dhvani_smf_parse(dhvani_smf_write(dhvani_smf_from_clip(gc, 48000, 96, 500000))), 48000,
+  "g");
+assert_eq(DhMidiClip_duration(gback), 96000, "a grid clip's duration round-trips (2.6.2: 12000)");
+# the writer refuses a gap a 4-byte VLQ cannot hold, instead of writing an unreadable file
+var vs = dhvani_smf_new(0, 96);
+dhvani_smf_add_track(vs);
+assert_eq(dhvani_smf_add_channel(vs, 0, 0x0FFFFFFF, 0x90, 60, 100), DH_SMF_OK, "an event 2^28 - 1 ticks in");
+var vw = dhvani_smf_write(vs);
+assert_eq(dhvani_smf_check(vw), DH_SMF_OK, "2^28 - 1 is the largest gap: written and read");
+assert_eq(dhvani_smf_add_channel(vs, 0, 0x0FFFFFFF + 0x10000000, 0x80, 60, 0), DH_SMF_OK, "another 2^28 later");
+assert_eq(dhvani_smf_write(vs), 0, "a 2^28 gap: write refuses (2.6.2 wrote a 5-byte VLQ)");
+# from_clip fails rather than dropping a note past DH_SMF_MAX_TICK
+var dc = dhvani_midi_clip_new("d", 0, 0);
+dhvani_midi_clip_add_note(dc, 0, 4800, 60, 100, 0);
+dhvani_midi_clip_add_note(dc, 48000 * 60, 4800, 62, 100, 0);
+assert_eq(dhvani_smf_from_clip(dc, 48000, 32767, 1), 0, "a note past 2^40 ticks: from_clip fails (2.6.2 dropped it)");
+# the sample rate is checked
+var rsr = dhvani_smf_new(0, 96);
+assert_eq(dhvani_smf_frame_to_tick(rsr, 48000, 0), DH_SMF_ERR_ARG, "frame_to_tick at rate 0");
+assert_eq(dhvani_smf_frame_to_tick(rsr, 48000, 0 - 48000), DH_SMF_ERR_ARG, "at a negative rate");
+assert_eq(dhvani_smf_tick_to_frame(rsr, 96, 0), DH_SMF_ERR_ARG, "tick_to_frame at rate 0");
+assert_eq(dhvani_smf_to_clip(rsr, 0, "r"), 0, "to_clip at rate 0");
+# meta types are under 128 in the reader too (SMF 1.0), as in the builder
+var mt = hx("4D546864 00000006 0000 0001 0060 4D54726B 00000008 00FF8000 00FF2F00");
+assert_eq(dhvani_smf_check(mt), DH_SMF_ERR_META, "a meta of type 0x80 is refused");
+var mt7 = hx("4D546864 00000006 0000 0001 0060 4D54726B 00000008 00FF7F00 00FF2F00");
+assert_eq(dhvani_smf_check(mt7), DH_SMF_OK, "type 0x7F is fine");
+# the builder keeps a slot per track for the end of track the writer adds
+var cap_save = DH_SMF_MAX_EVENTS;
+DH_SMF_MAX_EVENTS = 4;
+var cs = dhvani_smf_new(1, 96);
+dhvani_smf_add_track(cs);
+var c_rc = 0;
+var c_n = 0;
+while (c_rc == DH_SMF_OK) {
+    c_rc = dhvani_smf_add_channel(cs, 0, c_n, 0x90, 60, 100);
+    if (c_rc == DH_SMF_OK) { c_n = c_n + 1; }
+}
+assert_eq(c_n, 3, "cap 4, one track: 3 events, one slot kept for the end of track");
+assert_eq(dhvani_smf_check(dhvani_smf_write(cs)), DH_SMF_OK, "and the file re-reads (2.6.2: -109)");
+assert_eq(dhvani_smf_add_track(cs), DH_SMF_ERR_LIMIT, "no slot left for another track's end");
+DH_SMF_MAX_EVENTS = cap_save;
+# at most 65535 tracks
+var ts = dhvani_smf_new(1, 96);
+var t_i = 0;
+while (t_i < 0xFFFF) { dhvani_smf_add_track(ts); t_i = t_i + 1; }
+assert_eq(dhvani_smf_add_track(ts), DH_SMF_ERR_ARG, "track 65536 refused (2.6.2 took it and write gave 0)");
+assert(dhvani_smf_write(ts) != 0, "65535 tracks write");
+# the tempo map's lookups are the old linear walk's results, bit for bit (prefix sums plus
+# binary search since 2.6.3): the 2.6.2 walk, kept here as the reference
+# the 2.6.2 tick_to_seconds walk
+fn ref_t2s(s, tick) {
+    if (tick <= 0) { return 0; }
+    var tt = DhSmf_tempo_ticks(s);
+    var tu = DhSmf_tempo_us(s);
+    var qn = f64_mul(1000000.0, f64_from(dhvani_smf_ppq(s)));
+    var sec = 0;
+    var at = 0;
+    var us = DH_SMF_DEFAULT_TEMPO;
+    var i = 0;
+    while (i < vec_len(tt)) {
+        var tk = vec_get(tt, i);
+        if (tk >= tick) { break; }
+        if (tk > at) { sec = f64_add(sec, f64_div(f64_mul(f64_from(tk - at), f64_from(us)), qn)); at = tk; }
+        us = vec_get(tu, i);
+        i = i + 1;
+    }
+    return f64_add(sec, f64_div(f64_mul(f64_from(tick - at), f64_from(us)), qn));
+}
+# the 2.6.2 frame_to_tick walk
+fn ref_f2t(s, frame, sr) {
+    if (frame <= 0) { return 0; }
+    var target = f64_div(f64_from(frame), f64_from(sr));
+    var tt = DhSmf_tempo_ticks(s);
+    var tu = DhSmf_tempo_us(s);
+    var qn = f64_mul(1000000.0, f64_from(dhvani_smf_ppq(s)));
+    var sec = 0;
+    var at = 0;
+    var us = DH_SMF_DEFAULT_TEMPO;
+    var i = 0;
+    while (i < vec_len(tt)) {
+        var tk = vec_get(tt, i);
+        if (tk > at) {
+            var seg = f64_div(f64_mul(f64_from(tk - at), f64_from(us)), qn);
+            if (f64_ge(f64_add(sec, seg), target) == 1) { break; }
+            sec = f64_add(sec, seg);
+            at = tk;
+        }
+        us = vec_get(tu, i);
+        i = i + 1;
+    }
+    var rest = f64_div(f64_mul(f64_sub(target, sec), qn), f64_from(us));
+    return at + f64_to(f64_floor(f64_add(rest, F64_HALF)));
+}
+# the 2.6.2 tempo_at walk
+fn ref_tempo_at(s, tick) {
+    var tt = DhSmf_tempo_ticks(s);
+    var us = DH_SMF_DEFAULT_TEMPO;
+    var i = 0;
+    while (i < vec_len(tt)) {
+        if (vec_get(tt, i) > tick) { return us; }
+        us = vec_get(DhSmf_tempo_us(s), i);
+        i = i + 1;
+    }
+    return us;
+}
+var tmap_bad = 0;
+var tm_r = 0;
+while (tm_r < 40) {
+    var tm = dhvani_smf_new(1, 1 + rnd() % 960);
+    dhvani_smf_add_track(tm);
+    var tm_k = rnd() % 30;
+    var tm_j = 0;
+    while (tm_j < tm_k) {
+        dhvani_smf_add_tempo(tm, 0, rnd() % 20000, 1 + rnd() % 2000000);
+        tm_j = tm_j + 1;
+    }
+    if ((tm_r % 3) == 0) { dhvani_smf_add_tempo(tm, 0, 0, 400000); }
+    dhvani_smf_tempo_at(tm, 0);   # build the map
+    var tm_q = 0;
+    while (tm_q < 200) {
+        var tk = rnd() % 25000;
+        if (dhvani_smf_tick_to_seconds(tm, tk) != ref_t2s(tm, tk)) { tmap_bad = tmap_bad + 1; }
+        if (dhvani_smf_tempo_at(tm, tk) != ref_tempo_at(tm, tk)) { tmap_bad = tmap_bad + 1; }
+        var fr = rnd() % 2000000;
+        if (dhvani_smf_frame_to_tick(tm, fr, 48000) != ref_f2t(tm, fr, 48000)) { tmap_bad = tmap_bad + 1; }
+        tm_q = tm_q + 1;
+    }
+    tm_r = tm_r + 1;
+}
+assert_eq(tmap_bad, 0, "40 random tempo maps x 200 lookups: the old walk's bits, all three");
+# hostile input is linear now: 20000 note-ons never closed (2.6.2: about 8 s), and 10000
+# tempo changes under 10000 notes; each well under a second
+var oh = dhvani_smf_new(0, 96);
+dhvani_smf_add_track(oh);
+var oh_i = 0;
+while (oh_i < 20000) { dhvani_smf_add_channel(oh, 0, oh_i, 0x90, 60, 100); oh_i = oh_i + 1; }
+var oh_f = dhvani_smf_parse(dhvani_smf_write(oh));
+var oh_t = now_us();
+var oh_c = dhvani_smf_to_clip(oh_f, 48000, "o");
+assert(now_us() - oh_t < 1000000, "to_clip, 20000 open notes: under 1 s");
+assert_eq(vec_len(DhMidiClip_notes(oh_c)), 20000, "all of them closed at the track end");
+assert_eq(DhNoteEvent_position(vec_get(DhMidiClip_notes(oh_c), 0)), 0, "in opening order");
+var th = dhvani_smf_new(0, 96);
+dhvani_smf_add_track(th);
+var th_i = 0;
+while (th_i < 10000) {
+    dhvani_smf_add_tempo(th, 0, th_i * 4, 500000 + th_i);
+    dhvani_smf_add_channel(th, 0, th_i * 4, 0x90, 60, 100);
+    dhvani_smf_add_channel(th, 0, th_i * 4 + 2, 0x80, 60, 0);
+    th_i = th_i + 1;
+}
+var th_f = dhvani_smf_parse(dhvani_smf_write(th));
+var th_t = now_us();
+dhvani_smf_to_clip(th_f, 48000, "t");
+assert(now_us() - th_t < 1000000, "to_clip, 10000 tempos x 10000 notes: under 1 s");
+var fc = dhvani_midi_clip_new("f", 0, 0);
+var fc_i = 0;
+while (fc_i < 20000) {
+    dhvani_midi_clip_add_note(fc, (20000 - fc_i) * 100, 50 + fc_i % 7, 60, 100, 0);
+    fc_i = fc_i + 1;
+}
+var fc_t = now_us();
+var fc_s = dhvani_smf_from_clip(fc, 48000, 960, 500000);
+assert(now_us() - fc_t < 1000000, "from_clip, 20000 notes: under 1 s (2.6.2: about 11 s)");
+assert_eq(dhvani_smf_check(dhvani_smf_write(fc_s)), DH_SMF_OK, "and it writes a valid file");
+
 var rc = assert_summary();
 syscall(60, rc);

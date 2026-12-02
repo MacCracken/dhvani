@@ -206,8 +206,17 @@ fn dh_pv_synth(sc, nw, php, psp, first, ha) {
     } else {
         dh_pv_lock(sc, nb, ha, hs, bin_w, php, psp);
     }
+    # the phase rows carry into the next frame, so a non-finite phase (an FFT that
+    # overflowed on samples near f64::MAX) is cleared here: it costs this frame, and does
+    # not spread through the phase locking into every later one (2.6.3, ADR 005)
     k = 0;
-    while (k < nb) { store64(php + k * 8, load64(curp + k * 8)); k = k + 1; }
+    while (k < nb) {
+        var cph = load64(curp + k * 8);
+        if (dhvani_is_finite(cph) == 0) { cph = 0; }
+        store64(php + k * 8, cph);
+        if (dhvani_is_finite(load64(psp + k * 8)) == 0) { store64(psp + k * 8, 0); }
+        k = k + 1;
+    }
     # the synthesis spectrum: magnitudes at the new phases, mirrored into N/2+1..N-1
     k = 0;
     while (k < nb) {

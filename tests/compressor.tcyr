@@ -149,7 +149,8 @@ DhCompressorParams_set_attack_ms(DhCompressor_params(cx_g), cx_nan);
 var cx_gv = vec_new(); vec_push(cx_gv, 0.25); vec_push(cx_gv, DH_NEG_INF);   # frame 0 poisons the envelope
 var cx_gb = dhvani_buffer_from_interleaved(cx_gv, 1, 48000);
 dhvani_comp_process(cx_g, cx_gb);
-assert_eq(dhvani_is_finite(dhvani_comp_envelope_db(cx_g)), 0, "(the NaN coefficient left no finite gain)");
+assert_eq(dhvani_is_finite(dhvani_comp_envelope_db(cx_g)), 1,
+  "the NaN envelope is cleared at the block end (2.6.3, ADR 005)");
 assert_eq(vec_get(dhvani_buffer_samples(cx_gb), 1), 0, "-Inf -> 0 even with no gain applied");
 
 # ---- validate_rejects_nan ----
@@ -252,6 +253,44 @@ while (cx_rb < 3) {
     cx_rb = cx_rb + 1;
 }
 assert_eq(cx_rok, 1, "bit-identical to the 2.3.2 loop (samples, envelope, gain reduction), 0 bytes");
+
+# ---- sweep_2_6_3 (ADR 005) ----
+test_group("sweep_2_6_3");
+# validate refuses what used to latch the detector at NaN or mute the output
+fn sw_p(thr, atk, rel, mk, knee, mix) { return dhvani_compparams_new(thr, 4.0, atk, rel, mk, knee, mix); }
+var SW_INF = DH_POS_INF;
+var SW_NAN = 0x7FF8000000000000;
+assert_eq(dhvani_compparams_validate(sw_p(f64_neg(20.0), SW_INF, 100.0, 0, 6.0, 1.0)), DHVANI_ERR_INVALID_PARAMETER,
+  "attack +Inf");
+assert_eq(dhvani_compparams_validate(sw_p(f64_neg(20.0), 10.0, SW_INF, 0, 6.0, 1.0)), DHVANI_ERR_INVALID_PARAMETER,
+  "release +Inf");
+assert_eq(dhvani_compparams_validate(sw_p(f64_neg(20.0), 10.0, 100.0, 0, SW_INF, 1.0)), DHVANI_ERR_INVALID_PARAMETER,
+  "knee +Inf");
+assert_eq(dhvani_compparams_validate(sw_p(SW_NAN, 10.0, 100.0, 0, 6.0, 1.0)), DHVANI_ERR_INVALID_PARAMETER,
+  "threshold NaN");
+assert_eq(dhvani_compparams_validate(sw_p(f64_neg(20.0), 10.0, 100.0, SW_NAN, 6.0, 1.0)), DHVANI_ERR_INVALID_PARAMETER,
+  "makeup NaN");
+assert_eq(dhvani_compparams_validate(sw_p(f64_neg(20.0), 10.0, 100.0, SW_INF, 6.0, 1.0)), DHVANI_ERR_INVALID_PARAMETER,
+  "makeup +Inf");
+assert_eq(dhvani_compparams_validate(sw_p(f64_neg(20.0), 10.0, 100.0, 0, 6.0, SW_NAN)), DHVANI_ERR_INVALID_PARAMETER,
+  "mix NaN");
+assert_eq(dhvani_compparams_validate(sw_p(f64_neg(20.0), 10.0, 100.0, 0, 6.0, 2.0)), DHVANI_ERR_NONE,
+  "mix 2.0 is still clamped, not refused");
+assert_eq(dhvani_compparams_validate(sw_p(DH_NEG_INF, 10.0, 100.0, 0, 6.0, 1.0)), DHVANI_ERR_INVALID_PARAMETER,
+  "threshold -Inf");
+assert_eq(dhvani_comp_new(dhvani_compparams_default(), 0), 0, "rate 0 refused");
+assert_eq(dhvani_comp_new(dhvani_compparams_default(), 768001), 0, "rate past 768 kHz refused");
+var sw_c = dhvani_comp_new(dhvani_compparams_default(), 48000);
+assert_eq(dhvani_comp_set_sample_rate(sw_c, 0), DHVANI_ERR_INVALID_SAMPLE_RATE, "set_sample_rate 0 refused");
+assert_eq(dhvani_comp_set_sample_rate(sw_c, 96000), 0, "96 kHz taken");
+# a refused rate leaves the compressor working: a loud signal is compressed, envelope finite
+var sw_v = vec_new();
+var sw_i = 0;
+while (sw_i < 9600) { vec_push(sw_v, 0.9); sw_i = sw_i + 1; }
+var sw_b = dhvani_buffer_from_interleaved(sw_v, 1, 96000);
+dhvani_comp_process(sw_c, sw_b);
+assert_eq(dhvani_is_finite(dhvani_comp_envelope_db(sw_c)), 1, "the envelope stays finite");
+assert(f64_lt(vec_get(sw_v, 9599), 0.5), "and the signal is compressed");
 
 var rc = assert_summary();
 syscall(60, rc);

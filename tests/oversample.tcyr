@@ -448,5 +448,64 @@ while (na_k < 50) {
 }
 assert_eq(alloc_used() - na_u, 0, "50 x (process + up / down) of 256 stereo frames at 4x: 0 bytes");
 
+# ---- sweep_2_6_3 ----
+test_group("sweep_2_6_3");
+# a vec of n copies of x
+fn vfill(n, x) {
+    var v = vec_new();
+    var i = 0;
+    while (i < n) { vec_push(v, x); i = i + 1; }
+    return v;
+}
+# one NaN does not outlive its block in the stage histories (ADR 005): the next blocks of
+# silence come out finite (2.6.2: NaN in 9 blocks at 2x, 10 at 4x)
+fn nan_later(f) {
+    var os = dhvani_oversampler_new(f, 1, 16, DH_RESAMPLE_GOOD);
+    var v = dh_vec_zeros(16);
+    vec_set(v, 3, 0x7FF8000000000000);
+    var b = dhvani_buffer_from_interleaved(v, 1, 48000);
+    dhvani_oversampler_process(os, b, 0, 0);
+    var bad = 0;
+    var k = 0;
+    while (k < 20) {
+        var z = dh_vec_zeros(16);
+        var zb = dhvani_buffer_from_interleaved(z, 1, 48000);
+        dhvani_oversampler_process(os, zb, 0, 0);
+        var i = 0;
+        while (i < 16) { if (dhvani_is_finite(vec_get(z, i)) == 0) { bad = bad + 1; } i = i + 1; }
+        k = k + 1;
+    }
+    return bad;
+}
+assert_eq(nan_later(2), 0, "2x: a NaN reaches no later block");
+assert_eq(nan_later(4), 0, "4x: the same");
+# a processor that swaps the top buffer's storage cannot make up() write past it
+var SW_SHORT = 0;
+# a processor that puts another vec into the top buffer
+fn swap_proc(state, buf) { DhAudioBuffer_set_samples(buf, SW_SHORT); return 0; }
+SW_SHORT = alloc(24);
+store64(SW_SHORT, alloc(16));
+store64(SW_SHORT + 8, 2);
+store64(SW_SHORT + 16, 2);
+var sw_os = dhvani_oversampler_new(2, 1, 64, DH_RESAMPLE_DRAFT);
+var sw_b = dhvani_buffer_from_interleaved(vfill(64, 0.25), 1, 48000);
+dhvani_oversampler_process(sw_os, sw_b, &swap_proc, 0);
+dhvani_oversampler_process(sw_os, sw_b, &swap_proc, 0);
+assert_eq(vec_len(SW_SHORT), 2, "the swapped-in vec keeps its length 2 (2.6.2: 128, written past its end)");
+var sw_t = dhvani_oversampler_up(sw_os, sw_b);
+DhAudioBuffer_set_samples(sw_t, SW_SHORT);
+assert_eq(dhvani_oversampler_down(sw_os, sw_b), 0 - 1, "down refuses a top buffer whose storage was swapped");
+assert(DhAudioBuffer_samples(dhvani_oversampler_up(sw_os, sw_b)) != SW_SHORT, "and the next up() re-attaches its own");
+# down() once per up()
+var d2_os = dhvani_oversampler_new(2, 1, 64, DH_RESAMPLE_DRAFT);
+var d2_b = dhvani_buffer_from_interleaved(vfill(32, 0.1), 1, 48000);
+dhvani_oversampler_up(d2_os, d2_b);
+assert_eq(dhvani_oversampler_down(d2_os, d2_b), 0, "the first down");
+assert_eq(dhvani_oversampler_down(d2_os, d2_b), 0 - 1, "a second down for the same up: refused (2.6.2: taken)");
+# sizes that used to crash
+assert_eq(dhvani_oversampler_new(2, 0x4000000000000000, 64, DH_RESAMPLE_GOOD), 0, "2^62 channels: 0 (2.6.2: SIGFPE)");
+assert_eq(dhvani_oversampler_new(4, 1, 67108860, DH_RESAMPLE_GOOD), 0,
+  "a max_block past the 2 GB allocation: 0 (2.6.2: SIGSEGV)");
+
 var rc = assert_summary();
 syscall(60, rc);

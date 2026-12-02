@@ -37,12 +37,15 @@ fn dh_limparams_copy(dst, src) {
     return dst;
 }
 
-# validate -- ceiling <= 0, release/knee >= 0 (NaN rejected).
+# validate -- ceiling <= 0, release and knee finite and >= 0, mix not NaN (NaN rejected
+# everywhere). 2.6.3 (ADR 005): an Inf release made time_constant NaN, which latched the
+# detector; a NaN mix muted the output.
 #must_use
 fn dhvani_limparams_validate(p) {
     if (dh_in_range(DhLimiterParams_ceiling_db(p), DH_NEG_INF, 0) == 0)    { return DHVANI_ERR_INVALID_PARAMETER; }
-    if (dh_in_range(DhLimiterParams_release_ms(p), 0, DH_POS_INF) == 0)    { return DHVANI_ERR_INVALID_PARAMETER; }
-    if (dh_in_range(DhLimiterParams_knee_db(p), 0, DH_POS_INF) == 0)       { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (dh_in_range(DhLimiterParams_release_ms(p), 0, DH_MAX_F64) == 0)    { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (dh_in_range(DhLimiterParams_knee_db(p), 0, DH_MAX_F64) == 0)       { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (dh_in_range(DhLimiterParams_mix(p), DH_NEG_INF, DH_POS_INF) == 0)  { return DHVANI_ERR_INVALID_PARAMETER; }
     return DHVANI_ERR_NONE;
 }
 
@@ -51,6 +54,8 @@ fn dhvani_limparams_validate(p) {
 #must_use
 fn dhvani_lim_new(params, sample_rate) {
     if (dhvani_is_err(dhvani_limparams_validate(params)) == 1) { return 0; }
+    if (sample_rate < 1) { return 0; }                    # 2.6.3: time_constant is NaN there
+    if (sample_rate > DH_MAX_SAMPLE_RATE) { return 0; }
     var self = alloc(sizeof(DhEnvelopeLimiter));
     DhEnvelopeLimiter_set_params(self, dh_limparams_copy(alloc(sizeof(DhLimiterParams)), params));
     DhEnvelopeLimiter_set_envelope_db(self, f64_neg(120.0));
@@ -132,6 +137,8 @@ fn dhvani_lim_process(self, buf) {
         }
         fp = fe;
     }
+    # a non-finite envelope never outlives its block (ADR 005); valid params cannot make one
+    if (dhvani_is_finite(env_db) == 0) { env_db = floor_db; }
     DhEnvelopeLimiter_set_envelope_db(self, env_db);
     return 0;
 }
@@ -144,7 +151,14 @@ fn dhvani_lim_envelope_db(self) { return DhEnvelopeLimiter_envelope_db(self); }
 fn dhvani_lim_set_bypass(self, bypassed) { DhEnvelopeLimiter_set_bypassed(self, bypassed); return 0; }
 #must_use
 fn dhvani_lim_is_bypassed(self) { if (DhEnvelopeLimiter_bypassed(self) == 1) { return 1; } return 0; }
-fn dhvani_lim_set_sample_rate(self, sample_rate) { DhEnvelopeLimiter_set_sample_rate(self, sample_rate); return 0; }
+# set_sample_rate(sample_rate) -- 0, or DHVANI_ERR_INVALID_SAMPLE_RATE (unchanged) outside
+# 1 .. DH_MAX_SAMPLE_RATE.
+fn dhvani_lim_set_sample_rate(self, sample_rate) {
+    if (sample_rate < 1) { return DHVANI_ERR_INVALID_SAMPLE_RATE; }
+    if (sample_rate > DH_MAX_SAMPLE_RATE) { return DHVANI_ERR_INVALID_SAMPLE_RATE; }
+    DhEnvelopeLimiter_set_sample_rate(self, sample_rate);
+    return 0;
+}
 fn dhvani_lim_reset(self) { DhEnvelopeLimiter_set_envelope_db(self, f64_neg(120.0)); return 0; }
 
 # set_params -- validate, then copy into the limiter's own params; error code on invalid.

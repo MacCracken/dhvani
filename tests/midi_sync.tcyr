@@ -166,7 +166,9 @@ var gf_clock = dhvani_clock_new(44100);
 dhvani_clockfollow_apply(gf, gf_clock);
 assert_flt(rel_err(dhvani_clock_tempo_bpm(gf_clock), 133.0), 0.001, "apply: the clock takes the tempo");
 assert_eq(dhvani_clock_is_running(gf_clock), 1, "and the running state");
-var gf_want = f64_div(f64_from(vec_len(gf_src)), 24.0);
+# the master was at tick N - 1 when it sent its last clock: N - 1 clocks in, N / 24 - 1 / 24
+# beats (2.6.3: apply placed the slave one clock ahead, at N)
+var gf_want = f64_div(f64_from(vec_len(gf_src) - 1), 24.0);
 assert_flt(f64_abs(f64_sub(dhvani_clock_position_beats(gf_clock), gf_want)), 0.002, "and the song position");
 assert_eq(dhvani_clockfollow_new(0), 0, "rate 0 refused");
 var cfa = dhvani_clockfollow_new(48000);
@@ -382,6 +384,85 @@ assert_eq(dhvani_mtc_full_frame_read(ff, 10), 0 - 1, "a dropped DF label (00:21:
 var ff_drop = dhvani_mtc_pack(0, 21, 0, 0);
 assert_eq(dhvani_mtc_full_frame_write(ff, ff_drop, DH_MTC_2997DF, 0), 0 - 1, "and refused to write");
 assert_eq(dhvani_mtc_full_frame_read(0, 10), 0 - 1, "a null pointer");
+
+# ---- sweep_2_6_3 ----
+test_group("sweep_2_6_3");
+# MIDI 1.0: a receiver starts on the first clock after start / continue, and that clock is
+# the song position: the slave is not one clock ahead (2.6.2 applied clocks, not clocks - 1)
+var sw = dhvani_clockfollow_new(48000);
+var sw_c = dhvani_clock_new(48000);
+var sw_i = 0;
+while (sw_i < 24) { dhvani_clockfollow_byte(sw, 0xF8, sw_i * 1000); sw_i = sw_i + 1; }   # a tempo first
+dhvani_clockfollow_byte(sw, 0xFA, 30000);
+assert_eq(dhvani_clockfollow_is_running(sw), 0, "start: not running before the first clock");
+dhvani_clockfollow_apply(sw, sw_c);
+assert_eq(dhvani_clock_is_running(sw_c), 0, "so the slave waits");
+assert_eq(dhvani_clock_position_samples(sw_c), 0, "cued at 0");
+dhvani_clockfollow_byte(sw, 0xF8, 31000);
+assert_eq(dhvani_clockfollow_is_running(sw), 1, "the first clock starts it");
+dhvani_clockfollow_apply(sw, sw_c);
+assert_eq(dhvani_clock_position_samples(sw_c), 0, "at song position 0 (2.6.2: 1000)");
+dhvani_clockfollow_byte(sw, 0xF8, 32000);
+dhvani_clockfollow_apply(sw, sw_c);
+assert_eq(dhvani_clock_position_samples(sw_c), 1000, "the next clock: 1000");
+# stop, song position 1 (6 clocks), continue: cued at 6000, and the first clock plays 6000
+dhvani_clockfollow_byte(sw, 0xFC, 33000);
+dhvani_clockfollow_byte(sw, 0xF2, 33000);
+dhvani_clockfollow_byte(sw, 0x01, 33000);
+dhvani_clockfollow_byte(sw, 0x00, 33000);
+dhvani_clockfollow_apply(sw, sw_c);
+assert_eq(dhvani_clock_position_samples(sw_c), 6000, "stopped at song position 1: cued at 6000");
+dhvani_clockfollow_byte(sw, 0xFB, 34000);
+dhvani_clockfollow_byte(sw, 0xF8, 35000);
+dhvani_clockfollow_apply(sw, sw_c);
+assert_eq(dhvani_clock_position_samples(sw_c), 6000, "continue + first clock: 6000 (2.6.2: 7000)");
+# a pause is not an interval: 10 s stopped with no clocks leaves the tempo at 120 BPM
+var sp = dhvani_clockfollow_new(48000);
+dhvani_clockfollow_byte(sp, 0xFA, 0);
+sw_i = 0;
+while (sw_i < 30) { dhvani_clockfollow_byte(sp, 0xF8, sw_i * 1000); sw_i = sw_i + 1; }
+dhvani_clockfollow_byte(sp, 0xFC, 29500);
+dhvani_clockfollow_byte(sp, 0xFB, 509500);
+dhvani_clockfollow_byte(sp, 0xF8, 510000);
+dhvani_clockfollow_byte(sp, 0xF8, 511000);
+assert_eq(dhvani_clockfollow_bpm(sp), 120.0, "after a 10 s pause: still 120 BPM (2.6.2: 5.7)");
+# ticks at negative sample times still give a tempo
+var sn = dhvani_clockfollow_new(48000);
+sw_i = 0;
+while (sw_i < 30) { dhvani_clockfollow_byte(sn, 0xF8, sw_i * 1000 - 40000); sw_i = sw_i + 1; }
+assert_eq(dhvani_clockfollow_bpm(sn), 120.0, "ticks before sample 0: 120 BPM (2.6.2: none)");
+# the tick generator refuses what used to loop forever
+var sg = vec_new();
+var sg_c = dhvani_clock_with_tempo(48000, 120.0);
+DhAudioClock_set_sample_rate(sg_c, 0);
+assert_eq(dhvani_midisync_clock_ticks_into(sg_c, 512, sg), 0, "clock rate 0: no ticks (2.6.2 never returned)");
+var sg_h = dhvani_clock_with_tempo(48000, 120.0);
+dhvani_clock_set_tempo(sg_h, 1000000.0);
+assert_eq(dhvani_midisync_clock_ticks_into(sg_h, 512, sg), 0, "a sub-sample tick (1e6 BPM): none");
+dhvani_clock_set_tempo(sg_h, 100000.0);
+assert_eq(dhvani_midisync_clock_ticks_into(sg_h, 512, sg), 426, "100000 BPM at 48 kHz: 1.2 samples a tick, 426 in 512");
+# MTC bounds and error returns
+var sq_o = vec_new();
+var sq_b = vec_new();
+assert_eq(dhvani_mtc_qf_into(0x400000000000, 512, 768000, DH_MTC_2997DF, sq_o, sq_b), 0,
+  "a start past 2^45: refused (2.6.2 hung)");
+assert(dhvani_mtc_qf_into(0x200000000000 - 600000, 512, 768000, DH_MTC_25, sq_o, sq_b) >= 0,
+  "a start just under 2^45 runs");
+assert_eq(dhvani_mtc_from_samples(0 - 1, 48000, DH_MTC_25), 0 - 1,
+  "from_samples: negative is -1 (2.6.2: 0, 00:00:00:00)");
+assert_eq(dhvani_mtc_from_samples(100, 0, DH_MTC_25), 0 - 1, "rate 0 is -1");
+assert_eq(dhvani_mtc_from_samples(100, 48000, 7), 0 - 1, "a bad rate code is -1");
+assert_eq(dhvani_mtc_from_samples(0, 48000, DH_MTC_25), 0, "sample 0 is still 00:00:00:00");
+assert_eq(dhvani_mtc_count_to_samples(0x7FFFFFFFFFFF, 768000, DH_MTC_2997DF), 0 - 1, "count_to_samples past i64: -1");
+var sf = dhvani_mtc_follow_new();
+var sf_k = 0;
+while (sf_k < 8) {
+    dhvani_mtc_follow_qf(sf, dhvani_mtc_qf_byte(dhvani_mtc_pack(1, 2, 3, 4), DH_MTC_25, sf_k), 0);
+    sf_k = sf_k + 1;
+}
+assert_eq(dhvani_mtc_follow_is_valid(sf), 1, "a follower with a timecode");
+assert_eq(dhvani_mtc_follow_position_samples(sf, 0), 0 - 1, "position at rate 0: -1 (2.6.2: 0)");
+assert_eq(dhvani_mtc_follow_position_samples(sf, 0 - 48000), 0 - 1, "at a negative rate: -1");
 
 var rc = assert_summary();
 syscall(60, rc);

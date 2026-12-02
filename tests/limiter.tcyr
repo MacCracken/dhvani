@@ -262,5 +262,26 @@ while (lx_rb < 3) {
 }
 assert_eq(lx_rok, 1, "bit-identical to the 2.3.2 loop (samples, envelope), 0 bytes");
 
+# ---- sweep_2_6_3 (ADR 005) ----
+test_group("sweep_2_6_3");
+assert_eq(dhvani_limparams_validate(dhvani_limparams_new(f64_neg(1.0), DH_POS_INF, 0, 1.0)),
+  DHVANI_ERR_INVALID_PARAMETER,
+  "release +Inf");
+assert_eq(dhvani_limparams_validate(dhvani_limparams_new(f64_neg(1.0), 50.0, DH_POS_INF, 1.0)),
+  DHVANI_ERR_INVALID_PARAMETER,
+  "knee +Inf");
+assert_eq(dhvani_limparams_validate(dhvani_limparams_new(f64_neg(1.0), 50.0, 0, 0x7FF8000000000000)),
+  DHVANI_ERR_INVALID_PARAMETER,
+  "mix NaN");
+assert_eq(dhvani_lim_new(dhvani_limparams_default(), 0), 0, "rate 0 refused");
+var swl = dhvani_lim_new(dhvani_limparams_default(), 48000);
+assert_eq(dhvani_lim_set_sample_rate(swl, 0 - 1), DHVANI_ERR_INVALID_SAMPLE_RATE, "set_sample_rate -1 refused");
+var swl_v = vec_new();
+var swl_i = 0;
+while (swl_i < 4800) { vec_push(swl_v, 1.5); swl_i = swl_i + 1; }
+dhvani_lim_process(swl, dhvani_buffer_from_interleaved(swl_v, 1, 48000));
+assert_eq(dhvani_is_finite(dhvani_lim_envelope_db(swl)), 1, "the envelope stays finite after a refused rate");
+assert(f64_le(f64_abs(vec_get(swl_v, 4799)), 1.0), "and the output is held to the ceiling");
+
 var rc = assert_summary();
 syscall(60, rc);

@@ -85,3 +85,14 @@ suppressor that:
   41 ms, about 4% of one core (`BENCHMARKS.md`, 2.4.2).
 - **The 2.0 `noise_reduction` stays** for offline cleanup of a whole buffer, as rust-old
   had it. This module is the live path.
+
+## Amended in 2.6.3 (the 2.6.x close-out sweep)
+
+- **An overflowed frame is not noise evidence.** One f64::MAX sample overflows its frames'
+  FFT. Their power was held at the 1e30 cap and fed to the minimum-statistics tracker. The
+  smoothed power then took about 400 frames to decay, and once the older minima aged out
+  of the 96-frame search, the noise estimate sat near +210 dB. Every bin got the floor gain
+  for about 3 s, 17–19.5 dB down at the default setting.
+  - A frame with any bin at the cap, or a NaN, now skips the tracker; it still gets a gain
+    of about 1.
+  - The stream after the spike matches the clean stream's within 0.5 dB.

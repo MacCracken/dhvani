@@ -566,7 +566,8 @@ fn dhvani_simd_u8_to_f32_scalar(src, dst) {
     return 0;
 }
 
-# f32_to_u8(src, dst) -- ((clamp(src,-1,1)*128)+128) clamped to [0,255], to u8.
+# f32_to_u8(src, dst) -- ((clamp(src,-1,1)*128)+128) clamped to [0,255], to u8. A NaN is
+# 128, silence (2.6.3, ADR 005): rust-old's `NaN as u8` gave 0, full-scale negative.
 fn dhvani_simd_f32_to_u8(src, dst) {
     var len = dh_imin(vec_len(src), vec_len(dst));
     var s = dh_vec_data(src);
@@ -576,6 +577,7 @@ fn dhvani_simd_f32_to_u8(src, dst) {
         var c = load64(s);
         if (f64_lt(c, DH_NEG_ONE) == 1) { c = DH_NEG_ONE; }
         else { if (f64_gt(c, 1.0) == 1) { c = 1.0; } }
+        if (f64_ge(c, DH_NEG_ONE) == 0) { c = 0; }   # NaN
         var v = f64_add(f64_mul(c, 128.0), 128.0);
         if (f64_lt(v, 0) == 1) { v = 0; }
         else { if (f64_gt(v, 255.0) == 1) { v = 255.0; } }
@@ -592,6 +594,7 @@ fn dhvani_simd_f32_to_u8_scalar(src, dst) {
     var i = 0;
     while (i < len) {
         var c = f64_clamp(vec_get(src, i), DH_NEG_ONE, 1.0);
+        if (f64_ge(c, DH_NEG_ONE) == 0) { c = 0; }   # NaN is silence (ADR 005)
         var v = f64_add(f64_mul(c, 128.0), 128.0);
         vec_set(dst, i, f64_to(f64_trunc(f64_clamp(v, 0, 255.0))));
         i = i + 1;

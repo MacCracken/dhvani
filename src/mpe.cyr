@@ -549,9 +549,11 @@ fn dhvani_mpe_rx_timbre(rx, ch) {
 
 # rx_voice_semitones(rx, v) -- voice v's pitch bend in semitones: its own bend times its
 # channel's range, plus, on a member channel, the zone manager's bend times the manager's
-# range (spec 2.4: the two combine per note). 0.0 for a channel outside 0..15.
+# range (spec 2.4: the two combine per note). 0.0 for a channel outside 0..15, or for a
+# null voice (what voice_manager_voice gives for a refused slot such as DH_MPE_RX_FULL).
 #must_use
 fn dhvani_mpe_rx_voice_semitones(rx, v) {
+    if (v == 0) { return 0; }
     var ch = DhVoice_channel(v);
     if (dh_mpe_ch_ok(ch) == 0) { return 0; }
     var s = f64_mul(DhVoice_pitch_bend(v), dhvani_mpe_rx_bend_range(rx, ch));
@@ -562,16 +564,19 @@ fn dhvani_mpe_rx_voice_semitones(rx, v) {
     return s;
 }
 
-# rx_voice_pitch(rx, v) -- voice v's pitch as a fractional MIDI note: note + semitones.
+# rx_voice_pitch(rx, v) -- voice v's pitch as a fractional MIDI note: note + semitones;
+# 0.0 for a null voice.
 #must_use
 fn dhvani_mpe_rx_voice_pitch(rx, v) {
+    if (v == 0) { return 0; }
     return f64_add(f64_from(DhVoice_note(v)), dhvani_mpe_rx_voice_semitones(rx, v));
 }
 
 # rx_voice_frequency(rx, v) -- voice v's bent frequency in Hz (12-TET, A4 = 440), the
-# voice's frequency() with the bend applied.
+# voice's frequency() with the bend applied; 0.0 for a null voice.
 #must_use
 fn dhvani_mpe_rx_voice_frequency(rx, v) {
+    if (v == 0) { return 0; }
     var e = f64_div(f64_sub(dhvani_mpe_rx_voice_pitch(rx, v), DH_A4_MIDI_NOTE), DH_SEMITONES_PER_OCTAVE);
     return f64_mul(DH_A4_FREQUENCY, f64_pow(2.0, e));
 }

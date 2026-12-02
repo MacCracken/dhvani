@@ -602,5 +602,30 @@ if (simd_has_avx2() == 1) { g_want = g_live * 256; }
 assert_eq(g_n, g_want, "the gate takes the 256-bit path exactly when both checks pass");
 assert_eq(dh_simd_wide == simd_has_avx2() * g_live, 1, "the gate cached that answer");
 
+# ---- nan_to_pcm (2.6.3, ADR 005) ----
+test_group("nan_to_pcm");
+# u8: a NaN is 128, silence (rust-old's `NaN as u8` gave 0, full-scale negative); the
+# signed forms give 0 as `NaN as iN` does, which this toolchain's f64_to(NaN) = 0 yields:
+# pinned here so a toolchain change cannot move it silently
+var nn_src = vec_new();
+vec_push(nn_src, 0x7FF8000000000000);
+vec_push(nn_src, 0xFFF8000000000000);
+var nn_dst = vec_new();
+vec_push(nn_dst, 7);
+vec_push(nn_dst, 7);
+dhvani_simd_f32_to_u8(nn_src, nn_dst);
+assert_eq(vec_get(nn_dst, 0), 128, "u8: NaN is 128 (silence)");
+assert_eq(vec_get(nn_dst, 1), 128, "u8: a negative NaN too");
+vec_set(nn_dst, 0, 7);
+dhvani_simd_f32_to_u8_scalar(nn_src, nn_dst);
+assert_eq(vec_get(nn_dst, 0), 128, "u8 scalar oracle: NaN is 128");
+dhvani_simd_f32_to_i16(nn_src, nn_dst);
+assert_eq(vec_get(nn_dst, 0), 0, "i16: NaN is 0");
+dhvani_simd_f32_to_i24(nn_src, nn_dst);
+assert_eq(vec_get(nn_dst, 0), 0, "i24: NaN is 0");
+vec_set(nn_dst, 0, 7);
+dhvani_simd_f32_to_i16_scalar(nn_src, nn_dst);
+assert_eq(vec_get(nn_dst, 0), 0, "i16 scalar oracle: NaN is 0");
+
 var rc = assert_summary();
 syscall(60, rc);

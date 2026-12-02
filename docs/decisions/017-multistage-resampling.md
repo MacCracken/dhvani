@@ -145,3 +145,12 @@ The one that remains is equivalent: the halving stage's `lo >= 0` against `lo > 
   - a streaming, stateful resampler for live rate conversion;
   - minimum-phase or intermediate-phase designs (lower latency, at the cost of a
     non-linear phase).
+
+## Amended in 2.6.3 (the 2.6.x close-out sweep)
+
+- **The last doubling writes only the frames kept.** It wrote all 2n frames and then
+  copied the nout it kept. For a non-power-of-two channel count, 2n × channels could pass
+  the vec cap while nout × channels did not; `dh_vec_zeros` then gave an empty vec, and
+  the stage wrote past it (58 s of 5.1 at 44.1 → 768 kHz). Now:
+  - the last stage asks for exactly nout frames, which also drops the copy;
+  - every stage checks its allocation and returns 0 on failure.

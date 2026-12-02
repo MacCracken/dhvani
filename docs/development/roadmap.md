@@ -1,6 +1,6 @@
 # dhvani — Roadmap
 
-> What is left after 2.6.2, in release order. What shipped is in
+> What is left after 2.6.3, in release order. What shipped is in
 > [`CHANGELOG.md`](../../CHANGELOG.md); live state in [`state.md`](state.md); per-module
 > parity in [`port-audit.md`](port-audit.md).
 >
@@ -14,6 +14,8 @@
 > the 2.5.x line is done. 2.6.0 added G.711 A-law / µ-law and i8 conversions (ADR 016), and
 > 2.6.1 multi-stage resampling and the high-rate checks (ADR 017), and 2.6.2 the streaming
 > oversampler with a saturation stage (ADR 018): the planned 2.6.x items are done.
+> 2.6.3 closed the line with the ADR 005 fixes found on the way and a P(-1) sweep of
+> everything since 2.3.3 (CHANGELOG `[2.6.3]`).
 >
 > Rules for the work below:
 > - **No oracle.** None of it exists in `rust-old/`, so each new module gets an ADR that

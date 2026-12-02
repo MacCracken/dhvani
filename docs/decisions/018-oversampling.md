@@ -108,3 +108,18 @@ max_block check).
     distortion;
   - 8× and beyond;
   - a graph-node form of the wrapper.
+
+## Amended in 2.6.3 (the 2.6.x close-out sweep)
+
+- **A NaN does not outlive its block in the stage histories.** Each stage keeps its last
+  inputs, so one NaN stayed for hl samples, which was 9 later blocks at 2× and 10 at 4×.
+  A non-finite history value is now cleared at the end of the block, as ADR 005's rule
+  has it for filter state.
+- **`up()` re-attaches the top buffer's own storage, channel count and rate.** A
+  processor that put another vec into the top buffer made the next `up()` write past
+  its end.
+  - `down()` refuses a top buffer whose storage or channels changed, and refuses a second
+    call for one `up()`.
+- **`new()` checks every allocation and the channel count.** A `max_block` past the
+  2 GB allocation limit, or 2^62 channels (4 × channels wrapped to 0), crashed. Both now
+  return 0.

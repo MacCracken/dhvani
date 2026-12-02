@@ -102,3 +102,22 @@ calls per tap.
   - formant preservation.
 
   They are demand-gated quality items, not part of the 2.4.x line.
+
+## Amended in 2.6.3 (the 2.6.x close-out sweep)
+
+- **`finish()` maps the input's end through the right break.** When a setting changed
+  while input was buffered (pushed, not yet pulled), the output timeline's break was put
+  at the output frame already pulled. The new settings only reach the output at the frame
+  that reads the first vocoder frame m vocoded at them.
+  - That miscounted the backlog by (s_new − s_old) a frame. Stretch 1 → 2 after 8000
+    buffered frames ended in 7,680 frames of padding, and 2 → 1 cut the input's last
+    2,000 frames.
+  - The break is now (j*, pos(m)), where j* is the output frame that reads frame m's
+    stretched position through the read-back segment just begun. That is exact for any
+    mix of stretch and pitch changes.
+  - With constant settings there is no break, and the length is still round(n × stretch)
+    exactly.
+- **`process()` chunks a block larger than `max_block`.** One push took only what fit,
+  and the rest of the input was lost silently. It now pushes and pulls in chunks of
+  max_block.
+- **The phase rows are cleared of non-finite values** (ADR 008).

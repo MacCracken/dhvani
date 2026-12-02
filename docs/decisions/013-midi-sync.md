@@ -88,3 +88,28 @@ Both need it sample-accurate, block by block, without allocating.
   - reverse-play quarter frames (pieces 7..0);
   - MTC cueing / user bits;
   - MIDI 2.0 UMP system messages (2.5.2 covers SysEx framing).
+
+## Amended in 2.6.3 (the 2.6.x close-out sweep)
+
+- **The clock follower starts on the first clock after start or continue,** as MIDI 1.0
+  has a receiver do.
+  - **Running:** FA / FB arm it. `is_running` becomes 1 at that clock, so a slave
+    applied in between waits at the cue.
+  - **Position:** `clocks()` is unchanged, the position the next clock plays. But
+    `apply()` now places a running slave at the master's position at the last clock
+    (clocks − 1), and a stopped or armed one at the cue (clocks). It placed a running
+    slave one clock ahead, 1000 samples at 120 BPM and 48 kHz.
+- **Start, continue and stop break the tempo's interval chain,** so the time across a
+  pause is not an interval. A 10 s pause read 5.7 BPM for a beat.
+- **Negative timestamps give a tempo.** A flag replaces the −1 "no tick yet"
+  sentinel.
+- **The tick generator refuses what used to loop forever:** a clock rate below 1, and
+  a tick shorter than one sample. So a call gives at most one tick a sample.
+- **MTC bounds and error returns:**
+  - `mtc_qf_into` and `mtc_count_from_samples` refuse sample positions past 2^45 (1.45
+    years at 768 kHz), where the arithmetic overflowed and the walk never ended.
+  - `mtc_count_to_samples` refuses a count that would overflow.
+  - `mtc_from_samples` returns −1 on bad arguments; it returned 0, a valid timecode.
+  - `mtc_follow_position_samples` returns −1 for a rate below 1.
+- **Dead state removed:** the MTC follower's piece mask (always complete at piece 7)
+  and its unread arrival sample.

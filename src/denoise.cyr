@@ -272,18 +272,24 @@ fn dh_dn_frame(self) {
         }
         c = c + 1;
     }
-    # the channel mean, held under DH_DN_PW_MAX
+    # the channel mean, held under DH_DN_PW_MAX. A frame that reaches it (an overflow, or a
+    # NaN) is not noise evidence: it skips the noise tracker, which would otherwise hold
+    # its 1e30 in the smoothed power for ~400 frames and, once the older minima aged out,
+    # gate everything to the floor for seconds (2.6.3). It still gets a gain (about 1).
     var inv_ch = f64_div(1.0, f64_from(ch));
+    var bad = 0;
     var k2 = 0;
     while (k2 < nb) {
         var p = f64_mul(load64(pw + k2 * 8), inv_ch);
-        if (f64_lt(p, DH_DN_PW_MAX) == 0) { p = DH_DN_PW_MAX; }
+        if (f64_lt(p, DH_DN_PW_MAX) == 0) { p = DH_DN_PW_MAX; bad = 1; }
         store64(pw + k2 * 8, p);
         k2 = k2 + 1;
     }
-    dh_dn_track(self);
+    if (bad == 0) {
+        dh_dn_track(self);
+        DhDenoiser_set_frames(self, DhDenoiser_frames(self) + 1);   # tracked frames
+    }
     dh_dn_gains(self);
-    DhDenoiser_set_frames(self, DhDenoiser_frames(self) + 1);
     var gp = dh_vec_data(DhDenoiser_gain(self));
     var inv_n = f64_div(1.0, f64_from(nw));
     var half = nw / 2;

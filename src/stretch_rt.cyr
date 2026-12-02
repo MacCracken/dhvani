@@ -68,9 +68,22 @@ fn dh_str_resegment(self) {
     var j = DhStretcher_out_total(self);
     DhStretcher_set_q_seg0(self, dh_str_q(self, j));
     DhStretcher_set_j_seg0(self, j);
-    var dx = f64_div(f64_from(j - DhStretcher_o_seg0(self)), DhStretcher_stretch(self));
-    DhStretcher_set_x_seg0(self, f64_add(DhStretcher_x_seg0(self), dx));
-    DhStretcher_set_o_seg0(self, j);
+    return 0;
+}
+
+# after a setting changed: the output timeline's break, where the new settings first reach
+# the output. That is not the output frame already pulled but the frame that reads vocoder
+# frame m (the first at the new settings): its stretched position m * hs through the read-
+# back segment just begun, j_seg0 + (m * hs - q_seg0) / pitch, at input position seg_p0.
+# finish() maps the input's end through it. 2.6.3: the break was the output frame pulled,
+# which miscounted input pushed but not yet pulled by (s_new - s_old) a frame.
+fn dh_str_reseg_out(self) {
+    var hs = DhStretcher_nw(self) / 4;
+    var sm = f64_from(DhStretcher_seg_m0(self) * hs);
+    var dq = f64_div(f64_sub(sm, DhStretcher_q_seg0(self)), DhStretcher_pitch(self));
+    var jf = f64_add(f64_from(DhStretcher_j_seg0(self)), dq);
+    DhStretcher_set_o_seg0(self, jf);
+    DhStretcher_set_x_seg0(self, DhStretcher_seg_p0(self));
     return 0;
 }
 
@@ -458,7 +471,12 @@ fn dhvani_stretcher_pull(self, buf) {
     if (DhAudioBuffer_channels(buf) != ch) { return DHVANI_ERR_INVALID_CHANNELS; }
     var samples = DhAudioBuffer_samples(buf);
     var want = dh_imin(DhAudioBuffer_frames(buf), vec_len(samples) / ch);
-    var op = dh_vec_data(samples);
+    return dh_str_pull_raw(self, dh_vec_data(samples), want);
+}
+
+# up to `want` output frames into op (interleaved); the frames written
+fn dh_str_pull_raw(self, op, want) {
+    var ch = DhStretcher_channels(self);
     var got = 0;
     while (got < want) {
         var lim = DhStretcher_out_limit(self);
@@ -473,23 +491,37 @@ fn dhvani_stretcher_pull(self, buf) {
 }
 
 # process(buf) -- the fixed-block form, for stretch 1 (pitch only): push buf, then pull the
-# same number of frames back into it; any frames the pull could not fill are set to 0.
-# Returns the frames pulled (all of them once prime() has run), or the push / pull error,
-# or DHVANI_ERR_INVALID_PARAMETER when stretch is not 1 (the lengths would differ).
+# same number of frames back into it, in chunks of max_block (2.6.3: a longer block lost
+# what one push could not take); any frames the pulls could not fill are set to 0.
+# Returns the frames pulled (all of them once prime() has run), or
+# DHVANI_ERR_INVALID_PARAMETER when stretch is not 1 (the lengths would differ) or after
+# finish(), or DHVANI_ERR_INVALID_CHANNELS.
 fn dhvani_stretcher_process(self, buf) {
     if (f64_eq(DhStretcher_stretch(self), 1.0) == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
     var ch = DhStretcher_channels(self);
     if (DhAudioBuffer_channels(buf) != ch) { return DHVANI_ERR_INVALID_CHANNELS; }
+    if (DhStretcher_finished(self) == 1) { return DHVANI_ERR_INVALID_PARAMETER; }
     var samples = DhAudioBuffer_samples(buf);
     var frames = dh_imin(DhAudioBuffer_frames(buf), vec_len(samples) / ch);
     if (frames < 1) { return 0; }
-    var pushed = dhvani_stretcher_push(self, buf);
-    if (pushed < 0) { return pushed; }
-    var got = dhvani_stretcher_pull(self, buf);
-    if (got < 0) { return got; }
-    var p = dh_vec_data(samples) + got * ch * 8;
-    var end = dh_vec_data(samples) + frames * ch * 8;
-    while (p < end) { store64(p, 0); p = p + 8; }
+    var data = dh_vec_data(samples);
+    var mb = DhStretcher_max_block(self);
+    var got = 0;
+    var off = 0;
+    while (off < frames) {
+        var k = frames - off;
+        if (k > mb) { k = mb; }
+        var p0 = data + off * ch * 8;
+        dh_str_feed(self, p0, k);
+        var g = dh_str_pull_raw(self, p0, k);
+        # a short pull leaves a gap: the rest of this chunk is silence, as one block's
+        # tail would be
+        var z = p0 + g * ch * 8;
+        var zend = p0 + k * ch * 8;
+        while (z < zend) { store64(z, 0); z = z + 8; }
+        got = got + g;
+        off = off + k;
+    }
     return got;
 }
 
@@ -513,8 +545,10 @@ fn dhvani_stretcher_finish(self) {
     var span = f64_mul(f64_sub(n, DhStretcher_seg_p0(self)), dh_str_pv(self));
     var s = f64_add(f64_from(DhStretcher_seg_m0(self) * hs), span);
     DhStretcher_set_st_limit(self, f64_to(f64_floor(f64_add(s, F64_HALF))));
-    var o = f64_mul(f64_sub(n, DhStretcher_x_seg0(self)), DhStretcher_stretch(self));
-    var lim = DhStretcher_o_seg0(self) + f64_to(f64_floor(f64_add(o, F64_HALF)));
+    # o_seg0 is an f64 output position (0 until a setting changes, so then this is
+    # round(n * stretch) exactly)
+    var o = f64_add(DhStretcher_o_seg0(self), f64_mul(f64_sub(n, DhStretcher_x_seg0(self)), DhStretcher_stretch(self)));
+    var lim = f64_to(f64_floor(f64_add(o, F64_HALF)));
     if (lim < DhStretcher_out_total(self)) { lim = DhStretcher_out_total(self); }
     DhStretcher_set_out_limit(self, lim);
     DhStretcher_set_finished(self, 1);
@@ -539,6 +573,7 @@ fn dhvani_stretcher_set_stretch(self, ratio) {
     if (dh_pv_factor_ok(f64_mul(ratio, DhStretcher_pitch(self))) == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
     dh_str_resegment(self);
     DhStretcher_set_stretch(self, ratio);
+    dh_str_reseg_out(self);
     return DHVANI_ERR_NONE;
 }
 
@@ -553,6 +588,7 @@ fn dhvani_stretcher_set_pitch(self, factor) {
     var fs = dh_pv_read_fs(factor);
     DhStretcher_set_fs(self, fs);
     DhStretcher_set_reach(self, dh_pv_read_reach(fs));
+    dh_str_reseg_out(self);
     return DHVANI_ERR_NONE;
 }
 

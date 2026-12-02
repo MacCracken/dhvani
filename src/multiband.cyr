@@ -31,8 +31,11 @@
 # Real-time contract: the constructors (and enable_sidechain) allocate everything.
 # process() walks the caller's block in chunks of DH_MBC_CHUNK frames through scratch the
 # instance owns, so it allocates nothing for any block size, and the chunking never
-# changes the output (every stage is a per-frame recurrence, or a convolver that streams
-# with a fixed block of latency, whose state carries across chunks).
+# changes the output of finite, non-overflowing input (every stage is a per-frame
+# recurrence, or a convolver that streams with a fixed block of latency, whose state
+# carries across chunks). After an overflowing sample the band biquads clear their
+# non-finite state at the end of the chunk (ADR 005), so the recovery point follows the
+# host's blocks (ADR 007).
 
 var DH_MBC_MAX_BANDS = 8;
 var DH_MBC_CHUNK = 256;       # frames per internal pass; each band's scratch holds one chunk
@@ -588,7 +591,9 @@ fn dh_mbc_chunk(self, p, n, kp) {
 fn dh_mbc_frames(self, buf) {
     var ch = DhAudioBuffer_channels(buf);
     if (ch != DhMultibandCompressor_channels(self)) { return DHVANI_ERR_INVALID_CHANNELS; }
-    return dh_imin(DhAudioBuffer_frames(buf), vec_len(DhAudioBuffer_samples(buf)) / ch);
+    var n = dh_imin(DhAudioBuffer_frames(buf), vec_len(DhAudioBuffer_samples(buf)) / ch);
+    if (n < 0) { n = 0; }   # 2.6.3: a negative frames field came back as an error code
+    return n;
 }
 
 # process(buf) -- compress in place. Returns 0, or DHVANI_ERR_INVALID_CHANNELS (buffer left

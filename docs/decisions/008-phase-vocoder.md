@@ -89,3 +89,14 @@ roadmap. dhvani already has the parts a frequency-domain method needs:
   - There is no transient detection or phase reset.
   - Stereo phase is not locked across channels, so a wide image can wobble slightly.
   - Formants move with the pitch, so there is no formant preservation.
+
+## Amended in 2.6.3 (the 2.6.x close-out sweep)
+
+- **Phase rows can no longer carry NaN forward.** The analysis phases and the synthesis
+  phase accumulator are carried from frame to frame. Samples near f64::MAX overflow one
+  frame's FFT and give NaN phases, which the phase locking then spread to every locked
+  bin of every later frame: the rest of the buffer came out silent.
+  - A non-finite phase is now cleared when it is stored. The frame that overflowed is
+    lost, and the frames after it are the clean signal's.
+  - Finite input is unchanged bit for bit. The real-time stretcher shares this code
+    (ADR 009).

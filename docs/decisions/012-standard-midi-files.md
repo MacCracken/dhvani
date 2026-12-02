@@ -98,3 +98,37 @@ itself has to make every out-of-range access impossible.
   - per-track tempo maps for format 2;
   - keeping pitch bend, pressure and program changes in a clip (needs a richer clip
     model).
+
+## Amended in 2.6.3 (the 2.6.x close-out sweep)
+
+- **The reader refuses a meta type of 0x80 or more** (`DH_SMF_ERR_META`). SMF 1.0 has
+  the type byte always below 128, and the builder already refused it, so the two now
+  agree.
+- **The writer refuses a gap of 2^28 ticks or more between two events of a track.** A
+  delta that large needs a 5-byte VLQ, which this reader and the spec refuse. Ticks
+  themselves may still reach `DH_SMF_MAX_TICK`; `write()` returns 0 instead of an
+  unreadable file.
+- **Builder caps match the file.**
+  - Each track keeps one event slot for the end of track the writer adds, so a file
+    built to `DH_SMF_MAX_EVENTS` re-reads.
+  - `add_track` stops at 65535, the header's 16-bit count.
+- **`from_clip`:**
+  - **Order at a shared tick:** note-offs of earlier notes, then the note-ons, then the
+    note-offs of notes that rounded to 0 ticks, then the control changes. A zero-length
+    note's off came before its own on, so it stuck until the next off on that key.
+  - **Duration:** the clip's duration is written as the track's end of track, so a grid
+    clip's duration round-trips.
+  - **Failure:** a tick past `DH_SMF_MAX_TICK`, or more than `DH_SMF_MAX_EVENTS` events,
+    makes it return 0. It used to drop the event silently.
+  - **Speed:** the events are placed by one sort on (tick, pass order), which gives the
+    same order the per-event insert did. 20,000 notes take milliseconds; they took about
+    11 s.
+- **`to_clip` keeps open notes in per-key lists.** Notes left open close at the track's
+  end in opening order, as before. 20,000 note-ons that never close took about 8 s, and
+  now take milliseconds.
+- **Tempo lookups are binary searches over prefix sums.** `tempo_at`,
+  `tick_to_seconds` and `frame_to_tick` were walks over every tempo change. The sums
+  are accumulated in the walk's own order, so every result is the walk's, bit for bit
+  (checked against a copy of the old walk on random tempo maps).
+- **The sample rate is checked.** `tick_to_frame` and `frame_to_tick` return
+  `DH_SMF_ERR_ARG` for a rate below 1, and `to_clip` returns 0.

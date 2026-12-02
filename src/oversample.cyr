@@ -87,22 +87,28 @@ struct DhOversampler {
     factor; channels; max_block; quality; latency;
     taps1; taps2; hl1; hl2;
     u1; u2; d2; d1; pad;
-    lo; mid; hi; top; frames;
+    lo; mid; hi; top; topv; frames;
 }
 
-# a raw zeroed f64 array of n slots
+# a raw zeroed f64 array of n slots, or 0 when the allocation fails
 fn dh_os_zeros(n) {
     var p = alloc(n * 8);
+    if (p == 0) { return 0; }
     var i = 0;
     while (i < n) { store64(p + i * 8, 0); i = i + 1; }
     return p;
 }
 
-# a vec of `ch` raw zeroed arrays of n slots
+# a vec of `ch` raw zeroed arrays of n slots, or 0 when an allocation fails
 fn dh_os_per_channel(ch, n) {
     var v = vec_new();
     var c = 0;
-    while (c < ch) { vec_push(v, dh_os_zeros(n)); c = c + 1; }
+    while (c < ch) {
+        var p = dh_os_zeros(n);
+        if (p == 0) { return 0; }
+        vec_push(v, p);
+        c = c + 1;
+    }
     return v;
 }
 
@@ -113,6 +119,7 @@ fn dh_os_per_channel(ch, n) {
 fn dhvani_oversampler_new(factor, channels, max_block, quality) {
     if (factor != 2) { if (factor != 4) { return 0; } }
     if (channels < 1) { return 0; }
+    if (channels > VEC_CAP_MAX / 4) { return 0; }   # so 4 * channels cannot wrap (2.6.3)
     if (max_block < 1) { return 0; }
     if (max_block > VEC_CAP_MAX / (4 * channels)) { return 0; }
     var a = f64_add(dhvani_resample_hq_stopband_db(quality), 20.0);
@@ -127,11 +134,22 @@ fn dhvani_oversampler_new(factor, channels, max_block, quality) {
     DhOversampler_set_quality(os, quality);
     DhOversampler_set_taps1(os, taps1);
     DhOversampler_set_hl1(os, hl1);
-    DhOversampler_set_u1(os, dh_os_per_channel(channels, hl1 + max_block));
-    DhOversampler_set_d1(os, dh_os_per_channel(channels, 2 * hl1 - 1 + 2 * max_block));
-    DhOversampler_set_lo(os, dh_os_zeros(max_block));
-    DhOversampler_set_mid(os, dh_os_zeros(2 * max_block));
-    DhOversampler_set_hi(os, dh_os_zeros(4 * max_block));
+    # every allocation is checked: a failure returns 0, never a store through null (2.6.3)
+    var u1 = dh_os_per_channel(channels, hl1 + max_block);
+    var d1 = dh_os_per_channel(channels, 2 * hl1 - 1 + 2 * max_block);
+    var lo = dh_os_zeros(max_block);
+    var mid = dh_os_zeros(2 * max_block);
+    var hi = dh_os_zeros(4 * max_block);
+    if (u1 == 0) { return 0; }
+    if (d1 == 0) { return 0; }
+    if (lo == 0) { return 0; }
+    if (mid == 0) { return 0; }
+    if (hi == 0) { return 0; }
+    DhOversampler_set_u1(os, u1);
+    DhOversampler_set_d1(os, d1);
+    DhOversampler_set_lo(os, lo);
+    DhOversampler_set_mid(os, mid);
+    DhOversampler_set_hi(os, hi);
     DhOversampler_set_latency(os, hl1);
     DhOversampler_set_taps2(os, 0);
     DhOversampler_set_hl2(os, 0);
@@ -141,12 +159,20 @@ fn dhvani_oversampler_new(factor, channels, max_block, quality) {
         var hl2 = 2 * vec_len(taps2) - 1;
         DhOversampler_set_taps2(os, taps2);
         DhOversampler_set_hl2(os, hl2);
-        DhOversampler_set_u2(os, dh_os_per_channel(channels, hl2 + 2 * max_block));
-        DhOversampler_set_d2(os, dh_os_per_channel(channels, 2 * hl2 - 1 + 4 * max_block));
-        DhOversampler_set_pad(os, dh_os_per_channel(channels, 2));
+        var u2 = dh_os_per_channel(channels, hl2 + 2 * max_block);
+        var d2 = dh_os_per_channel(channels, 2 * hl2 - 1 + 4 * max_block);
+        var pad = dh_os_per_channel(channels, 2);
+        if (u2 == 0) { return 0; }
+        if (d2 == 0) { return 0; }
+        if (pad == 0) { return 0; }
+        DhOversampler_set_u2(os, u2);
+        DhOversampler_set_d2(os, d2);
+        DhOversampler_set_pad(os, pad);
         DhOversampler_set_latency(os, hl1 + (hl2 + 1) / 2);
     }
     var topv = dh_vec_zeros(factor * max_block * channels);
+    if (vec_len(topv) != factor * max_block * channels) { return 0; }
+    DhOversampler_set_topv(os, topv);
     DhOversampler_set_top(os, dhvani_buffer_from_interleaved(topv, channels, 48000));
     DhOversampler_set_frames(os, 0);
     return os;
@@ -215,9 +241,15 @@ fn dh_os_up_stage(w, hl, taps, x, n, y) {
         store64(y + (2 * i + 1) * 8, f64_mul(2.0, acc));
         i = i + 1;
     }
-    # keep the newest hl samples
+    # keep the newest hl samples; a non-finite one is cleared, so it reaches no later block
+    # (ADR 005; this block's outputs may still carry it)
     i = 0;
-    while (i < hl) { store64(w + i * 8, load64(w + (n + i) * 8)); i = i + 1; }
+    while (i < hl) {
+        var hv = load64(w + (n + i) * 8);
+        if (dhvani_is_finite(hv) == 0) { hv = 0; }
+        store64(w + i * 8, hv);
+        i = i + 1;
+    }
     return 0;
 }
 
@@ -246,7 +278,12 @@ fn dh_os_down_stage(w, hl, taps, x, n, y) {
         i = i + 1;
     }
     i = 0;
-    while (i < hist) { store64(w + i * 8, load64(w + (2 * n + i) * 8)); i = i + 1; }
+    while (i < hist) {
+        var hv = load64(w + (2 * n + i) * 8);
+        if (dhvani_is_finite(hv) == 0) { hv = 0; }   # as in the up stage (ADR 005)
+        store64(w + i * 8, hv);
+        i = i + 1;
+    }
     return 0;
 }
 
@@ -258,6 +295,8 @@ fn dh_os_pad2(p, h, m) {
     while (j >= 2) { store64(h + j * 8, load64(h + (j - 2) * 8)); j = j - 1; }
     store64(h, load64(p));
     store64(h + 8, load64(p + 8));
+    if (dhvani_is_finite(t0) == 0) { t0 = 0; }
+    if (dhvani_is_finite(t1) == 0) { t1 = 0; }
     store64(p, t0);
     store64(p + 8, t1);
     return 0;
@@ -272,7 +311,11 @@ fn dh_os_up_raw(os, data, n, rate) {
     var mid = DhOversampler_mid(os);
     var hi = DhOversampler_hi(os);
     var top = DhOversampler_top(os);
-    var tv = DhAudioBuffer_samples(top);
+    # the top buffer's own storage, channel count and rate, whatever a processor did to the
+    # buffer since (2.6.3: a swapped vec was written past its end)
+    var tv = DhOversampler_topv(os);
+    DhAudioBuffer_set_samples(top, tv);
+    DhAudioBuffer_set_channels(top, ch);
     var tp = dh_vec_data(tv);
     var c = 0;
     if (n == 0) { c = ch; }   # nothing to run (and the 4x pad needs a sample)
@@ -306,7 +349,7 @@ fn dh_os_down_raw(os, data, n) {
     var lo = DhOversampler_lo(os);
     var mid = DhOversampler_mid(os);
     var hi = DhOversampler_hi(os);
-    var tp = dh_vec_data(DhAudioBuffer_samples(DhOversampler_top(os)));
+    var tp = dh_vec_data(DhOversampler_topv(os));
     var c = 0;
     while (c < ch) {
         var i = 0;
@@ -349,13 +392,20 @@ fn dhvani_oversampler_up(os, buf) {
 
 # oversampler_down(os, buf) -- the top buffer (as the last up() left it, processed or not)
 # filtered and decimated into buf, which must have that up()'s frame count and the
-# oversampler's channels. Returns 0, or -1 (buf untouched) on a mismatch.
+# oversampler's channels. Once per up(). Returns 0, or -1 (buf untouched) on a mismatch: a
+# different frame count, a second down() for one up(), or a top buffer whose frames,
+# storage or channel count the processor changed.
 fn dhvani_oversampler_down(os, buf) {
     var n = dh_os_frames(os, buf);
     if (n < 0) { return 0 - 1; }
     if (n != DhOversampler_frames(os)) { return 0 - 1; }
-    if (DhAudioBuffer_frames(DhOversampler_top(os)) != n * DhOversampler_factor(os)) { return 0 - 1; }
+    var top = DhOversampler_top(os);
+    if (DhAudioBuffer_frames(top) != n * DhOversampler_factor(os)) { return 0 - 1; }
+    # the processor must leave the top buffer's storage and channels in place
+    if (DhAudioBuffer_samples(top) != DhOversampler_topv(os)) { return 0 - 1; }
+    if (DhAudioBuffer_channels(top) != DhOversampler_channels(os)) { return 0 - 1; }
     dh_os_down_raw(os, dh_vec_data(DhAudioBuffer_samples(buf)), n);
+    DhOversampler_set_frames(os, 0 - 1);   # consumed: a second down() is refused (2.6.3)
     return 0;
 }
 
