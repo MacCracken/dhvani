@@ -17,11 +17,14 @@ the 2.8.x line.
   - Lookahead 5 frames at 48 ↔ 44.1 kHz GOOD (against 85), 78 at 768 → 44.1 kHz
     (against 1,827).
   - The oversampler's spec: the passband A dB clean, the transition band not covered.
+- **The multiband crossover: `new_low_delay()`** (ADR 011 amended). The linear-phase
+  split with its lowpasses centred early, so the bands still sum to a pure delay, now
+  256 + `delay` frames. Isolation is what it costs: −60 dB at a 2 kHz crossover for 8 ms,
+  against −137 dB for 16 ms.
 - **Tried and dropped:**
   - a cepstral minimum-phase fractional kernel: a stopband plateau folds onto DC;
-  - a minimum-phase FIR multiband crossover, which cannot sum flat. The low-delay
-    complementary split that can is in the roadmap, awaiting a decision.
-- +124 assertions; 42 mutants, 41 caught and 1 equivalent guard. Linear-phase paths give
+  - a minimum-phase FIR multiband crossover, which cannot sum flat.
+- +151 assertions; 54 mutants, 53 caught and 1 equivalent guard. Linear-phase paths give
   the same bits as 2.8.0.
 
 **2.8.0** — **The streaming resampler** (`src/resample_rt.cyr`, ADR 017 amended), the
@@ -382,9 +385,10 @@ externalized from the dist like the Wave F siblings; stdlib gained only `hashmap
 (the dictionary `map_*`) — not `mmap`/`bayan` (unreachable, DCE-prune). Parity `tests/g2p.tcyr` (14 one-for-one) +
 `tests/bundle_g2p.tcyr`. **Full CI suite: 1692 assertions across 64 top-level
 suites, all green on 6.4.12** (+ `tests/hw/device.tcyr`, HW-gated, excluded from CI).
-**As of 2.8.1: 79 suites green on 6.7.18**: 4,496 assertions headless (the CI shape).
+**As of 2.8.1: 79 suites green on 6.7.18**: 4,523 assertions headless (the CI shape).
 - New since 2.8.0: `tests/resample_mp.tcyr` (45), +36 `tests/oversample.tcyr`, +28
-  `tests/resample_rt.tcyr`, +13 `tests/resample_hq.tcyr`, +2 bundle.
+  `tests/resample_rt.tcyr`, +27 `tests/multiband.tcyr` (158 -> 185), +13
+  `tests/resample_hq.tcyr`, +2 bundle.
 
 **As of 2.8.0: 78 suites green on 6.7.18**: 4,372 assertions headless (the CI shape).
 - New since 2.7.2: `tests/resample_rt.tcyr` (65) and +1 bundle.
@@ -519,9 +523,9 @@ roadmap says why):
 Each feature line closes with a sweep. The 2.7.x debt line is done: 2.7.0 (the vocoder's
 window-sized scratch), 2.7.1 (the untaken refactors and the docs debt) and 2.7.2 (the
 hardening gaps the docs pass found), and `cyrius audit` passes whole. 2.8.0, the streaming
-resampler, opened the 2.8.x live path, and 2.8.1 added its low-latency options. Open in
-2.8.1: the multiband crossover item, awaiting a decision (the roadmap has the
-measurements). Then **2.8.2, the graph-node forms**.
+resampler, opened the 2.8.x live path, and 2.8.1 added the low-latency options: the
+resampler's, the oversampler's and the crossover's. Next is **2.8.2, the graph-node
+forms**.
 
 Waiting on something outside dhvani (2.x.x):
 - `voice_synth/bhava_bridge`, until bhava ports;

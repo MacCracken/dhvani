@@ -9,15 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.8.1] — low-latency filter options
 
-The second release of the 2.8.x live-path line: low-latency forms of the resampler and the
-oversampler, beside their linear-phase forms, which stay the default. The third item, a
-minimum-phase FIR multiband crossover, is not built: measured, it cannot sum flat (below,
-and in the roadmap with the alternative that can).
+The second release of the 2.8.x live-path line: low-latency forms of the resampler, the
+oversampler and the multiband crossover, beside their linear-phase forms, which stay the
+default. The crossover the roadmap named was minimum phase. Measured, that cannot sum flat,
+so a low-delay complementary FIR split, which does, takes its place.
 
 No dependency or toolchain change (cyrius 6.7.18). Every linear-phase path gives the same
 bits as 2.8.0.
 
-**79 suites, 4,496 assertions, all green headless** (2.8.0: 78 / 4,372).
+**79 suites, 4,523 assertions, all green headless** (2.8.0: 78 / 4,372).
 
 ### Added
 
@@ -58,6 +58,18 @@ bits as 2.8.0.
   - **The streamed output is the offline output, bit for bit**, at any block sizes,
     primed or not.
   - A non-finite sample entering an IIR stage reads as 0, in both paths.
+- **The low-delay crossover, `dhvani_mbcomp_new_low_delay(crossovers, sample_rate,
+  channels, taps, delay)`** (`src/multiband.cyr`, ADR 011 amended), with
+  `dhvani_mbcomp_is_low_delay()`.
+  - The linear-phase split with every lowpass centred at `delay` frames (1 .. (taps − 1)
+    / 2) instead of the half-length. Its window rises over `delay` frames and falls over
+    the rest.
+  - **The bands still sum to a pure delay**, of 256 + `delay` frames (`latency_frames()`),
+    to ≤ 1e-9, because they still telescope.
+  - **What the delay costs is isolation.** At a 2 kHz crossover with 1,023 taps, the top
+    band holds 500 Hz at −137 / −73 / −60 / −46 dB for delays 511 (linear) / 255 / 127 /
+    63, a latency of 16 / 10.6 / 8 / 6.6 ms at 48 kHz.
+  - At `delay` = (taps − 1) / 2 it is `new_linear_phase()`, bit for bit.
 
 ### Changed
 
@@ -80,10 +92,10 @@ bits as 2.8.0.
   - Made minimum phase band by band, the uncompressed sum notches at the crossovers:
     −17.7 dB with four, −42 dB with seven. Every band gets its own delay.
   - As differences of minimum-phase lowpasses, the top band leaks the lows at −10 dB.
-  - The FIR split that sums exactly is a low-delay complementary one: −60 dB isolation at
-    2.6 ms for a 2 kHz crossover. It is in the roadmap, awaiting a decision.
+  - The FIR split that sums exactly is the low-delay complementary one, built instead
+    (Added, above).
 
-### Tests (+124)
+### Tests (+151)
 
 - **`tests/oversample.tcyr` (+36):** the minimum-phase chain's latencies (all six), its
   DC delay, its flat magnitude, its aliases at every quality, the impulse peak, streaming,
@@ -95,14 +107,22 @@ bits as 2.8.0.
 - **`tests/resample_rt.tcyr` (+28):** the low-latency stream against the offline path bit
   for bit for every shape (lengths 0–20,001, 999–1,009 included), the schedule, the
   latency bound, the exact lookahead and DC delay, 0 bytes, and reset after a NaN.
+- **`tests/multiband.tcyr` (+27):** the low-delay crossover's refusals and latency, its
+  pure-delay sum with 2, 4 and 8 bands, its isolation at the documented points, the
+  half-length case against linear phase bit for bit, the impulse peak, DC, the self-keyed
+  sidechain, `set_crossovers`, reset, 0 bytes and host block sizes.
 - **`tests/bundle.tcyr` (+2).**
 - **Mutation check.**
   - Oversampler and designer: 21 mutants, all caught, 5 of them after new tests (designs
     that still met the spec, and the one latency that rounds up).
   - Resampler: 21 mutants, 20 caught, 6 after new tests. The odd-frame wait of the
     streaming IIR doubling is equivalent under the current plans; it stays as a guard.
-- **A/B:** the linear-phase oversampler against 2.8.0's, 720 random blocks, bit for bit.
-  The offline linear resampler is untouched.
+  - Crossover: 12 mutants, all caught.
+- **A/B:**
+  - the linear-phase oversampler against 2.8.0's, 720 random blocks, bit for bit;
+  - the linear-phase crossover against 2.8.0's, 24 configurations (1–4 crossovers, mono
+    and stereo, 255–1,279 taps, a sidechain), bit for bit;
+  - the offline linear resampler is untouched.
 
 ### Bench
 
@@ -112,9 +132,12 @@ bits as 2.8.0.
 | one 4,096-frame mono block, 768 → 44.1 kHz GOOD | 0.63 ms | 0.44 ms |
 | 512 stereo frames, saturator, 2× GOOD | 426 µs (`sat 2x os`) | 210 µs (`sat 2x mp`) |
 | the same at 4× | 657 µs | 391 µs |
+| 512 stereo frames, 3 bands, 4,095-tap FIR crossover | 1.73 ms (`mbcomp lp4095`) | 1.69 ms (`mbcomp ld4095`) |
 
-The low-latency forms also cost less. IIR sections are cheaper than long FIRs, and the
-resampler's fractional kernel shrinks from about 80 taps a side to 8.
+The low-latency resampler and oversampler also cost less. IIR sections are cheaper than
+long FIRs, and the resampler's fractional kernel shrinks from about 80 taps a side to 8.
+The low-delay crossover costs what the linear-phase one does: the same convolutions, only
+the delay line is shorter (2,303 frames of latency down to 511 at delay 255).
 
 ## [2.8.0] — the streaming resampler
 

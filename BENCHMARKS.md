@@ -134,8 +134,9 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 
 ## 2.8.1 — low-latency filter options (new rows)
 
-Four new `bench_dsp.bcyr` rows, read from the full-file audit run at a load average near
-3. Each is set against the linear-phase row for the same work.
+Five new `bench_dsp.bcyr` rows, each set against the linear-phase row for the same work.
+The first four come from the full-file audit run at a load average near 3; the crossover
+row comes from a later full-file run at a load average near 6.
 
 | work | linear phase | low latency |
 |------|-------------:|------------:|
@@ -143,8 +144,17 @@ Four new `bench_dsp.bcyr` rows, read from the full-file audit run at a load aver
 | one 4,096-frame mono block, 768 → 44.1 kHz GOOD (`rs rt` / `rs mp 768k->44.1k 4096`) | 0.628 ms | 0.437 ms |
 | 512 stereo frames, saturator inside 2× GOOD (`sat 2x os` / `sat 2x mp`) | 0.426 ms | 0.210 ms |
 | the same at 4× (`sat 4x os` / `sat 4x mp`) | 0.657 ms | 0.391 ms |
+| 512 stereo frames, 3 bands (200 / 2,000 Hz), 4,095-tap FIR crossover (`mbcomp lp4095` / `mbcomp ld4095 st 512`, delay 255) | 1.733 ms | 1.685 ms |
 
-- **The low-latency forms cost 30–51% less.**
+- **The low-delay crossover costs the same as the linear-phase one.** Its convolutions are
+  the same length; only the top band's delay line is shorter. Its latency is 511 frames
+  against 2,303.
+- **The linear-phase crossover did not slow down.** `lp4095` read 1.45 ms in 2.4.3 and
+  1.73 ms in this audit run. A separate A/B ran the 2.8.0 module (compiled beside 2.8.1's
+  under other names) and the two 2.8.1 forms, each on its own block, alternated for three
+  rounds at a load average near 4. Every row read 1.55–1.58 ms: 2.8.0 linear phase, 2.8.1
+  linear phase, and 2.8.1 low delay. The rise is the machine's load.
+- **The low-latency resampler and oversampler cost 30–51% less.**
   - The oversampler's halfbands are 10 allpass sections against 40 FIR taps a side.
   - The resampler's fractional kernel shrinks from about 80 taps a side to 8, and its IIR
     halfbands run at rates near the source.
