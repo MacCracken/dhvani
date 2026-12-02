@@ -11,8 +11,9 @@
 # the two sync rows added in 2.5.1, the two SysEx rows added in 2.5.2, the two MPE rows
 # added in 2.5.3, the two G.711 rows added in 2.6.0, the four resampling rows added in
 # 2.6.1 (three multistage, one sinc for comparison), the three saturation rows added
-# in 2.6.2 (1x, 2x, 4x) and the clock-follower, MPE Reset All Controllers and G.711 i16 rows
-# added in 2.7.1: drop those to run the file on an older tree. Inputs
+# in 2.6.2 (1x, 2x, 4x), the clock-follower, MPE Reset All Controllers and G.711 i16 rows
+# added in 2.7.1 and the three streaming-resampler rows added in 2.8.0: drop those to run
+# the file on an older tree. Inputs
 # are in-band sines so the in-place, repeated processing stays bounded. Links abaco +
 # the assembled bundle, as a consumer does.
 
@@ -70,6 +71,11 @@ var _g7i = 0;      # 4096 16-bit linear samples (the same sine; 2.7.1)
 var _g7j = 0;      # 4096 decoded 16-bit values
 var _hr768 = 0;    # 1 s mono at 768 kHz (a 1 kHz sine at 0.5)
 var _hr441 = 0;    # 1 s mono at 44.1 kHz (the same)
+var _rr48 = 0;     # streaming resampler 44.1 -> 48 kHz stereo GOOD, primed (2.8.0)
+var _rr48o = 0;    # its output block (600 frames)
+var _rr768 = 0;    # streaming resampler 768 -> 44.1 kHz mono GOOD, primed
+var _rr768i = 0;   # 4096 frames of the 768 kHz sine
+var _rr768o = 0;   # its output block (300 frames)
 var _sat = 0;      # a tanh saturator, drive 4
 var _os2 = 0;      # 2x oversampler, stereo, 512-frame blocks, GOOD
 var _os4 = 0;      # 4x
@@ -200,6 +206,16 @@ fn b_rhqd() { return dhvani_resample_multistage(_hr768, 44100, DH_RESAMPLE_GOOD)
 fn b_rsnd() { return dhvani_resample_sinc(_hr768, 44100, DH_RESAMPLE_GOOD); }
 # row: 1 s mono 44.1 -> 768 kHz, multistage GOOD
 fn b_rhqu() { return dhvani_resample_multistage(_hr441, 768000, DH_RESAMPLE_GOOD); }
+# row: one 512-frame stereo block through the streaming resampler, 44.1 -> 48 kHz GOOD
+fn b_rrt()  { return dhvani_resampler_process(_rr48, _st512, _rr48o); }
+# row: 86 such blocks (1 s), to compare with `rs hq 1s st 48k`, the offline path
+fn b_rrt1s() {
+    var i = 0;
+    while (i < 86) { dhvani_resampler_process(_rr48, _st512, _rr48o); i = i + 1; }
+    return 0;
+}
+# row: one 4096-frame mono block, 768 -> 44.1 kHz GOOD
+fn b_rrtd() { return dhvani_resampler_process(_rr768, _rr768i, _rr768o); }
 # row: the saturator on 512 stereo frames at the base rate
 fn b_sat1() { return dhvani_saturator_process(_sat, _st512); }
 # row: the same inside the 2x oversampler
@@ -316,6 +332,16 @@ fn main() {
         hri = hri + 1;
     }
     _hr441 = dhvani_buffer_from_interleaved(hrw, 1, 44100);
+    _rr48 = dhvani_resampler_new(44100, 48000, 2, DH_RESAMPLE_GOOD, 512);
+    dhvani_resampler_prime(_rr48);
+    _rr48o = dhvani_buffer_silence(2, 600, 48000);
+    _rr768 = dhvani_resampler_new(768000, 44100, 1, DH_RESAMPLE_GOOD, 4096);
+    dhvani_resampler_prime(_rr768);
+    var rrv = vec_new();
+    var rri = 0;
+    while (rri < 4096) { vec_push(rrv, vec_get(hrv, rri)); rri = rri + 1; }
+    _rr768i = dhvani_buffer_from_interleaved(rrv, 1, 768000);
+    _rr768o = dhvani_buffer_silence(1, 300, 44100);
     _sat = dhvani_saturator_new(4.0);
     _os2 = dhvani_oversampler_new(2, 2, 512, DH_RESAMPLE_GOOD);
     _os4 = dhvani_oversampler_new(4, 2, 512, DH_RESAMPLE_GOOD);
@@ -369,6 +395,9 @@ fn main() {
     bench_block("rs hq 768k->44.1k 1s ", &b_rhqd, 10);
     bench_block("rs sinc 768k->44.1k 1s", &b_rsnd, 3);
     bench_block("rs hq 44.1k->768k 1s ", &b_rhqu, 10);
+    bench_block("rs rt 512 st 48k     ", &b_rrt, 2000);
+    bench_block("rs rt 1s st 48k      ", &b_rrt1s, 20);
+    bench_block("rs rt 768k->44.1k 4096", &b_rrtd, 500);
     bench_block("sat 1x stereo 512    ", &b_sat1, 5000);
     bench_block("sat 2x os stereo 512 ", &b_sat2, 2000);
     bench_block("sat 4x os stereo 512 ", &b_sat4, 2000);

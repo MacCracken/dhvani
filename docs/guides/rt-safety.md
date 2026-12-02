@@ -22,6 +22,7 @@ Cyrius runs a **free-less bump allocator**: an allocation is never reclaimed, so
 | `ConvolutionReverb` | `dsp::convolution` | `process()`: struct-owned buffers, 0 bytes per block. It streams with one block of latency (`dhvani_conv_latency_frames`), so report it to compensation |
 | `StereoPanner` | `dsp::pan` | `process()` — stateless |
 | `Denoiser` | `denoise` (2.4.2) | `process()`, `set_reduction_db()` and `reset()`: 0 bytes per call (history, queue, spectra and per-bin state are made in `new()`). In place at any block size; latency `dhvani_denoiser_latency_frames()` = N − 1 |
+| `Resampler` | `resample_rt` (2.8.0) | `push()` / `pull()` / `process()` / `prime()` / `finish()` / `reset()`: 0 bytes per call (every stage's FIFO and the fractional stage's table are made in `new()`). Input lookahead `dhvani_resampler_latency_frames()`; after `prime()`, `process()` returns exactly ceil(N · target / source) frames in all after N in, the offline output delayed by `dhvani_resampler_delay_frames()` |
 | `Stretcher` | `stretch_rt` (2.4.1) | `push()` / `pull()` / `process()` and the setters: 0 bytes per call (FIFOs, phase rows and the kernel table are made in `new()`). Input lookahead `dhvani_stretcher_latency_frames()`; `prime()` then `process()` returns full blocks |
 | `Envelope` | `dsp::envelope` | `tick()` — pure arithmetic |
 | `Lfo` | `dsp::lfo` | `tick()` — pure arithmetic |
@@ -39,7 +40,7 @@ Cyrius runs a **free-less bump allocator**: an allocation is never reclaimed, so
 | `dhvani_buffer_from_interleaved()` | `buffer` | Constructor allocates a `vec` |
 | `dhvani_buffer_silence()` | `buffer` | Constructor allocates |
 | `mix()` | `buffer` | Creates new output buffer |
-| `resample_linear()` / `resample_sinc()` | `buffer::resample` | Allocates output buffer |
+| `resample_linear()` / `resample_sinc()` / `resample_multistage()` | `buffer::resample`, `resample_hq` | Allocates output buffer; use `DhResampler` (`resample_rt`, 2.8.0) on the RT thread |
 | `dhvani_time_stretch()` / `dhvani_pitch_shift()` | `stretch` (2.4.0) | Offline: allocates the output and O(window + output) scratch per call. The real-time form is `Stretcher` (2.4.1) |
 | `Graph::compile()` | `graph` | Builds `ExecutionPlan` with `HashMap` allocation |
 | `GraphSwapHandle::swap()` | `graph` | Takes `Mutex` lock (blocks briefly) |
@@ -79,7 +80,7 @@ allocation-free and returns a reference to the processor's internal buffer.
 ## Guidelines
 
 1. **Pre-allocate everything** before entering the RT loop
-2. **Never call** `dhvani_buffer_from_interleaved()`, `dhvani_buffer_silence()`, `mix()` or `resample_*()` from the RT thread: they allocate, and the free-less allocator never reclaims it
+2. **Never call** `dhvani_buffer_from_interleaved()`, `dhvani_buffer_silence()`, `mix()` or `resample_*()` from the RT thread: they allocate, and the free-less allocator never reclaims it. For live rate conversion, build a `DhResampler` off the RT thread and `process()` on it
 3. **`AutomationLane::render_fast()`** is RT-safe if the lane is pre-built
 4. **Parameter changes** (`set_frequency()`, `set_params()`, `set_band()`, etc.) are RT-safe: they update coefficients in place. Through 2.3.2 the biquad family (biquad, EQ bands, de-esser, graphic EQ) allocated a new coefficient set per change
 5. **Graph plan swaps** happen between cycles on the render thread; there is no lock (the oracle's `try_lock` became a plain pending cell)

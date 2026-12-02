@@ -1,0 +1,360 @@
+# resample_rt.tcyr -- the streaming resampler (src/resample_rt.cyr, 2.8.0). No rust-old
+# oracle: the offline dhvani_resample_multistage is the reference. Covers: the streamed
+# output equals it bit for bit for any push / pull blocks; prime() makes the output a pure
+# delay of it; process() keeps the ceil(N * target / src) schedule; the latency bound;
+# blocks of max_block are always taken; 0 bytes per call; argument checks; reset.
+
+include "src/error.cyr"
+include "src/simd.cyr"
+include "src/buffer.cyr"
+include "src/resample.cyr"
+include "src/resample_hq.cyr"
+include "src/resample_rt.cyr"
+
+alloc_init();
+
+var rr_seed = 99;
+# a pseudo-random integer in 0 .. n - 1
+fn rr_rand(n) {
+    rr_seed = (rr_seed * 6364136223846793005 + 1442695040888963407) & 0x7FFFFFFFFFFFFFFF;
+    return (rr_seed >> 20) % n;
+}
+
+# n frames of ch channels of noise in -1 .. 1, with an occasional NaN, -Inf or -0 when
+# odd is 1, as an interleaved vec
+fn rr_signal(n, ch, odd) {
+    var v = vec_new();
+    var i = 0;
+    while (i < n * ch) {
+        var x = f64_sub(f64_div(f64_from(rr_rand(2000000)), 1000000.0), 1.0);
+        if (odd == 1) {
+            var z = rr_rand(300);
+            if (z == 0) { x = DH_NAN; } elif (z == 1) { x = DH_NEG_INF; } elif (z == 2) { x = 0x8000000000000000; }
+        }
+        vec_push(v, x);
+        i = i + 1;
+    }
+    return v;
+}
+
+# frames off .. off + k - 1 of the interleaved vec v as a buffer
+fn rr_slice(v, off, k, ch, sr) {
+    var s = vec_new();
+    var i = 0;
+    while (i < k * ch) { vec_push(s, vec_get(v, off * ch + i)); i = i + 1; }
+    return dhvani_buffer_from_interleaved(s, ch, sr);
+}
+
+# append the first g frames of buf to the interleaved vec acc
+fn rr_append(acc, buf, g, ch) {
+    var s = DhAudioBuffer_samples(buf);
+    var i = 0;
+    while (i < g * ch) { vec_push(acc, vec_get(s, i)); i = i + 1; }
+    return 0;
+}
+
+# Stream v (n frames, ch channels) from src to dst at quality q through a resampler built
+# for max_block mb (primed when prime is 1), pushing blocks of 1 .. pmax frames and pulling
+# 1 .. 4000 between them, then finish and drain. Returns the output as an interleaved vec.
+fn rr_stream(v, n, ch, src, dst, q, mb, prime, pmax) {
+    var r = dhvani_resampler_new(src, dst, ch, q, mb);
+    if (prime == 1) { dhvani_resampler_prime(r); }
+    var out = vec_new();
+    var pb = dhvani_buffer_silence(ch, 4000, dst);
+    var pos = 0;
+    while (pos < n) {
+        var k = 1 + rr_rand(pmax);
+        if (k > n - pos) { k = n - pos; }
+        pos = pos + dhvani_resampler_push(r, rr_slice(v, pos, k, ch, src));
+        DhAudioBuffer_set_frames(pb, 1 + rr_rand(4000));
+        rr_append(out, pb, dhvani_resampler_pull(r, pb), ch);
+    }
+    dhvani_resampler_finish(r);
+    DhAudioBuffer_set_frames(pb, 4000);
+    var g = dhvani_resampler_pull(r, pb);
+    while (g > 0) {
+        rr_append(out, pb, g, ch);
+        g = dhvani_resampler_pull(r, pb);
+    }
+    return out;
+}
+
+# 1 iff vec got is d frames of +0.0 (ch channels each) followed by the offline output ref
+# (a buffer), bit for bit
+fn rr_is_delayed(got, ref, d, ch) {
+    var rs = DhAudioBuffer_samples(ref);
+    if (vec_len(got) != (DhAudioBuffer_frames(ref) + d) * ch) { return 0; }
+    var i = 0;
+    while (i < d * ch) { if (vec_get(got, i) != 0) { return 0; } i = i + 1; }
+    while (i < vec_len(got)) {
+        if (vec_get(got, i) != vec_get(rs, i - d * ch)) { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+
+# 1 iff streaming n frames of noise (ch channels, src -> dst, quality q, odd samples when
+# odd is 1) gives the offline output bit for bit, unprimed and primed (then after
+# delay_frames() of silence)
+fn rr_matches(n, ch, src, dst, q, mb, pmax, odd) {
+    var v = rr_signal(n, ch, odd);
+    var ref = dhvani_resample_multistage(dhvani_buffer_from_interleaved(v, ch, src), dst, q);
+    if (rr_is_delayed(rr_stream(v, n, ch, src, dst, q, mb, 0, pmax), ref, 0, ch) == 0) { return 0; }
+    var d = dhvani_resampler_delay_frames(dhvani_resampler_new(src, dst, ch, q, mb));
+    if (rr_is_delayed(rr_stream(v, n, ch, src, dst, q, mb, 1, pmax), ref, d, ch) == 0) { return 0; }
+    return 1;
+}
+
+# ---- matches_offline ----
+# Every plan shape: one fractional stage each way, halvings and doublings with and without
+# one, exact powers of two, the interpolated table (44.1 -> 44.101 kHz), and the same rate;
+# the three qualities; 1-3 channels; lengths from 0 to past the latency; NaN / -Inf / -0
+# samples; push blocks from 1 frame up and pull blocks of any size.
+test_group("matches_offline");
+var rq_d = DH_RESAMPLE_DRAFT;
+var rq_g = DH_RESAMPLE_GOOD;
+var rq_b = DH_RESAMPLE_BEST;
+assert_eq(rr_matches(3000, 2, 48000, 44100, rq_g, 512, 700, 1), 1, "48 -> 44.1 kHz GOOD stereo");
+assert_eq(rr_matches(3000, 1, 44100, 48000, rq_b, 300, 400, 1), 1, "44.1 -> 48 kHz BEST mono");
+assert_eq(rr_matches(2500, 3, 44100, 48000, rq_d, 64, 90, 0), 1, "44.1 -> 48 kHz DRAFT 3 ch, small blocks");
+assert_eq(rr_matches(20001, 1, 768000, 44100, rq_g, 1024, 2000, 1), 1, "768 -> 44.1 kHz: 4 halvings + fractional");
+assert_eq(rr_matches(19997, 2, 768000, 44100, rq_d, 512, 900, 0), 1, "768 -> 44.1 kHz, a length odd at every halving");
+assert_eq(rr_matches(400, 2, 44100, 768000, rq_g, 128, 150, 1), 1, "44.1 -> 768 kHz: fractional + 4 doublings");
+assert_eq(rr_matches(4000, 2, 768000, 96000, rq_b, 512, 600, 0), 1, "768 -> 96 kHz: 3 halvings, no fractional");
+assert_eq(rr_matches(4007, 1, 768000, 96000, rq_g, 256, 300, 1), 1, "768 -> 96 kHz, an odd length");
+assert_eq(rr_matches(600, 1, 96000, 768000, rq_d, 256, 300, 1), 1, "96 -> 768 kHz: 3 doublings, no fractional");
+assert_eq(rr_matches(2000, 1, 44100, 44101, rq_b, 512, 600, 0), 1, "44.1 -> 44.101 kHz: the interpolated table");
+assert_eq(rr_matches(3001, 2, 44100, 8000, rq_g, 512, 700, 1), 1, "44.1 -> 8 kHz: 2 halvings + fractional");
+assert_eq(rr_matches(800, 1, 8000, 44100, rq_g, 512, 300, 0), 1, "8 -> 44.1 kHz: fractional + 2 doublings");
+assert_eq(rr_matches(1500, 2, 48000, 48000, rq_g, 100, 300, 1), 1, "same rate: passes through");
+assert_eq(rr_matches(1, 1, 48000, 44100, rq_g, 1, 1, 0), 1, "one frame");
+assert_eq(rr_matches(2, 2, 44100, 96000, rq_g, 1, 1, 0), 1, "two frames, one at a time");
+assert_eq(rr_matches(0, 1, 48000, 44100, rq_g, 16, 16, 0), 1, "no frames: no output");
+assert_eq(rr_matches(5000, 1, 48000, 44100, rq_g, 7, 1, 0), 1, "1-frame pushes, max_block 7");
+
+# ---- process_keeps_the_schedule ----
+# After prime(), process() writes exactly output_frames(n) frames for each n-frame block:
+# ceil(N * target / src) in all after N frames in, however much room out has. The
+# concatenated output is the offline output delayed by delay_frames(), and finish()
+# drains the rest.
+# 1 iff process() over blocks of random size keeps the schedule and gives the delayed
+# offline output for src -> dst
+fn rr_schedule(n, ch, src, dst, q, mb) {
+    var v = rr_signal(n, ch, 0);
+    var ref = dhvani_resample_multistage(dhvani_buffer_from_interleaved(v, ch, src), dst, q);
+    var r = dhvani_resampler_new(src, dst, ch, q, mb);
+    var d = dhvani_resampler_prime(r);
+    var out = vec_new();
+    var ob = dhvani_buffer_silence(ch, 20000, dst);
+    var pos = 0;
+    var ok = 1;
+    while (pos < n) {
+        var k = 1 + rr_rand(2 * mb);
+        if (k > n - pos) { k = n - pos; }
+        var want = dhvani_resampler_output_frames(r, k);
+        DhAudioBuffer_set_frames(ob, want + rr_rand(9));
+        var g = dhvani_resampler_process(r, rr_slice(v, pos, k, ch, src), ob);
+        if (g != want) { ok = 0; }
+        rr_append(out, ob, g, ch);
+        pos = pos + k;
+        if (dhvani_resampler_frames_out(r) != (pos * dst + src - 1) / src) { ok = 0; }
+    }
+    dhvani_resampler_finish(r);
+    DhAudioBuffer_set_frames(ob, 20000);
+    var g2 = dhvani_resampler_pull(r, ob);
+    while (g2 > 0) {
+        rr_append(out, ob, g2, ch);
+        g2 = dhvani_resampler_pull(r, ob);
+    }
+    if (rr_is_delayed(out, ref, d, ch) == 0) { ok = 0; }
+    return ok;
+}
+test_group("process_keeps_the_schedule");
+assert_eq(rr_schedule(20000, 2, 44100, 48000, DH_RESAMPLE_GOOD, 512), 1, "44.1 -> 48 kHz, blocks up to 1024");
+assert_eq(rr_schedule(20000, 1, 48000, 44100, DH_RESAMPLE_GOOD, 441), 1, "48 -> 44.1 kHz");
+assert_eq(rr_schedule(40000, 1, 768000, 44100, DH_RESAMPLE_DRAFT, 2048), 1, "768 -> 44.1 kHz");
+assert_eq(rr_schedule(1500, 2, 44100, 768000, DH_RESAMPLE_GOOD, 128), 1, "44.1 -> 768 kHz");
+assert_eq(rr_schedule(5000, 1, 48000, 48000, DH_RESAMPLE_GOOD, 256), 1, "same rate");
+var rsc = dhvani_resampler_new(44100, 48000, 1, DH_RESAMPLE_GOOD, 512);
+dhvani_resampler_prime(rsc);
+var rsc_in = dhvani_buffer_silence(1, 441, 44100);
+var rsc_out = dhvani_buffer_silence(1, 480, 48000);
+var rsc_ok = 1;
+var rsc_i = 0;
+while (rsc_i < 100) {
+    if (dhvani_resampler_process(rsc, rsc_in, rsc_out) != 480) { rsc_ok = 0; }
+    rsc_i = rsc_i + 1;
+}
+assert_eq(rsc_ok, 1, "441 frames in, 480 out, every block (44.1 -> 48 kHz)");
+
+# ---- latency_bound ----
+# Unprimed, output frame j is ready once the input reaches frame
+# floor(j * src / target) + latency_frames(): push one frame at a time, pull everything, and
+# check the count after each push.
+# 1 iff the latency bound holds for src -> dst over n frames pushed one at a time
+fn rr_latency(n, src, dst, q) {
+    var r = dhvani_resampler_new(src, dst, 1, q, 64);
+    var lat = dhvani_resampler_latency_frames(r);
+    var one = dhvani_buffer_silence(1, 1, src);
+    var pb = dhvani_buffer_silence(1, 64, dst);
+    var outn = 0;
+    var nin = 0;
+    var ok = 1;
+    while (nin < n) {
+        vec_set(DhAudioBuffer_samples(one), 0, f64_from(nin));
+        dhvani_resampler_push(r, one);
+        nin = nin + 1;
+        var g = dhvani_resampler_pull(r, pb);
+        while (g > 0) { outn = outn + g; g = dhvani_resampler_pull(r, pb); }
+        # frames j with floor(j * src / dst) + lat <= nin - 1 must all be out
+        if (nin - 1 - lat >= 0) {
+            var need = ((nin - lat) * dst + src - 1) / src;
+            if (outn < need) { ok = 0; }
+        }
+    }
+    return ok;
+}
+test_group("latency_bound");
+assert_eq(rr_latency(3000, 48000, 44100, DH_RESAMPLE_GOOD), 1, "48 -> 44.1 kHz");
+assert_eq(rr_latency(3000, 44100, 48000, DH_RESAMPLE_BEST), 1, "44.1 -> 48 kHz");
+assert_eq(rr_latency(12000, 768000, 44100, DH_RESAMPLE_GOOD), 1, "768 -> 44.1 kHz");
+assert_eq(rr_latency(600, 44100, 768000, DH_RESAMPLE_GOOD), 1, "44.1 -> 768 kHz");
+assert_eq(rr_latency(500, 48000, 48000, DH_RESAMPLE_GOOD), 1, "same rate");
+var rlz = dhvani_resampler_new(48000, 48000, 1, DH_RESAMPLE_GOOD, 64);
+assert_eq(dhvani_resampler_latency_frames(rlz), 0, "same rate: latency 0");
+assert_eq(dhvani_resampler_delay_frames(rlz), 0, "same rate: delay 0");
+var rld = dhvani_resampler_new(44100, 48000, 1, DH_RESAMPLE_GOOD, 64);
+var rld_lat = dhvani_resampler_latency_frames(rld);
+var rld_want = ((rld_lat + 1) * 48000 + 44099) / 44100;
+assert_eq(dhvani_resampler_delay_frames(rld), rld_want, "delay = ceil((latency + 1) * target / src)");
+
+# ---- max_block_always_taken ----
+# A push of up to max_block frames is taken whole when the output has been pulled.
+test_group("max_block_always_taken");
+var rmb = dhvani_resampler_new(44100, 768000, 2, DH_RESAMPLE_GOOD, 256);
+var rmb_in = dhvani_buffer_silence(2, 256, 44100);
+var rmb_out = dhvani_buffer_silence(2, 8000, 768000);
+var rmb_ok = 1;
+var rmb_i = 0;
+while (rmb_i < 300) {
+    DhAudioBuffer_set_frames(rmb_in, 1 + rr_rand(256));
+    if (dhvani_resampler_push(rmb, rmb_in) != DhAudioBuffer_frames(rmb_in)) { rmb_ok = 0; }
+    var rmb_g = dhvani_resampler_pull(rmb, rmb_out);
+    while (rmb_g > 0) { rmb_g = dhvani_resampler_pull(rmb, rmb_out); }
+    rmb_i = rmb_i + 1;
+}
+assert_eq(rmb_ok, 1, "44.1 -> 768 kHz: 300 pushes of up to 256 frames, all taken");
+var rmd = dhvani_resampler_new(768000, 44100, 1, DH_RESAMPLE_BEST, 4096);
+var rmd_in = dhvani_buffer_silence(1, 4096, 768000);
+var rmd_out = dhvani_buffer_silence(1, 4096, 44100);
+var rmd_ok = 1;
+var rmd_i = 0;
+while (rmd_i < 50) {
+    if (dhvani_resampler_push(rmd, rmd_in) != 4096) { rmd_ok = 0; }
+    var rmd_g = dhvani_resampler_pull(rmd, rmd_out);
+    while (rmd_g > 0) { rmd_g = dhvani_resampler_pull(rmd, rmd_out); }
+    rmd_i = rmd_i + 1;
+}
+assert_eq(rmd_ok, 1, "768 -> 44.1 kHz BEST: 50 pushes of 4096, all taken");
+var rbk = dhvani_resampler_new(48000, 44100, 1, DH_RESAMPLE_GOOD, 64);
+var rbk_in = dhvani_buffer_silence(1, 64, 48000);
+var rbk_taken = 0;
+var rbk_i = 0;
+while (rbk_i < 1000) {
+    rbk_taken = rbk_taken + dhvani_resampler_push(rbk, rbk_in);
+    rbk_i = rbk_i + 1;
+}
+assert(rbk_taken < 64000, "never pulled: the stages back up and push takes part");
+assert(rbk_taken > 64, "but more than one block went in");
+
+# ---- zero_bytes_per_call ----
+test_group("zero_bytes_per_call");
+var rzb = dhvani_resampler_new(44100, 48000, 2, DH_RESAMPLE_GOOD, 512);
+var rzb_in = dhvani_buffer_from_interleaved(rr_signal(512, 2, 0), 2, 44100);
+var rzb_out = dhvani_buffer_silence(2, 600, 48000);
+var rzb_big = dhvani_buffer_silence(2, 2000, 48000);
+dhvani_resampler_prime(rzb);
+dhvani_resampler_process(rzb, rzb_in, rzb_out);
+var rzb_used = alloc_used();
+var rzb_i = 0;
+while (rzb_i < 200) {
+    dhvani_resampler_process(rzb, rzb_in, rzb_out);
+    dhvani_resampler_push(rzb, rzb_in);
+    dhvani_resampler_pull(rzb, rzb_big);
+    rzb_i = rzb_i + 1;
+}
+dhvani_resampler_finish(rzb);
+dhvani_resampler_pull(rzb, rzb_big);
+dhvani_resampler_reset(rzb);
+dhvani_resampler_prime(rzb);
+dhvani_resampler_push(rzb, rzb_in);
+assert_eq(alloc_used() - rzb_used, 0, "process / push / pull / finish / reset / prime: 0 bytes");
+
+# ---- arguments ----
+test_group("arguments");
+assert_eq(dhvani_resampler_new(0, 48000, 1, 1, 64), 0, "source rate 0");
+assert_eq(dhvani_resampler_new(48000, 0, 1, 1, 64), 0, "target rate 0");
+assert_eq(dhvani_resampler_new(DH_MAX_SAMPLE_RATE + 1, 48000, 1, 1, 64), 0, "source past the max rate");
+assert_eq(dhvani_resampler_new(48000, DH_MAX_SAMPLE_RATE + 1, 1, 1, 64), 0, "target past the max rate");
+assert_eq(dhvani_resampler_new(48000, 44100, 0, 1, 64), 0, "0 channels");
+assert_eq(dhvani_resampler_new(48000, 44100, 1, 1, 0), 0, "max_block 0");
+assert_eq(dhvani_resampler_new(48000, 44100, 1, 1, DH_RSR_MAX_BLOCK + 1), 0, "max_block past the limit");
+var rar = dhvani_resampler_new(48000, 44100, 2, 1, 64);
+var rar_bad = DHVANI_ERR_INVALID_CHANNELS;
+assert_eq(dhvani_resampler_push(rar, dhvani_buffer_silence(1, 10, 48000)), rar_bad, "push: wrong channels");
+assert_eq(dhvani_resampler_pull(rar, dhvani_buffer_silence(3, 10, 44100)), rar_bad, "pull: wrong channels");
+assert_eq(dhvani_resampler_process(rar, dhvani_buffer_silence(2, 64, 48000), dhvani_buffer_silence(2, 10, 44100)),
+  DHVANI_ERR_INVALID_PARAMETER, "process: out too small");
+assert_eq(dhvani_resampler_frames_in(rar), 0, "and nothing taken");
+assert(dhvani_resampler_prime(rar) > 0, "prime");
+assert_eq(dhvani_resampler_prime(rar), DHVANI_ERR_INVALID_PARAMETER, "prime twice refused");
+dhvani_resampler_push(rar, dhvani_buffer_silence(2, 64, 48000));
+dhvani_resampler_finish(rar);
+assert_eq(dhvani_resampler_is_finished(rar), 1, "finished");
+var rar_inv = DHVANI_ERR_INVALID_PARAMETER;
+assert_eq(dhvani_resampler_push(rar, dhvani_buffer_silence(2, 10, 48000)), rar_inv, "push after finish");
+assert_eq(dhvani_resampler_process(rar, dhvani_buffer_silence(2, 1, 48000), dhvani_buffer_silence(2, 10, 44100)),
+  DHVANI_ERR_INVALID_PARAMETER, "process after finish");
+var rap = dhvani_resampler_new(48000, 44100, 1, 1, 64);
+dhvani_resampler_push(rap, dhvani_buffer_silence(1, 64, 48000));
+dhvani_resampler_finish(rap);
+dhvani_resampler_pull(rap, dhvani_buffer_silence(1, 100, 44100));
+assert_eq(dhvani_resampler_prime(rap), DHVANI_ERR_INVALID_PARAMETER, "prime after output refused");
+assert_eq(dhvani_resampler_src_rate(rap), 48000, "src_rate");
+assert_eq(dhvani_resampler_target_rate(rap), 44100, "target_rate");
+assert_eq(dhvani_resampler_channels(rap), 1, "channels");
+assert_eq(dhvani_resampler_quality(rap), 1, "quality");
+assert_eq(dhvani_resampler_max_block(rap), 64, "max_block");
+assert_eq(dhvani_resampler_stages(rap), 1, "48 -> 44.1 kHz: one stage");
+assert_eq(dhvani_resampler_stages(dhvani_resampler_new(768000, 44100, 1, 1, 64)), 5, "768 -> 44.1 kHz: five stages");
+assert_eq(dhvani_resampler_frames_in(rap), 64, "frames_in");
+assert_eq(dhvani_resampler_frames_out(rap), (64 * 44100 + 47999) / 48000, "frames_out: ceil(64 * 44100 / 48000)");
+
+# ---- reset_restarts_the_stream ----
+# After reset() a second stream through the same resampler is the offline output again.
+test_group("reset_restarts_the_stream");
+var rrs_v = rr_signal(2000, 2, 0);
+var rrs_ref = dhvani_resample_multistage(dhvani_buffer_from_interleaved(rrs_v, 2, 44100), 48000, 1);
+var rrs = dhvani_resampler_new(44100, 48000, 2, 1, 256);
+dhvani_resampler_push(rrs, dhvani_buffer_from_interleaved(rr_signal(700, 2, 0), 2, 44100));
+dhvani_resampler_pull(rrs, dhvani_buffer_silence(2, 300, 48000));
+dhvani_resampler_reset(rrs);
+assert_eq(dhvani_resampler_frames_in(rrs), 0, "frames_in back to 0");
+assert_eq(dhvani_resampler_is_finished(rrs), 0, "not finished");
+var rrs_out = vec_new();
+var rrs_pb = dhvani_buffer_silence(2, 500, 48000);
+var rrs_pos = 0;
+while (rrs_pos < 2000) {
+    rrs_pos = rrs_pos + dhvani_resampler_push(rrs, rr_slice(rrs_v, rrs_pos, 250, 2, 44100));
+    rr_append(rrs_out, rrs_pb, dhvani_resampler_pull(rrs, rrs_pb), 2);
+}
+dhvani_resampler_finish(rrs);
+var rrs_g = dhvani_resampler_pull(rrs, rrs_pb);
+while (rrs_g > 0) {
+    rr_append(rrs_out, rrs_pb, rrs_g, 2);
+    rrs_g = dhvani_resampler_pull(rrs, rrs_pb);
+}
+assert_eq(rr_is_delayed(rrs_out, rrs_ref, 0, 2), 1, "the offline output, bit for bit");
+
+var rc = assert_summary();
+syscall(60, rc);

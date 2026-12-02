@@ -132,6 +132,28 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.8.0 — the streaming resampler (new rows)
+
+Three new `bench_dsp.bcyr` rows for `DhResampler`, each primed, so `process()` runs its
+fixed schedule. They ran three times, alternating with the offline row on the same second
+of audio, at a load average of 4–6 (another session's tests); ranges over the runs.
+
+| row | what | time |
+|-----|------|-----:|
+| `rs rt 512 st 48k` | one 512-frame stereo block, 44.1 → 48 kHz GOOD | 0.910–0.939 ms |
+| `rs rt 1s st 48k` | 86 such blocks (1 s) | 79.4–81.4 ms |
+| `rs hq 1s st 48k` | the offline call on 1 s of the same rate pair (control) | 98.5–103.4 ms |
+| `rs rt 768k->44.1k 4096` | one 4,096-frame mono block, GOOD | 0.625–0.633 ms |
+
+- **Real-time share:**
+  - a 512-frame stereo block carries 11.6 ms of audio, so its 0.91 ms is 8%;
+  - a 4,096-frame block at 768 kHz carries 5.3 ms, so 0.63 ms is 12%.
+- **Streamed costs less than offline** for the same second, by about 20%. The arithmetic
+  is the same; the offline call also allocates and fills an output-long buffer per stage.
+- The per-frame code goes through FIFO accessors (`dh_rsr_fifo_at`) on every tap read in
+  the edge loop, and once per frame in the interior loop. That is the first place to look
+  if a lower cost is ever needed. Nothing asks for one yet.
+
 ## 2.7.2 — hardening guards (A/B against 2.7.1)
 
 The 2.7.2 bundle against the 2.7.1 bundle, in alternating order, on every row whose code

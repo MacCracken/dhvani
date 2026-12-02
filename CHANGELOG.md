@@ -7,6 +7,100 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.8.0] — the streaming resampler
+
+The first release of the 2.8.x live-path line. Until now dhvani resampled only whole
+buffers. `DhResampler` (`src/resample_rt.cyr`) converts a fixed source rate to a fixed
+target rate live, in blocks of any size, allocating nothing per block. It runs ADR 017's
+multi-stage plan, and its output is `dhvani_resample_multistage`'s bit for bit. ADR 017
+is amended.
+
+No dependency or toolchain change (cyrius 6.7.18). The offline path's output is unchanged
+bit for bit.
+
+**78 suites, 4,372 assertions, all green headless** (2.7.2: 77 / 4,306). `cyrius audit`
+passes whole.
+
+### Added
+
+- **`DhResampler`**, with the stretcher's shape:
+  - `dhvani_resampler_new(src_rate, target_rate, channels, quality, max_block)`;
+  - `push` / `pull`, and `process(in, out)`;
+  - `prime`, `finish`, `reset`;
+  - `latency_frames` (input lookahead), `delay_frames` (what `prime` adds) and
+    `output_frames(n)` (the frames the next n-frame block gives);
+  - accessors for the rates, channels, quality, max_block, stage count, frames in and out,
+    and whether it is finished.
+- **The offline output, bit for bit.** Each stage keeps a FIFO of its input and computes
+  an output frame once every input frame it reads has arrived, with the offline stage's
+  per-frame loop and summation order. `finish()` gives every stage the length the offline
+  path gives it, so the end is computed against silence exactly as offline. Any push and
+  pull block sizes give the same bits.
+- **A fixed schedule for live use.** Output frame 0 is input frame 0, behind
+  `latency_frames()` of lookahead: 85 frames at 48 → 44.1 kHz GOOD, 1,827 at 768 →
+  44.1 kHz. `prime()` instead puts `delay_frames()` of silence in front.
+  - After N frames in, ceil(N · target / source) frames are then always out, and
+    `process()` writes exactly that: 480 frames for every 441 at 44.1 → 48 kHz.
+  - The output is the offline output delayed by `delay_frames()`.
+  - The silence is emitted rather than computed, so the delay needs no alignment to the
+    plan's phase period (44,100 source frames at 44.1 → 44.101 kHz).
+- **Memory is fixed in `new()`.** push, pull, process, prime, finish and reset allocate 0
+  bytes. A push is taken in part only when unpulled output backs the stages up.
+- **One plan for both paths.** `dh_rsm_plan` builds every stage's filter (the halfband
+  taps, and the fractional stage's p / q and kernel table) for the offline call and the
+  streaming one alike.
+  - The offline path now runs it and matched its 2.7.2 form bit for bit over 700 random
+    calls.
+  - The streaming stages are new per-frame code, so the offline functions stay an
+    independent oracle.
+
+### Tests (+66)
+
+- **`tests/resample_rt.tcyr`** (65 assertions):
+  - every plan shape streamed and compared with the offline output bit for bit, unprimed
+    and primed: one fractional stage each way, halvings and doublings with and without
+    one, exact powers of two, the interpolated table, the same rate. The three qualities,
+    1–3 channels, lengths 0–20,001 (odd ones included), NaN / −Inf / −0 samples, 1-frame
+    pushes and pulls of any size;
+  - `process()` keeping its schedule however large `out` is;
+  - the latency bound, checked one input frame at a time;
+  - max_block pushes taken whole after a pull, and the back-up when nothing is pulled;
+  - 0 bytes per call, the argument checks, and `reset()`.
+- **`tests/bundle.tcyr`** (+1): the resampler through the dist, 441 frames in, 480 out.
+- **Scratch:** 240 random streams at rate pairs up to 64× apart, bit for bit.
+- **Mutation check:** 28 mutants.
+  - 24 were caught on the first pass.
+  - Two were caught by tests added for them:
+    - `finish()` taking a halving's length as floor(n / 2): every down-path test length
+      had stayed even through every halving;
+    - `process()` pulling one frame past its schedule: every test sized `out` to exactly
+      the schedule.
+  - One was redundant and is gone: chunking pushes by max_block, which the FIFO's room
+    already does.
+  - One is equivalent and kept as a guard: the FIFO drop's clamp to the frames stored.
+
+### Bench
+
+Three new `bench_dsp.bcyr` rows (`BENCHMARKS.md`, 2.8.0; load average 4–6):
+
+| row | time |
+|-----|-----:|
+| `rs rt 512 st 48k` (one 512-frame stereo block, 44.1 → 48 kHz GOOD) | 0.91 ms |
+| `rs rt 1s st 48k` (86 such blocks) | 79–81 ms |
+| `rs rt 768k->44.1k 4096` (one 4,096-frame mono block, GOOD) | 0.63 ms |
+
+- A block costs 8% (44.1 → 48 kHz stereo) and 12% (768 → 44.1 kHz mono) of the time it
+  carries.
+- A second of audio streamed in blocks costs less than the offline call on the same
+  second (98–103 ms), which allocates and fills output-long buffers per stage.
+
+### Docs
+
+- ADR 017 amended (2.8.0): the design, verification and cost above.
+- `docs/guides/rt-safety.md` lists `DhResampler`, and points live rate conversion at it
+  rather than the offline calls.
+- README, `port-audit.md`, `state.md` and the roadmap: 2.8.0 is done, and 2.8.1 is next.
+
 ## [2.7.2] — hardening: what the 2.7.1 docs pass found
 
 While writing every function's doc comment in 2.7.1, the agents reported places that broke

@@ -1,7 +1,7 @@
 # ADR 017: Large-ratio resampling is planned as halfband stages plus one fractional stage, to a stated spec
 
 ## Status
-**Accepted** (2026-12-01, 2.6.1). This is the second item of the 2.6.x "Formats and sample
+**Accepted** (2026-12-01, 2.6.1). **Amended in 2.8.0:** the plan streamed, `DhResampler`. This is the second item of the 2.6.x "Formats and sample
 rates" line (`roadmap.md`): validated 44.1 kHz ↔ 768 kHz paths, and multi-stage
 resampling for large ratios. rust-old has no multi-stage resampler, so there is no
 oracle. The references are standard multirate design:
@@ -154,3 +154,106 @@ The one that remains is equivalent: the halving stage's `lo >= 0` against `lo > 
   the stage wrote past it (58 s of 5.1 at 44.1 → 768 kHz). Now:
   - the last stage asks for exactly nout frames, which also drops the copy;
   - every stage checks its allocation and returns 0 on failure.
+
+## Amended in 2.8.0 (the streaming resampler)
+
+The "Not done" list above had "a streaming, stateful resampler for live rate conversion".
+2.8.0 builds it, as the first item of the 2.8.x live-path line (`roadmap.md`), in
+`src/resample_rt.cyr`.
+
+### Decision
+
+1. **`DhResampler` streams the offline plan.** `dhvani_resampler_new(src, target,
+   channels, quality, max_block)` builds the same stages as `dhvani_resample_multistage`:
+   - **one plan for both paths.** `dh_rsm_plan` now builds every stage's filter (the
+     halfband taps, the fractional stage's p / q and kernel table), and both paths run it.
+     The offline path was checked bit for bit against its 2.7.2 form over 700 random
+     calls: rate pairs of every plan shape, 1–3 channels, lengths 0–1200, the three
+     qualities, NaN / Inf / −0 samples;
+   - **the per-frame arithmetic is written again, frame by frame**, so the offline stage
+     functions stay an independent oracle. Each stage has a FIFO of its input, indexed by
+     absolute frame number. A stage computes output frame j once every input frame j
+     reads has arrived. It uses the offline stage's loop for that frame (the interior
+     loop where every tap is inside the input, the edge loop otherwise) and sums in the
+     same order.
+2. **`finish()` reproduces the offline ends.** It gives each stage the input and output
+   lengths the offline path gives it:
+   - a halving's input n gives ceil(n / 2);
+   - the fractional stage gives the final ceil(N · target / source) going down, or
+     ceil(that / 2^k) going up;
+   - a doubling gives 2n, and the last one stops at the final length.
+
+   Frames past a stage's input length read as silence, as offline.
+   - **So the whole stream is the offline output, bit for bit,** for any push and pull
+     block sizes. Before `finish()` no stage can compute a frame past those lengths: each
+     waits for its last tap, which lies past the frame's own position.
+3. **Output frame 0 is input frame 0; the price is lookahead.**
+   - `latency_frames()`: output frame j is ready once the input reaches frame
+     floor(j · source / target) + latency. It is composed stage by stage from each
+     stage's furthest tap: 2·nt − 1 input frames for a halving, nt − ½ for a doubling, and
+     the half-length floor(hl · p) / p for the fractional stage, each scaled to source
+     frames. 85 frames at 48 → 44.1 kHz
+     GOOD, 1,827 at 768 → 44.1 kHz.
+   - `prime()` instead puts `delay_frames()` = ceil((latency + 1) · target / source)
+     frames of silence in front of the output. After N frames in, ceil(N · target /
+     source) frames can then always be pulled in all. So `process(in, out)` writes
+     exactly `output_frames(n)` = ceil((N + n) · target / source) − ceil(N · target /
+     source) frames per block: 480 for every 441 at 44.1 → 48 kHz.
+   - **The primed output is a pure delay of the offline output.** The silence is
+     emitted, not computed, so it needs no alignment of the delay to the plan's phase
+     period. That period is 44,100 source frames at 44.1 → 44.101 kHz.
+4. **Memory is fixed in `new()`.** Each stage's FIFO holds twice its taps' span plus one
+   max_block's worth at its rate; the output FIFO holds two blocks' worth.
+   - A push is taken in part only when the output, waiting for a pull, backs the stages
+     up. A max_block push after a full pull is always taken whole.
+   - push, pull, process, prime, finish and reset allocate nothing.
+5. **The same rate has no stages:** the input passes through, with latency 0 and delay 0.
+6. **No non-finite scrubbing.** Every stage is an FIR, so a NaN or Inf sample reaches the
+   output frames whose taps cover it and nothing later. That matches the offline path,
+   and ADR 005's persistence rule holds without a guard.
+
+### Verification
+
+`tests/resample_rt.tcyr`, 65 assertions:
+- **Equality with offline.** Every plan shape streamed and compared with
+  `dhvani_resample_multistage` bit for bit, unprimed and primed (then after the delay's
+  silence). The cases:
+  - one fractional stage each way;
+  - halvings and doublings with and without one;
+  - exact powers of two;
+  - the interpolated table (44.1 → 44.101 kHz);
+  - the same rate.
+
+  They run at all three qualities, with 1–3 channels and lengths 0–20,001, the odd
+  lengths included. They have NaN / −Inf / −0 samples, pushes of 1 frame up, and pulls
+  of any size.
+
+  A scratch run of 240 random streams, at rate pairs up to 64× apart, also matched bit
+  for bit.
+- **The schedule.** `process()` writes exactly `output_frames(n)` frames per block,
+  however large `out` is, and the concatenated output is the delayed offline output.
+- **The latency bound**, checked one input frame at a time.
+- **Blocks.** max_block pushes are taken whole after a pull, and an unpulled stream backs
+  up.
+- **0 bytes per call, arguments, `reset()`.**
+
+**Mutation check:** 28 mutants.
+- 24 were caught on the first pass.
+- Two were caught by tests added for them:
+  - `finish()`'s halving length taken as floor(n / 2): every down-path test length had
+    stayed even through every halving;
+  - `process()` pulling one frame past the schedule: every test sized `out` to exactly
+    the schedule.
+- One was redundant and is gone: chunking pushes by max_block inside `push`, which the
+  FIFO's room already does.
+- One is equivalent: the FIFO drop's clamp to the frames stored. No stage asks to drop
+  past them, and the clamp stays as a guard.
+
+### Cost
+
+`BENCHMARKS.md`, 2.8.0, at a load average of 4–6:
+- One second of stereo at 44.1 → 48 kHz GOOD, as 86 blocks of 512, takes 79–81 ms. The
+  offline call takes 98–103 ms in the same run: no output-long buffers to allocate and
+  fill.
+- One 512-frame stereo block takes 0.91 ms, 8% of the 11.6 ms it carries.
+- One 4,096-frame mono block at 768 → 44.1 kHz takes 0.63 ms, 12% of real time.

@@ -82,6 +82,11 @@ var os_b = dhvani_buffer_silence(1, 64, 48000);
 assert_eq(dhvani_oversampler_process(os_o, os_b, &dhvani_saturator_process, dhvani_saturator_new(2.0)), 0,
   "4x oversampled saturator (2.6.2)");
 assert_eq(dhvani_oversampler_latency_frames(os_o), 87, "its latency (2.6.2)");
+var rr_o = dhvani_resampler_new(44100, 48000, 2, DH_RESAMPLE_GOOD, 441);
+dhvani_resampler_prime(rr_o);
+var rr_in = dhvani_buffer_silence(2, 441, 44100);
+assert_eq(dhvani_resampler_process(rr_o, rr_in, dhvani_buffer_silence(2, 480, 48000)), 480,
+  "streaming resampler 44.1 -> 48 kHz: 441 frames -> 480 (2.8.0)");
 
 # ---- ops::normalize (L2, needs loudness -- cross-layer within the bundle) ----
 test_group("bundle_ops");

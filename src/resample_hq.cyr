@@ -255,13 +255,21 @@ fn dh_rsm_interpolate(x, n, ch, taps, nm) {
 
 # ---- the fractional stage ----
 
-# n frames of ch channels at x, resampled by p / q (output frame j at source position
-# j * q / p) to no frames, through a lowpass at c cycles per source sample with a Kaiser
-# window: half-length hl source samples, attenuation a dB. Returns the new sample vec.
-fn dh_rsm_fractional(x, n, ch, p, q, no, c, hl, a) {
-    var res = p;
-    if (p > DH_RSM_MAX_PHASES) { res = DH_RSM_MAX_PHASES; }
-    # the kernel table: tab[m] = h(m / res), m = 0 .. ceil(hl * res), plus a 0 guard
+# The table's resolution for a stage of p phases: every phase when p <= DH_RSM_MAX_PHASES,
+# else DH_RSM_MAX_PHASES points per source sample (weights then interpolated).
+#must_use
+fn dh_rsm_frac_res(p) {
+    if (p > DH_RSM_MAX_PHASES) { return DH_RSM_MAX_PHASES; }
+    return p;
+}
+
+# The fractional stage's kernel table for p phases, a lowpass at c cycles per source
+# sample with a Kaiser window of half-length hl source samples and attenuation a dB:
+# tab[m] = h(m / res), m = 0 .. ceil(hl * res), plus a 0 guard. 0 when it cannot be
+# allocated. Shared by the offline stage and the streaming one (2.8.0).
+#must_use
+fn dh_rsm_frac_table(p, c, hl, a) {
+    var res = dh_rsm_frac_res(p);
     var tn = f64_to(f64_ceil(f64_mul(hl, f64_from(res)))) + 2;
     var tab = dh_vec_zeros(tn);
     if (vec_len(tab) != tn) { return 0; }
@@ -275,8 +283,21 @@ fn dh_rsm_fractional(x, n, ch, p, q, no, c, hl, a) {
         vec_set(tab, m, h);
         m = m + 1;
     }
+    return tab;
+}
+
+# The fractional stage's half-length in 1/p units: floor(hl * p).
+#must_use
+fn dh_rsm_frac_hlp(p, hl) { return f64_to(f64_floor(f64_mul(hl, f64_from(p)))); }
+
+# n frames of ch channels at x, resampled by p / q (output frame j at source position
+# j * q / p) to no frames, through the kernel table tab (dh_rsm_frac_table) of half-length
+# hl source samples. Returns the new sample vec, or 0 when it cannot be allocated.
+fn dh_rsm_fractional(x, n, ch, p, q, no, tab, hl) {
+    if (tab == 0) { return 0; }
+    var res = dh_rsm_frac_res(p);
     var tabp = dh_vec_data(tab);
-    var hlp = f64_to(f64_floor(f64_mul(hl, f64_from(p))));   # half-length in 1/p units
+    var hlp = dh_rsm_frac_hlp(p, hl);   # half-length in 1/p units
     var maxk = 2 * (hlp / p) + 3;
     var wrow = dh_vec_zeros(maxk);
     if (vec_len(wrow) != maxk) { return 0; }
@@ -329,6 +350,98 @@ fn dh_rsm_fractional(x, n, ch, p, q, no, c, hl, a) {
 
 # ---- the plan ----
 
+var DH_RSM_DEC  = 0;   # a halfband halving
+var DH_RSM_INT  = 1;   # a halfband doubling
+var DH_RSM_FRAC = 2;   # the fractional stage
+
+# One stage of a plan: its kind, and its filter. A halving or doubling has the halfband's
+# odd taps (dh_rsm_halfband); the fractional stage has p / q (reduced), its kernel table
+# and its half-length hl in source samples.
+#derive(accessors)
+struct DhRsmSpec { kind; taps; p; q; tab; hl; }
+
+# a new stage spec
+#must_use
+fn dh_rsm_spec(kind, taps, p, q, tab, hl) {
+    var s = alloc(sizeof(DhRsmSpec));
+    DhRsmSpec_set_kind(s, kind);
+    DhRsmSpec_set_taps(s, taps);
+    DhRsmSpec_set_p(s, p);
+    DhRsmSpec_set_q(s, q);
+    DhRsmSpec_set_tab(s, tab);
+    DhRsmSpec_set_hl(s, hl);
+    return s;
+}
+
+# The plan for src -> target_rate at quality, as a vec of DhRsmSpec in the order they run
+# (empty for the same rate), or 0 when a kernel table cannot be allocated. The rates must
+# already be checked (1 .. DH_MAX_SAMPLE_RATE). Both the offline path and the streaming
+# resampler (2.8.0) run this one plan, so their filters are the same bits.
+#must_use
+fn dh_rsm_plan(src, target_rate, quality) {
+    var plan = vec_new();
+    if (target_rate == src) { return plan; }
+    var a = f64_add(dhvani_resample_hq_stopband_db(quality), 20.0);
+    var pb = dhvani_resample_hq_passband(quality);
+    var k = dhvani_resample_hq_stages(src, target_rate);
+    if (target_rate < src) {
+        # fp: the passband edge in Hz, at the target's Nyquist
+        var fp = f64_mul(pb, f64_mul(f64_from(target_rate), 0.5));
+        var rate = f64_from(src);
+        var s = 0;
+        while (s < k) {
+            var lo = f64_mul(rate, 0.5);
+            var dc = f64_div(f64_sub(lo, f64_mul(2.0, fp)), rate);
+            vec_push(plan, dh_rsm_spec(DH_RSM_DEC, dh_rsm_halfband(a, dc), 0, 0, 0, 0));
+            rate = lo;
+            s = s + 1;
+        }
+        var p = target_rate << k;
+        var q = src;
+        var g = dh_rsm_gcd(p, q);
+        p = p / g;
+        q = q / g;
+        # p == q (an exact power of two): the halvings are the whole plan
+        if (p != q) {
+            # r = p / q in (1/2, 1): cut at the target's Nyquist, in source cycles
+            var r = f64_div(f64_from(p), f64_from(q));
+            var cdn = f64_mul(f64_mul(f64_add(pb, 1.0), 0.25), r);
+            var dcdn = f64_mul(f64_mul(f64_sub(1.0, pb), 0.5), r);
+            var hdn = dh_rsm_half_len(a, dcdn);
+            var tdn = dh_rsm_frac_table(p, cdn, hdn, a);
+            if (tdn == 0) { return 0; }
+            vec_push(plan, dh_rsm_spec(DH_RSM_FRAC, 0, p, q, tdn, hdn));
+        }
+    } else {
+        var fpu = f64_mul(pb, f64_mul(f64_from(src), 0.5));
+        var pu = target_rate;
+        var qu = src << k;
+        var gu = dh_rsm_gcd(pu, qu);
+        pu = pu / gu;
+        qu = qu / gu;
+        # pu == qu (an exact power of two): the doublings are the whole plan
+        if (pu != qu) {
+            # ratio in (1, 2): cut at the source's Nyquist
+            var cup = f64_mul(f64_add(pb, 1.0), 0.25);
+            var dcup = f64_mul(f64_sub(1.0, pb), 0.5);
+            var hup = dh_rsm_half_len(a, dcup);
+            var tup = dh_rsm_frac_table(pu, cup, hup, a);
+            if (tup == 0) { return 0; }
+            vec_push(plan, dh_rsm_spec(DH_RSM_FRAC, 0, pu, qu, tup, hup));
+        }
+        var rate_u = f64_mul(f64_from(target_rate), f64_div(1.0, f64_from(1 << k)));
+        var su = 0;
+        while (su < k) {
+            var hi = f64_mul(rate_u, 2.0);
+            var dcu = f64_div(f64_sub(rate_u, f64_mul(2.0, fpu)), hi);
+            vec_push(plan, dh_rsm_spec(DH_RSM_INT, dh_rsm_halfband(a, dcu), 0, 0, 0, 0));
+            rate_u = hi;
+            su = su + 1;
+        }
+    }
+    return plan;
+}
+
 # resample_multistage(buf, target_rate, quality) -- buf resampled to target_rate by the
 # plan above, as a new buffer; or 0 for the shapes dhvani_resample_sinc refuses (a rate
 # outside 1 .. DH_MAX_SAMPLE_RATE, no channels, a vec shorter than frames * channels), an
@@ -344,71 +457,51 @@ fn dhvani_resample_multistage(buf, target_rate, quality) {
     if (frames == 0) { return dhvani_buffer_silence(ch, 0, target_rate); }
     var nout = (frames * target_rate + src - 1) / src;
     if (nout > VEC_CAP_MAX / ch) { return 0; }
-    var a = f64_add(dhvani_resample_hq_stopband_db(quality), 20.0);
-    var pb = dhvani_resample_hq_passband(quality);
-    var k = dhvani_resample_hq_stages(src, target_rate);
+    var plan = dh_rsm_plan(src, target_rate, quality);
+    if (plan == 0) { return 0; }
+    var ns = vec_len(plan);
     var x = DhAudioBuffer_samples(buf);
     var n = frames;
+    var i = 0;
     if (target_rate < src) {
-        # fp: the passband edge in Hz, at the target's Nyquist
-        var fp = f64_mul(pb, f64_mul(f64_from(target_rate), 0.5));
-        var rate = f64_from(src);
-        var s = 0;
-        while (s < k) {
-            var lo = f64_mul(rate, 0.5);
-            var dc = f64_div(f64_sub(lo, f64_mul(2.0, fp)), rate);
-            x = dh_rsm_decimate(x, n, ch, dh_rsm_halfband(a, dc));
+        # the halvings, then the fractional stage (to nout frames) when there is one; for
+        # an exact power of two the halvings already left ceil(frames / 2^k) = nout frames
+        while (i < ns) {
+            var sd = vec_get(plan, i);
+            if (DhRsmSpec_kind(sd) == DH_RSM_DEC) {
+                x = dh_rsm_decimate(x, n, ch, DhRsmSpec_taps(sd));
+                n = (n + 1) / 2;
+            } else {
+                x = dh_rsm_fractional(x, n, ch, DhRsmSpec_p(sd), DhRsmSpec_q(sd), nout,
+                  DhRsmSpec_tab(sd), DhRsmSpec_hl(sd));
+            }
             if (x == 0) { return 0; }
-            n = (n + 1) / 2;
-            rate = lo;
-            s = s + 1;
-        }
-        var p = target_rate << k;
-        var q = src;
-        var g = dh_rsm_gcd(p, q);
-        p = p / g;
-        q = q / g;
-        # p == q (an exact power of two): the halvings already left ceil(frames / 2^k)
-        # = nout frames
-        if (p != q) {
-            # r = p / q in (1/2, 1): cut at the target's Nyquist, in source cycles
-            var r = f64_div(f64_from(p), f64_from(q));
-            var cdn = f64_mul(f64_mul(f64_add(pb, 1.0), 0.25), r);
-            var dcdn = f64_mul(f64_mul(f64_sub(1.0, pb), 0.5), r);
-            x = dh_rsm_fractional(x, n, ch, p, q, nout, cdn, dh_rsm_half_len(a, dcdn), a);
-            if (x == 0) { return 0; }
+            i = i + 1;
         }
     } else {
-        var fpu = f64_mul(pb, f64_mul(f64_from(src), 0.5));
+        var k = dhvani_resample_hq_stages(src, target_rate);
         var nf = (nout + (1 << k) - 1) >> k;   # frames before the doublings
-        var pu = target_rate;
-        var qu = src << k;
-        var gu = dh_rsm_gcd(pu, qu);
-        pu = pu / gu;
-        qu = qu / gu;
-        # pu == qu (an exact power of two): nout = frames * 2^k, so nf = frames
-        if (pu != qu) {
-            # ratio in (1, 2): cut at the source's Nyquist
-            var cup = f64_mul(f64_add(pb, 1.0), 0.25);
-            var dcup = f64_mul(f64_sub(1.0, pb), 0.5);
-            x = dh_rsm_fractional(x, n, ch, pu, qu, nf, cup, dh_rsm_half_len(a, dcup), a);
-            if (x == 0) { return 0; }
+        # for an exact power of two there is no fractional stage, and nout = frames * 2^k,
+        # so nf = frames
+        if (i < ns) {
+            var su0 = vec_get(plan, 0);
+            if (DhRsmSpec_kind(su0) == DH_RSM_FRAC) {
+                x = dh_rsm_fractional(x, n, ch, DhRsmSpec_p(su0), DhRsmSpec_q(su0), nf,
+                  DhRsmSpec_tab(su0), DhRsmSpec_hl(su0));
+                if (x == 0) { return 0; }
+                i = 1;
+            }
         }
         n = nf;
-        var rate_u = f64_mul(f64_from(target_rate), f64_div(1.0, f64_from(1 << k)));
-        var su = 0;
-        while (su < k) {
-            var hi = f64_mul(rate_u, 2.0);
-            var dcu = f64_div(f64_sub(rate_u, f64_mul(2.0, fpu)), hi);
+        while (i < ns) {
             # the last doubling writes only the nout frames kept (2.6.3: it wrote all 2n,
             # up to 2^k - 1 past nout, then copied nout of them)
             var nm = 2 * n;
-            if (su == k - 1) { nm = nout; }
-            x = dh_rsm_interpolate(x, n, ch, dh_rsm_halfband(a, dcu), nm);
+            if (i == ns - 1) { nm = nout; }
+            x = dh_rsm_interpolate(x, n, ch, DhRsmSpec_taps(vec_get(plan, i)), nm);
             if (x == 0) { return 0; }
             n = nm;
-            rate_u = hi;
-            su = su + 1;
+            i = i + 1;
         }
     }
     var ob = alloc(sizeof(DhAudioBuffer));

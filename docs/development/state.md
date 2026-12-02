@@ -5,6 +5,23 @@
 
 ## Version
 
+**2.8.0** — **The streaming resampler** (`src/resample_rt.cyr`, ADR 017 amended), the
+first release of the 2.8.x live-path line.
+- **`DhResampler`:** a fixed source → target rate, live, in blocks of any size.
+  - API: push / pull / process, prime, finish, reset.
+  - Lookahead `latency_frames()`. After `prime()`, `process()` writes exactly
+    ceil(N · target / source) frames in all after N in.
+  - 0 bytes per call.
+- **Its output is `dhvani_resample_multistage`'s, bit for bit,** for any block sizes;
+  primed, it is a pure delay of it.
+  - Both paths now run one plan, `dh_rsm_plan`. The offline output is unchanged bit for
+    bit.
+  - The streaming stages are new per-frame code, so the offline functions stay the
+    oracle.
+- A 512-frame stereo block at 44.1 → 48 kHz costs 0.91 ms (8% of real time); a second
+  streamed costs less than the offline call.
+- +66 assertions (`tests/resample_rt.tcyr`, 65); 28 mutants, all caught or resolved.
+
 **2.7.2** — **Hardening: what the 2.7.1 docs pass found** (ADR 005, 2.7.2 section).
 - Each report was checked against the code and the oracle, and each class swept for every
   member.
@@ -346,6 +363,9 @@ externalized from the dist like the Wave F siblings; stdlib gained only `hashmap
 (the dictionary `map_*`) — not `mmap`/`bayan` (unreachable, DCE-prune). Parity `tests/g2p.tcyr` (14 one-for-one) +
 `tests/bundle_g2p.tcyr`. **Full CI suite: 1692 assertions across 64 top-level
 suites, all green on 6.4.12** (+ `tests/hw/device.tcyr`, HW-gated, excluded from CI).
+**As of 2.8.0: 78 suites green on 6.7.18**: 4,372 assertions headless (the CI shape).
+- New since 2.7.2: `tests/resample_rt.tcyr` (65) and +1 bundle.
+
 **As of 2.7.2: 77 suites green on 6.7.18**: 4,306 assertions headless (the CI shape).
 - New since 2.7.1: +141 across 23 suites, one regression test per hardening fix.
 
@@ -456,8 +476,8 @@ Per-module parity ledger + conventions: [`port-audit.md`](port-audit.md).
 
 One `tests/<module>.tcyr` per ported module, each Rust `#[test]` ported one-for-one
 (serde round-trip + Display tests dropped), plus the integration / dsp-reference /
-proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **77 suites, 4,306
-assertions headless** (4,165 at 2.7.1, 4,153 at 2.7.0, 4,137 at 2.6.3, 4,005 at 2.6.2, 3,911 at 2.6.1, 3,809 at 2.6.0, 3,715 at 2.5.3, 3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
+proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **78 suites, 4,372
+assertions headless** (4,306 at 2.7.2, 4,165 at 2.7.1, 4,153 at 2.7.0, 4,137 at 2.6.3, 4,005 at 2.6.2, 3,911 at 2.6.1, 3,809 at 2.6.0, 3,715 at 2.5.3, 3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
 tests, dropped while only the scalar path existed, are ported since 2.3.2.
 
 ## Next
@@ -475,8 +495,8 @@ roadmap says why):
 
 Each feature line closes with a sweep. The 2.7.x debt line is done: 2.7.0 (the vocoder's
 window-sized scratch), 2.7.1 (the untaken refactors and the docs debt) and 2.7.2 (the
-hardening gaps the docs pass found), and `cyrius audit` passes whole. Next is **2.8.0,
-the streaming resampler** (2.8.x, the live path).
+hardening gaps the docs pass found), and `cyrius audit` passes whole. 2.8.0, the streaming
+resampler, opened the 2.8.x live path. Next is **2.8.1, the low-latency filter options**.
 
 Waiting on something outside dhvani (2.x.x):
 - `voice_synth/bhava_bridge`, until bhava ports;

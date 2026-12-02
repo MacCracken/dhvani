@@ -1,7 +1,8 @@
 # dhvani — Roadmap
 
 > Open work only, in release order. What shipped is in [`CHANGELOG.md`](../../CHANGELOG.md):
-> the 2.4.x, 2.5.x, 2.6.x and 2.7.x lines are done (2.7.0 and 2.7.1 paid the debt). Live
+> the 2.4.x, 2.5.x, 2.6.x and 2.7.x lines are done (2.7.0 – 2.7.2 paid the debt), and 2.8.0
+> (the streaming resampler) has shipped. Live
 > state is in [`state.md`](state.md), per-module parity in
 > [`port-audit.md`](port-audit.md), and each module's decisions in
 > [`docs/decisions/`](../decisions/).
@@ -42,15 +43,6 @@
 
 ## 2.8.x — The live path
 
-- **2.8.0 — Streaming resampler** (amends ADR 017). Today dhvani resamples only whole
-  buffers. `DhResampler` does live rate conversion:
-  - a fixed source → target ratio;
-  - blocks of any size, with state across blocks;
-  - 0 bytes per block, and a reported latency.
-
-  It runs ADR 017's halfband and exact-phase polyphase stages. The offline
-  `dhvani_resample_multistage` is its oracle: the output must match it sample for sample
-  once the latency is trimmed.
 - **2.8.1 — Low-latency filter options:**
   - a minimum-phase design for 2.8.0's resampler (ADR 017);
   - minimum-phase (IIR allpass) halfbands for the oversampler (ADR 018);
