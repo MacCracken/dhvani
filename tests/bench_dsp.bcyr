@@ -13,8 +13,8 @@
 # 2.6.1 (three multistage, one sinc for comparison), the three saturation rows added
 # in 2.6.2 (1x, 2x, 4x), the clock-follower, MPE Reset All Controllers and G.711 i16 rows
 # added in 2.7.1, the three streaming-resampler rows added in 2.8.0 and the two
-# minimum-phase oversampler and two low-latency resampler rows added in 2.8.1: drop those
-# to run the file on an older tree. Inputs
+# minimum-phase oversampler, two low-latency resampler and one low-delay crossover rows
+# added in 2.8.1: drop those to run the file on an older tree. Inputs
 # are in-band sines so the in-place, repeated processing stays bounded. Links abaco +
 # the assembled bundle, as a consumer does.
 
@@ -47,6 +47,7 @@ var _strt = 0;
 var _strb = 0;
 var _dn = 0;
 var _mblp = 0;
+var _mbld = 0;     # the same crossovers, low-delay FIR at delay 255 (2.8.1)
 var _mbsc = 0;
 var _smfb = 0;
 var _smfp = 0;
@@ -125,6 +126,8 @@ fn b_strp() { return dhvani_stretcher_process(_strp, _st512); }
 fn b_strt() { dhvani_stretcher_push(_strt, _st512); return dhvani_stretcher_pull(_strt, _strb); }
 # row: linear-phase 3-band multiband (4095 taps), 512 stereo
 fn b_mblp() { return dhvani_mbcomp_process(_mblp, _st512); }
+# row: the same through the low-delay FIR crossover (4095 taps, centred at 255)
+fn b_mbld() { return dhvani_mbcomp_process(_mbld, _st512); }
 # row: IIR 3-band multiband keyed by a sidechain (the block itself), 512 stereo
 fn b_mbsc() { return dhvani_mbcomp_process_sidechain(_mbsc, _st512, _st512); }
 # row: parse a 10,000-event standard MIDI file
@@ -290,6 +293,7 @@ fn main() {
     _strb = dhvani_buffer_silence(2, 1024, 44100);
     _dn = dhvani_denoiser_new(2, 44100, 1024);
     _mblp = dhvani_mbcomp_new_linear_phase(mbx, 44100, 2, 4095);
+    _mbld = dhvani_mbcomp_new_low_delay(mbx, 44100, 2, 4095, 255);
     _mbsc = dhvani_mbcomp_new(mbx, 44100, 2);
     dhvani_mbcomp_enable_sidechain(_mbsc);
     var smf = dhvani_smf_new(1, 480);
@@ -396,6 +400,7 @@ fn main() {
     bench_block("denoise stereo 512  ", &b_dn, 2000);
     bench_block("denoise 1s stereo   ", &b_dn1s, 50);
     bench_block("mbcomp lp4095 st 512", &b_mblp, 2000);
+    bench_block("mbcomp ld4095 st 512", &b_mbld, 2000);
     bench_block("mbcomp keyed st 512 ", &b_mbsc, 5000);
     bench_block("smf parse 10k events", &b_smfp, 50);
     bench_block("smf write 10k events", &b_smfw, 50);

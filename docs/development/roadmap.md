@@ -2,7 +2,7 @@
 
 > Open work only, in release order. What shipped is in [`CHANGELOG.md`](../../CHANGELOG.md):
 > the 2.4.x, 2.5.x, 2.6.x and 2.7.x lines are done (2.7.0 – 2.7.2 paid the debt), and 2.8.0
-> (the streaming resampler) has shipped. Live
+> (the streaming resampler) and 2.8.1 (the low-latency filter options) have shipped. Live
 > state is in [`state.md`](state.md), per-module parity in
 > [`port-audit.md`](port-audit.md), and each module's decisions in
 > [`docs/decisions/`](../decisions/).
@@ -43,27 +43,6 @@
 
 ## 2.8.x — The live path
 
-- **2.8.1 — Low-latency filter options.** The resampler's low-latency plan (ADR 017) and
-  the oversampler's minimum-phase halfbands (ADR 018) are built. Still open, awaiting a
-  decision:
-  - **The multiband crossover (ADR 011).** A minimum-phase FIR crossover cannot sum flat,
-    as measured in 2.8.1:
-    - Made minimum phase band by band, the bands keep their isolation (about −157 dB).
-      But each band gets its own delay (the low band peaks about 680 samples in, the top
-      band 4), so the uncompressed sum has notches at the crossovers: −0.6 dB with two
-      crossovers, −17.7 dB with four, −42 dB with seven.
-    - Taking bands as differences of minimum-phase lowpasses instead leaks the lows into
-      the top band at only −10 dB.
-    - Steep low crossovers stay long whatever their phase.
-  - **The FIR form that does sum flat is a low-delay complementary split.** Each lowpass
-    is a pure delay d in its passband (an asymmetrically windowed sinc, d below the
-    half-length), and each band is a difference against z⁻ᵈ. The sum is z⁻ᵈ exactly, and
-    isolation trades against d:
-    - at 2 kHz, 1,023 taps: −60 dB at 2.6 ms, against 10.6 ms for linear phase;
-    - at 100 Hz, 4,095 taps: −43 dB at 21 ms, against 42.6 ms;
-    - LR4 (the IIR crossover, 0 ms) is −48 dB at a quarter of the crossover.
-
-  The linear-phase forms stay the default.
 - **2.8.2 — Graph-node forms.** Only the multiband compressor has one (2.4.3). Add a node
   form, reporting its latency so the graph's delay compensation lines up, for:
   - the oversampler with its stage;
@@ -72,8 +51,8 @@
   - the real-time pitch shift, with the stretch fixed at 1;
   - the zero-latency stages: compressor, limiter and saturator.
 
-  This comes after 2.8.1, so each node wraps its processor's final form and is tested in
-  both phase modes. Each amends its processor's ADR. The resampler stays outside the
+  Each node wraps its processor's final form and is tested in every phase mode 2.8.1
+  added: the oversampler's minimum-phase chain, and the crossover's low-delay split. Each amends its processor's ADR. The resampler stays outside the
   graph, which runs at one rate.
 
   **Nodes must report live state first** (found by the 2.7.1 docs pass). A graph node's

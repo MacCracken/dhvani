@@ -21,6 +21,13 @@
 #         convolver. Band 0 is lowpass 0, band k the difference of lowpasses k and k-1, and
 #         band N-1 the input delayed to match minus the last lowpass. The bands telescope:
 #         uncompressed, the sum is the input delayed by latency_frames(), to rounding.
+#       - Low-delay FIR (new_low_delay(), 2.8.1): the same split with every lowpass centred
+#         at `delay` frames instead of the half-length, its window rising over the first
+#         `delay` frames and falling over the rest. A lowpass is then close to a pure delay
+#         of `delay` in its passband, and its stopband shallower. The bands still telescope,
+#         so the sum is still the input delayed exactly (256 + delay frames); what `delay`
+#         trades is isolation. A minimum-phase FIR crossover would not sum flat: each band
+#         would get its own delay (ADR 011, amended in 2.8.1).
 #   - Each band runs through its own DhCompressor. Its detector sees its band, or with a
 #     sidechain (enable_sidechain + process_sidechain), the same band of the key signal,
 #     split by a second, identical splitter.
@@ -50,6 +57,7 @@ struct DhMbSplit {
     mode; channels; nb;
     lp_a; lp_b; hp_a; hp_b; ap;     # IIR: the LR4 stages per crossover, the compensation allpasses
     taps; convs; ir; lps; dly; dlen; dpos;   # FIR: tap count, convolvers, IR scratch, lowpass outputs, delay line
+    dcen;                           # FIR: the lowpasses' centre, (taps - 1) / 2 for linear phase
     bands;                          # vec of DhAudioBuffer scratch, one per band, DH_MBC_CHUNK frames each
 }
 
@@ -169,15 +177,19 @@ fn dh_mbs_new_iir(xs, sample_rate, channels) {
     return sp;
 }
 
-# write the linear-phase lowpass at fc (taps long, odd) into ir: the windowed sinc of cutoff
-# fc centred on (taps - 1) / 2, its window spanning the whole length, scaled to DC gain 1.
-fn dh_mbc_fir_design(ir, taps, fc, sample_rate) {
-    var d = (taps - 1) / 2;
+# write the lowpass at fc (taps long, odd) into ir: the windowed sinc of cutoff fc centred on
+# frame d, scaled to DC gain 1. Its Blackman-Harris window rises over frames 0 .. d and falls
+# over d .. taps - 1 (each half taken from the window of that half-width), so d =
+# (taps - 1) / 2 is the linear-phase lowpass, bit for bit, and a smaller d the low-delay one.
+fn dh_mbc_fir_design(ir, taps, fc, sample_rate, d) {
     var nu = f64_div(f64_mul(2.0, fc), f64_from(sample_rate));   # cutoff / Nyquist
-    var hw = f64_mul(nu, f64_from(d));
+    var hwl = f64_mul(nu, f64_from(d));
+    var hwr = f64_mul(nu, f64_from(taps - 1 - d));
     var sum = 0;
     var n = 0;
     while (n < taps) {
+        var hw = hwl;
+        if (n > d) { hw = hwr; }
         var h = f64_mul(nu, dhvani_resample_windowed_sinc(f64_mul(nu, f64_from(n - d)), hw));
         vec_set(ir, n, h);
         sum = f64_add(sum, h);
@@ -188,9 +200,10 @@ fn dh_mbc_fir_design(ir, taps, fc, sample_rate) {
     return 0;
 }
 
-# a FIR (linear-phase) splitter for crossovers xs; 0 on failure
+# a FIR splitter for crossovers xs, its lowpasses centred on frame dcen ((taps - 1) / 2:
+# linear phase); 0 on failure
 #must_use
-fn dh_mbs_new_fir(xs, sample_rate, channels, taps) {
+fn dh_mbs_new_fir(xs, sample_rate, channels, taps, dcen) {
     var nx = vec_len(xs);
     var nb = nx + 1;
     var sp = dh_mbs_alloc(DH_MBC_FIR, nb, sample_rate, channels);
@@ -201,7 +214,7 @@ fn dh_mbs_new_fir(xs, sample_rate, channels, taps) {
     var lps = vec_new();
     var j = 0;
     while (j < nx) {
-        dh_mbc_fir_design(ir, taps, vec_get(xs, j), sample_rate);
+        dh_mbc_fir_design(ir, taps, vec_get(xs, j), sample_rate, dcen);
         var cv = dhvani_conv_with_block_size(ir, DH_MBC_FIR_BLOCK, 1.0, sample_rate);
         if (cv == 0) { return 0; }
         # allocate the convolver's per-channel state now; its first process() would
@@ -213,10 +226,11 @@ fn dh_mbs_new_fir(xs, sample_rate, channels, taps) {
         j = j + 1;
     }
     # the top band's input, delayed to line up with the lowpasses
-    var dlen = DH_MBC_FIR_BLOCK + (taps - 1) / 2;
+    var dlen = DH_MBC_FIR_BLOCK + dcen;
     var dly = dh_vec_zeros(dlen * channels);
     if (vec_len(dly) != dlen * channels) { return 0; }
     DhMbSplit_set_taps(sp, taps);
+    DhMbSplit_set_dcen(sp, dcen);
     DhMbSplit_set_convs(sp, convs);
     DhMbSplit_set_ir(sp, ir);
     DhMbSplit_set_lps(sp, lps);
@@ -226,7 +240,7 @@ fn dh_mbs_new_fir(xs, sample_rate, channels, taps) {
     return sp;
 }
 
-# the splitter's latency, in frames: 0 (IIR) or the convolver block plus half the FIR
+# the splitter's latency, in frames: 0 (IIR) or the convolver block plus the FIR's centre
 #must_use
 fn dh_mbs_latency(sp) {
     if (DhMbSplit_mode(sp) == DH_MBC_IIR) { return 0; }
@@ -374,7 +388,7 @@ fn dh_mbs_redesign(sp, xs, sample_rate) {
     if (DhMbSplit_mode(sp) == DH_MBC_FIR) {
         var ir = DhMbSplit_ir(sp);
         while (j < nx) {
-            dh_mbc_fir_design(ir, DhMbSplit_taps(sp), vec_get(xs, j), sample_rate);
+            dh_mbc_fir_design(ir, DhMbSplit_taps(sp), vec_get(xs, j), sample_rate, DhMbSplit_dcen(sp));
             dhvani_conv_set_ir(vec_get(DhMbSplit_convs(sp), j), ir);
             j = j + 1;
         }
@@ -498,7 +512,32 @@ fn dhvani_mbcomp_new_linear_phase(crossovers, sample_rate, channels, taps) {
     if ((taps & 1) == 0) { return 0; }
     if (dhvani_is_err(dh_mbc_check(crossovers, sample_rate)) == 1) { return 0; }
     if (taps + DH_MBC_FIR_BLOCK > VEC_CAP_MAX / channels) { return 0; }
-    return dh_mbc_build(crossovers, sample_rate, channels, dh_mbs_new_fir(crossovers, sample_rate, channels, taps));
+    var sp = dh_mbs_new_fir(crossovers, sample_rate, channels, taps, (taps - 1) / 2);
+    return dh_mbc_build(crossovers, sample_rate, channels, sp);
+}
+
+# new_low_delay(crossovers, sample_rate, channels, taps, delay) -- the low-delay FIR
+# crossover (2.8.1): new_linear_phase()'s split with every lowpass centred at `delay` frames
+# (1 .. (taps - 1) / 2) instead of the half-length. The bands still sum to the input
+# delayed exactly, by latency_frames() = DH_MBC_FIR_BLOCK + delay; a smaller delay costs
+# isolation between the bands. At 48 kHz, a 2 kHz crossover with 1023 taps is about 60 dB
+# down a quarter-crossover away at delay 127 (2.6 ms), and a 100 Hz one with 4095 taps
+# about 43 dB at delay 1023 (21 ms); linear phase (delay (taps - 1) / 2) is far deeper.
+# delay = (taps - 1) / 2 is new_linear_phase(), bit for bit. 0 on bad arguments, as
+# new_linear_phase().
+#must_use
+fn dhvani_mbcomp_new_low_delay(crossovers, sample_rate, channels, taps, delay) {
+    if (channels < 1) { return 0; }
+    if (channels > VEC_CAP_MAX / DH_MBC_CHUNK) { return 0; }
+    if (taps < DH_MBC_MIN_TAPS) { return 0; }
+    if (taps > DH_MBC_MAX_TAPS) { return 0; }
+    if ((taps & 1) == 0) { return 0; }
+    if (delay < 1) { return 0; }
+    if (delay > (taps - 1) / 2) { return 0; }
+    if (dhvani_is_err(dh_mbc_check(crossovers, sample_rate)) == 1) { return 0; }
+    if (taps + DH_MBC_FIR_BLOCK > VEC_CAP_MAX / channels) { return 0; }
+    var sp = dh_mbs_new_fir(crossovers, sample_rate, channels, taps, delay);
+    return dh_mbc_build(crossovers, sample_rate, channels, sp);
 }
 
 # enable_sidechain() -- allocate the key splitter (a twin of the main one), so that
@@ -512,7 +551,7 @@ fn dhvani_mbcomp_enable_sidechain(self) {
     var ch = DhMultibandCompressor_channels(self);
     var ks = 0;
     if (DhMbSplit_mode(sp) == DH_MBC_IIR) { ks = dh_mbs_new_iir(xs, sr, ch); }
-    else { ks = dh_mbs_new_fir(xs, sr, ch, DhMbSplit_taps(sp)); }
+    else { ks = dh_mbs_new_fir(xs, sr, ch, DhMbSplit_taps(sp), DhMbSplit_dcen(sp)); }
     if (ks == 0) { return DHVANI_ERR_OTHER; }
     DhMultibandCompressor_set_key_split(self, ks);
     return DHVANI_ERR_NONE;
@@ -774,10 +813,23 @@ fn dhvani_mbcomp_crossover(self, i) {
 #must_use
 fn dhvani_mbcomp_latency_frames(self) { return dh_mbs_latency(DhMultibandCompressor_split(self)); }
 
-# is_linear_phase() -- 1 for an instance from new_linear_phase(), else 0.
+# is_linear_phase() -- 1 for a FIR crossover centred on its half-length (new_linear_phase(),
+# or new_low_delay() at that delay), else 0.
 #must_use
 fn dhvani_mbcomp_is_linear_phase(self) {
-    if (DhMbSplit_mode(DhMultibandCompressor_split(self)) == DH_MBC_FIR) { return 1; }
+    var sp = DhMultibandCompressor_split(self);
+    if (DhMbSplit_mode(sp) != DH_MBC_FIR) { return 0; }
+    if (DhMbSplit_dcen(sp) == (DhMbSplit_taps(sp) - 1) / 2) { return 1; }
+    return 0;
+}
+
+# is_low_delay() -- 1 for a FIR crossover centred before its half-length (new_low_delay()),
+# else 0.
+#must_use
+fn dhvani_mbcomp_is_low_delay(self) {
+    var sp = DhMultibandCompressor_split(self);
+    if (DhMbSplit_mode(sp) != DH_MBC_FIR) { return 0; }
+    if (DhMbSplit_dcen(sp) < (DhMbSplit_taps(sp) - 1) / 2) { return 1; }
     return 0;
 }
 

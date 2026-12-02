@@ -1,7 +1,8 @@
 # ADR 011: multiband extras — a linear-phase crossover, a sidechain, band solo / mute, a graph node
 
 ## Status
-**Accepted** (2026-12-01, 2.4.3). This amends ADR 007, and closes the 2.4.x "Advanced
+**Accepted** (2026-12-01, 2.4.3). **Amended in 2.8.1:** a low-delay FIR crossover,
+`new_low_delay()`, in place of the planned minimum-phase one. This amends ADR 007, and closes the 2.4.x "Advanced
 DSP" line (`roadmap.md`). There is no rust-old oracle. The references are the 2.4.2
 module itself (the IIR path must not move a bit) and analytic properties: telescoping
 bands, symmetric impulse responses, and self-keying equal to plain processing.
@@ -81,3 +82,81 @@ built two ways, and that a sidechain can have a twin of.
   - a minimum-phase FIR option (lower latency, not linear);
   - per-band lookahead;
   - a stereo-linked key from a different channel count.
+
+## Amended in 2.8.1 (a low-delay FIR crossover)
+
+The "Not done" list above had "a minimum-phase FIR option (lower latency, not linear)".
+The roadmap scheduled it for 2.8.1. Measured first, a minimum-phase FIR crossover cannot
+work, and a low-delay one can.
+
+### Why not minimum phase
+
+Measured on Blackman-Harris windowed-sinc lowpasses at 48 kHz.
+- **Bands made minimum phase one by one.**
+  - They keep the linear-phase isolation, about −157 dB.
+  - But each band gets its own delay: with crossovers at 100 / 400 / 2000 / 8000 Hz and
+    4,095 taps, the low band peaks about 680 samples in and the top band 4.
+  - So uncompressed, the bands no longer add back to flat. The sum has notches at the
+    crossovers: −0.6 dB with two crossovers, −17.7 dB with four, −42 dB with seven.
+- **Bands as differences of minimum-phase lowpasses.**
+  - The sum stays exact, since the bands telescope.
+  - But a minimum-phase lowpass lags in phase across its own passband. So the top band,
+    the input minus the last lowpass, keeps the lows at only −10 dB.
+- **Neither fixes the latency.** A steep low crossover is long whatever its phase.
+
+A split sums to a pure delay only when its bands share one phase response. Linear phase is
+one such case. The Linkwitz-Riley IIR tree is the other, with flat magnitude through
+shared allpasses.
+
+### Decision
+
+1. **`dhvani_mbcomp_new_low_delay(crossovers, sample_rate, channels, taps, delay)`.** It is
+   the linear-phase split with every lowpass centred at `delay` frames (1 .. (taps − 1) / 2)
+   instead of the half-length.
+   - The window rises over the first `delay` frames and falls over the rest. Each half is
+     the Blackman-Harris window of that half-width, so `dh_mbc_fir_design` gained a centre
+     argument.
+   - In its passband the lowpass is close to a pure delay of `delay` frames. That makes
+     each band, the difference of two lowpasses, close to the band itself.
+2. **The bands still telescope.** Uncompressed, the sum is the input delayed by exactly
+   256 + `delay` frames (`latency_frames()`, as the graph node reports it), to rounding.
+   What `delay` costs is isolation:
+
+   | crossover, taps | delay | latency at 48 kHz | top band at fc / 4 | low band at 4 fc |
+   |---|---:|---:|---:|---:|
+   | 2 kHz, 1,023 | 511 (linear) | 16 ms | −137 dB | −142 dB |
+   | 2 kHz, 1,023 | 255 | 10.6 ms | −73 dB | −97 dB |
+   | 2 kHz, 1,023 | 127 | 8 ms | −60 dB | −84 dB |
+   | 2 kHz, 1,023 | 63 | 6.6 ms | −46 dB | −72 dB |
+   | 100 Hz, 4,095 | 2,047 (linear) | 48 ms | −130 dB | −142 dB |
+   | 100 Hz, 4,095 | 1,023 | 27 ms | −42 dB | −69 dB |
+   | 100 Hz, 4,095 | 511 | 16 ms | −31 dB | −56 dB |
+
+   The latencies include the convolver's 256-frame block. For comparison, the IIR
+   crossover (LR4, 0 ms) is about −48 dB a quarter of the crossover away.
+3. **At `delay` = (taps − 1) / 2 it is `new_linear_phase()`, bit for bit.**
+   - `is_linear_phase()` reports 1 for any FIR crossover centred on its half-length.
+   - `is_low_delay()` reports 1 for one centred before it.
+   - The sidechain's twin, `set_crossovers` and `set_sample_rate` keep the centre.
+4. **The linear-phase crossover is unchanged.** An A/B against the 2.8.0 module, compiled
+   beside it under other names, gave the same bits over 24 configurations (1–4
+   crossovers, mono and stereo, 255–1,279 taps, active band settings, one with the
+   sidechain enabled).
+
+### Verification
+
+`tests/multiband.tcyr`, `low_delay`, 27 assertions:
+- the refusals and the latency;
+- the half-length case equal to linear phase, bit for bit;
+- the uncompressed sum a pure delay (≤ 1e-9) with 2, 4 and 8 bands, delays 1–300;
+- isolation at the documented points, and the trade against linear phase;
+- the low band's impulse peaking at 256 + `delay`;
+- DC at gain 1;
+- the self-keyed sidechain equal to `process()`;
+- `set_crossovers` keeping the delay, and 0 bytes per call;
+- after `reset`, the output of a new instance at the moved crossovers;
+- host blocks of any size giving the same bits.
+
+**Mutation check:** 12 mutants (the window's two halves, the delay line's length, the
+centre kept through the sidechain, redesign and constructors, the bounds and the two
+predicates), all caught.
