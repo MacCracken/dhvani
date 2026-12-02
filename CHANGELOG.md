@@ -7,6 +7,97 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.7.0] — window-sized scratch for the offline phase vocoder
+
+The first release of the 2.7.x debt line (`roadmap.md`). The offline time stretch and pitch
+shift kept output-long scratch: two accumulators the length of the output, and for a pitch
+shift the whole stretched signal as well. That came to about 3.4 GB for a 10-minute stereo
+pitch shift at ×4. They now run the real-time stretcher's engine, whose scratch is one
+window per channel. The output is unchanged bit for bit, but for pitch exactly 1 (below).
+No dependency or toolchain change (cyrius 6.7.18).
+
+**77 suites, 4,153 assertions, all green headless** (the CI shape; 2.6.3 had 77 /
+4,137). New: 16 in `tests/stretch.tcyr` (69 → 85).
+- **Checked against 2.6.3:** run on the 2.6.3 sources, the new scratch and pitch-1 groups
+  fail (the scratch doubles from 1 s to 2 s: 2.97 → 5.79 MB). The equality group passes
+  there, as it must: the 2.6.3 loop is its reference.
+- `cyrius audit`: fmt, lint, tests and benches pass. Its docs check still fails on the 463
+  older undocumented fns: 2.7.0 adds none, and the fns it removes were documented.
+
+### Changed — `dhvani_time_stretch*` / `dhvani_pitch_shift*` (ADRs 008, 009)
+
+- **The offline calls drive the streaming engine.** They feed the buffer through
+  `DhStretcher` one window at a time, pull into the output as it comes, then call
+  `finish()` and pull the rest.
+  - They moved from `src/stretch.cyr` to the end of `src/stretch_rt.cyr`.
+  - `src/stretch.cyr` keeps what both paths share: the vocoder frame, phase locking and
+    read-back kernel.
+  - Their signatures, ranges and contract are unchanged.
+- **Memory**, for 2 s of stereo at 44.1 kHz, window 2048, ×4:
+
+  | call | 2.6.3 | 2.7.0 | of which output |
+  |------|------:|------:|----------------:|
+  | pitch shift ×4 | 12.85 MB | 2.02 MB | 1.41 MB |
+  | time stretch ×4 | 11.44 MB | 6.26 MB | 5.64 MB |
+
+  The scratch is about 0.6 MB at any length, where it was about 11.4 MB here and grew
+  with the length.
+- **Speed: 3–5% slower offline** (`BENCHMARKS.md`, 2.7.0). On 1 s of stereo the 1.25×
+  stretch goes from 146 to 151 ms and +3 semitones from 181 to 187 ms. The real-time rows
+  are unchanged.
+  - About half is the engine reading each input sample through an accessor call.
+    Hoisting that read is a 2.7.1 item, and a trial took the gap to 1.5–2%.
+  - The rest is the engine's FIFO copies and accumulator slides.
+- **Pitch exactly 1** (0 semitones, or factor 1.0) now returns the stretch's own
+  samples.
+  - The whole-buffer path ran the sinc read-back there. Its weights at whole crossings
+    are sin(πk) / (πk), about 1e-17 rather than 0, so it moved the samples by up to
+    1.1e-16.
+  - The real-time stretcher already returned the samples themselves, so the two paths
+    now agree there too.
+- **Rates.** The offline calls still take any rate ≥ 1. They build the engine with
+  `dh_str_build`, which is `dhvani_stretcher_new` without its 768 kHz cap on the rate. The
+  engine stores the rate but never reads it.
+- **Removed (internal):** `dh_pv_stretch`, `dh_pv_channel`, `dh_pv_read_at` and
+  `dh_pv_apos`. `tests/stretch.tcyr` keeps the first three, with the frame position, as
+  its `ref_*` reference.
+
+### Tests
+
+- **`tests/stretch.tcyr`, three new groups (+16):**
+  - **`engine_equals_whole_buffer`:** the 2.6.3 whole-buffer loop, kept as a test-side
+    reference (`ref_stretch`, `ref_pitch`), against the offline calls, bit for bit:
+    - 135 calls: 1–3 channels, 1 / 255 / 256 / 257 / 2000 frames, factors 0.25–4,
+      window 256;
+    - 1 s of stereo at the default window, stretched 1.25× and shifted +3 semitones;
+    - NaN, +Inf and 1e300 samples;
+    - frames short of the storage;
+    - rates 1 and 50 MHz.
+  - **`pitch_one_reads_the_stretch`:** factor 1 and 0 semitones give the stretch's
+    samples, within 1e-15 of the whole-buffer read-back.
+  - **`scratch_is_window_sized`:** the bytes past the output are the same for 1 s and
+    2 s, for a pitch shift and a stretch, and under 1 MB for stereo at window 2048.
+- **`tests/stretch_rt.tcyr`:** its "same bits as offline" groups now show that any push
+  and pull blocks give what window-sized blocks give. The header says so.
+- **A one-off A/B against the 2.6.3 module,** compiled beside the new one under other
+  names, compared 788 calls across the same ranges. They matched bit for bit, and within
+  1.1e-16 at pitch exactly 1.
+- **Mutation check:** 13 mutants of the offline driver and `dh_str_build`, all caught:
+  - skipping `finish()`, or the pull after it;
+  - the output length from the pitch instead of the stretch;
+  - the stretch and pitch swapped in either entry point, or either left unset;
+  - the output offset not advanced;
+  - a fixed 256 window;
+  - the rate cap dropped from `new()`, or added to `dh_str_build`;
+  - a fixed output rate;
+  - feeding one frame past the input.
+
+  Not run, because they are equivalent:
+  - the feed's block size, since the engine gives the same bits for any blocks;
+  - the vec-cap and empty-buffer shortcuts, which return what the path without them
+    returns;
+  - the no-progress and length guards, which cannot fire.
+
 ## [2.6.3] — the 2.6.x close-out: three ADR 005 fixes and a P(-1) sweep
 
 2.6.3 has two parts:

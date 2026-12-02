@@ -1,8 +1,13 @@
-# stretch.cyr -- time stretch and pitch shift: a phase vocoder, buffer to buffer.
-# New in 2.4.0 (roadmap 2.4.x "Advanced DSP"). rust-old has no time stretch or pitch shift,
-# so there is no oracle; the design is docs/decisions/008-phase-vocoder.md.
+# stretch.cyr -- the phase-vocoder core: the analysis / synthesis frame, phase locking and
+# the pitch read-back kernel. New in 2.4.0 (roadmap 2.4.x "Advanced DSP"). rust-old has no
+# time stretch or pitch shift, so there is no oracle; the design is
+# docs/decisions/008-phase-vocoder.md.
 # L2: deps error + simd + buffer + fft (dhvani_fft_in_place) + resample
 # (dhvani_resample_windowed_sinc).
+#
+# The entry points are in stretch_rt.cyr: the streaming engine (2.4.1) and, since 2.7.0, the
+# offline dhvani_time_stretch* / dhvani_pitch_shift* calls, which run a buffer through that
+# engine. This file is what both run per frame and per output sample. The method:
 #
 # Time stretch, per channel (channels are independent):
 #   - Analysis: periodic-Hann frames of N samples. Frame m reads the input at
@@ -32,10 +37,7 @@
 # result back at p samples per output sample through a windowed sinc, low-passed at 1/p
 # when p > 1. Frequencies scale by p and the length is the input's.
 #
-# Contract: a new buffer (the input is not modified), or 0 on bad arguments. A non-finite
-# input sample is read as 0, and a non-finite output sample comes out as 0. This is an
-# offline API: it allocates the output plus O(N + output) scratch per call. The real-time
-# form is roadmap 2.4.1.
+# A non-finite input sample is read as 0, and a non-finite output sample comes out as 0.
 
 var DH_PV_WINDOW = 2048;        # default analysis/synthesis window (samples)
 var DH_PV_MIN_WINDOW = 256;
@@ -101,12 +103,6 @@ fn dh_pv_scratch_new(n) {
     DhPvScratch_set_peaks(sc, dh_vec_zeros(n / 2 + 1));
     DhPvScratch_set_peak_psi(sc, dh_vec_zeros(n / 2 + 1));
     return sc;
-}
-
-# analysis position of frame m: round(m * hs / ratio)
-#must_use
-fn dh_pv_apos(m, hs, ratio) {
-    return f64_to(f64_floor(f64_add(f64_div(f64_mul(f64_from(m), f64_from(hs)), ratio), F64_HALF)));
 }
 
 # psp (the previous frame's synthesis phases) -> this frame's, with identity phase locking.
@@ -247,139 +243,6 @@ fn dh_pv_synth(sc, nw, php, psp, first, ha) {
     return 0;
 }
 
-# one channel: input channel c of `sp` (interleaved, ch channels, n frames) stretched by
-# `ratio` into channel c of `op` (interleaved, ch channels, out_frames frames). `acc` and
-# `norm` are zeroed by the caller and hold (frames_m - 1) * hs + N samples.
-fn dh_pv_channel(sc, sp, ch, c, n, ratio, nw, out_frames, nframes, acc, norm, op) {
-    var hs = nw / 4;
-    var half = nw / 2;
-    var wp = dh_vec_data(DhPvScratch_window(sc));
-    var re = DhPvScratch_real(sc);
-    var im = DhPvScratch_imag(sc);
-    var rp = dh_vec_data(re);
-    var ip = dh_vec_data(im);
-    var php = dh_vec_data(DhPvScratch_phase_in(sc));
-    var psp = dh_vec_data(DhPvScratch_phase_out(sc));
-    var ap = dh_vec_data(acc);
-    var a_prev = 0;
-    var m = 0;
-    while (m < nframes) {
-        var a = dh_pv_apos(m, hs, ratio);
-        # windowed analysis frame, centred on input sample a; a non-finite sample reads 0
-        var i = 0;
-        while (i < nw) {
-            var idx = a + i - half;
-            var x = 0;
-            if (idx >= 0) {
-                if (idx < n) {
-                    x = load64(sp + (idx * ch + c) * 8);
-                    if (dhvani_is_finite(x) == 0) { x = 0; }
-                }
-            }
-            store64(rp + i * 8, f64_mul(x, load64(wp + i * 8)));
-            store64(ip + i * 8, 0);
-            i = i + 1;
-        }
-        dh_pv_synth(sc, nw, php, psp, m == 0, a - a_prev);
-        # overlap-add the synthesized frame at m * hs
-        var base = ap + m * hs * 8;
-        i = 0;
-        while (i < nw) {
-            store64(base + i * 8, f64_add(load64(base + i * 8), load64(rp + i * 8)));
-            i = i + 1;
-        }
-        a_prev = a;
-        m = m + 1;
-    }
-    # normalize by the summed squared window; output sample j is accumulator sample j + N/2
-    var np = dh_vec_data(norm);
-    var j = 0;
-    while (j < out_frames) {
-        var s = load64(ap + (j + half) * 8);
-        var d = load64(np + (j + half) * 8);
-        var y = 0;
-        if (f64_gt(d, 0.000000001) == 1) { y = f64_div(s, d); }
-        if (dhvani_is_finite(y) == 0) { y = 0; }
-        store64(op + (j * ch + c) * 8, y);
-        j = j + 1;
-    }
-    return 0;
-}
-
-# the core of time stretch: buf (checked) by ratio (checked) with window nw (checked).
-#must_use
-fn dh_pv_stretch(buf, ratio, nw) {
-    var ch = DhAudioBuffer_channels(buf);
-    var sr = DhAudioBuffer_sample_rate(buf);
-    var n = DhAudioBuffer_frames(buf);
-    var out_frames = f64_to(f64_floor(f64_add(f64_mul(f64_from(n), ratio), F64_HALF)));
-    if (n == 0) { out_frames = 0; }
-    if (out_frames > VEC_CAP_MAX / ch) { return 0; }
-    if (out_frames == 0) { return dhvani_buffer_silence(ch, 0, sr); }
-    var hs = nw / 4;
-    var half = nw / 2;
-    # frames until the last output sample (accumulator index out_frames - 1 + N/2) is covered
-    var nframes = (half + out_frames - 1) / hs + 1;
-    var span = (nframes - 1) * hs + nw;
-    if (span > VEC_CAP_MAX) { return 0; }
-    var out = dh_vec_zeros(out_frames * ch);
-    if (vec_len(out) != out_frames * ch) { return 0; }
-    var acc = dh_vec_zeros(span);
-    var norm = dh_vec_zeros(span);
-    if (vec_len(acc) != span) { return 0; }
-    if (vec_len(norm) != span) { return 0; }
-    var sc = dh_pv_scratch_new(nw);
-    # the summed squared window is the same for every channel
-    var wp = dh_vec_data(DhPvScratch_window(sc));
-    var np = dh_vec_data(norm);
-    var m = 0;
-    while (m < nframes) {
-        var base = np + m * hs * 8;
-        var i = 0;
-        while (i < nw) {
-            var w = load64(wp + i * 8);
-            store64(base + i * 8, f64_add(load64(base + i * 8), f64_mul(w, w)));
-            i = i + 1;
-        }
-        m = m + 1;
-    }
-    var sp = dh_vec_data(DhAudioBuffer_samples(buf));
-    var op = dh_vec_data(out);
-    var ap = dh_vec_data(acc);
-    var c = 0;
-    while (c < ch) {
-        if (c > 0) {
-            var z = ap;
-            var zend = ap + span * 8;
-            while (z < zend) { store64(z, 0); z = z + 8; }
-        }
-        dh_pv_channel(sc, sp, ch, c, n, ratio, nw, out_frames, nframes, acc, norm, op);
-        c = c + 1;
-    }
-    var ob = alloc(sizeof(DhAudioBuffer));
-    DhAudioBuffer_set_samples(ob, out);
-    DhAudioBuffer_set_channels(ob, ch);
-    DhAudioBuffer_set_sample_rate(ob, sr);
-    DhAudioBuffer_set_frames(ob, out_frames);
-    return ob;
-}
-
-# time_stretch_win(buf, ratio, window_size) -- buf lengthened (ratio > 1) or shortened
-# (ratio < 1) to round(frames * ratio) frames, pitch kept. ratio 0.25 .. 4; window_size a
-# power of two in 256 .. 65536 (larger: smoother tones, more smeared attacks). 0 on bad
-# arguments (a NaN ratio included).
-#must_use
-fn dhvani_time_stretch_win(buf, ratio, window_size) {
-    if (dh_pv_buf_ok(buf) == 0) { return 0; }
-    if (dh_pv_factor_ok(ratio) == 0) { return 0; }
-    if (dh_pv_window_ok(window_size) == 0) { return 0; }
-    return dh_pv_stretch(buf, ratio, window_size);
-}
-
-# time_stretch(buf, ratio) -- time_stretch_win with the default 2048-sample window.
-#must_use
-fn dhvani_time_stretch(buf, ratio) { return dhvani_time_stretch_win(buf, ratio, DH_PV_WINDOW); }
-
 # The read-back kernel as a table (2.4.1): the Blackman-Harris windowed sinc
 # (dhvani_resample_windowed_sinc) at DH_PV_SINC_RES points per zero crossing over
 # [0, DH_PV_SINC_HALF], plus one 0 guard entry. A weight is a linear interpolation between
@@ -470,62 +333,4 @@ fn dh_pv_read_one(dp, d0, lo, hi, pos, fs, reach, wp, op, ch) {
         c = c + 1;
     }
     return 0;
-}
-
-# read `src` (ch channels) back at `factor` samples per output sample into a new n-frame
-# buffer: output j is dh_pv_read_one at position j * factor over the whole source.
-#must_use
-fn dh_pv_read_at(src, factor, n) {
-    var ch = DhAudioBuffer_channels(src);
-    var sf = DhAudioBuffer_frames(src);
-    var sp = dh_vec_data(DhAudioBuffer_samples(src));
-    if (dh_pv_sinc_table() == 0) { return 0; }
-    var fs = dh_pv_read_fs(factor);
-    var reach = dh_pv_read_reach(fs);
-    var out = dh_vec_zeros(n * ch);
-    var wrow = dh_vec_zeros(2 * reach + 1);
-    if (vec_len(out) != n * ch) { return 0; }
-    if (vec_len(wrow) != 2 * reach + 1) { return 0; }
-    var op = dh_vec_data(out);
-    var wp = dh_vec_data(wrow);
-    var j = 0;
-    while (j < n) {
-        dh_pv_read_one(sp, 0, 0, sf - 1, f64_mul(f64_from(j), factor), fs, reach, wp, op + j * ch * 8, ch);
-        j = j + 1;
-    }
-    var ob = alloc(sizeof(DhAudioBuffer));
-    DhAudioBuffer_set_samples(ob, out);
-    DhAudioBuffer_set_channels(ob, ch);
-    DhAudioBuffer_set_sample_rate(ob, DhAudioBuffer_sample_rate(src));
-    DhAudioBuffer_set_frames(ob, n);
-    return ob;
-}
-
-# pitch_shift_ratio_win(buf, factor, window_size) -- every frequency times `factor`, the
-# length kept. factor 0.25 .. 4; window_size as time_stretch_win. 0 on bad arguments.
-#must_use
-fn dhvani_pitch_shift_ratio_win(buf, factor, window_size) {
-    if (dh_pv_buf_ok(buf) == 0) { return 0; }
-    if (dh_pv_factor_ok(factor) == 0) { return 0; }
-    if (dh_pv_window_ok(window_size) == 0) { return 0; }
-    var n = DhAudioBuffer_frames(buf);
-    if (n == 0) { return dhvani_buffer_silence(DhAudioBuffer_channels(buf), 0, DhAudioBuffer_sample_rate(buf)); }
-    var stretched = dh_pv_stretch(buf, factor, window_size);
-    if (stretched == 0) { return 0; }
-    return dh_pv_read_at(stretched, factor, n);
-}
-
-# pitch_shift_ratio(buf, factor) -- with the default 2048-sample window.
-#must_use
-fn dhvani_pitch_shift_ratio(buf, factor) { return dhvani_pitch_shift_ratio_win(buf, factor, DH_PV_WINDOW); }
-
-# pitch_shift(buf, semitones) -- every frequency moved by `semitones` (-24 .. 24, so a
-# factor of 2^(semitones/12)), the length kept. 0 on bad arguments (NaN included).
-#must_use
-fn dhvani_pitch_shift(buf, semitones) {
-    if (dh_in_range(semitones, f64_neg(24.0), 24.0) == 0) { return 0; }
-    var factor = f64_pow(2.0, f64_div(semitones, 12.0));
-    # +-24 semitones is 4 / 0.25; keep a last-bit pow error inside the factor range
-    factor = f64_clamp(factor, 0.25, 4.0);
-    return dhvani_pitch_shift_ratio(buf, factor);
 }

@@ -100,3 +100,53 @@ roadmap. dhvani already has the parts a frequency-domain method needs:
     lost, and the frames after it are the clean signal's.
   - Finite input is unchanged bit for bit. The real-time stretcher shares this code
     (ADR 009).
+
+## Amended in 2.7.0 (window-sized scratch)
+
+- **The offline calls run the streaming engine.** `dhvani_time_stretch*` and
+  `dhvani_pitch_shift*` now feed the whole buffer through ADR 009's stretcher one window
+  at a time, pulling into the output as it comes, then call `finish()` and pull the rest.
+  - They moved to `src/stretch_rt.cyr`, after the engine.
+  - `src/stretch.cyr` keeps what both paths run per frame and per output sample: the
+    analysis and synthesis frame, the phase locking and the read-back kernel.
+- **Memory is O(window), plus the output.** Decision 1 above said O(window + output)
+  scratch. In fact the scratch was O(output):
+  - two output-long accumulators (the overlap-added frames and the summed squared
+    window);
+  - for a pitch shift, also the whole stretched signal, factor × the input, every
+    channel.
+
+  Now the scratch is the engine's: its FIFOs, phase rows and one window of accumulator per
+  channel, whatever the length. Measured for 2 s of stereo at 44.1 kHz, window 2048, ×4
+  (the output is 1.41 MB for the pitch shift and 5.64 MB for the stretch):
+
+  | call | 2.6.3 | 2.7.0 |
+  |------|------:|------:|
+  | pitch shift ×4 | 12.85 MB | 2.02 MB |
+  | time stretch ×4 | 11.44 MB | 6.26 MB |
+
+  That is about 0.6 MB of scratch in place of 11.4 MB. A 10-minute stereo pitch shift at ×4
+  needed about 3.4 GB of scratch on top of its 0.42 GB output.
+- **The output is unchanged, bit for bit, but for pitch exactly 1.**
+  - At pitch 1 every output position is whole, and the engine reads the stretched sample
+    itself.
+  - The whole-buffer path ran the sinc read-back there. The read-back's weights at whole
+    crossings are sin(πk) / (πk), about 1e-17 rather than 0, so it was off by up to
+    1.1e-16.
+  - The real-time stretcher already did this, so the two paths now agree there too.
+- **Checked.**
+  - `tests/stretch.tcyr` keeps the 2.6.3 whole-buffer loop as its reference. It runs
+    135 calls (1–3 channels, lengths either side of the window, factors 0.25–4) plus
+    edge cases, all bit for bit: 1 s stereo at the default window, NaN / Inf / 1e300
+    samples, frames short of the storage, and rates 1 and 50 MHz.
+  - It also asserts that the scratch is the same for 1 s and 2 s. On 2.6.3 the scratch
+    doubled, from 2.97 MB to 5.79 MB for a pitch shift ×2.
+  - A one-off A/B against the 2.6.3 module, compiled beside the new one under other
+    names, compared 788 calls: bit for bit, and within 1.1e-16 at pitch exactly 1.
+- **Rates.** The engine stores the sample rate but never reads it. The offline calls build
+  it without `new()`'s 768 kHz cap, so they still take any rate ≥ 1, as before.
+- **Cost: 3–5% slower offline** (`BENCHMARKS.md`, 2.7.0). That is the price of scratch
+  that no longer grows with the length.
+  - About half of it is the engine reading each input sample through an accessor call.
+    Hoisting that read is a 2.7.1 item.
+  - The rest is the engine's FIFO copies and accumulator slides.

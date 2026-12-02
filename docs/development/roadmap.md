@@ -1,7 +1,7 @@
 # dhvani — Roadmap
 
 > Open work only, in release order. What shipped is in [`CHANGELOG.md`](../../CHANGELOG.md):
-> the 2.4.x, 2.5.x and 2.6.x lines are done, and 2.6.3 closed the last of them. Live state
+> the 2.4.x, 2.5.x and 2.6.x lines are done, and 2.7.0 opened the 2.7.x debt line. Live state
 > is in [`state.md`](state.md), per-module parity in [`port-audit.md`](port-audit.md), and
 > each module's decisions in [`docs/decisions/`](../decisions/).
 >
@@ -22,8 +22,7 @@
 ## How the order is set
 
 1. **Debt before features, in the order that avoids rework.**
-   - The one resource defect goes first.
-   - The refactors come next, so the features that rework those modules start from the
+   - The refactors come first, so the features that rework those modules start from the
      new code.
    - The docs come last, so they describe the code as it ends up. The audit gate is
      still green before any feature work starts.
@@ -45,20 +44,15 @@
 
 ## 2.7.x — Debt
 
-- **2.7.0 — Phase-vocoder offline memory** (amends ADR 008). The offline vocoder's
-  span-long accumulators move to the real-time path's window-sized ones, which takes the
-  memory from O(span) to O(window).
-  - That saves about 1.8 GB on a 10-minute ×4 pitch shift.
-  - The 2.6.3 output is the oracle, and the release carries a memory bench.
-  - It goes first because it is a resource defect, not a refactor. The 2.10.x quality
-    work then builds on the window-sized form.
 - **2.7.1 — The 2.6.3 sweep's untaken refactors** (CHANGELOG `[2.6.3]`, *Not taken*):
   - the halfband decimator's interior / edge split, before 2.8.0 reuses those stages;
   - a single NaN scrub in the multiband FIR split;
   - the denoiser's locals;
   - a running clock-follower sum;
   - a single-pass MPE Reset All Controllers;
-  - the stretcher's per-sample accessor hoist;
+  - the stretcher's per-sample accessor hoist. Since 2.7.0 this is the offline path's
+    too, and a trial showed it recovers about half of 2.7.0's 3–5% offline slowdown
+    (`BENCHMARKS.md`, 2.7.0);
   - direct G.711 i16 loops.
 
   Each one stays only with a bench win and bit-identical output. The others are dropped,
@@ -128,7 +122,8 @@
 - **2.10.1 — Transients.** Detect onsets and reset the phase at them, offline and in real
   time, so a transient stops smearing over about one window (46 ms at 2048 / 44.1 kHz).
   - The reset hits every channel at once, inside 2.10.0's locked model.
-  - The offline path can use `onset.cyr`. The real-time path needs a streaming detector.
+  - Since 2.7.0 both paths run one engine, so the detector has to stream: `onset.cyr`
+    works on a whole buffer.
 - **2.10.2 — Formant preservation** for pitch shift. The spectral envelope stays in place
   while the pitch moves.
 - **2.10.3 — Close-out sweep.**

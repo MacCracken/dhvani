@@ -132,6 +132,34 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.7.0 — the offline vocoder on the streaming engine (A/B against 2.6.3)
+
+The same `tests/bench_dsp.bcyr`, run against the committed 2.6.3 bundle and the 2.7.0
+one. There were four runs per side: two with 2.7.0 first and two with 2.6.3 first, at a load
+average of 2.1–2.4. Each ratio is 2.6.3 / 2.7.0 per run, so below 1 means 2.7.0 is
+slower.
+
+| row | runs 1 / 2 / 3 / 4 | why |
+|-----|-------------------:|-----|
+| `stretch 1s st 1.25x` | 1.00 / 0.95 / 0.97 / 0.95 | the offline calls now run the engine (below) |
+| `pitch 1s st +3 st` | 0.97 / 0.97 / 0.96 / 0.96 | the same |
+| `rt pitch` / `rt stretch` | 0.98–1.04 | the engine itself is unchanged |
+| every other row | 0.94–1.08, no direction | untouched code; noise at this load |
+
+**The offline vocoder is 3–5% slower** (146 → 151 ms for the 1.25× stretch, 181 → 187 ms
+for the pitch shift). That pays for scratch that no longer grows with the length: for 2 s
+of stereo at ×4, 0.6 MB in place of 11.4 MB (ADR 008, *Amended in 2.7.0*).
+- **About half is the engine's input read.** `dh_str_pump` reads each windowed sample
+  through `dh_str_in_at`, a call plus four accessor loads, where the old loop did one
+  load.
+  - Hoisting it out of the loop is 2.7.1's "stretcher accessor hoist".
+  - A trial on a scratch copy of the bundle (same bits) ran 1.5–2% behind 2.6.3, against
+    3–5% without it.
+  - Three runs each, minimums: stretch 141.0 / 143.6 / 141.8 ms on 2.6.3, 149.3 / 148.6
+    / 145.9 on 2.7.0, and 146.0 / 144.5 / 143.7 hoisted.
+- **The rest is the engine's own bookkeeping.** It copies the input into its FIFO, slides
+  the window-sized accumulators each hop, and returns the output one frame per call.
+
 ## 2.6.3 — the close-out sweep (A/B against 2.6.2)
 
 The same `tests/bench_dsp.bcyr` and `tests/hotpath.bcyr`, run against the committed

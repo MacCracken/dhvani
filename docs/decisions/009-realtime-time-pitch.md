@@ -121,3 +121,20 @@ calls per tap.
   and the rest of the input was lost silently. It now pushes and pulls in chunks of
   max_block.
 - **The phase rows are cleared of non-finite values** (ADR 008).
+
+## Amended in 2.7.0 (the offline calls run this engine)
+
+- **The offline calls are now a driver for this engine** (ADR 008). They feed the whole
+  buffer in blocks of one window and pull into the output, and their scratch drops from
+  O(output) to this engine's O(window).
+- **The checks move.**
+  - The "same bits as offline" checks in `tests/stretch_rt.tcyr` now show that any push
+    and pull blocks give what window-sized blocks give.
+  - The independent reference is the 2.6.3 whole-buffer loop, which `tests/stretch.tcyr`
+    keeps and checks the offline calls against.
+- **Pitch exactly 1.** Decision 2 said the stream equals both offline entry points. At
+  pitch exactly 1 that was true for the stretch only: the offline pitch shift ran the
+  sinc read-back, which moved the samples by up to 1.1e-16. Both now read the stretched
+  sample itself.
+- **`dh_str_build`** is `new()` without the 768 kHz cap on the rate, for the offline calls,
+  which take any rate ≥ 1. `new()` keeps the cap.

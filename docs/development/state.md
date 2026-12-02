@@ -5,6 +5,19 @@
 
 ## Version
 
+**2.7.0** — **Window-sized scratch for the offline phase vocoder** (ADRs 008, 009), the
+first release of the 2.7.x debt line.
+- `dhvani_time_stretch*` / `dhvani_pitch_shift*` now drive the real-time stretcher's
+  engine. Their scratch is one window per channel, where it was output-long. For 2 s of
+  stereo at ×4 a pitch shift allocates 2.02 MB (12.85 MB before), 1.41 MB of it the
+  output.
+- The output is bit-identical to 2.6.3, checked against the old whole-buffer loop kept in
+  `tests/stretch.tcyr`. The one exception is pitch exactly 1, which now returns the
+  stretch's own samples, as the real-time path already did (≤ 1.1e-16 apart).
+- The offline calls are 3–5% slower. About half of that is the per-sample input accessor,
+  which 2.7.1 hoists.
+- No dependency or toolchain change.
+
 **2.6.3** — **The 2.6.x close-out.** Three ADR 005 fixes, plus a P(-1) sweep of the 19 files
 changed since 2.3.3: five parallel audits, every claim probed, and every fix with a
 regression test that fails on 2.6.2.
@@ -291,6 +304,9 @@ externalized from the dist like the Wave F siblings; stdlib gained only `hashmap
 (the dictionary `map_*`) — not `mmap`/`bayan` (unreachable, DCE-prune). Parity `tests/g2p.tcyr` (14 one-for-one) +
 `tests/bundle_g2p.tcyr`. **Full CI suite: 1692 assertions across 64 top-level
 suites, all green on 6.4.12** (+ `tests/hw/device.tcyr`, HW-gated, excluded from CI).
+**As of 2.7.0: 77 suites green on 6.7.18**: 4,153 assertions headless (the CI shape).
+- New since 2.6.3: +16 in `tests/stretch.tcyr` (69 -> 85).
+
 **As of 2.6.3: 77 suites green on 6.7.18**: 4,137 assertions headless (the CI shape).
 - New since 2.6.2: 132 regression assertions in 15 suites (the close-out sweep).
 
@@ -409,9 +425,9 @@ roadmap says why):
 - **2.10.x, phase-vocoder quality;**
 - **2.11.x, formats and spatial audio.**
 
-Each feature line closes with a sweep. Next is **2.7.0, the phase-vocoder offline
-memory**: O(span) → O(window), about 1.8 GB saved on a 10-minute ×4 pitch shift, with the
-2.6.3 output as the oracle.
+Each feature line closes with a sweep. 2.7.0 (the vocoder's window-sized scratch) is done.
+Next is **2.7.1, the 2.6.3 sweep's untaken refactors**, each kept only with a bench win
+and bit-identical output.
 
 Waiting on something outside dhvani (2.x.x):
 - `voice_synth/bhava_bridge`, until bhava ports;

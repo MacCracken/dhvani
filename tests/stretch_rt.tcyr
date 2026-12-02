@@ -1,7 +1,9 @@
 # stretch_rt.tcyr -- tests for src/stretch_rt.cyr (new in 2.4.1; no rust-old oracle).
-# The reference is the offline vocoder (tests/stretch.tcyr checks that one analytically):
-# with fixed settings the stream must equal dhvani_time_stretch_win /
-# dhvani_pitch_shift_ratio_win bit for bit, whatever the push and pull block sizes. On top:
+# The reference is the offline vocoder: with fixed settings the stream must equal
+# dhvani_time_stretch_win / dhvani_pitch_shift_ratio_win bit for bit, whatever the push and
+# pull block sizes. Since 2.7.0 those calls run this engine in window-sized blocks, so this
+# checks that any blocks give what those blocks give. tests/stretch.tcyr checks the offline
+# calls against the 2.6.3 whole-buffer loop and against the analytic references. On top:
 # the real-time contract (prime, then full blocks; 0 bytes per call), the latency bound,
 # settings changed mid-stream, and the argument and finish rules.
 # Design: docs/decisions/009-realtime-time-pitch.md.

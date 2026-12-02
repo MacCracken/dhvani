@@ -1,7 +1,9 @@
-# stretch_rt.cyr -- real-time time stretch and pitch shift: the 2.4.0 phase vocoder, streamed.
-# New in 2.4.1 (roadmap 2.4.x). No rust-old oracle; the design is
-# docs/decisions/009-realtime-time-pitch.md. L2: deps error + simd + buffer + fft +
-# resample + stretch (dh_pv_synth, the read-back kernel).
+# stretch_rt.cyr -- time stretch and pitch shift: the 2.4.0 phase vocoder as a streaming
+# engine, and the offline buffer-to-buffer calls that run on it. Engine new in 2.4.1
+# (roadmap 2.4.x); the offline calls moved here from stretch.cyr in 2.7.0. No rust-old
+# oracle; the designs are docs/decisions/008-phase-vocoder.md and
+# 009-realtime-time-pitch.md. L2: deps error + simd + buffer + fft + resample + stretch
+# (dh_pv_synth, the read-back kernel).
 #
 # The caller pushes input frames and pulls output frames, in blocks of any size; tempo
 # (`stretch`, output duration / input duration) and pitch can change between calls.
@@ -10,10 +12,15 @@
 #     samples. The pitch read-back pulls output from that one.
 #   - Every frame, phase row and FIFO is allocated in new(): push, pull, process and the
 #     setters allocate nothing.
-#   - With fixed settings, the output equals the offline dhvani_time_stretch /
-#     dhvani_pitch_shift_ratio output bit for bit, for any block sizes: the same frame
-#     positions, the same per-frame code (dh_pv_synth), the same read-back
-#     (dh_pv_read_one). tests/stretch_rt.tcyr checks this.
+#   - With fixed settings, the output is the 2.4.0 whole-buffer vocoder's bit for bit, for
+#     any block sizes: the same frame positions, the same per-frame code (dh_pv_synth), the
+#     same read-back (dh_pv_read_one). tests/stretch.tcyr keeps that whole-buffer loop as
+#     the reference for the offline calls, and tests/stretch_rt.tcyr checks that any push
+#     and pull blocks give the offline calls' output.
+#     - The one exception is pitch exactly 1, where a whole position reads its stretched
+#       sample instead of a sinc read-back of it. The read-back's weights at a whole
+#       number of crossings are sin(pi k) / (pi k), about 1e-17 rather than 0, so the two
+#       differ in the last bits.
 #   - Output frame 0 lines up with input frame 0; the price is lookahead. A live input
 #     reaches the output latency_frames() input frames later. prime() pushes that much
 #     silence, after which process() returns full blocks.
@@ -144,9 +151,17 @@ fn dh_str_fill0(v, n) {
 # will push or pull in one call (larger calls are accepted in part; see push / pull).
 #must_use
 fn dhvani_stretcher_new(channels, sample_rate, window_size, max_block) {
-    if (channels < 1) { return 0; }
     if (sample_rate < 1) { return 0; }
     if (sample_rate > DH_MAX_SAMPLE_RATE) { return 0; }
+    return dh_str_build(channels, sample_rate, window_size, max_block);
+}
+
+# new() without the cap on the rate: the offline API takes any rate >= 1, as it did before
+# 2.7.0. The stretcher stores the rate but never reads it.
+#must_use
+fn dh_str_build(channels, sample_rate, window_size, max_block) {
+    if (channels < 1) { return 0; }
+    if (sample_rate < 1) { return 0; }
     if (dh_pv_window_ok(window_size) == 0) { return 0; }
     if (max_block < 1) { return 0; }
     if (max_block > DH_STR_MAX_BLOCK) { return 0; }
@@ -640,3 +655,95 @@ fn dhvani_stretcher_frames_out(self) { return DhStretcher_out_total(self); }
 # is_finished() -- 1 after finish(), until reset().
 #must_use
 fn dhvani_stretcher_is_finished(self) { return DhStretcher_finished(self); }
+
+# ---- the offline API (moved here from stretch.cyr in 2.7.0) ----
+#
+# The buffer-to-buffer calls run the whole buffer through this engine: feed it in blocks of
+# one window, pull into the output as it comes, then finish() and pull the rest. With fixed
+# settings the engine's output is the 2.4.0 offline vocoder's bit for bit (the same frame
+# positions, dh_pv_synth and read-back; tests/stretch.tcyr keeps that whole-buffer loop as
+# its reference). The scratch is the engine's, O(window) per channel, where the whole-buffer
+# loop held two output-long accumulators, and a pitch shift also the whole stretched
+# signal: about 3.4 GB for a 10-minute stereo x4 pitch shift at 44.1 kHz.
+
+# buf stretched by `stretch` with every frequency times `pitch` (one of them 1; buf,
+# both factors and window nw checked by the caller): a new buffer of round(frames *
+# stretch) frames, or 0.
+#must_use
+fn dh_pv_offline(buf, stretch, pitch, nw) {
+    var ch = DhAudioBuffer_channels(buf);
+    var sr = DhAudioBuffer_sample_rate(buf);
+    var n = DhAudioBuffer_frames(buf);
+    var out_frames = f64_to(f64_floor(f64_add(f64_mul(f64_from(n), stretch), F64_HALF)));
+    if (n == 0) { out_frames = 0; }
+    if (out_frames > VEC_CAP_MAX / ch) { return 0; }
+    if (out_frames == 0) { return dhvani_buffer_silence(ch, 0, sr); }
+    var self = dh_str_build(ch, sr, nw, nw);
+    if (self == 0) { return 0; }
+    if (dhvani_stretcher_set_stretch(self, stretch) != DHVANI_ERR_NONE) { return 0; }
+    if (dhvani_stretcher_set_pitch(self, pitch) != DHVANI_ERR_NONE) { return 0; }
+    var out = dh_vec_zeros(out_frames * ch);
+    if (vec_len(out) != out_frames * ch) { return 0; }
+    var sp = dh_vec_data(DhAudioBuffer_samples(buf));
+    var op = dh_vec_data(out);
+    var fed = 0;
+    var got = 0;
+    while (fed < n) {
+        var t = dh_str_feed(self, sp + fed * ch * 8, dh_imin(nw, n - fed));
+        var g = dh_str_pull_raw(self, op + got * ch * 8, out_frames - got);
+        # a feed that takes nothing has a full stretched FIFO, which the pull drains
+        if (t == 0) { if (g == 0) { return 0; } }
+        fed = fed + t;
+        got = got + g;
+    }
+    dhvani_stretcher_finish(self);
+    got = got + dh_str_pull_raw(self, op + got * ch * 8, out_frames - got);
+    if (got != out_frames) { return 0; }
+    var ob = alloc(sizeof(DhAudioBuffer));
+    DhAudioBuffer_set_samples(ob, out);
+    DhAudioBuffer_set_channels(ob, ch);
+    DhAudioBuffer_set_sample_rate(ob, sr);
+    DhAudioBuffer_set_frames(ob, out_frames);
+    return ob;
+}
+
+# time_stretch_win(buf, ratio, window_size) -- buf lengthened (ratio > 1) or shortened
+# (ratio < 1) to round(frames * ratio) frames, pitch kept. ratio 0.25 .. 4; window_size a
+# power of two in 256 .. 65536 (larger: smoother tones, more smeared attacks). 0 on bad
+# arguments (a NaN ratio included).
+#must_use
+fn dhvani_time_stretch_win(buf, ratio, window_size) {
+    if (dh_pv_buf_ok(buf) == 0) { return 0; }
+    if (dh_pv_factor_ok(ratio) == 0) { return 0; }
+    if (dh_pv_window_ok(window_size) == 0) { return 0; }
+    return dh_pv_offline(buf, ratio, 1.0, window_size);
+}
+
+# time_stretch(buf, ratio) -- time_stretch_win with the default 2048-sample window.
+#must_use
+fn dhvani_time_stretch(buf, ratio) { return dhvani_time_stretch_win(buf, ratio, DH_PV_WINDOW); }
+
+# pitch_shift_ratio_win(buf, factor, window_size) -- every frequency times `factor`, the
+# length kept. factor 0.25 .. 4; window_size as time_stretch_win. 0 on bad arguments.
+#must_use
+fn dhvani_pitch_shift_ratio_win(buf, factor, window_size) {
+    if (dh_pv_buf_ok(buf) == 0) { return 0; }
+    if (dh_pv_factor_ok(factor) == 0) { return 0; }
+    if (dh_pv_window_ok(window_size) == 0) { return 0; }
+    return dh_pv_offline(buf, 1.0, factor, window_size);
+}
+
+# pitch_shift_ratio(buf, factor) -- with the default 2048-sample window.
+#must_use
+fn dhvani_pitch_shift_ratio(buf, factor) { return dhvani_pitch_shift_ratio_win(buf, factor, DH_PV_WINDOW); }
+
+# pitch_shift(buf, semitones) -- every frequency moved by `semitones` (-24 .. 24, so a
+# factor of 2^(semitones/12)), the length kept. 0 on bad arguments (NaN included).
+#must_use
+fn dhvani_pitch_shift(buf, semitones) {
+    if (dh_in_range(semitones, f64_neg(24.0), 24.0) == 0) { return 0; }
+    var factor = f64_pow(2.0, f64_div(semitones, 12.0));
+    # +-24 semitones is 4 / 0.25; keep a last-bit pow error inside the factor range
+    factor = f64_clamp(factor, 0.25, 4.0);
+    return dhvani_pitch_shift_ratio(buf, factor);
+}
