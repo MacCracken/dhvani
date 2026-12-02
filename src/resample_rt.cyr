@@ -21,6 +21,10 @@
 #   - Every FIFO and scratch row is allocated in new(): push, pull, process, prime, finish
 #     and reset allocate nothing.
 #   - Same rate: no stages; the input passes through (latency 0, delay 0).
+#   - new_min_phase() (2.8.1) streams the low-latency plan (src/resample_mp.cyr): IIR
+#     halfbands and a short fractional stage between oversampled rates, so its lookahead
+#     is a few frames. Its whole output is dhvani_resample_multistage_min_phase's bit for
+#     bit, as above; its signal comes out dc_delay() output frames late at low frequencies.
 
 var DH_RSR_MAX_BLOCK = 1048576;   # largest max_block new() accepts (frames)
 
@@ -32,12 +36,12 @@ struct DhRsrFifo { buf; cap; head; len; base; }
 # One stage: its filter (from a DhRsmSpec), its input FIFO, the next output frame j, and,
 # after finish(), its input length fin and output length out_n (-1 before).
 #derive(accessors)
-struct DhRsrStage { kind; taps; nt; reach; p; q; tab; res; hlp; wrow; fifo; fin; j; out_n; }
+struct DhRsrStage { kind; taps; nt; reach; p; q; tab; res; hlp; wrow; fifo; fin; j; out_n; st; stash; nc; }
 
 #derive(accessors)
 struct DhResampler {
     src; target; ch; quality; max_block; stages; ns; out;
-    in_total; out_total; finished; lat; delay; zeros; primed;
+    in_total; out_total; finished; lat; delay; zeros; primed; mp; dcd;
 }
 
 # ---- FIFOs ----
@@ -114,6 +118,14 @@ fn dh_rsr_fifo_drop(f, lo) {
 fn dh_rsr_hi(st, j) {
     var kind = DhRsrStage_kind(st);
     if (kind == DH_RSM_DEC) { return 2 * j + DhRsrStage_reach(st); }
+    if (kind == DH_RSM_DEC_MP) { return 2 * j + 1; }
+    # an odd frame of an IIR doubling sits half an input frame past input (j - 1) / 2, so it
+    # waits for the next input: then no frame is made past the signal's end before
+    # finish(), where the offline path stops (its last doubling cuts at the final length)
+    if (kind == DH_RSM_INT_MP) {
+        if ((j & 1) == 0) { return j / 2; }
+        return (j - 1) / 2 + 1;
+    }
     if (kind == DH_RSM_INT) {
         if ((j & 1) == 0) { return j / 2; }
         return (j - 1) / 2 + DhRsrStage_nt(st);
@@ -127,6 +139,8 @@ fn dh_rsr_hi(st, j) {
 fn dh_rsr_lo(st, j) {
     var kind = DhRsrStage_kind(st);
     if (kind == DH_RSM_DEC) { return 2 * j - DhRsrStage_reach(st); }
+    if (kind == DH_RSM_DEC_MP) { return 2 * j; }
+    if (kind == DH_RSM_INT_MP) { return j / 2; }
     # a doubling's next odd frame reaches nt - 1 frames below j / 2
     if (kind == DH_RSM_INT) { return j / 2 - (DhRsrStage_nt(st) - 1); }
     var p = DhRsrStage_p(st);
@@ -290,6 +304,52 @@ fn dh_rsr_frac_frame(st, j, n, op, ch) {
     return 0;
 }
 
+# IIR halving: output frame j = (A0(x[2j + 1]) + A1(x[2j])) / 2 per channel, as
+# dh_rsm_decimate_mp computes it (x[2j + 1] past the input length n is silence)
+fn dh_rsr_decmp_frame(st, j, n, op, ch) {
+    var f = DhRsrStage_fifo(st);
+    var coefs = DhRsrStage_taps(st);
+    var nc2 = 2 * DhRsrStage_nc(st) + 2;
+    var sp = DhRsrStage_st(st);
+    var two = DhRsrStage_stash(st) + ch * 8;
+    var c = 0;
+    while (c < ch) {
+        var x1 = 0;
+        if (2 * j + 1 < n) { x1 = dh_rsm_mp_in(load64(dh_rsr_fifo_at(f, 2 * j + 1, ch) + c * 8)); }
+        var x0 = dh_rsm_mp_in(load64(dh_rsr_fifo_at(f, 2 * j, ch) + c * 8));
+        dh_rsm_mp_branches(sp + c * nc2 * 8, coefs, x1, x0, two);
+        store64(op + c * 8, f64_mul(0.5, f64_add(load64(two), load64(two + 8))));
+        c = c + 1;
+    }
+    return 0;
+}
+
+# IIR doubling: output frame m. An even frame runs both branches on x[m / 2] and keeps the
+# odd output for frame m + 1, so each input passes through the recursion once, in order,
+# as dh_rsm_interpolate_mp runs it.
+fn dh_rsr_intmp_frame(st, m, op, ch) {
+    var stash = DhRsrStage_stash(st);
+    var c = 0;
+    if ((m & 1) == 1) {
+        while (c < ch) { store64(op + c * 8, load64(stash + c * 8)); c = c + 1; }
+        return 0;
+    }
+    var f = DhRsrStage_fifo(st);
+    var coefs = DhRsrStage_taps(st);
+    var nc2 = 2 * DhRsrStage_nc(st) + 2;
+    var sp = DhRsrStage_st(st);
+    var two = stash + ch * 8;
+    var xj = dh_rsr_fifo_at(f, m / 2, ch);
+    while (c < ch) {
+        var xi = dh_rsm_mp_in(load64(xj + c * 8));
+        dh_rsm_mp_branches(sp + c * nc2 * 8, coefs, xi, xi, two);
+        store64(op + c * 8, load64(two));
+        store64(stash + c * 8, load64(two + 8));
+        c = c + 1;
+    }
+    return 0;
+}
+
 # ---- the pipeline ----
 
 # run every stage as far as its input and the next FIFO's room allow; 1 if any frame was
@@ -318,7 +378,9 @@ fn dh_rsr_pump(self) {
                 var op = dh_rsr_fifo_at(dest, dh_rsr_fifo_total(dest), ch);
                 if (kind == DH_RSM_DEC) { dh_rsr_dec_frame(st, j, n, op, ch); }
                 elif (kind == DH_RSM_INT) { dh_rsr_int_frame(st, j, n, op, ch); }
-                else { dh_rsr_frac_frame(st, j, n, op, ch); }
+                elif (kind == DH_RSM_FRAC) { dh_rsr_frac_frame(st, j, n, op, ch); }
+                elif (kind == DH_RSM_DEC_MP) { dh_rsr_decmp_frame(st, j, n, op, ch); }
+                else { dh_rsr_intmp_frame(st, j, op, ch); }
                 DhRsrFifo_set_len(dest, DhRsrFifo_len(dest) + 1);
                 j = j + 1;
                 room = room - 1;
@@ -349,6 +411,11 @@ fn dh_rsr_stage_new(sp, cap, ch) {
     DhRsrStage_set_fin(st, 0 - 1);
     DhRsrStage_set_out_n(st, 0 - 1);
     DhRsrStage_set_j(st, 0);
+    DhRsrStage_set_st(st, 0);
+    DhRsrStage_set_stash(st, 0);
+    DhRsrStage_set_nc(st, 0);
+    if (kind == DH_RSM_DEC_MP) { return dh_rsr_iir_stage(st, sp, cap, ch); }
+    if (kind == DH_RSM_INT_MP) { return dh_rsr_iir_stage(st, sp, cap, ch); }
     if (kind == DH_RSM_FRAC) {
         var p = DhRsmSpec_p(sp);
         var hlp = dh_rsm_frac_hlp(p, DhRsmSpec_hl(sp));
@@ -370,6 +437,25 @@ fn dh_rsr_stage_new(sp, cap, ch) {
     return st;
 }
 
+# the state of an IIR halfband stage (2 slots a section, plus 2 spare, per channel; a stash
+# of ch slots plus two for the branch outputs) and its input FIFO
+#must_use
+fn dh_rsr_iir_stage(st, sp, cap, ch) {
+    var nc = vec_len(DhRsmSpec_taps(sp));
+    DhRsrStage_set_nc(st, nc);
+    var sv = dh_vec_zeros(ch * (2 * nc + 2));
+    if (vec_len(sv) != ch * (2 * nc + 2)) { return 0; }
+    var stv = dh_vec_zeros(ch + 2);
+    if (vec_len(stv) != ch + 2) { return 0; }
+    DhRsrStage_set_st(st, dh_vec_data(sv));
+    DhRsrStage_set_stash(st, dh_vec_data(stv));
+    DhRsrStage_set_reach(st, 1);
+    var f = dh_rsr_fifo_new(cap, ch);
+    if (f == 0) { return 0; }
+    DhRsrStage_set_fifo(st, f);
+    return st;
+}
+
 # resampler_new(src_rate, target_rate, channels, quality, max_block) -- a streaming
 # resampler from src_rate to target_rate (each 1 .. DH_MAX_SAMPLE_RATE) for channels >= 1,
 # at a DH_RESAMPLE_* quality (an unknown code is GOOD, as in dhvani_resample_multistage),
@@ -378,6 +464,22 @@ fn dh_rsr_stage_new(sp, cap, ch) {
 # cannot be allocated. Everything it will use is allocated here.
 #must_use
 fn dhvani_resampler_new(src_rate, target_rate, channels, quality, max_block) {
+    return dh_rsr_build(src_rate, target_rate, channels, quality, max_block, 0);
+}
+
+# resampler_new_min_phase(src_rate, target_rate, channels, quality, max_block) -- the same
+# streaming resampler over the low-latency plan (2.8.1, src/resample_mp.cyr): the same
+# arguments and refusals; a lookahead of a few frames; the signal dc_delay() output frames
+# late at low frequencies; the passband spec of the plan's header. Its output is
+# dhvani_resample_multistage_min_phase's bit for bit.
+#must_use
+fn dhvani_resampler_new_min_phase(src_rate, target_rate, channels, quality, max_block) {
+    return dh_rsr_build(src_rate, target_rate, channels, quality, max_block, 1);
+}
+
+# new() and new_min_phase(): mp 1 builds the minimum-phase plan
+#must_use
+fn dh_rsr_build(src_rate, target_rate, channels, quality, max_block, mp) {
     if (src_rate < 1) { return 0; }
     if (target_rate < 1) { return 0; }
     if (src_rate > DH_MAX_SAMPLE_RATE) { return 0; }
@@ -385,7 +487,9 @@ fn dhvani_resampler_new(src_rate, target_rate, channels, quality, max_block) {
     if (channels < 1) { return 0; }
     if (max_block < 1) { return 0; }
     if (max_block > DH_RSR_MAX_BLOCK) { return 0; }
-    var plan = dh_rsm_plan(src_rate, target_rate, quality);
+    var plan = 0;
+    if (mp == 1) { plan = dh_rsm_plan_mp(src_rate, target_rate, quality); }
+    else { plan = dh_rsm_plan(src_rate, target_rate, quality); }
     if (plan == 0) { return 0; }
     var ns = vec_len(plan);
     # the lookahead: output frame j reads input up to j * src / target + b, b composed
@@ -403,6 +507,14 @@ fn dhvani_resampler_new(src_rate, target_rate, channels, quality, max_block) {
         } elif (kind == DH_RSM_INT) {
             var nti = vec_len(DhRsmSpec_taps(sp));
             b = f64_add(b, f64_mul(scale, f64_sub(f64_from(nti), 0.5)));
+            scale = f64_mul(scale, 0.5);
+        } elif (kind == DH_RSM_DEC_MP) {
+            # output j reads input 2j + 1
+            b = f64_add(b, scale);
+            scale = f64_mul(scale, 2.0);
+        } elif (kind == DH_RSM_INT_MP) {
+            # an odd output m reads input m / 2 + 1/2
+            b = f64_add(b, f64_mul(scale, 0.5));
             scale = f64_mul(scale, 0.5);
         } else {
             var p = DhRsmSpec_p(sp);
@@ -435,6 +547,12 @@ fn dhvani_resampler_new(src_rate, target_rate, channels, quality, max_block) {
         } elif (kind2 == DH_RSM_INT) {
             span = 2 * vec_len(DhRsmSpec_taps(sp2)) + 2;
             next = f64_mul(rate, 2.0);
+        } elif (kind2 == DH_RSM_DEC_MP) {
+            span = 4;
+            next = f64_mul(rate, 0.5);
+        } elif (kind2 == DH_RSM_INT_MP) {
+            span = 2;
+            next = f64_mul(rate, 2.0);
         } else {
             span = 2 * (dh_rsm_frac_hlp(DhRsmSpec_p(sp2), DhRsmSpec_hl(sp2)) / DhRsmSpec_p(sp2)) + 4;
             next = f64_div(f64_mul(rate, f64_from(DhRsmSpec_p(sp2))), f64_from(DhRsmSpec_q(sp2)));
@@ -460,8 +578,40 @@ fn dhvani_resampler_new(src_rate, target_rate, channels, quality, max_block) {
     DhResampler_set_out(self, out);
     DhResampler_set_lat(self, lat);
     DhResampler_set_delay(self, delay);
+    DhResampler_set_mp(self, mp);
+    DhResampler_set_dcd(self, 0);
+    if (mp == 1) { DhResampler_set_dcd(self, dh_rsr_dc_delay(plan, src_rate, target_rate)); }
     dh_rsr_clear(self);
     return self;
+}
+
+# The low-latency plan's delay at 0 Hz, in output frames: each IIR stage's DC group delay
+# in its own output frames, scaled to the output rate. A halving delays its output by
+# tau0 - 1/2 frames, a doubling by 2 tau0 (tau0: the A0 branch's delay, dh_rsm_iir_tau0).
+# The fractional stage is linear phase and centred, so it adds none (only lookahead).
+#must_use
+fn dh_rsr_dc_delay(plan, src, target) {
+    var total = 0;
+    var rate = f64_from(src);   # the current stage's output rate, tracked
+    var tf = f64_from(target);
+    var s = 0;
+    while (s < vec_len(plan)) {
+        var sp = vec_get(plan, s);
+        var kind = DhRsmSpec_kind(sp);
+        var d = 0;
+        if (kind == DH_RSM_DEC_MP) {
+            rate = f64_mul(rate, 0.5);
+            d = f64_sub(dh_rsm_iir_tau0(DhRsmSpec_taps(sp)), 0.5);
+        } elif (kind == DH_RSM_INT_MP) {
+            rate = f64_mul(rate, 2.0);
+            d = f64_mul(2.0, dh_rsm_iir_tau0(DhRsmSpec_taps(sp)));
+        } else {
+            rate = f64_div(f64_mul(rate, f64_from(DhRsmSpec_p(sp))), f64_from(DhRsmSpec_q(sp)));
+        }
+        total = f64_add(total, f64_mul(d, f64_div(tf, rate)));
+        s = s + 1;
+    }
+    return total;
 }
 
 # back to the stream start: empty FIFOs, no position, not finished, not primed
@@ -474,6 +624,15 @@ fn dh_rsr_clear(self) {
         DhRsrStage_set_j(st, 0);
         DhRsrStage_set_fin(st, 0 - 1);
         DhRsrStage_set_out_n(st, 0 - 1);
+        var sv = DhRsrStage_st(st);
+        if (sv != 0) {
+            var nz = DhResampler_ch(self) * (2 * DhRsrStage_nc(st) + 2);
+            var z = 0;
+            while (z < nz) { store64(sv + z * 8, 0); z = z + 1; }
+            var sh = DhRsrStage_stash(st);
+            z = 0;
+            while (z < DhResampler_ch(self) + 2) { store64(sh + z * 8, 0); z = z + 1; }
+        }
         s = s + 1;
     }
     dh_rsr_fifo_clear(DhResampler_out(self));
@@ -657,32 +816,25 @@ fn dhvani_resampler_finish(self) {
     var nout = (nin * target + src - 1) / src;
     var stages = DhResampler_stages(self);
     var ns = DhResampler_ns(self);
+    # each stage's natural length (halving ceil(n / 2), doubling 2n, fractional
+    # ceil(n p / q)), the last cut to nout: the offline paths' lengths
     var fin = nin;
     var s = 0;
-    if (target < src) {
-        # halvings to ceil(n / 2) each, then the fractional stage to nout
-        while (s < ns) {
-            var st = vec_get(stages, s);
-            DhRsrStage_set_fin(st, fin);
-            if (DhRsrStage_kind(st) == DH_RSM_DEC) { fin = (fin + 1) / 2; }
-            else { fin = nout; }
-            DhRsrStage_set_out_n(st, fin);
-            s = s + 1;
+    while (s < ns) {
+        var st = vec_get(stages, s);
+        DhRsrStage_set_fin(st, fin);
+        var kd = DhRsrStage_kind(st);
+        var on = 2 * fin;
+        if (kd == DH_RSM_DEC) { on = (fin + 1) / 2; }
+        elif (kd == DH_RSM_DEC_MP) { on = (fin + 1) / 2; }
+        elif (kd == DH_RSM_FRAC) {
+            var q = DhRsrStage_q(st);
+            on = (fin * DhRsrStage_p(st) + q - 1) / q;
         }
-    } elif (ns > 0) {
-        # the fractional stage to nf = ceil(nout / 2^k), then doublings to 2n, the last
-        # to nout
-        var k = dhvani_resample_hq_stages(src, target);
-        var nf = (nout + (1 << k) - 1) >> k;
-        while (s < ns) {
-            var st2 = vec_get(stages, s);
-            DhRsrStage_set_fin(st2, fin);
-            if (DhRsrStage_kind(st2) == DH_RSM_FRAC) { fin = nf; }
-            elif (s == ns - 1) { fin = nout; }
-            else { fin = 2 * fin; }
-            DhRsrStage_set_out_n(st2, fin);
-            s = s + 1;
-        }
+        if (s == ns - 1) { on = nout; }
+        DhRsrStage_set_out_n(st, on);
+        fin = on;
+        s = s + 1;
     }
     DhResampler_set_finished(self, 1);
     return 0;
@@ -726,6 +878,14 @@ fn dhvani_resampler_frames_in(self) { return DhResampler_in_total(self); }
 # frames_out() -- frames pulled since new() or reset(), prime()'s silence included.
 #must_use
 fn dhvani_resampler_frames_out(self) { return DhResampler_out_total(self); }
+# is_min_phase() -- 1 for new_min_phase()'s resampler, 0 for new()'s.
+#must_use
+fn dhvani_resampler_is_min_phase(self) { return DhResampler_mp(self); }
+# dc_delay() -- the minimum-phase plan's delay at 0 Hz, in output frames (f64): how late
+# the signal comes out at low frequencies, more toward the passband edge. 0 for new(),
+# whose output frame j is source time j / target exactly.
+#must_use
+fn dhvani_resampler_dc_delay(self) { return DhResampler_dcd(self); }
 # is_finished() -- 1 after finish(), until reset().
 #must_use
 fn dhvani_resampler_is_finished(self) { return DhResampler_finished(self); }

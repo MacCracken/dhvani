@@ -12,8 +12,9 @@
 # added in 2.5.3, the two G.711 rows added in 2.6.0, the four resampling rows added in
 # 2.6.1 (three multistage, one sinc for comparison), the three saturation rows added
 # in 2.6.2 (1x, 2x, 4x), the clock-follower, MPE Reset All Controllers and G.711 i16 rows
-# added in 2.7.1 and the three streaming-resampler rows added in 2.8.0: drop those to run
-# the file on an older tree. Inputs
+# added in 2.7.1, the three streaming-resampler rows added in 2.8.0 and the two
+# minimum-phase oversampler and two low-latency resampler rows added in 2.8.1: drop those
+# to run the file on an older tree. Inputs
 # are in-band sines so the in-place, repeated processing stays bounded. Links abaco +
 # the assembled bundle, as a consumer does.
 
@@ -76,9 +77,13 @@ var _rr48o = 0;    # its output block (600 frames)
 var _rr768 = 0;    # streaming resampler 768 -> 44.1 kHz mono GOOD, primed
 var _rr768i = 0;   # 4096 frames of the 768 kHz sine
 var _rr768o = 0;   # its output block (300 frames)
+var _rm48 = 0;     # the low-latency (min-phase) resampler 44.1 -> 48 kHz stereo GOOD, primed (2.8.1)
+var _rm768 = 0;    # 768 -> 44.1 kHz mono GOOD, primed
 var _sat = 0;      # a tanh saturator, drive 4
 var _os2 = 0;      # 2x oversampler, stereo, 512-frame blocks, GOOD
 var _os4 = 0;      # 4x
+var _om2 = 0;      # 2x minimum-phase (IIR) oversampler, the same shape (2.8.1)
+var _om4 = 0;      # 4x
 
 # row: svf lowpass, 512 stereo
 fn b_svf()  { return dhvani_svf_process(_svf, _st512); }
@@ -216,12 +221,20 @@ fn b_rrt1s() {
 }
 # row: one 4096-frame mono block, 768 -> 44.1 kHz GOOD
 fn b_rrtd() { return dhvani_resampler_process(_rr768, _rr768i, _rr768o); }
+# row: one 512-frame stereo block through the low-latency resampler, 44.1 -> 48 kHz GOOD
+fn b_rmt()  { return dhvani_resampler_process(_rm48, _st512, _rr48o); }
+# row: one 4096-frame mono block through it, 768 -> 44.1 kHz GOOD
+fn b_rmtd() { return dhvani_resampler_process(_rm768, _rr768i, _rr768o); }
 # row: the saturator on 512 stereo frames at the base rate
 fn b_sat1() { return dhvani_saturator_process(_sat, _st512); }
 # row: the same inside the 2x oversampler
 fn b_sat2() { return dhvani_oversampler_process(_os2, _st512, &dhvani_saturator_process, _sat); }
 # row: the same inside the 4x oversampler
 fn b_sat4() { return dhvani_oversampler_process(_os4, _st512, &dhvani_saturator_process, _sat); }
+# row: the same inside the 2x minimum-phase oversampler
+fn b_satm2() { return dhvani_oversampler_process(_om2, _st512, &dhvani_saturator_process, _sat); }
+# row: the same inside the 4x minimum-phase oversampler
+fn b_satm4() { return dhvani_oversampler_process(_om4, _st512, &dhvani_saturator_process, _sat); }
 # row: noise suppression, 512 stereo
 fn b_dn()   { return dhvani_denoiser_process(_dn, _st512); }
 # row: noise suppression, 1 s stereo
@@ -342,9 +355,15 @@ fn main() {
     while (rri < 4096) { vec_push(rrv, vec_get(hrv, rri)); rri = rri + 1; }
     _rr768i = dhvani_buffer_from_interleaved(rrv, 1, 768000);
     _rr768o = dhvani_buffer_silence(1, 300, 44100);
+    _rm48 = dhvani_resampler_new_min_phase(44100, 48000, 2, DH_RESAMPLE_GOOD, 512);
+    dhvani_resampler_prime(_rm48);
+    _rm768 = dhvani_resampler_new_min_phase(768000, 44100, 1, DH_RESAMPLE_GOOD, 4096);
+    dhvani_resampler_prime(_rm768);
     _sat = dhvani_saturator_new(4.0);
     _os2 = dhvani_oversampler_new(2, 2, 512, DH_RESAMPLE_GOOD);
     _os4 = dhvani_oversampler_new(4, 2, 512, DH_RESAMPLE_GOOD);
+    _om2 = dhvani_oversampler_new_min_phase(2, 2, 512, DH_RESAMPLE_GOOD);
+    _om4 = dhvani_oversampler_new_min_phase(4, 2, 512, DH_RESAMPLE_GOOD);
     var g7i = 0;
     while (g7i < 4096) {
         vec_push(_g7f, f64_mul(0.8, f64_sin(f64_div(f64_mul(F64_TAU, f64_from(g7i * 440)), 8000.0))));
@@ -398,9 +417,13 @@ fn main() {
     bench_block("rs rt 512 st 48k     ", &b_rrt, 2000);
     bench_block("rs rt 1s st 48k      ", &b_rrt1s, 20);
     bench_block("rs rt 768k->44.1k 4096", &b_rrtd, 500);
+    bench_block("rs mp 512 st 48k     ", &b_rmt, 2000);
+    bench_block("rs mp 768k->44.1k 4096", &b_rmtd, 500);
     bench_block("sat 1x stereo 512    ", &b_sat1, 5000);
     bench_block("sat 2x os stereo 512 ", &b_sat2, 2000);
     bench_block("sat 4x os stereo 512 ", &b_sat4, 2000);
+    bench_block("sat 2x mp stereo 512 ", &b_satm2, 2000);
+    bench_block("sat 4x mp stereo 512 ", &b_satm4, 2000);
     return 0;
 }
 

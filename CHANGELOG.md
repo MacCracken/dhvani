@@ -7,6 +7,115 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.8.1] — low-latency filter options
+
+The second release of the 2.8.x live-path line: low-latency forms of the resampler and the
+oversampler, beside their linear-phase forms, which stay the default. The third item, a
+minimum-phase FIR multiband crossover, is not built: measured, it cannot sum flat (below,
+and in the roadmap with the alternative that can).
+
+No dependency or toolchain change (cyrius 6.7.18). Every linear-phase path gives the same
+bits as 2.8.0.
+
+**79 suites, 4,496 assertions, all green headless** (2.8.0: 78 / 4,372).
+
+### Added
+
+- **The minimum-phase halfband, `dh_rsm_iir_halfband(a, t)`** (`src/resample_hq.cyr`):
+  - the polyphase elliptic IIR halfband (Valenzuela & Constantinides), two branches of
+    first-order allpass sections;
+  - the order and coefficients for a transition and an attenuation come from the Jacobi
+    theta series;
+  - checked bit for bit against an independent Python prototype, and its response
+    evaluated from the sections. GOOD's 120 dB outer stage needs 10 sections, where the
+    FIR needs 40 taps a side.
+- **`dhvani_oversampler_new_min_phase(factor, channels, max_block, quality)`** (ADR 018
+  amended): the same 2× / 4× chain from those halfbands, to the same spec.
+  - Its delay is 2 / 4 / 5 base frames at 2× DRAFT / GOOD / BEST, against 27 / 79 / 199,
+    and 3 / 5 / 7 at 4×.
+  - `dc_delay()` gives it exactly at 0 Hz; `latency_frames()` rounds it. The delay rises
+    toward the passband edge (20.7 frames at P, 2× GOOD): the trade.
+  - Aliases stay within the spec: the clipped 9 kHz tone's 17.1 kHz alias is −146 dB at 2×
+    GOOD (FIR: −155).
+  - The chain costs about half the FIR's.
+- **The low-latency resampler** (`src/resample_mp.cyr`, ADR 017 amended):
+  - `dhvani_resample_multistage_min_phase` (offline, the oracle) and
+    `dhvani_resampler_new_min_phase` (streaming), with `is_min_phase()` and `dc_delay()`.
+  - **All the band-limiting moves to IIR halfbands**, and the fractional stage runs
+    between oversampled rates with a short linear-phase kernel: 8 taps a side at GOOD.
+    48 → 44.1 kHz is 48 → 96 → 88.2 → 44.1.
+  - **Lookahead:**
+    - 5 frames at 48 ↔ 44.1 kHz GOOD, against 79–85;
+    - 78 source frames at 768 → 44.1 kHz, against 1,827.
+  - **The signal is 2–5 output frames late** at low frequencies.
+  - **The spec is the oversampler's:** the passband flat to A dB, and every alias or
+    image folding into it A dB down (60 / 100 / 130). The halfbands let through what lands
+    in the transition band, between P and (2 − P) of the lower Nyquist. The linear-phase
+    plan stops that too.
+  - **Measured:**
+    - passband tones: GOOD −118 to −125 dB, BEST −145 to −151;
+    - aliases into the passband: GOOD −123 to −140 dB, BEST −152 to −165.
+  - **The streamed output is the offline output, bit for bit**, at any block sizes,
+    primed or not.
+  - A non-finite sample entering an IIR stage reads as 0, in both paths.
+
+### Changed
+
+- **`dhvani_resampler_finish()` sets stage lengths by one general rule:** each stage's
+  natural length, the last cut to the output length. That is the linear plan's lengths
+  in general form; the 2.8.0 suite, offline equality included, passes unchanged.
+
+### Tried and dropped
+
+- **A cepstral minimum-phase fractional kernel.** The kernel itself was right: it matched
+  numpy to 1.6e-11. But the resampler reached only about −53 / −93 / −122 dB against
+  60 / 100 / 130.
+  - The log floor that keeps the cepstrum well-conditioned leaves a flat stopband plateau
+    up to 32 cycles per sample.
+  - A polyphase resampler folds all of it onto DC: the branch gains spread by 2.4e-4.
+  - Without the floor, BEST sat on an f64 limit of about −131 dB.
+  - BEST was to be stated at 120 dB for that design (a user decision). The IIR plan meets
+    130, so it is stated at 130.
+- **A minimum-phase FIR multiband crossover** (the roadmap's third item).
+  - Made minimum phase band by band, the uncompressed sum notches at the crossovers:
+    −17.7 dB with four, −42 dB with seven. Every band gets its own delay.
+  - As differences of minimum-phase lowpasses, the top band leaks the lows at −10 dB.
+  - The FIR split that sums exactly is a low-delay complementary one: −60 dB isolation at
+    2.6 ms for a 2 kHz crossover. It is in the roadmap, awaiting a decision.
+
+### Tests (+124)
+
+- **`tests/oversample.tcyr` (+36):** the minimum-phase chain's latencies (all six), its
+  DC delay, its flat magnitude, its aliases at every quality, the impulse peak, streaming,
+  stereo, NaN, reset, 0 bytes, and its stage designs.
+- **`tests/resample_hq.tcyr` (+13):** the halfband designer, covering section counts,
+  golden coefficients and the evaluated response.
+- **`tests/resample_mp.tcyr` (45, new):** the plan shapes, the spec on tones, the DC delay,
+  bad samples and lengths.
+- **`tests/resample_rt.tcyr` (+28):** the low-latency stream against the offline path bit
+  for bit for every shape (lengths 0–20,001, 999–1,009 included), the schedule, the
+  latency bound, the exact lookahead and DC delay, 0 bytes, and reset after a NaN.
+- **`tests/bundle.tcyr` (+2).**
+- **Mutation check.**
+  - Oversampler and designer: 21 mutants, all caught, 5 of them after new tests (designs
+    that still met the spec, and the one latency that rounds up).
+  - Resampler: 21 mutants, 20 caught, 6 after new tests. The odd-frame wait of the
+    streaming IIR doubling is equivalent under the current plans; it stays as a guard.
+- **A/B:** the linear-phase oversampler against 2.8.0's, 720 random blocks, bit for bit.
+  The offline linear resampler is untouched.
+
+### Bench
+
+| row | linear phase | low latency |
+|-----|-------------:|------------:|
+| one 512-frame stereo block, 44.1 → 48 kHz GOOD | 0.91 ms (`rs rt`) | 0.49 ms (`rs mp`) |
+| one 4,096-frame mono block, 768 → 44.1 kHz GOOD | 0.63 ms | 0.44 ms |
+| 512 stereo frames, saturator, 2× GOOD | 426 µs (`sat 2x os`) | 210 µs (`sat 2x mp`) |
+| the same at 4× | 657 µs | 391 µs |
+
+The low-latency forms also cost less. IIR sections are cheaper than long FIRs, and the
+resampler's fractional kernel shrinks from about 80 taps a side to 8.
+
 ## [2.8.0] — the streaming resampler
 
 The first release of the 2.8.x live-path line. Until now dhvani resampled only whole

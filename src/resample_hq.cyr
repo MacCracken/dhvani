@@ -148,6 +148,124 @@ fn dh_rsm_halfband(a, dc) {
     return taps;
 }
 
+# ---- minimum-phase (IIR allpass) halfbands (2.8.1) ----
+#
+# A polyphase IIR halfband: H(z) = (A0(z^2) + z^-1 A1(z^2)) / 2, A0 and A1 chains of
+# first-order allpass sections (c + z^-1) / (1 + c z^-1) at the lower rate. The design is
+# the elliptic one (Valenzuela & Constantinides, 1983): for a transition t (the stopband
+# edge minus the passband edge, as a fraction of the higher rate, which places them at
+# 1/4 -+ t/2) and attenuation a dB, the order and the coefficients come from the Jacobi
+# theta series below. Coefficient i belongs to A0 for even i and to A1 for odd i. The
+# magnitude is flat in the passband to about 1e-13 at these attenuations, and the phase is
+# not linear: the low-frequency delay is a few samples, where the linear-phase halfband's
+# is its half-length.
+
+# The elliptic modulus parameters for transition t: k (the selectivity, squared) and the
+# nome q, from its series.
+fn dh_rsm_iir_kq(t, out) {
+    var k = dhvani_tan(f64_mul(f64_sub(1.0, f64_mul(2.0, t)), f64_div(DH_PI, 4.0)));
+    k = f64_mul(k, k);
+    var kk = f64_sqrt(f64_sqrt(f64_sub(1.0, f64_mul(k, k))));
+    var e = f64_mul(0.5, f64_div(f64_sub(1.0, kk), f64_add(1.0, kk)));
+    var e2 = f64_mul(e, e);
+    var e4 = f64_mul(e2, e2);
+    var q = f64_mul(e, f64_add(1.0, f64_mul(e4, f64_add(2.0, f64_mul(e4, f64_add(15.0, f64_mul(150.0, e4)))))));
+    store64(out, k);
+    store64(out + 8, q);
+    return 0;
+}
+
+# q^m for an integer m >= 0, by repeated squaring (exact to the last bit of the products)
+fn dh_rsm_powi(q, m) {
+    var r = 1.0;
+    var b = q;
+    var e = m;
+    while (e > 0) {
+        if ((e & 1) == 1) { r = f64_mul(r, b); }
+        b = f64_mul(b, b);
+        e = e >> 1;
+    }
+    return r;
+}
+
+# The theta-series sums for coefficient number c (1-based) of an order-n design.
+fn dh_rsm_iir_num(q, n, c) {
+    var acc = 0;
+    var i = 0;
+    var sgn = 1.0;
+    while (i < 200) {
+        var ang = f64_div(f64_mul(DH_PI, f64_from((2 * i + 1) * c)), f64_from(n));
+        var v = f64_mul(f64_mul(dh_rsm_powi(q, i * (i + 1)), f64_sin(ang)), sgn);
+        acc = f64_add(acc, v);
+        if (f64_lt(f64_abs(v), 0x2B2BFF2EE48E0530) == 1) { return acc; }   # 1e-100
+        sgn = f64_neg(sgn);
+        i = i + 1;
+    }
+    return acc;
+}
+
+# the denominator's series, as dh_rsm_iir_num
+fn dh_rsm_iir_den(q, n, c) {
+    var acc = 0;
+    var i = 1;
+    var sgn = f64_neg(1.0);
+    while (i < 200) {
+        var ang = f64_div(f64_mul(DH_PI, f64_from(2 * i * c)), f64_from(n));
+        var v = f64_mul(f64_mul(dh_rsm_powi(q, i * i), f64_cos(ang)), sgn);
+        acc = f64_add(acc, v);
+        if (f64_lt(f64_abs(v), 0x2B2BFF2EE48E0530) == 1) { return acc; }   # 1e-100
+        sgn = f64_neg(sgn);
+        i = i + 1;
+    }
+    return acc;
+}
+
+# The allpass coefficients of an elliptic halfband with transition t (0 < t < 1/2, a
+# fraction of the higher rate) and stopband attenuation a dB, as a vec in section order
+# (even indices: A0, odd: A1). The order is the smallest odd one that reaches a dB (3 at
+# least), and the vec holds (order - 1) / 2 coefficients.
+#must_use
+fn dh_rsm_iir_halfband(a, t) {
+    var kq = alloc(16);
+    dh_rsm_iir_kq(t, kq);
+    var k = load64(kq);
+    var q = load64(kq + 8);
+    # the order: a^2 / 16 = q^order, with a = p / (1 - p), p = 10^(-a / 10)
+    var p = f64_pow(10.0, f64_div(f64_neg(a), 10.0));
+    var aa = f64_div(p, f64_sub(1.0, p));
+    var order = f64_to(f64_ceil(f64_div(f64_ln(f64_div(f64_mul(aa, aa), 16.0)), f64_ln(q))));
+    if ((order & 1) == 0) { order = order + 1; }
+    if (order < 3) { order = 3; }
+    var q4 = f64_sqrt(f64_sqrt(q));
+    var coefs = vec_new();
+    var c = 1;
+    while (c <= (order - 1) / 2) {
+        var num = f64_mul(dh_rsm_iir_num(q, order, c), q4);
+        var den = f64_add(dh_rsm_iir_den(q, order, c), 0.5);
+        var ww = f64_div(num, den);
+        var w2 = f64_mul(ww, ww);
+        var rad = f64_mul(f64_sub(1.0, f64_mul(w2, k)), f64_sub(1.0, f64_div(w2, k)));
+        var x = f64_div(f64_sqrt(rad), f64_add(1.0, w2));
+        vec_push(coefs, f64_div(f64_sub(1.0, x), f64_add(1.0, x)));
+        c = c + 1;
+    }
+    return coefs;
+}
+
+# The low-frequency delay of A0, in lower-rate samples: the sum of (1 - c) / (1 + c) over
+# its sections (the group delay of a first-order allpass at DC).
+#must_use
+fn dh_rsm_iir_tau0(coefs) {
+    var tau = 0;
+    var i = 0;
+    while (i < vec_len(coefs)) {
+        var c = vec_get(coefs, i);
+        tau = f64_add(tau, f64_div(f64_sub(1.0, c), f64_add(1.0, c)));
+        i = i + 2;
+    }
+    return tau;
+}
+
 # Halve the rate: n frames of ch channels at x -> ceil(n / 2) frames, y[j] centred on
 # x[2j], zero outside. Returns the new sample vec, or 0 when it cannot be allocated.
 fn dh_rsm_decimate(x, n, ch, taps) {

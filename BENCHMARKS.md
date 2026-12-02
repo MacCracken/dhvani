@@ -132,6 +132,28 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.8.1 — low-latency filter options (new rows)
+
+Four new `bench_dsp.bcyr` rows, read from the full-file audit run at a load average near
+3. Each is set against the linear-phase row for the same work.
+
+| work | linear phase | low latency |
+|------|-------------:|------------:|
+| one 512-frame stereo block, 44.1 → 48 kHz GOOD, primed (`rs rt` / `rs mp 512 st 48k`) | 0.910 ms | 0.488 ms |
+| one 4,096-frame mono block, 768 → 44.1 kHz GOOD (`rs rt` / `rs mp 768k->44.1k 4096`) | 0.628 ms | 0.437 ms |
+| 512 stereo frames, saturator inside 2× GOOD (`sat 2x os` / `sat 2x mp`) | 0.426 ms | 0.210 ms |
+| the same at 4× (`sat 4x os` / `sat 4x mp`) | 0.657 ms | 0.391 ms |
+
+- **The low-latency forms cost 30–51% less.**
+  - The oversampler's halfbands are 10 allpass sections against 40 FIR taps a side.
+  - The resampler's fractional kernel shrinks from about 80 taps a side to 8, and its IIR
+    halfbands run at rates near the source.
+- A 512-frame stereo block at 44.1 → 48 kHz now costs 4% of the 11.6 ms it carries.
+- **Rows filtered out of the full file read differently.** Every row works in place on
+  one shared input buffer, so a filtered run hands each row a different signal. One
+  filtered run had `sat 1x` at 108 µs against 13 µs in the full file. Compare rows from
+  the same run only.
+
 ## 2.8.0 — the streaming resampler (new rows)
 
 Three new `bench_dsp.bcyr` rows for `DhResampler`, each primed, so `process()` runs its

@@ -87,6 +87,12 @@ dhvani_resampler_prime(rr_o);
 var rr_in = dhvani_buffer_silence(2, 441, 44100);
 assert_eq(dhvani_resampler_process(rr_o, rr_in, dhvani_buffer_silence(2, 480, 48000)), 480,
   "streaming resampler 44.1 -> 48 kHz: 441 frames -> 480 (2.8.0)");
+var rm_o = dhvani_resampler_new_min_phase(44100, 48000, 2, DH_RESAMPLE_GOOD, 441);
+dhvani_resampler_prime(rm_o);
+assert_eq(dhvani_resampler_process(rm_o, rr_in, dhvani_buffer_silence(2, 480, 48000)), 480,
+  "low-latency resampler: 441 -> 480 (2.8.1)");
+assert_eq(dhvani_oversampler_latency_frames(dhvani_oversampler_new_min_phase(2, 1, 64, DH_RESAMPLE_GOOD)), 4,
+  "minimum-phase 2x oversampler: 4 frames (2.8.1)");
 
 # ---- ops::normalize (L2, needs loudness -- cross-layer within the bundle) ----
 test_group("bundle_ops");

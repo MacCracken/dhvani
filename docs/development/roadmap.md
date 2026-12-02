@@ -43,12 +43,27 @@
 
 ## 2.8.x — The live path
 
-- **2.8.1 — Low-latency filter options:**
-  - a minimum-phase design for 2.8.0's resampler (ADR 017);
-  - minimum-phase (IIR allpass) halfbands for the oversampler (ADR 018);
-  - a minimum-phase FIR multiband crossover (ADR 011).
+- **2.8.1 — Low-latency filter options.** The resampler's low-latency plan (ADR 017) and
+  the oversampler's minimum-phase halfbands (ADR 018) are built. Still open, awaiting a
+  decision:
+  - **The multiband crossover (ADR 011).** A minimum-phase FIR crossover cannot sum flat,
+    as measured in 2.8.1:
+    - Made minimum phase band by band, the bands keep their isolation (about −157 dB).
+      But each band gets its own delay (the low band peaks about 680 samples in, the top
+      band 4), so the uncompressed sum has notches at the crossovers: −0.6 dB with two
+      crossovers, −17.7 dB with four, −42 dB with seven.
+    - Taking bands as differences of minimum-phase lowpasses instead leaks the lows into
+      the top band at only −10 dB.
+    - Steep low crossovers stay long whatever their phase.
+  - **The FIR form that does sum flat is a low-delay complementary split.** Each lowpass
+    is a pure delay d in its passband (an asymmetrically windowed sinc, d below the
+    half-length), and each band is a difference against z⁻ᵈ. The sum is z⁻ᵈ exactly, and
+    isolation trades against d:
+    - at 2 kHz, 1,023 taps: −60 dB at 2.6 ms, against 10.6 ms for linear phase;
+    - at 100 Hz, 4,095 taps: −43 dB at 21 ms, against 42.6 ms;
+    - LR4 (the IIR crossover, 0 ms) is −48 dB at a quarter of the crossover.
 
-  Each trades phase linearity for latency. The linear-phase forms stay the default.
+  The linear-phase forms stay the default.
 - **2.8.2 — Graph-node forms.** Only the multiband compressor has one (2.4.3). Add a node
   form, reporting its latency so the graph's delay compensation lines up, for:
   - the oversampler with its stage;

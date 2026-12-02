@@ -5,6 +5,25 @@
 
 ## Version
 
+**2.8.1** — **Low-latency filter options** (ADRs 017, 018 amended), the second release of
+the 2.8.x line.
+- **The oversampler: `new_min_phase()`.** Elliptic IIR allpass halfbands
+  (`dh_rsm_iir_halfband`) to the same spec. 4 frames of delay at 2× GOOD, against 79;
+  `dc_delay()` exact at 0 Hz; about half the cost.
+- **The resampler: a low-latency plan.** IIR halfbands around a short fractional stage
+  between oversampled rates (`src/resample_mp.cyr`).
+  - Offline `dhvani_resample_multistage_min_phase`, the oracle of the streaming
+    `dhvani_resampler_new_min_phase`, bit for bit.
+  - Lookahead 5 frames at 48 ↔ 44.1 kHz GOOD (against 85), 78 at 768 → 44.1 kHz
+    (against 1,827).
+  - The oversampler's spec: the passband A dB clean, the transition band not covered.
+- **Tried and dropped:**
+  - a cepstral minimum-phase fractional kernel: a stopband plateau folds onto DC;
+  - a minimum-phase FIR multiband crossover, which cannot sum flat. The low-delay
+    complementary split that can is in the roadmap, awaiting a decision.
+- +124 assertions; 42 mutants, 41 caught and 1 equivalent guard. Linear-phase paths give
+  the same bits as 2.8.0.
+
 **2.8.0** — **The streaming resampler** (`src/resample_rt.cyr`, ADR 017 amended), the
 first release of the 2.8.x live-path line.
 - **`DhResampler`:** a fixed source → target rate, live, in blocks of any size.
@@ -363,6 +382,10 @@ externalized from the dist like the Wave F siblings; stdlib gained only `hashmap
 (the dictionary `map_*`) — not `mmap`/`bayan` (unreachable, DCE-prune). Parity `tests/g2p.tcyr` (14 one-for-one) +
 `tests/bundle_g2p.tcyr`. **Full CI suite: 1692 assertions across 64 top-level
 suites, all green on 6.4.12** (+ `tests/hw/device.tcyr`, HW-gated, excluded from CI).
+**As of 2.8.1: 79 suites green on 6.7.18**: 4,496 assertions headless (the CI shape).
+- New since 2.8.0: `tests/resample_mp.tcyr` (45), +36 `tests/oversample.tcyr`, +28
+  `tests/resample_rt.tcyr`, +13 `tests/resample_hq.tcyr`, +2 bundle.
+
 **As of 2.8.0: 78 suites green on 6.7.18**: 4,372 assertions headless (the CI shape).
 - New since 2.7.2: `tests/resample_rt.tcyr` (65) and +1 bundle.
 
@@ -476,8 +499,8 @@ Per-module parity ledger + conventions: [`port-audit.md`](port-audit.md).
 
 One `tests/<module>.tcyr` per ported module, each Rust `#[test]` ported one-for-one
 (serde round-trip + Display tests dropped), plus the integration / dsp-reference /
-proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **78 suites, 4,372
-assertions headless** (4,306 at 2.7.2, 4,165 at 2.7.1, 4,153 at 2.7.0, 4,137 at 2.6.3, 4,005 at 2.6.2, 3,911 at 2.6.1, 3,809 at 2.6.0, 3,715 at 2.5.3, 3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
+proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **79 suites, 4,496
+assertions headless** (4,372 at 2.8.0, 4,306 at 2.7.2, 4,165 at 2.7.1, 4,153 at 2.7.0, 4,137 at 2.6.3, 4,005 at 2.6.2, 3,911 at 2.6.1, 3,809 at 2.6.0, 3,715 at 2.5.3, 3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
 tests, dropped while only the scalar path existed, are ported since 2.3.2.
 
 ## Next
@@ -496,7 +519,9 @@ roadmap says why):
 Each feature line closes with a sweep. The 2.7.x debt line is done: 2.7.0 (the vocoder's
 window-sized scratch), 2.7.1 (the untaken refactors and the docs debt) and 2.7.2 (the
 hardening gaps the docs pass found), and `cyrius audit` passes whole. 2.8.0, the streaming
-resampler, opened the 2.8.x live path. Next is **2.8.1, the low-latency filter options**.
+resampler, opened the 2.8.x live path, and 2.8.1 added its low-latency options. Open in
+2.8.1: the multiband crossover item, awaiting a decision (the roadmap has the
+measurements). Then **2.8.2, the graph-node forms**.
 
 Waiting on something outside dhvani (2.x.x):
 - `voice_synth/bhava_bridge`, until bhava ports;

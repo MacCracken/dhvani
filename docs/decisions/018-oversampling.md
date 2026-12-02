@@ -1,7 +1,8 @@
 # ADR 018: Nonlinear stages run inside a streaming 2× / 4× halfband oversampler with a whole-frame latency
 
 ## Status
-**Accepted** (2026-12-01, 2.6.2). This is the third item of the 2.6.x "Formats and sample
+**Accepted** (2026-12-01, 2.6.2). **Amended in 2.8.1:** a minimum-phase (IIR allpass) chain,
+`new_min_phase()`. This is the third item of the 2.6.x "Formats and sample
 rates" line (`roadmap.md`): a 2× / 4× oversampling wrapper for the nonlinear stages
 (limiter, saturation). rust-old has no oversampling, so there is no oracle. The filters
 are ADR 017's halfbands; the checks measure what oversampling is for.
@@ -123,3 +124,65 @@ max_block check).
 - **`new()` checks every allocation and the channel count.** A `max_block` past the
   2 GB allocation limit, or 2^62 channels (4 × channels wrapped to 0), crashed. Both now
   return 0.
+
+## Amended in 2.8.1 (minimum-phase halfbands)
+
+The "Not done" list above had "minimum-phase (IIR allpass) halfbands for near-zero
+latency". 2.8.1 builds them, as an item of the 2.8.x live-path line.
+
+### Decision
+
+1. **`dhvani_oversampler_new_min_phase(factor, channels, max_block, quality)`** builds
+   the same 2× / 4× chain from minimum-phase halfbands, with the same arguments,
+   refusals and buffers as `new()`. `new()` is unchanged: an A/B against the 2.8.0 module,
+   compiled beside it under other names, gave the same bits over 720 random blocks.
+2. **The halfband is the polyphase elliptic IIR** (Valenzuela & Constantinides, 1983):
+   - H(z) = (A0(z²) + z⁻¹ A1(z²)) / 2, where A0 and A1 are chains of first-order allpass
+     sections (c + z⁻¹) / (1 + c z⁻¹) at the lower rate.
+   - `dh_rsm_iir_halfband(a, t)` (in `src/resample_hq.cyr`) gives the order and the
+     coefficients for a transition t and an attenuation of a dB, from the Jacobi theta
+     series. Coefficient i goes to A0 for even i and to A1 for odd i.
+   - The design is checked against an independent Python prototype of the same series,
+     bit for bit (last-ULP differences at 150 dB). Its response, evaluated from the
+     sections, meets a dB over the whole stopband, and the passband is flat to about
+     1e-13.
+3. **The same spec, from the same transitions:** P to (2 − P) of the base Nyquist for the
+   outer stage, P to (4 − P) for the inner, designed 20 dB beyond A.
+   - That needs 5 / 10 / 14 sections for the outer stage (DRAFT / GOOD / BEST) and
+     3 / 4 / 6 for the inner. The FIR halfbands need 14 / 40 / 100 taps a side.
+4. **The stages.**
+   - **Up:** y[2m] = A0(x)[m] and y[2m + 1] = A1(x)[m].
+   - **Down:** y[m] = (A0(x[2m + 1]) + A1(x[2m])) / 2.
+   - Each section keeps its last input and output per channel. A non-finite one is
+     cleared at the end of its block (ADR 005). 4× needs no top-rate pad.
+5. **The delay depends on frequency.**
+   - At 0 Hz it is 2τ0 − ½ base frames at 2× and 2τ0₁ + τ0₂ − ¾ at 4×, where τ0 is the A0
+     branch's delay, Σ (1 − c) / (1 + c) over its sections. `dc_delay()` returns it as an
+     f64, and `latency_frames()` reports it rounded.
+   - It rises toward the passband edge, which is the phase distortion the mode trades for
+     latency.
+
+### Measured (`tests/oversample.tcyr`, +36 assertions)
+
+| | linear phase (`new`) | minimum phase (`new_min_phase`) |
+|---|---:|---:|
+| latency, 2× DRAFT / GOOD / BEST | 27 / 79 / 199 frames | 2 / 4 / 5 frames |
+| latency, 4× DRAFT / GOOD / BEST | — / 87 / — | 3 / 5 / 7 frames |
+| clipped 9 kHz tone, 17.1 kHz alias, 2× GOOD | −155 dB | −146 dB |
+| the same at 2× DRAFT / BEST | | −98 / −157 dB |
+| group delay at P of the Nyquist, 2× GOOD | 79 frames | 20.7 frames |
+
+- **The passband is flat** to about 1e-8 dB, which is the measurement's floor.
+- **At low frequencies the delay is `dc_delay()`:** a 50 Hz tone matches the input
+  delayed by it, to −143 dB at GOOD.
+- **Streaming and state:** blocks of any size give the same bits; stereo is each channel
+  alone; a NaN reaches no later block; `reset()` gives a fresh chain; 0 bytes per block.
+- **Mutation check:** 21 mutants, all caught. Five needed new tests:
+  - the latency's rounding, which only 4× BEST (6.73) exercises;
+  - two transitions changed, which gave filters that still met every spec, so the
+    section counts are now pinned;
+  - two changes in the series terms, now pinned by the golden coefficients.
+
+### Cost
+
+`BENCHMARKS.md`, 2.8.1: the IIR chain costs less than the FIR one at both factors.

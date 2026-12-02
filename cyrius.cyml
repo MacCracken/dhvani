@@ -44,6 +44,7 @@ modules = [
     "src/dither.cyr",
     "src/resample.cyr",
     "src/resample_hq.cyr",      # 2.6.1: multi-stage resampling, halfband + polyphase (resample)
+    "src/resample_mp.cyr",      # 2.8.1: the low-latency (IIR halfband) multi-stage plan (resample_hq)
     "src/resample_rt.cyr",      # 2.8.0: the multi-stage resampler, streamed (push / pull, alloc-free)
     "src/oversample.cyr",       # 2.6.2: streaming 2x / 4x oversampling + tanh saturator (resample_hq)
     "src/waveform.cyr",

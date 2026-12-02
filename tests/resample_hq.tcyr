@@ -447,5 +447,93 @@ while (rq_k < 2) {
 assert(rq_runs > 200, "every length across both edge regions, two filters, mono and stereo");
 assert_eq(rq_bad, 0, "decimate and interpolate read only their input: the checked loop's bits");
 
+# ---- iir_halfband_design (2.8.1) ----
+# The minimum-phase halfband designer (dh_rsm_iir_halfband): the section counts the
+# oversampler's three qualities get, two designs' coefficients against an independent
+# prototype of the same series (Python, bit for bit), and the response itself, evaluated
+# from the allpass sections: the stopband at least a dB down from its edge to Nyquist,
+# the passband flat.
+test_group("iir_halfband_design");
+assert_eq(vec_len(dh_rsm_iir_halfband(80.0, 0.1)), 5, "DRAFT outer: 5 sections");
+assert_eq(vec_len(dh_rsm_iir_halfband(120.0, 0.05)), 10, "GOOD outer: 10");
+assert_eq(vec_len(dh_rsm_iir_halfband(150.0, 0.025)), 14, "BEST outer: 14");
+assert_eq(vec_len(dh_rsm_iir_halfband(80.0, 0.3)), 3, "DRAFT inner: 3");
+assert_eq(vec_len(dh_rsm_iir_halfband(120.0, 0.275)), 4, "GOOD inner: 4");
+assert_eq(vec_len(dh_rsm_iir_halfband(150.0, 0.2625)), 6, "BEST inner: 6");
+var ihg = dh_rsm_iir_halfband(120.0, 0.05);
+var ihg_ref = vec_new();
+vec_push(ihg_ref, 0x3f983c81adbde5e9); vec_push(ihg_ref, 0x3fb72f4df2436fad); vec_push(ihg_ref, 0x3fc84e78b8d1cd7a);
+vec_push(ihg_ref, 0x3fd3b3f03f4b4652); vec_push(ihg_ref, 0x3fdb9ee51e2650fc); vec_push(ihg_ref, 0x3fe1a7591ff957f8);
+vec_push(ihg_ref, 0x3fe538f3729dd60e); vec_push(ihg_ref, 0x3fe87ca3828d31c3); vec_push(ihg_ref, 0x3feb853f50a2cc01);
+vec_push(ihg_ref, 0x3fee7aa8511ee9a1);
+var ihg_ok = 1;
+var ihg_i = 0;
+while (ihg_i < 10) { if (vec_get(ihg, ihg_i) != vec_get(ihg_ref, ihg_i)) { ihg_ok = 0; } ihg_i = ihg_i + 1; }
+assert_eq(ihg_ok, 1, "GOOD outer: the prototype's coefficients, bit for bit");
+var ihi = dh_rsm_iir_halfband(120.0, 0.275);
+assert_eq(vec_get(ihi, 0), 0x3fa469056eae6923, "GOOD inner: coefficient 0");
+assert_eq(vec_get(ihi, 3), 0x3fe79699844cc65e, "GOOD inner: coefficient 3");
+# |H(e^jw)| of the halfband with allpass coefficients cs, at w in radians per sample of
+# the higher rate: H = (A0(z^2) + z^-1 A1(z^2)) / 2
+fn ih_mag(cs, w) {
+    var a0r = 1.0; var a0i = 0;
+    var a1r = 1.0; var a1i = 0;
+    var cr = f64_cos(f64_mul(2.0, w));
+    var ci = f64_neg(f64_sin(f64_mul(2.0, w)));   # z^-2 at the higher rate
+    var i = 0;
+    while (i < vec_len(cs)) {
+        var c = vec_get(cs, i);
+        # (c + z) / (1 + c z), z = cr + j ci
+        var nr = f64_add(c, cr);
+        var ni = ci;
+        var dr = f64_add(1.0, f64_mul(c, cr));
+        var di = f64_mul(c, ci);
+        var dd = f64_add(f64_mul(dr, dr), f64_mul(di, di));
+        var sr = f64_div(f64_add(f64_mul(nr, dr), f64_mul(ni, di)), dd);
+        var si = f64_div(f64_sub(f64_mul(ni, dr), f64_mul(nr, di)), dd);
+        if ((i & 1) == 0) {
+            var t0 = f64_sub(f64_mul(a0r, sr), f64_mul(a0i, si));
+            a0i = f64_add(f64_mul(a0r, si), f64_mul(a0i, sr));
+            a0r = t0;
+        } else {
+            var t1 = f64_sub(f64_mul(a1r, sr), f64_mul(a1i, si));
+            a1i = f64_add(f64_mul(a1r, si), f64_mul(a1i, sr));
+            a1r = t1;
+        }
+        i = i + 1;
+    }
+    # z^-1 A1: rotate A1 by -w
+    var zr = f64_cos(w);
+    var zi = f64_neg(f64_sin(w));
+    var br = f64_sub(f64_mul(a1r, zr), f64_mul(a1i, zi));
+    var bi = f64_add(f64_mul(a1r, zi), f64_mul(a1i, zr));
+    var hr = f64_mul(0.5, f64_add(a0r, br));
+    var hi = f64_mul(0.5, f64_add(a0i, bi));
+    return f64_sqrt(f64_add(f64_mul(hr, hr), f64_mul(hi, hi)));
+}
+# 1 iff the design for (a, t) is a dB down over its stopband, and within a thousandth of that
+# level of 1 over its passband (1000 points each; an elliptic halfband's passband error is
+# about the square of its stopband level, so far smaller)
+fn ih_meets(a, t) {
+    var cs = dh_rsm_iir_halfband(a, t);
+    var lim = f64_pow(10.0, f64_div(f64_neg(a), 20.0));
+    # the edges at 1/4 -+ t/2 of the rate: pi (1/2 -+ t) radians per sample
+    var ws = f64_mul(F64_PI, f64_add(0.5, t));
+    var wp = f64_mul(F64_PI, f64_sub(0.5, t));
+    var k = 0;
+    while (k <= 1000) {
+        var w = f64_add(ws, f64_mul(f64_sub(F64_PI, ws), f64_div(f64_from(k), 1000.0)));
+        if (f64_gt(ih_mag(cs, w), lim) == 1) { return 0; }
+        var v = f64_mul(wp, f64_div(f64_from(k), 1000.0));
+        if (f64_gt(f64_abs(f64_sub(ih_mag(cs, v), 1.0)), f64_mul(lim, 0.001)) == 1) { return 0; }
+        k = k + 1;
+    }
+    return 1;
+}
+assert_eq(ih_meets(80.0, 0.1), 1, "DRAFT outer: 80 dB stopband, flat passband");
+assert_eq(ih_meets(120.0, 0.05), 1, "GOOD outer: 120 dB");
+assert_eq(ih_meets(150.0, 0.025), 1, "BEST outer: 150 dB");
+assert_eq(ih_meets(120.0, 0.275), 1, "GOOD inner: 120 dB");
+
 var rc = assert_summary();
 syscall(60, rc);

@@ -1,0 +1,288 @@
+# resample_mp.cyr -- the low-latency ("minimum-phase") form of ADR 017's multi-stage
+# resampler. New in 2.8.1 (roadmap 2.8.x, the live path); design in
+# docs/decisions/017-multistage-resampling.md, "Amended in 2.8.1". No rust-old oracle.
+# L1: deps error + simd + buffer + resample + resample_hq (the kernels, the IIR halfbands).
+#
+# The linear-phase plan band-limits with its fractional stage, a long Kaiser kernel at the
+# lowest rate, and its halfbands are linear-phase FIRs: lookahead of 80 frames at 48 <->
+# 44.1 kHz GOOD, 1,800 at 768 -> 44.1 kHz. This plan moves all the band-limiting to
+# elliptic IIR halfbands (dh_rsm_iir_halfband, minimum phase) and runs the fractional stage
+# between two oversampled rates, where its transition is wide and its kernel short:
+#   - down (target < src): a doubling first when src < 2 target, else halvings while the
+#     rate stays at or above 4 target; then the fractional stage to 2 target (none when the
+#     rate is already there); then one halving to the target. 48 -> 44.1 kHz is
+#     48 -> 96 -> 88.2 -> 44.1.
+#   - up: a doubling of the source; then the fractional stage to 2 target and a halving
+#     when target < 2 src, else to target / 2^m in [2 src, 4 src) and m doublings.
+#     44.1 -> 768 kHz is 44.1 -> 88.2 -> 96 -> 192 -> 384 -> 768.
+#   - an exact power of two is IIR halvings or doublings only.
+# Every stage protects the final passband [0, fp], fp = P x the lower Nyquist: a halfband
+# between rates hi and lo has its transition from fp to lo - fp, and the fractional
+# stage's kernel (dh_rsm_frac_table, linear phase) cuts at the lower of its two rates'
+# Nyquist with its transition from fp to (that rate - fp). It is short: about 8 taps a
+# side at GOOD. The lookahead is a few frames, and the signal comes out a few frames late
+# at low frequencies (dc_delay), more toward the passband edge.
+#
+# The spec is the oversampler's (ADR 018): the passband flat to A dB and every alias or
+# image folding into it at least A dB down, A = 60 / 100 / 130 dB (DRAFT / GOOD / BEST).
+# What the halfbands let through lands in the transition band, between P and (2 - P) of
+# the lower Nyquist, which the spec does not cover; the linear-phase plan's stopband starts
+# at the lower Nyquist itself.
+#
+# A non-finite sample entering an IIR stage is read as 0, so a NaN or Inf cannot persist in
+# the recursion (ADR 005); the fractional stage passes one to the frames its taps cover.
+# Stage lengths: each stage's output is ceil(input x its rate ratio) frames, the last one
+# cut to the output length, ceil(frames x target / src): the linear-phase plan's lengths,
+# in general form.
+#
+# dhvani_resample_multistage_min_phase(buf, target, quality) is the offline path and the
+# streaming resampler's oracle (dhvani_resampler_new_min_phase, src/resample_rt.cyr).
+
+var DH_RSM_DEC_MP = 3;   # an IIR halfband halving
+var DH_RSM_INT_MP = 4;   # an IIR halfband doubling
+
+# ---- the plan ----
+
+# The low-latency plan for src -> target_rate at quality: a vec of DhRsmSpec in order (IIR
+# halvings and doublings, and at most one fractional stage of kind DH_RSM_FRAC with a short
+# kernel), empty for the same rate; 0 when a table cannot be allocated. The rates must
+# already be checked.
+#must_use
+fn dh_rsm_plan_mp(src, target_rate, quality) {
+    var plan = vec_new();
+    if (target_rate == src) { return plan; }
+    var a = f64_add(dhvani_resample_hq_stopband_db(quality), 20.0);
+    var pb = dhvani_resample_hq_passband(quality);
+    var low = src;
+    if (target_rate < low) { low = target_rate; }
+    var fp = f64_mul(pb, f64_mul(f64_from(low), 0.5));
+    # counts of the stages around the fractional one; its rates as exact fractions:
+    # rin = src * 2^pre_up / 2^pre_dn, rout = target * 2^post_dn / 2^post_up
+    var pre_up = 0;
+    var pre_dn = 0;
+    var post_up = 0;
+    var post_dn = 0;
+    if (target_rate < src) {
+        if (src < 2 * target_rate) { pre_up = 1; }
+        else {
+            # halve while the rate stays at or above 4 target
+            while (src >= (4 * target_rate) << pre_dn) { pre_dn = pre_dn + 1; }
+        }
+        post_dn = 1;
+    } else {
+        pre_up = 1;
+        if (target_rate < 2 * src) { post_dn = 1; }
+        else {
+            # target / 2^post_up in [2 src, 4 src)
+            while (target_rate >= (4 * src) << post_up) { post_up = post_up + 1; }
+        }
+    }
+    # rout / rin = (target 2^post_dn 2^pre_dn) / (src 2^pre_up 2^post_up)
+    var num = (target_rate << post_dn) << pre_dn;
+    var den = (src << pre_up) << post_up;
+    var rin = f64_div(f64_mul(f64_from(src), f64_from(1 << pre_up)), f64_from(1 << pre_dn));
+    var rout = f64_div(f64_mul(f64_from(target_rate), f64_from(1 << post_dn)), f64_from(1 << post_up));
+    var rate = f64_from(src);
+    var s = 0;
+    while (s < pre_up) {
+        vec_push(plan, dh_rsm_spec(DH_RSM_INT_MP, dh_rsm_mp_hb(a, fp, rate, f64_mul(rate, 2.0)), 0, 0, 0, 0));
+        rate = f64_mul(rate, 2.0);
+        s = s + 1;
+    }
+    s = 0;
+    while (s < pre_dn) {
+        vec_push(plan, dh_rsm_spec(DH_RSM_DEC_MP, dh_rsm_mp_hb(a, fp, f64_mul(rate, 0.5), rate), 0, 0, 0, 0));
+        rate = f64_mul(rate, 0.5);
+        s = s + 1;
+    }
+    if (num != den) {
+        var g = dh_rsm_gcd(num, den);
+        var p = num / g;
+        var q = den / g;
+        var lr = rin;
+        if (f64_lt(rout, lr) == 1) { lr = rout; }
+        # cut at the lower rate's Nyquist, the transition from fp to (lower rate - fp), in
+        # cycles per input sample
+        var c = f64_div(f64_mul(lr, 0.5), rin);
+        var dc = f64_div(f64_sub(lr, f64_mul(2.0, fp)), rin);
+        var hl = dh_rsm_half_len(a, dc);
+        var tab = dh_rsm_frac_table(p, c, hl, a);
+        if (tab == 0) { return 0; }
+        vec_push(plan, dh_rsm_spec(DH_RSM_FRAC, 0, p, q, tab, hl));
+    }
+    rate = rout;
+    s = 0;
+    while (s < post_up) {
+        vec_push(plan, dh_rsm_spec(DH_RSM_INT_MP, dh_rsm_mp_hb(a, fp, rate, f64_mul(rate, 2.0)), 0, 0, 0, 0));
+        rate = f64_mul(rate, 2.0);
+        s = s + 1;
+    }
+    s = 0;
+    while (s < post_dn) {
+        vec_push(plan, dh_rsm_spec(DH_RSM_DEC_MP, dh_rsm_mp_hb(a, fp, f64_mul(rate, 0.5), rate), 0, 0, 0, 0));
+        rate = f64_mul(rate, 0.5);
+        s = s + 1;
+    }
+    return plan;
+}
+
+# the IIR halfband between rates lo and hi = 2 lo (f64 Hz) that keeps [0, fp] clean: its
+# transition from fp to lo - fp, as a fraction of hi
+#must_use
+fn dh_rsm_mp_hb(a, fp, lo, hi) {
+    return dh_rsm_iir_halfband(a, f64_div(f64_sub(lo, f64_mul(2.0, fp)), hi));
+}
+
+# A stage's natural output length for n input frames: halving ceil(n / 2), doubling 2n,
+# fractional ceil(n p / q). The last stage of a plan is cut to the output length.
+#must_use
+fn dh_rsm_stage_len(sp, n) {
+    var kind = DhRsmSpec_kind(sp);
+    if (kind == DH_RSM_DEC) { return (n + 1) / 2; }
+    if (kind == DH_RSM_DEC_MP) { return (n + 1) / 2; }
+    if (kind == DH_RSM_INT) { return 2 * n; }
+    if (kind == DH_RSM_INT_MP) { return 2 * n; }
+    var q = DhRsmSpec_q(sp);
+    return (n * DhRsmSpec_p(sp) + q - 1) / q;
+}
+
+# ---- the stages, whole buffers ----
+
+# zero the first n slots of vec v
+fn dh_rsm_mp_zero(v, n) {
+    var p = dh_vec_data(v);
+    var end = p + n * 8;
+    while (p < end) { store64(p, 0); p = p + 8; }
+    return 0;
+}
+
+# x, or 0 when x is not finite: what an IIR stage reads (see the header)
+#must_use
+fn dh_rsm_mp_in(x) {
+    if ((x & 0x7FF0000000000000) == 0x7FF0000000000000) { return 0; }
+    return x;
+}
+
+# One first-order allpass section: y = c (x - y1) + x1, st holding x1, y1, updated.
+fn dh_rsm_ap(st, c, x) {
+    var y = f64_add(f64_mul(c, f64_sub(x, load64(st + 8))), load64(st));
+    store64(st, x);
+    store64(st + 8, y);
+    return y;
+}
+
+# The two branches of an IIR halfband on one input each: e through A0 (the even
+# sections), o through A1 (the odd), with state st (2 slots a section). Writes the two
+# outputs to out (e, then o).
+fn dh_rsm_mp_branches(st, coefs, e, o, out) {
+    var nc = vec_len(coefs);
+    var cp = dh_vec_data(coefs);
+    var s = 0;
+    while (s < nc) {
+        e = dh_rsm_ap(st + s * 16, load64(cp + s * 8), e);
+        if (s + 1 < nc) { o = dh_rsm_ap(st + (s + 1) * 16, load64(cp + (s + 1) * 8), o); }
+        s = s + 2;
+    }
+    store64(out, e);
+    store64(out + 8, o);
+    return 0;
+}
+
+# IIR halving: n frames of ch channels -> no frames (no <= ceil(n / 2); the last stage stops
+# at the output length), y[m] = (A0(x[2m + 1]) + A1(x[2m])) / 2, silence past the end.
+# Returns the new sample vec, or 0 when it cannot be allocated.
+fn dh_rsm_decimate_mp(x, n, ch, coefs, no) {
+    var y = dh_vec_zeros(no * ch);
+    if (vec_len(y) != no * ch) { return 0; }
+    var st = dh_vec_zeros(2 * vec_len(coefs) + 2);
+    var two = dh_vec_zeros(2);
+    var xp = dh_vec_data(x);
+    var yp = dh_vec_data(y);
+    var c = 0;
+    while (c < ch) {
+        dh_rsm_mp_zero(st, vec_len(st));
+        var m = 0;
+        while (m < no) {
+            var x1 = 0;
+            if (2 * m + 1 < n) { x1 = dh_rsm_mp_in(load64(xp + ((2 * m + 1) * ch + c) * 8)); }
+            var x0 = dh_rsm_mp_in(load64(xp + (2 * m * ch + c) * 8));
+            dh_rsm_mp_branches(dh_vec_data(st), coefs, x1, x0, dh_vec_data(two));
+            store64(yp + (m * ch + c) * 8, f64_mul(0.5, f64_add(vec_get(two, 0), vec_get(two, 1))));
+            m = m + 1;
+        }
+        c = c + 1;
+    }
+    return y;
+}
+
+# IIR doubling: n frames -> the first nm of the 2n (nm <= 2n), y[2m] = A0(x)[m],
+# y[2m + 1] = A1(x)[m]. Returns the new sample vec, or 0 when it cannot be allocated.
+fn dh_rsm_interpolate_mp(x, n, ch, coefs, nm) {
+    var y = dh_vec_zeros(nm * ch);
+    if (vec_len(y) != nm * ch) { return 0; }
+    var st = dh_vec_zeros(2 * vec_len(coefs) + 2);
+    var two = dh_vec_zeros(2);
+    var xp = dh_vec_data(x);
+    var yp = dh_vec_data(y);
+    var c = 0;
+    while (c < ch) {
+        dh_rsm_mp_zero(st, vec_len(st));
+        var m = 0;
+        while (m < n) {
+            if (2 * m >= nm) { break; }
+            var xi = dh_rsm_mp_in(load64(xp + (m * ch + c) * 8));
+            dh_rsm_mp_branches(dh_vec_data(st), coefs, xi, xi, dh_vec_data(two));
+            store64(yp + (2 * m * ch + c) * 8, vec_get(two, 0));
+            if (2 * m + 1 < nm) { store64(yp + ((2 * m + 1) * ch + c) * 8, vec_get(two, 1)); }
+            m = m + 1;
+        }
+        c = c + 1;
+    }
+    return y;
+}
+
+# resample_multistage_min_phase(buf, target_rate, quality) -- buf resampled to target_rate
+# by the low-latency plan, as a new buffer: the same refusals, length and time grid as
+# dhvani_resample_multistage, the spec of the header (the passband A dB clean; the
+# transition band not covered), a delay of a few frames at low frequencies. Same rate gives
+# a clone, no frames gives silence.
+#must_use
+fn dhvani_resample_multistage_min_phase(buf, target_rate, quality) {
+    if (dh_resample_rates_ok(buf, target_rate) == 0) { return 0; }
+    var src = DhAudioBuffer_sample_rate(buf);
+    if (target_rate == src) { return dhvani_buffer_clone(buf); }
+    var frames = DhAudioBuffer_frames(buf);
+    var ch = DhAudioBuffer_channels(buf);
+    if (frames == 0) { return dhvani_buffer_silence(ch, 0, target_rate); }
+    var nout = (frames * target_rate + src - 1) / src;
+    if (nout > VEC_CAP_MAX / ch) { return 0; }
+    var plan = dh_rsm_plan_mp(src, target_rate, quality);
+    if (plan == 0) { return 0; }
+    var ns = vec_len(plan);
+    var x = DhAudioBuffer_samples(buf);
+    var n = frames;
+    var i = 0;
+    while (i < ns) {
+        var sp = vec_get(plan, i);
+        var no = dh_rsm_stage_len(sp, n);
+        if (i == ns - 1) { no = nout; }
+        # a stage's natural length, held to the vec cap before it is allocated
+        if (no > VEC_CAP_MAX / ch) { return 0; }
+        var kind = DhRsmSpec_kind(sp);
+        if (kind == DH_RSM_DEC_MP) { x = dh_rsm_decimate_mp(x, n, ch, DhRsmSpec_taps(sp), no); }
+        elif (kind == DH_RSM_INT_MP) { x = dh_rsm_interpolate_mp(x, n, ch, DhRsmSpec_taps(sp), no); }
+        else {
+            x = dh_rsm_fractional(x, n, ch, DhRsmSpec_p(sp), DhRsmSpec_q(sp), no,
+              DhRsmSpec_tab(sp), DhRsmSpec_hl(sp));
+        }
+        if (x == 0) { return 0; }
+        n = no;
+        i = i + 1;
+    }
+    var ob = alloc(sizeof(DhAudioBuffer));
+    DhAudioBuffer_set_samples(ob, x);
+    DhAudioBuffer_set_channels(ob, ch);
+    DhAudioBuffer_set_sample_rate(ob, target_rate);
+    DhAudioBuffer_set_frames(ob, nout);
+    return ob;
+}

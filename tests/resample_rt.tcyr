@@ -9,11 +9,13 @@ include "src/simd.cyr"
 include "src/buffer.cyr"
 include "src/resample.cyr"
 include "src/resample_hq.cyr"
+include "src/resample_mp.cyr"
 include "src/resample_rt.cyr"
 
 alloc_init();
 
 var rr_seed = 99;
+var rr_mp = 0;   # 1: the helpers build new_min_phase() and compare to the low-latency offline path
 # a pseudo-random integer in 0 .. n - 1
 fn rr_rand(n) {
     rr_seed = (rr_seed * 6364136223846793005 + 1442695040888963407) & 0x7FFFFFFFFFFFFFFF;
@@ -57,7 +59,7 @@ fn rr_append(acc, buf, g, ch) {
 # for max_block mb (primed when prime is 1), pushing blocks of 1 .. pmax frames and pulling
 # 1 .. 4000 between them, then finish and drain. Returns the output as an interleaved vec.
 fn rr_stream(v, n, ch, src, dst, q, mb, prime, pmax) {
-    var r = dhvani_resampler_new(src, dst, ch, q, mb);
+    var r = rr_new(src, dst, ch, q, mb);
     if (prime == 1) { dhvani_resampler_prime(r); }
     var out = vec_new();
     var pb = dhvani_buffer_silence(ch, 4000, dst);
@@ -93,14 +95,24 @@ fn rr_is_delayed(got, ref, d, ch) {
     return 1;
 }
 
+# a resampler of the helpers' mode (rr_mp)
+fn rr_new(src, dst, ch, q, mb) {
+    if (rr_mp == 1) { return dhvani_resampler_new_min_phase(src, dst, ch, q, mb); }
+    return dhvani_resampler_new(src, dst, ch, q, mb);
+}
+# the offline output of the helpers' mode
+fn rr_offline(buf, dst, q) {
+    if (rr_mp == 1) { return dhvani_resample_multistage_min_phase(buf, dst, q); }
+    return dhvani_resample_multistage(buf, dst, q);
+}
 # 1 iff streaming n frames of noise (ch channels, src -> dst, quality q, odd samples when
 # odd is 1) gives the offline output bit for bit, unprimed and primed (then after
 # delay_frames() of silence)
 fn rr_matches(n, ch, src, dst, q, mb, pmax, odd) {
     var v = rr_signal(n, ch, odd);
-    var ref = dhvani_resample_multistage(dhvani_buffer_from_interleaved(v, ch, src), dst, q);
+    var ref = rr_offline(dhvani_buffer_from_interleaved(v, ch, src), dst, q);
     if (rr_is_delayed(rr_stream(v, n, ch, src, dst, q, mb, 0, pmax), ref, 0, ch) == 0) { return 0; }
-    var d = dhvani_resampler_delay_frames(dhvani_resampler_new(src, dst, ch, q, mb));
+    var d = dhvani_resampler_delay_frames(rr_new(src, dst, ch, q, mb));
     if (rr_is_delayed(rr_stream(v, n, ch, src, dst, q, mb, 1, pmax), ref, d, ch) == 0) { return 0; }
     return 1;
 }
@@ -141,8 +153,8 @@ assert_eq(rr_matches(5000, 1, 48000, 44100, rq_g, 7, 1, 0), 1, "1-frame pushes, 
 # offline output for src -> dst
 fn rr_schedule(n, ch, src, dst, q, mb) {
     var v = rr_signal(n, ch, 0);
-    var ref = dhvani_resample_multistage(dhvani_buffer_from_interleaved(v, ch, src), dst, q);
-    var r = dhvani_resampler_new(src, dst, ch, q, mb);
+    var ref = rr_offline(dhvani_buffer_from_interleaved(v, ch, src), dst, q);
+    var r = rr_new(src, dst, ch, q, mb);
     var d = dhvani_resampler_prime(r);
     var out = vec_new();
     var ob = dhvani_buffer_silence(ch, 20000, dst);
@@ -193,7 +205,7 @@ assert_eq(rsc_ok, 1, "441 frames in, 480 out, every block (44.1 -> 48 kHz)");
 # check the count after each push.
 # 1 iff the latency bound holds for src -> dst over n frames pushed one at a time
 fn rr_latency(n, src, dst, q) {
-    var r = dhvani_resampler_new(src, dst, 1, q, 64);
+    var r = rr_new(src, dst, 1, q, 64);
     var lat = dhvani_resampler_latency_frames(r);
     var one = dhvani_buffer_silence(1, 1, src);
     var pb = dhvani_buffer_silence(1, 64, dst);
@@ -355,6 +367,98 @@ while (rrs_g > 0) {
     rrs_g = dhvani_resampler_pull(rrs, rrs_pb);
 }
 assert_eq(rr_is_delayed(rrs_out, rrs_ref, 0, 2), 1, "the offline output, bit for bit");
+
+# ================================================================
+# 2.8.1: the low-latency plan, new_min_phase()
+# ================================================================
+
+# ---- min_phase_matches_offline ----
+# Every shape of the low-latency plan streamed, unprimed and primed, against
+# dhvani_resample_multistage_min_phase bit for bit: a doubling, the fractional stage and a
+# halving (48 <-> 44.1 kHz); halvings first (768 -> 44.1 kHz); doublings after (44.1 ->
+# 768 kHz); exact powers of two; the interpolated table; the fractional stage first
+# (96 -> 44.1 kHz); NaN / -Inf / -0 samples; blocks from 1 frame.
+test_group("min_phase_matches_offline");
+rr_mp = 1;
+assert_eq(rr_matches(3000, 2, 48000, 44100, rq_g, 512, 700, 1), 1, "48 -> 44.1 kHz GOOD stereo");
+assert_eq(rr_matches(3001, 1, 44100, 48000, rq_b, 300, 400, 1), 1, "44.1 -> 48 kHz BEST, an odd length");
+assert_eq(rr_matches(20001, 1, 768000, 44100, rq_g, 1024, 2000, 1), 1, "768 -> 44.1 kHz");
+assert_eq(rr_matches(400, 2, 44100, 768000, rq_d, 128, 150, 1), 1, "44.1 -> 768 kHz DRAFT");
+assert_eq(rr_matches(4007, 1, 768000, 96000, rq_g, 256, 300, 0), 1, "768 -> 96 kHz: halvings only");
+assert_eq(rr_matches(601, 1, 96000, 768000, rq_g, 256, 300, 1), 1, "96 -> 768 kHz: doublings only");
+assert_eq(rr_matches(2000, 1, 44100, 44101, rq_b, 512, 600, 0), 1, "44.1 -> 44.101 kHz");
+assert_eq(rr_matches(3001, 3, 96000, 44100, rq_g, 64, 90, 1), 1, "96 -> 44.1 kHz: fractional first, 3 ch");
+assert_eq(rr_matches(1, 1, 48000, 44100, rq_g, 1, 1, 0), 1, "one frame");
+assert_eq(rr_matches(0, 1, 44100, 48000, rq_g, 16, 16, 0), 1, "no frames");
+assert_eq(rr_matches(3000, 1, 44100, 48000, rq_g, 7, 1, 0), 1, "1-frame pushes");
+# lengths whose last doubling ends on an odd frame past the output length: before finish()
+# that frame must wait for the next input, or the stream runs one frame long
+var rmo_n = 999;
+var rmo_ok = 1;
+while (rmo_n < 1010) {
+    if (rr_matches(rmo_n, 1, 8000, 44100, rq_g, 64, 70, 0) == 0) { rmo_ok = 0; }
+    rmo_n = rmo_n + 1;
+}
+assert_eq(rmo_ok, 1, "8 -> 44.1 kHz, 999 .. 1009 frames");
+
+# ---- min_phase_schedule_and_latency ----
+test_group("min_phase_schedule_and_latency");
+assert_eq(rr_schedule(20000, 2, 44100, 48000, DH_RESAMPLE_GOOD, 512), 1, "44.1 -> 48 kHz: schedule, delayed offline");
+assert_eq(rr_schedule(40000, 1, 768000, 44100, DH_RESAMPLE_DRAFT, 2048), 1, "768 -> 44.1 kHz");
+assert_eq(rr_latency(3000, 48000, 44100, DH_RESAMPLE_GOOD), 1, "48 -> 44.1 kHz: the latency bound");
+assert_eq(rr_latency(600, 44100, 768000, DH_RESAMPLE_GOOD), 1, "44.1 -> 768 kHz");
+var rmp = dhvani_resampler_new_min_phase(48000, 44100, 1, DH_RESAMPLE_GOOD, 512);
+assert_eq(dhvani_resampler_is_min_phase(rmp), 1, "is_min_phase");
+assert_eq(dhvani_resampler_is_min_phase(dhvani_resampler_new(48000, 44100, 1, 1, 512)), 0, "new() is not");
+assert_eq(dhvani_resampler_stages(rmp), 3, "48 -> 44.1 kHz: doubling, fractional, halving");
+assert_eq(dhvani_resampler_latency_frames(rmp), 5, "lookahead 5 frames (linear phase: 85)");
+assert(f64_lt(dhvani_resampler_dc_delay(rmp), 5.0) == 1, "dc_delay under 5 output frames");
+# the doubling's 2 tau0 frames at 96 kHz plus the halving's tau0 - 1/2 at 44.1 kHz
+var rmp_pl = dh_rsm_plan_mp(48000, 44100, DH_RESAMPLE_GOOD);
+var rmp_t0 = dh_rsm_iir_tau0(DhRsmSpec_taps(vec_get(rmp_pl, 0)));
+var rmp_t2 = dh_rsm_iir_tau0(DhRsmSpec_taps(vec_get(rmp_pl, 2)));
+var rmp_dd = f64_add(f64_mul(f64_mul(2.0, rmp_t0), f64_div(44100.0, 96000.0)), f64_sub(rmp_t2, 0.5));
+assert(f64_lt(f64_abs(f64_sub(dhvani_resampler_dc_delay(rmp), rmp_dd)), 0.000000001) == 1, "dc_delay: the stages' sum");
+var rmp768 = dhvani_resampler_new_min_phase(768000, 44100, 1, DH_RESAMPLE_GOOD, 512);
+assert_eq(dhvani_resampler_latency_frames(rmp768), 78, "768 -> 44.1 kHz: lookahead 78 (linear phase: 1827)");
+assert_eq(dhvani_resampler_dc_delay(dhvani_resampler_new(48000, 44100, 1, 1, 512)), 0, "new(): dc_delay 0");
+assert_eq(dhvani_resampler_new_min_phase(0, 44100, 1, 1, 64), 0, "the same refusals: rate 0");
+assert_eq(dhvani_resampler_new_min_phase(48000, 44100, 0, 1, 64), 0, "0 channels");
+
+# ---- min_phase_rt ----
+# 0 bytes per call; reset() gives the offline output again; a NaN does not outlive the IIR
+# stages (read as 0 there), so the stream after it is finite.
+test_group("min_phase_rt");
+var rmz = dhvani_resampler_new_min_phase(44100, 48000, 2, DH_RESAMPLE_GOOD, 512);
+var rmz_in = dhvani_buffer_from_interleaved(rr_signal(512, 2, 0), 2, 44100);
+var rmz_out = dhvani_buffer_silence(2, 600, 48000);
+dhvani_resampler_prime(rmz);
+dhvani_resampler_process(rmz, rmz_in, rmz_out);
+var rmz_used = alloc_used();
+var rmz_i = 0;
+while (rmz_i < 200) { dhvani_resampler_process(rmz, rmz_in, rmz_out); rmz_i = rmz_i + 1; }
+dhvani_resampler_finish(rmz);
+dhvani_resampler_pull(rmz, rmz_out);
+dhvani_resampler_reset(rmz);
+dhvani_resampler_prime(rmz);
+assert_eq(alloc_used() - rmz_used, 0, "process / finish / reset / prime: 0 bytes");
+var rmr_v = rr_signal(2000, 2, 0);
+var rmr_ref = dhvani_resample_multistage_min_phase(dhvani_buffer_from_interleaved(rmr_v, 2, 44100), 48000, 1);
+var rmr = dhvani_resampler_new_min_phase(44100, 48000, 2, 1, 256);
+dhvani_resampler_push(rmr, dhvani_buffer_from_interleaved(rr_signal(700, 2, 1), 2, 44100));
+dhvani_resampler_reset(rmr);
+var rmr_out = vec_new();
+var rmr_pb = dhvani_buffer_silence(2, 500, 48000);
+var rmr_pos = 0;
+while (rmr_pos < 2000) {
+    rmr_pos = rmr_pos + dhvani_resampler_push(rmr, rr_slice(rmr_v, rmr_pos, 250, 2, 44100));
+    rr_append(rmr_out, rmr_pb, dhvani_resampler_pull(rmr, rmr_pb), 2);
+}
+dhvani_resampler_finish(rmr);
+var rmr_g = dhvani_resampler_pull(rmr, rmr_pb);
+while (rmr_g > 0) { rr_append(rmr_out, rmr_pb, rmr_g, 2); rmr_g = dhvani_resampler_pull(rmr, rmr_pb); }
+assert_eq(rr_is_delayed(rmr_out, rmr_ref, 0, 2), 1, "reset (after a NaN): the offline output again, bit for bit");
+rr_mp = 0;
 
 var rc = assert_summary();
 syscall(60, rc);

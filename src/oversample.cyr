@@ -23,6 +23,15 @@
 # of base-rate frames, latency_frames(): hl at 2x, hl1 + (hl2 + 1) / 2 at 4x (hl = a
 # stage's halfband half-length; 4x adds a 2-sample delay at the top rate to make the
 # total whole). With an identity in the middle, output frame n is input frame n - latency.
+#
+# new_min_phase() (2.8.1, ADR 018 amended) builds the same chain from minimum-phase IIR
+# halfbands (dh_rsm_iir_halfband: elliptic, allpass sections) to the same spec. Its delay
+# is a few frames, not the half-length, but it depends on frequency: dc_delay() gives it at
+# 0 Hz (2 tau0 - 1/2 base frames at 2x, 2 tau0_1 + tau0_2 - 3/4 at 4x, tau0 the A0
+# branch's delay), and latency_frames() reports it rounded. Up: y[2m] = A0(x)[m],
+# y[2m + 1] = A1(x)[m]. Down: y[m] = (A0(x[2m + 1]) + A1(x[2m])) / 2. Each section keeps
+# its last input and output per channel; a non-finite one is cleared at the end of the
+# block (ADR 005).
 
 # ================================================================
 # Saturation stage
@@ -88,6 +97,7 @@ struct DhOversampler {
     taps1; taps2; hl1; hl2;
     u1; u2; d2; d1; pad;
     lo; mid; hi; top; topv; frames;
+    mp; c1; c2; dcd;
 }
 
 # a raw zeroed f64 array of n slots, or 0 when the allocation fails
@@ -175,8 +185,87 @@ fn dhvani_oversampler_new(factor, channels, max_block, quality) {
     DhOversampler_set_topv(os, topv);
     DhOversampler_set_top(os, dhvani_buffer_from_interleaved(topv, channels, 48000));
     DhOversampler_set_frames(os, 0);
+    DhOversampler_set_mp(os, 0);
+    DhOversampler_set_dcd(os, f64_from(DhOversampler_latency(os)));
     return os;
 }
+
+# oversampler_new_min_phase(factor, channels, max_block, quality) -- the same chain from
+# minimum-phase IIR halfbands (2.8.1): the same arguments and refusals as new(). Its delay
+# is a few base frames at low frequencies and grows toward the passband edge; dc_delay()
+# gives it at 0 Hz and latency_frames() that rounded.
+#must_use
+fn dhvani_oversampler_new_min_phase(factor, channels, max_block, quality) {
+    if (factor != 2) { if (factor != 4) { return 0; } }
+    if (channels < 1) { return 0; }
+    if (channels > VEC_CAP_MAX / 4) { return 0; }
+    if (max_block < 1) { return 0; }
+    if (max_block > VEC_CAP_MAX / (4 * channels)) { return 0; }
+    var a = f64_add(dhvani_resample_hq_stopband_db(quality), 20.0);
+    var pb = dhvani_resample_hq_passband(quality);
+    # transitions as a fraction of each stage's higher rate: the outer from pb to (2 - pb)
+    # of the base Nyquist at 2x, the inner from pb to (4 - pb) of it at 4x
+    var c1 = dh_rsm_iir_halfband(a, f64_mul(f64_sub(1.0, pb), 0.5));
+    var os = alloc(sizeof(DhOversampler));
+    DhOversampler_set_factor(os, factor);
+    DhOversampler_set_channels(os, channels);
+    DhOversampler_set_max_block(os, max_block);
+    DhOversampler_set_quality(os, quality);
+    DhOversampler_set_mp(os, 1);
+    DhOversampler_set_c1(os, c1);
+    DhOversampler_set_c2(os, 0);
+    DhOversampler_set_taps1(os, 0);
+    DhOversampler_set_taps2(os, 0);
+    DhOversampler_set_hl1(os, 0);
+    DhOversampler_set_hl2(os, 0);
+    var n1 = 2 * vec_len(c1);
+    var u1 = dh_os_per_channel(channels, n1);
+    var d1 = dh_os_per_channel(channels, n1);
+    var lo = dh_os_zeros(max_block);
+    var mid = dh_os_zeros(2 * max_block);
+    var hi = dh_os_zeros(4 * max_block);
+    if (u1 == 0) { return 0; }
+    if (d1 == 0) { return 0; }
+    if (lo == 0) { return 0; }
+    if (mid == 0) { return 0; }
+    if (hi == 0) { return 0; }
+    DhOversampler_set_u1(os, u1);
+    DhOversampler_set_d1(os, d1);
+    DhOversampler_set_lo(os, lo);
+    DhOversampler_set_mid(os, mid);
+    DhOversampler_set_hi(os, hi);
+    var tau1 = dh_rsm_iir_tau0(c1);
+    var dcd = f64_sub(f64_mul(2.0, tau1), 0.5);
+    if (factor == 4) {
+        var c2 = dh_rsm_iir_halfband(a, f64_sub(0.5, f64_mul(pb, 0.25)));
+        DhOversampler_set_c2(os, c2);
+        var n2 = 2 * vec_len(c2);
+        var u2 = dh_os_per_channel(channels, n2);
+        var d2 = dh_os_per_channel(channels, n2);
+        if (u2 == 0) { return 0; }
+        if (d2 == 0) { return 0; }
+        DhOversampler_set_u2(os, u2);
+        DhOversampler_set_d2(os, d2);
+        dcd = f64_sub(f64_add(f64_mul(2.0, tau1), dh_rsm_iir_tau0(c2)), 0.75);
+    }
+    DhOversampler_set_dcd(os, dcd);
+    DhOversampler_set_latency(os, f64_to(f64_floor(f64_add(dcd, 0.5))));
+    var topv = dh_vec_zeros(factor * max_block * channels);
+    if (vec_len(topv) != factor * max_block * channels) { return 0; }
+    DhOversampler_set_topv(os, topv);
+    DhOversampler_set_top(os, dhvani_buffer_from_interleaved(topv, channels, 48000));
+    DhOversampler_set_frames(os, 0);
+    return os;
+}
+
+# oversampler_is_min_phase(os) -- 1 for new_min_phase()'s IIR chain, 0 for new()'s.
+#must_use
+fn dhvani_oversampler_is_min_phase(os) { return DhOversampler_mp(os); }
+
+# oversampler_dc_delay(os) -- the chain's delay at 0 Hz in base frames, as an f64: exactly
+# latency_frames() for new(), fractional for new_min_phase().
+#must_use
+fn dhvani_oversampler_dc_delay(os) { return DhOversampler_dcd(os); }
 
 # oversampler_latency_frames(os) -- the chain's delay in base-rate frames.
 #must_use
@@ -204,6 +293,16 @@ fn dh_os_clear(v, n) {
 
 # oversampler_reset(os) -- clear every stage's history, as new() left it.
 fn dhvani_oversampler_reset(os) {
+    if (DhOversampler_mp(os) == 1) {
+        dh_os_clear(DhOversampler_u1(os), 2 * vec_len(DhOversampler_c1(os)));
+        dh_os_clear(DhOversampler_d1(os), 2 * vec_len(DhOversampler_c1(os)));
+        if (DhOversampler_factor(os) == 4) {
+            dh_os_clear(DhOversampler_u2(os), 2 * vec_len(DhOversampler_c2(os)));
+            dh_os_clear(DhOversampler_d2(os), 2 * vec_len(DhOversampler_c2(os)));
+        }
+        DhOversampler_set_frames(os, 0);
+        return 0;
+    }
     var mb = DhOversampler_max_block(os);
     var hl1 = DhOversampler_hl1(os);
     dh_os_clear(DhOversampler_u1(os), hl1 + mb);
@@ -287,6 +386,71 @@ fn dh_os_down_stage(w, hl, taps, x, n, y) {
     return 0;
 }
 
+# One first-order allpass section: y = c (x - y1) + x1, with st holding x1, y1 (the
+# previous input and output), updated. Returns y.
+fn dh_os_ap(st, c, x) {
+    var y = f64_add(f64_mul(c, f64_sub(x, load64(st + 8))), load64(st));
+    store64(st, x);
+    store64(st + 8, y);
+    return y;
+}
+
+# A minimum-phase up stage on one channel: n samples at x -> 2n at y, through the
+# sections coefs (state st: 2 slots each). y[2m] = A0(x)[m], y[2m + 1] = A1(x)[m].
+fn dh_os_iir_up(st, coefs, x, n, y) {
+    var nc = vec_len(coefs);
+    var cp = dh_vec_data(coefs);
+    var i = 0;
+    while (i < n) {
+        var e = load64(x + i * 8);
+        var o = e;
+        var s = 0;
+        while (s < nc) {
+            e = dh_os_ap(st + s * 16, load64(cp + s * 8), e);
+            if (s + 1 < nc) { o = dh_os_ap(st + (s + 1) * 16, load64(cp + (s + 1) * 8), o); }
+            s = s + 2;
+        }
+        store64(y + 2 * i * 8, e);
+        store64(y + (2 * i + 1) * 8, o);
+        i = i + 1;
+    }
+    dh_os_iir_scrub(st, nc);
+    return 0;
+}
+
+# A minimum-phase down stage on one channel: 2n samples at x -> n at y.
+# y[m] = (A0(x[2m + 1]) + A1(x[2m])) / 2.
+fn dh_os_iir_down(st, coefs, x, n, y) {
+    var nc = vec_len(coefs);
+    var cp = dh_vec_data(coefs);
+    var i = 0;
+    while (i < n) {
+        var e = load64(x + (2 * i + 1) * 8);
+        var o = load64(x + 2 * i * 8);
+        var s = 0;
+        while (s < nc) {
+            e = dh_os_ap(st + s * 16, load64(cp + s * 8), e);
+            if (s + 1 < nc) { o = dh_os_ap(st + (s + 1) * 16, load64(cp + (s + 1) * 8), o); }
+            s = s + 2;
+        }
+        store64(y + i * 8, f64_mul(0.5, f64_add(e, o)));
+        i = i + 1;
+    }
+    dh_os_iir_scrub(st, nc);
+    return 0;
+}
+
+# clear a non-finite section state at the end of a block, so a bad sample reaches no later
+# block (ADR 005; this block's outputs may still carry it)
+fn dh_os_iir_scrub(st, nc) {
+    var i = 0;
+    while (i < 2 * nc) {
+        if (dhvani_is_finite(load64(st + i * 8)) == 0) { store64(st + i * 8, 0); }
+        i = i + 1;
+    }
+    return 0;
+}
+
 # The top-rate delay of 2 samples (4x): m samples at h, through the 2-sample history p.
 fn dh_os_pad2(p, h, m) {
     var t0 = load64(h + (m - 2) * 8);
@@ -323,7 +487,14 @@ fn dh_os_up_raw(os, data, n, rate) {
         var i = 0;
         while (i < n) { store64(lo + i * 8, load64(data + (i * ch + c) * 8)); i = i + 1; }
         var w1 = vec_get(DhOversampler_u1(os), c);
-        if (f == 2) {
+        if (DhOversampler_mp(os) == 1) {
+            if (f == 2) {
+                dh_os_iir_up(w1, DhOversampler_c1(os), lo, n, hi);
+            } else {
+                dh_os_iir_up(w1, DhOversampler_c1(os), lo, n, mid);
+                dh_os_iir_up(vec_get(DhOversampler_u2(os), c), DhOversampler_c2(os), mid, 2 * n, hi);
+            }
+        } elif (f == 2) {
             dh_os_up_stage(w1, DhOversampler_hl1(os), DhOversampler_taps1(os), lo, n, hi);
         } else {
             var w2 = vec_get(DhOversampler_u2(os), c);
@@ -355,7 +526,14 @@ fn dh_os_down_raw(os, data, n) {
         var i = 0;
         while (i < f * n) { store64(hi + i * 8, load64(tp + (i * ch + c) * 8)); i = i + 1; }
         var v1 = vec_get(DhOversampler_d1(os), c);
-        if (f == 2) {
+        if (DhOversampler_mp(os) == 1) {
+            if (f == 2) {
+                dh_os_iir_down(v1, DhOversampler_c1(os), hi, n, lo);
+            } else {
+                dh_os_iir_down(vec_get(DhOversampler_d2(os), c), DhOversampler_c2(os), hi, 2 * n, mid);
+                dh_os_iir_down(v1, DhOversampler_c1(os), mid, n, lo);
+            }
+        } elif (f == 2) {
             dh_os_down_stage(v1, DhOversampler_hl1(os), DhOversampler_taps1(os), hi, n, lo);
         } else {
             var v2 = vec_get(DhOversampler_d2(os), c);

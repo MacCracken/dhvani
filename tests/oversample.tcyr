@@ -507,5 +507,173 @@ assert_eq(dhvani_oversampler_new(2, 0x4000000000000000, 64, DH_RESAMPLE_GOOD), 0
 assert_eq(dhvani_oversampler_new(4, 1, 67108860, DH_RESAMPLE_GOOD), 0,
   "a max_block past the 2 GB allocation: 0 (2.6.2: SIGSEGV)");
 
+# ================================================================
+# 2.8.1: the minimum-phase (IIR allpass) chain, new_min_phase()
+# ================================================================
+
+# ---- min_phase ----
+test_group("min_phase");
+assert_eq(dhvani_oversampler_new_min_phase(3, 1, 64, DH_RESAMPLE_GOOD), 0, "factor 3 refused");
+assert_eq(dhvani_oversampler_new_min_phase(2, 0, 64, DH_RESAMPLE_GOOD), 0, "0 channels refused");
+assert_eq(dhvani_oversampler_new_min_phase(2, 1, 0, DH_RESAMPLE_GOOD), 0, "max_block 0 refused");
+var mp2 = dhvani_oversampler_new_min_phase(2, 1, 64, DH_RESAMPLE_GOOD);
+assert_eq(dhvani_oversampler_is_min_phase(mp2), 1, "is_min_phase");
+assert_eq(dhvani_oversampler_is_min_phase(dhvani_oversampler_new(2, 1, 64, DH_RESAMPLE_GOOD)), 0, "new() is not");
+var mp_lin = dhvani_oversampler_new(2, 1, 64, DH_RESAMPLE_GOOD);
+assert_eq(dhvani_oversampler_dc_delay(mp_lin), 79.0, "new(): dc_delay is the latency");
+assert_eq(dhvani_oversampler_latency_frames(mp2), 4, "2x GOOD: 4 frames, where new() has 79");
+# the six latencies: dc_delay() rounded (DRAFT 2.30 / 3.13, GOOD 4.12 / 5.24, BEST 5.02 / 6.73)
+# latency_frames() of a min-phase chain of factor f at quality q
+fn mp_lat(f, q) { return dhvani_oversampler_latency_frames(dhvani_oversampler_new_min_phase(f, 1, 64, q)); }
+assert_eq(mp_lat(2, DH_RESAMPLE_DRAFT), 2, "2x DRAFT: 2");
+assert_eq(mp_lat(4, DH_RESAMPLE_DRAFT), 3, "4x DRAFT: 3");
+assert_eq(mp_lat(4, DH_RESAMPLE_GOOD), 5, "4x GOOD: 5");
+assert_eq(mp_lat(2, DH_RESAMPLE_BEST), 5, "2x BEST: 5");
+assert_eq(mp_lat(4, DH_RESAMPLE_BEST), 7, "4x BEST: 7 (6.73 rounded up)");
+# the stages' designs: the outer transition from P to (2 - P) of the base Nyquist, the inner
+# from P to (4 - P) (resample_hq.tcyr pins the designer itself)
+var mp4g = dhvani_oversampler_new_min_phase(4, 1, 64, DH_RESAMPLE_GOOD);
+assert_eq(vec_len(DhOversampler_c1(mp4g)), 10, "GOOD: the outer stage has 10 sections");
+assert_eq(vec_len(DhOversampler_c2(mp4g)), 4, "GOOD: the inner stage has 4");
+var mp2d = dhvani_oversampler_new_min_phase(2, 1, 64, DH_RESAMPLE_DRAFT);
+assert_eq(vec_len(DhOversampler_c1(mp2d)), 5, "DRAFT outer: 5");
+var mp_dcd = dhvani_oversampler_dc_delay(mp2);
+var mp_round = f64_to(f64_floor(f64_add(mp_dcd, 0.5)));
+assert_eq(dhvani_oversampler_latency_frames(mp2), mp_round, "latency = dc_delay rounded");
+
+# The chain at 0 Hz is a delay of dc_delay() frames: a 50 Hz tone through it is the input
+# delayed by that much, to the spec. Across the passband the magnitude stays flat to the
+# spec; the phase is what changes.
+# rms error (dB) of a 50 Hz tone through the chain against the input delayed by dc_delay()
+fn mp_dc_err(f, q) {
+    var os = dhvani_oversampler_new_min_phase(f, 1, 256, q);
+    var inp = tone(48000, 9600, 50.0, 0.5);
+    var out = copy_of(inp);
+    dhvani_oversampler_process(os, out, 0, 0);
+    var so = DhAudioBuffer_samples(out);
+    var d = dhvani_oversampler_dc_delay(os);
+    var acc = 0;
+    var i = 2000;
+    while (i < 9600) {
+        var ideal = f64_mul(0.5, f64_sin(f64_div(f64_mul(F64_TAU, f64_mul(50.0, f64_sub(f64_from(i), d))), 48000.0)));
+        var e = f64_sub(vec_get(so, i), ideal);
+        acc = f64_add(acc, f64_mul(e, e));
+        i = i + 1;
+    }
+    return db(f64_div(f64_sqrt(f64_div(acc, 7600.0)), f64_div(0.5, F64_SQRT2)));
+}
+assert(f64_lt(mp_dc_err(2, DH_RESAMPLE_DRAFT), f64_neg(100.0)), "2x DRAFT: 50 Hz delayed by dc_delay()");
+assert(f64_lt(mp_dc_err(2, DH_RESAMPLE_GOOD), f64_neg(130.0)), "2x GOOD");
+assert(f64_lt(mp_dc_err(4, DH_RESAMPLE_BEST), f64_neg(130.0)), "4x BEST");
+# |amplitude out / amplitude in - 1| of a tone through the chain, in dB
+fn mp_mag_err(f, q, hz) {
+    var os = dhvani_oversampler_new_min_phase(f, 1, 256, q);
+    var inp = tone(48000, 9600, hz, 0.5);
+    var out = copy_of(inp);
+    dhvani_oversampler_process(os, out, 0, 0);
+    return db(f64_abs(f64_sub(f64_div(amp_at(out, hz, 2000, 9600), amp_at(inp, hz, 2000, 9600)), 1.0)));
+}
+assert(f64_lt(mp_mag_err(2, DH_RESAMPLE_DRAFT, 19000.0), f64_neg(60.0)), "2x DRAFT: flat at 19 kHz");
+assert(f64_lt(mp_mag_err(2, DH_RESAMPLE_GOOD, 1000.0), f64_neg(100.0)), "2x GOOD: flat at 1 kHz");
+assert(f64_lt(mp_mag_err(2, DH_RESAMPLE_GOOD, 21000.0), f64_neg(100.0)), "2x GOOD: flat at 21 kHz");
+assert(f64_lt(mp_mag_err(4, DH_RESAMPLE_GOOD, 21000.0), f64_neg(100.0)), "4x GOOD: flat at 21 kHz");
+assert(f64_lt(mp_mag_err(4, DH_RESAMPLE_BEST, 22500.0), f64_neg(130.0)), "4x BEST: flat at 22.5 kHz");
+# the impulse response peaks within a few frames, not at the half-length
+fn mp_peak(f, q) {
+    var os = dhvani_oversampler_new_min_phase(f, 1, 64, q);
+    var v = vec_new();
+    var i = 0;
+    while (i < 600) { if (i == 100) { vec_push(v, 1.0); } else { vec_push(v, 0); } i = i + 1; }
+    dhvani_oversampler_process(os, dhvani_buffer_from_interleaved(v, 1, 48000), 0, 0);
+    var best = 0;
+    var bi = 0;
+    i = 0;
+    while (i < 600) {
+        if (f64_gt(f64_abs(vec_get(v, i)), best) == 1) { best = f64_abs(vec_get(v, i)); bi = i; }
+        i = i + 1;
+    }
+    return bi - 100;
+}
+assert(mp_peak(2, DH_RESAMPLE_GOOD) <= 8, "2x GOOD: the impulse peaks within 8 frames");
+assert(mp_peak(4, DH_RESAMPLE_BEST) <= 12, "4x BEST: within 12");
+# the clipped 9 kHz tone's aliases, as above: the same spec through the IIR chain
+fn mp_clip_alias(f, q, probe) {
+    var b = tone(44100, 16384, 9000.0, 1.0);
+    dhvani_oversampler_process(dhvani_oversampler_new_min_phase(f, 1, 512, q), b, &clipper, 0.5);
+    return db(amp_at(b, probe, 4096, 16384));
+}
+assert(f64_lt(mp_clip_alias(2, DH_RESAMPLE_DRAFT, 17100.0), f64_neg(60.0)), "2x DRAFT: 17.1 kHz alias gone (60 dB)");
+assert(f64_lt(mp_clip_alias(2, DH_RESAMPLE_GOOD, 17100.0), f64_neg(100.0)), "2x GOOD: gone (100 dB)");
+assert(f64_lt(mp_clip_alias(4, DH_RESAMPLE_GOOD, 7200.0), f64_neg(100.0)), "4x GOOD: the 7.2 kHz alias gone");
+assert(f64_lt(mp_clip_alias(4, DH_RESAMPLE_BEST, 17100.0), f64_neg(130.0)), "4x BEST: 17.1 kHz gone (130 dB)");
+# blocks of any size give the bits of one block; stereo is each channel alone
+# 1 iff random blocks and one block give the same bits through a min-phase chain
+fn mp_stream_same(f) {
+    var a = tone(48000, 3000, 3000.0, 0.9);
+    var b = copy_of(a);
+    dhvani_oversampler_process(dhvani_oversampler_new_min_phase(f, 1, 512, DH_RESAMPLE_GOOD), a, &clipper, 0.5);
+    process_random_blocks(dhvani_oversampler_new_min_phase(f, 1, 512, DH_RESAMPLE_GOOD), b, &clipper, 0.5);
+    return same_bits(a, b);
+}
+assert_eq(mp_stream_same(2), 1, "2x: random blocks = one block, bit for bit");
+assert_eq(mp_stream_same(4), 1, "4x: random blocks = one block");
+var mps_l = tone(48000, 2000, 1000.0, 0.7);
+var mps_r = tone(48000, 2000, 5000.0, 0.3);
+var mps_v = vec_new();
+var mps_i = 0;
+while (mps_i < 2000) {
+    vec_push(mps_v, vec_get(DhAudioBuffer_samples(mps_l), mps_i));
+    vec_push(mps_v, vec_get(DhAudioBuffer_samples(mps_r), mps_i));
+    mps_i = mps_i + 1;
+}
+var mps_st = dhvani_buffer_from_interleaved(mps_v, 2, 48000);
+dhvani_oversampler_process(dhvani_oversampler_new_min_phase(4, 2, 300, DH_RESAMPLE_GOOD), mps_st, 0, 0);
+dhvani_oversampler_process(dhvani_oversampler_new_min_phase(4, 1, 300, DH_RESAMPLE_GOOD), mps_l, 0, 0);
+dhvani_oversampler_process(dhvani_oversampler_new_min_phase(4, 1, 300, DH_RESAMPLE_GOOD), mps_r, 0, 0);
+var mps_ok = 1;
+mps_i = 0;
+while (mps_i < 2000) {
+    if (vec_get(mps_v, 2 * mps_i) != vec_get(DhAudioBuffer_samples(mps_l), mps_i)) { mps_ok = 0; }
+    if (vec_get(mps_v, 2 * mps_i + 1) != vec_get(DhAudioBuffer_samples(mps_r), mps_i)) { mps_ok = 0; }
+    mps_i = mps_i + 1;
+}
+assert_eq(mps_ok, 1, "4x stereo: each channel as alone, bit for bit");
+# a NaN reaches no later block (ADR 005): the section states are cleared at its end
+var mpn = dhvani_oversampler_new_min_phase(4, 1, 64, DH_RESAMPLE_GOOD);
+var mpn_b = tone(48000, 64, 1000.0, 0.5);
+vec_set(DhAudioBuffer_samples(mpn_b), 10, DH_NAN);
+dhvani_oversampler_process(mpn, mpn_b, 0, 0);
+var mpn_fin = 1;
+var mpn_i = 0;
+var mpn_k = 0;
+while (mpn_k < 20) {
+    var mpn_c = tone(48000, 64, 1000.0, 0.5);
+    dhvani_oversampler_process(mpn, mpn_c, 0, 0);
+    mpn_i = 0;
+    while (mpn_i < 64) {
+        if (dhvani_is_finite(vec_get(DhAudioBuffer_samples(mpn_c), mpn_i)) == 0) { mpn_fin = 0; }
+        mpn_i = mpn_i + 1;
+    }
+    mpn_k = mpn_k + 1;
+}
+assert_eq(mpn_fin, 1, "a NaN in one block: every later block finite");
+# reset() gives a fresh chain's output; 0 bytes per block
+var mpr = dhvani_oversampler_new_min_phase(2, 1, 128, DH_RESAMPLE_GOOD);
+dhvani_oversampler_process(mpr, tone(48000, 500, 2000.0, 0.9), 0, 0);
+dhvani_oversampler_reset(mpr);
+var mpr_a = tone(48000, 500, 700.0, 0.6);
+var mpr_b = copy_of(mpr_a);
+dhvani_oversampler_process(mpr, mpr_a, 0, 0);
+dhvani_oversampler_process(dhvani_oversampler_new_min_phase(2, 1, 128, DH_RESAMPLE_GOOD), mpr_b, 0, 0);
+assert_eq(same_bits(mpr_a, mpr_b), 1, "reset: a fresh chain's bits");
+var mpz = dhvani_oversampler_new_min_phase(4, 2, 256, DH_RESAMPLE_BEST);
+var mpz_b = dhvani_buffer_silence(2, 256, 48000);
+dhvani_oversampler_process(mpz, mpz_b, &clipper, 0.5);
+var mpz_u = alloc_used();
+var mpz_i = 0;
+while (mpz_i < 50) { dhvani_oversampler_process(mpz, mpz_b, &clipper, 0.5); mpz_i = mpz_i + 1; }
+dhvani_oversampler_reset(mpz);
+assert_eq(alloc_used() - mpz_u, 0, "50 blocks + reset: 0 bytes");
+
 var rc = assert_summary();
 syscall(60, rc);

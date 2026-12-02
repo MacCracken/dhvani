@@ -1,7 +1,8 @@
 # ADR 017: Large-ratio resampling is planned as halfband stages plus one fractional stage, to a stated spec
 
 ## Status
-**Accepted** (2026-12-01, 2.6.1). **Amended in 2.8.0:** the plan streamed, `DhResampler`. This is the second item of the 2.6.x "Formats and sample
+**Accepted** (2026-12-01, 2.6.1). **Amended in 2.8.0:** the plan streamed, `DhResampler`. **Amended in 2.8.1:** a
+low-latency plan, IIR halfbands around a short fractional stage. This is the second item of the 2.6.x "Formats and sample
 rates" line (`roadmap.md`): validated 44.1 kHz ↔ 768 kHz paths, and multi-stage
 resampling for large ratios. rust-old has no multi-stage resampler, so there is no
 oracle. The references are standard multirate design:
@@ -257,3 +258,120 @@ The "Not done" list above had "a streaming, stateful resampler for live rate con
   fill.
 - One 512-frame stereo block takes 0.91 ms, 8% of the 11.6 ms it carries.
 - One 4,096-frame mono block at 768 → 44.1 kHz takes 0.63 ms, 12% of real time.
+
+## Amended in 2.8.1 (the low-latency plan)
+
+The roadmap's 2.8.1 asked for "a minimum-phase design for 2.8.0's resampler".
+
+**What sets the linear-phase plan's latency.**
+- The fractional stage band-limits at the lowest rate with a long Kaiser kernel: 78
+  source samples a side at GOOD.
+- The FIR halfbands add their half-lengths.
+- So it looks 85 frames ahead at 48 → 44.1 kHz GOOD, and 1,827 source frames at
+  768 → 44.1 kHz.
+
+### What was tried first: a minimum-phase fractional kernel (dropped)
+
+- **The method:** the kernel's minimum-phase form, from its real cepstrum. It was
+  designed at 64 points per sample, with log|H| floored 10 dB above the stopband and 16×
+  zero padding, then Lagrange-interpolated onto the table.
+- **The kernel itself was right.** It matched a numpy prototype to 1.6e-11, peaked 3–8
+  samples in, and its stopband held within 1–3 dB of the linear design.
+- **The resampler fell short anyway:** about −53 / −93 / −122 dB against 60 / 100 /
+  130, at every frequency.
+  - The floor that keeps the cepstrum well-conditioned leaves a flat plateau 110 dB down,
+    all the way to 32 cycles per sample.
+  - A polyphase resampler folds every integer-frequency component of its kernel onto
+    DC. 31 copies of the plateau summed: the polyphase branches' DC gains spread by
+    2.4e-4 (−72 dB).
+  - With the floor lowered instead, the design was erratic. BEST sat on an f64 floor of
+    about −131 dB, whatever the design margin.
+  - Before this was understood, BEST was going to be stated at 120 dB (a user decision).
+    The plan below meets 130, so that compromise is not needed.
+
+### Decision
+
+1. **`dh_rsm_plan_mp` moves all the band-limiting to minimum-phase IIR halfbands** (ADR
+   018's design, `dh_rsm_iir_halfband`). The fractional stage runs between two
+   oversampled rates, where its transition is wide and its linear-phase kernel short.
+   - **Down:** a doubling first when src < 2·target, else halvings while the rate stays
+     ≥ 4·target. Then the fractional stage to 2·target (none if already there), then one
+     halving. 48 → 44.1 kHz is 48 → 96 → 88.2 → 44.1.
+   - **Up:** a doubling of the source. Then the fractional stage to 2·target and a halving
+     when target < 2·src; otherwise to target / 2^m in [2·src, 4·src), then m doublings.
+     44.1 → 768 kHz is 44.1 → 88.2 → 96 → 192 → 384 → 768.
+   - **An exact power of two** is halvings or doublings only.
+   - **Every stage protects the final passband [0, fp]**, fp = P × the lower Nyquist.
+     A halfband between rates hi and lo has its transition from fp to lo − fp. The
+     fractional kernel cuts at the lower of its two rates' Nyquist, with its transition
+     from fp to (that rate − fp): 8 taps a side at GOOD for 96 → 88.2 kHz.
+2. **The spec is the oversampler's** (ADR 018): the passband flat to A dB, and every alias
+   or image that folds into it at least A dB down, with A = 60 / 100 / 130.
+   - Unlike the linear-phase plan's stopband, which starts at the lower Nyquist, a
+     halfband lets through what lands in the transition band, between P and (2 − P) of the
+     lower Nyquist. Input between 22.05 and 24 kHz at 48 → 44.1 kHz folds there.
+   - That is the price of the minimum-phase halfband, which is symmetric about a quarter
+     of its rate.
+3. **Stage lengths, in general form:** each stage's natural length, the last cut to
+   ceil(frames · target / source).
+   - A halving gives ceil(n / 2), a doubling 2n, the fractional stage ceil(n · p / q).
+   - These are the linear plan's lengths, so `finish()` now uses this one rule for both
+     plans. The linear suite, offline equality included, is unchanged.
+4. **Bad samples.** A non-finite sample entering an IIR stage is read as 0, so a NaN or
+   Inf cannot persist in the recursion (ADR 005). The rule is per sample, so the offline
+   and streaming paths keep the same bits. The fractional stage passes one only to the
+   frames its taps cover.
+5. **The API.**
+   - Offline: `dhvani_resample_multistage_min_phase(buf, target, quality)`, the
+     streaming form's oracle.
+   - Streaming: `dhvani_resampler_new_min_phase(...)`, with `is_min_phase()` and
+     `dc_delay()`, the signal's delay at 0 Hz in output frames: the IIR stages' sum.
+   - **The streaming stages.**
+     - An IIR halving reads frames 2j and 2j + 1.
+     - An IIR doubling runs both branches on an even frame and keeps the odd output for
+       the next frame, so each input passes through the recursion once, in order.
+     - Before `finish()`, an odd doubling frame also waits for the next input. That keeps
+       every frame made before the end inside the signal. In the current plans the
+       fractional stage's lookahead already does this (the mutation check finds the wait
+       equivalent). It stays as a guard for a predecessor with no lookahead.
+
+### Measured
+
+| conversion, GOOD | linear lookahead | low-latency lookahead | delay at 0 Hz |
+|---|---:|---:|---:|
+| 48 → 44.1 kHz | 85 frames | 5 frames | 3.7 output frames |
+| 44.1 → 48 kHz | 79 | 5 | 4.1 |
+| 768 → 44.1 kHz | 1,827 | 78 | 2.4 |
+| 96 → 48 kHz | 79 | 1 | 1.8 |
+| 48 → 44.1 kHz BEST | 216 | 7 | 4.7 |
+
+- **`tests/resample_mp.tcyr`** (45 assertions) measures the spec on tones.
+  - **Passband tones** fit a sinusoid by least squares (the phase is the plan's) and take
+    the larger of the residual and the amplitude error:
+    - GOOD −118 to −125 dB;
+    - BEST −145 to −151;
+    - DRAFT −80.
+  - **Stop tones** take the largest component in [0, fp] of a 65,536-point Kaiser-β-20
+    spectrum:
+    - GOOD −123 to −140 dB;
+    - BEST −152 to −165;
+    - DRAFT −87.
+  - It also checks the plan shapes, the DC delay against a 100 Hz tone (−100 dB), NaN
+    and Inf read as 0, and the lengths.
+- **`tests/resample_rt.tcyr`** (+28) streams every shape against the offline path bit for
+  bit, unprimed and primed. It checks:
+  - lengths 0–20,001, 999–1,009 included;
+  - 1-frame pushes;
+  - the schedule;
+  - the latency bound, the exact lookahead and the DC delay;
+  - 0 bytes per call;
+  - reset after a NaN.
+
+  A scratch run of 120 random streams also matched.
+- **Mutation check:** 21 mutants. 20 are caught, 6 of them by tests added for them:
+  - the 2× shapes;
+  - the stored length;
+  - the exact lookahead and DC delay;
+  - doubling-heavy lengths.
+
+  The odd-frame wait above is the equivalent one.
