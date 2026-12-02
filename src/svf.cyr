@@ -229,6 +229,8 @@ fn dhvani_svf_process_sample(self, sample, channel) {
     return sample;
 }
 
+# set_params(mode, freq_hz, q, gain_db) -- update every parameter without resetting the
+# state (smooth, click-free modulation); q is floored at 0.01. Recomputes the coefficients.
 fn dhvani_svf_set_params(self, mode, freq_hz, q, gain_db) {
     DhSvfFilter_set_mode(self, mode);
     DhSvfFilter_set_freq_hz(self, freq_hz);
@@ -237,25 +239,34 @@ fn dhvani_svf_set_params(self, mode, freq_hz, q, gain_db) {
     dhvani_svf_update_coeffs(self);
     return 0;
 }
+# set_frequency(freq_hz) -- the cutoff / centre in Hz, safe for real-time modulation;
+# recomputes the coefficients (which clamp it to 1 Hz .. 0.499 * sample_rate).
 fn dhvani_svf_set_frequency(self, freq_hz) {
     DhSvfFilter_set_freq_hz(self, freq_hz);
     dhvani_svf_update_coeffs(self);
     return 0;
 }
+# set_q(q) -- the resonance (Q), floored at 0.01; recomputes the coefficients.
 fn dhvani_svf_set_q(self, q) { DhSvfFilter_set_q(self, f64_max(q, 0.01)); dhvani_svf_update_coeffs(self); return 0; }
+# set_gain_db(gain_db) -- the Peak / shelf gain in dB; recomputes the coefficients.
 fn dhvani_svf_set_gain_db(self, gain_db) {
     DhSvfFilter_set_gain_db(self, gain_db);
     dhvani_svf_update_coeffs(self);
     return 0;
 }
+# set_sample_rate(sample_rate) -- Hz; recomputes the coefficients (a rate under 3 makes
+# the filter a pass-through, see the header).
 fn dhvani_svf_set_sample_rate(self, sample_rate) {
     DhSvfFilter_set_sample_rate(self, sample_rate);
     dhvani_svf_update_coeffs(self);
     return 0;
 }
+# set_bypass(bypassed) -- 1 makes process() a no-op, 0 re-enables it.
 fn dhvani_svf_set_bypass(self, bypassed) { DhSvfFilter_set_bypassed(self, bypassed); return 0; }
+# set_mix(mix) -- dry/wet mix, clamped to 0..1 (0 = dry, 1 = wet).
 fn dhvani_svf_set_mix(self, mix) { DhSvfFilter_set_mix(self, f64_clamp(mix, 0, 1.0)); return 0; }
 
+# reset() -- zero every channel's integrator state (ic1eq / ic2eq).
 fn dhvani_svf_reset(self) {
     var states = DhSvfFilter_states(self);
     var n = vec_len(states);
@@ -269,21 +280,27 @@ fn dhvani_svf_reset(self) {
     return 0;
 }
 
+# mode() -- the filter mode (a DH_SVF_* code).
 #inline
 #must_use
 fn dhvani_svf_mode(self) { return DhSvfFilter_mode(self); }
+# freq_hz() -- the cutoff / centre frequency in Hz as set (before the Nyquist clamp).
 #inline
 #must_use
 fn dhvani_svf_freq_hz(self) { return DhSvfFilter_freq_hz(self); }
+# q() -- the Q factor (floored at 0.01).
 #inline
 #must_use
 fn dhvani_svf_q(self) { return DhSvfFilter_q(self); }
+# gain_db() -- the Peak / shelf gain in dB.
 #inline
 #must_use
 fn dhvani_svf_gain_db(self) { return DhSvfFilter_gain_db(self); }
+# mix() -- the dry/wet mix, 0..1.
 #inline
 #must_use
 fn dhvani_svf_mix(self) { return DhSvfFilter_mix(self); }
+# is_bypassed() -- 1 if bypassed, else 0.
 #must_use
 fn dhvani_svf_is_bypassed(self) {
     if (DhSvfFilter_bypassed(self) == 1) { return 1; }

@@ -103,6 +103,7 @@ fn dhvani_meter_peak_load(self) {
 #inline
 #must_use
 fn dhvani_meter_peak_left(self) { return DhPeakMeter_left(self); }
+# right() -- the stored right-channel level, no allocation.
 #inline
 #must_use
 fn dhvani_meter_peak_right(self) { return DhPeakMeter_right(self); }
@@ -176,6 +177,7 @@ fn dhvani_meter_bank_left(self, index) {
     return DhPeakMeter_left(vec_get(slots, index));
 }
 
+# right(index) -- the slot's right level, 0.0 if index is outside 0..capacity; no alloc.
 #must_use
 fn dhvani_meter_bank_right(self, index) {
     var slots = DhMeterBank_slots(self);
@@ -451,9 +453,12 @@ fn dhvani_meter_level_compute_lufs(self) {
 #inline
 #must_use
 fn dhvani_meter_level_peak(self) { return DhLevelMeter_peak(self); }
+# rms() -- per-channel RMS (linear) since new()/reset(); the meter's own vec, no copy.
 #inline
 #must_use
 fn dhvani_meter_level_rms(self) { return DhLevelMeter_rms(self); }
+# lufs() -- gated integrated loudness in LUFS over the last 1500 400 ms blocks; -200
+# (DB_FLOOR) while no block passes both gates.
 #inline
 #must_use
 fn dhvani_meter_level_lufs(self) { return DhLevelMeter_lufs(self); }
@@ -465,21 +470,25 @@ fn dh_meter_chan_db(v, channel) {
     return dhvani_meter_linear_to_db(x);
 }
 
-# peak_db(channel) -- dB of the channel's peak (0.0 if channel out of range).
+# peak_db(channel) -- dB of the channel's peak; -200 dB (DB_FLOOR) if out of range.
 #must_use
 fn dhvani_meter_level_peak_db(self, channel) { return dh_meter_chan_db(DhLevelMeter_peak(self), channel); }
 
-# rms_db(channel) -- dB of the channel's RMS (0.0 if out of range).
+# rms_db(channel) -- dB of the channel's RMS; -200 dB (DB_FLOOR) if out of range.
 #must_use
 fn dhvani_meter_level_rms_db(self, channel) { return dh_meter_chan_db(DhLevelMeter_rms(self), channel); }
 
-# peak_hold_db(channel) -- dB of the channel's peak hold (0.0 if out of range).
+# peak_hold_db(channel) -- dB of the channel's peak hold; -200 dB (DB_FLOOR) if out of
+# range.
 #must_use
 fn dhvani_meter_level_peak_hold_db(self, channel) { return dh_meter_chan_db(DhLevelMeter_peak_hold(self), channel); }
 
+# peak_hold() -- per-channel peak hold (linear; decays by 0.9995 per frame when not
+# exceeded); the meter's own vec, no copy.
 #inline
 #must_use
 fn dhvani_meter_level_peak_hold(self) { return DhLevelMeter_peak_hold(self); }
+# channels() -- number of channels the meter tracks.
 #inline
 #must_use
 fn dhvani_meter_level_channels(self) { return DhLevelMeter_channels(self); }

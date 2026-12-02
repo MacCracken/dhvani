@@ -8,6 +8,7 @@ include "src/routing.cyr"
 
 alloc_init();
 
+# 1 iff |a - b| < tol
 fn near(a, b, tol) { return f64_lt(f64_abs(f64_sub(a, b)), tol); }
 
 # ---- identity_passthrough ----

@@ -127,6 +127,7 @@ fn ref_insertion_sort(v) {
     return 0;
 }
 
+# reference LRA: p95 - p10 of blocks after the old insertion sort; 0 for under 2 blocks.
 fn ref_lra(blocks) {
     var n = vec_len(blocks);
     if (n < 2) { return 0; }

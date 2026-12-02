@@ -6,15 +6,18 @@
 #derive(accessors)
 struct DhWaveformData { channels; peaks_per_second; sample_rate; }
 
+# num_peaks() -- (min,max) peak points per channel (channel 0's count); 0 with no channels.
 #must_use
 fn dhvani_waveform_num_peaks(self) {
     var channels = DhWaveformData_channels(self);
     if (vec_len(channels) == 0) { return 0; }
     return vec_len(vec_get(channels, 0)) / 2;
 }
+# num_channels() -- number of channels in the peak data.
 #inline
 #must_use
 fn dhvani_waveform_num_channels(self) { return vec_len(DhWaveformData_channels(self)); }
+# duration_secs() -- num_peaks / peaks_per_second in seconds (f64); 0 when that rate is 0.
 #must_use
 fn dhvani_waveform_duration_secs(self) {
     var pps = DhWaveformData_peaks_per_second(self);
@@ -24,6 +27,8 @@ fn dhvani_waveform_duration_secs(self) {
 # (min,max) of peak i on channel c.
 #must_use
 fn dhvani_waveform_min(self, c, i) { return vec_get(vec_get(DhWaveformData_channels(self), c), i * 2); }
+# max(c, i) -- the max of peak i on channel c; both must be in range (vec_get aborts
+# otherwise).
 #must_use
 fn dhvani_waveform_max(self, c, i) { return vec_get(vec_get(DhWaveformData_channels(self), c), i * 2 + 1); }
 

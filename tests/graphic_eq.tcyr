@@ -189,6 +189,7 @@ fn geq_ndiff(a, b) {
     while (i < n) { if (vec_get(sa, i) != vec_get(sb, i)) { d = d + 1; } i = i + 1; }
     return d;
 }
+# number of samples of buf whose bits are not +0.0
 fn geq_nonzero(buf) {
     var s = dhvani_buffer_samples(buf);
     var n = vec_len(s);

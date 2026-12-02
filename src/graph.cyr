@@ -89,11 +89,19 @@ fn dhvani_graph_node_new(process_fp, state, ninputs, noutputs, finished, bypasse
     return self;
 }
 
+# node_name(node) -- the node's name / type identifier (as given to node_new).
 fn dhvani_graph_node_name(node) { return DhGraphNode_name(node); }
+# node_num_inputs(node) -- number of input ports.
 fn dhvani_graph_node_num_inputs(node) { return DhGraphNode_ninputs(node); }
+# node_num_outputs(node) -- number of output ports.
 fn dhvani_graph_node_num_outputs(node) { return DhGraphNode_noutputs(node); }
+# node_is_finished(node) -- 1 if the node has finished producing output (the flag
+# given to node_new), else 0.
 fn dhvani_graph_node_is_finished(node) { return DhGraphNode_finished(node); }
+# node_is_bypassed(node) -- 1 if bypassed (the processor then copies the first input to
+# the output instead of calling process), else 0.
 fn dhvani_graph_node_is_bypassed(node) { return DhGraphNode_bypassed(node); }
+# node_latency(node) -- the node's latency in frames (used for latency compensation).
 fn dhvani_graph_node_latency(node) { return DhGraphNode_latency(node); }
 
 # process(): dispatch through the stored fn-ptr. inputs = vec of buffer ptrs
@@ -118,7 +126,9 @@ fn dhvani_graph_node_set_bypass(node, bypassed) {
 #derive(accessors)
 struct DhConnection { cfrom; cto; }
 
+# from(self) -- the connection's source node id.
 fn dhvani_connection_from(self) { return DhConnection_cfrom(self); }
+# to(self) -- the connection's destination node id.
 fn dhvani_connection_to(self) { return DhConnection_cto(self); }
 
 # ---- Graph (non-RT builder) ----
@@ -127,6 +137,7 @@ fn dhvani_connection_to(self) { return DhConnection_cto(self); }
 #derive(accessors)
 struct DhGraph { node_ids; node_ptrs; conns; }
 
+# new() -- an empty graph: no nodes, no connections.
 fn dhvani_graph_new() {
     var self = alloc(sizeof(DhGraph));
     DhGraph_set_node_ids(self, vec_new());
@@ -149,6 +160,8 @@ fn dhvani_graph_add_node(self, id, node) {
     return 0;
 }
 
+# connect(from, to) -- add an edge from node id `from` to node id `to` (not checked
+# here: compile answers 0 for an edge to or from an id never added). Returns 0.
 fn dhvani_graph_connect(self, from, to) {
     var c = alloc(sizeof(DhConnection));
     DhConnection_set_cfrom(c, from);
@@ -157,7 +170,9 @@ fn dhvani_graph_connect(self, from, to) {
     return 0;
 }
 
+# node_count -- number of nodes (distinct ids).
 fn dhvani_graph_node_count(self) { return vec_len(DhGraph_node_ids(self)); }
+# connection_count -- number of connections (every connect call, duplicates included).
 fn dhvani_graph_connection_count(self) { return vec_len(DhGraph_conns(self)); }
 
 # ---- Topological sort (Kahn's algorithm, rust-old's queue reproduced) ----
@@ -503,6 +518,8 @@ fn dhvani_plan_order(plan) {
     return DhExecPlan_order(plan);
 }
 
+# levels(plan) -- the order grouped by dependency depth: a vec of levels, each a vec of
+# node ids independent of one another. 0 for a 0 plan.
 fn dhvani_plan_levels(plan) {
     if (plan == 0) { return 0; }
     return DhExecPlan_levels(plan);
@@ -527,6 +544,8 @@ fn dhvani_plan_set_bypass(plan, id, bypassed) {
     return dhvani_graph_node_set_bypass(node, bypassed);
 }
 
+# is_bypassed(plan, id) -- 1 if node `id` is bypassed; 0 if not, if absent, or for a 0
+# plan.
 fn dhvani_plan_is_bypassed(plan, id) {
     if (plan == 0) { return 0; }
     var node = dh_plan_node(plan, id);
@@ -534,6 +553,7 @@ fn dhvani_plan_is_bypassed(plan, id) {
     return dhvani_graph_node_is_bypassed(node);
 }
 
+# latency_frames(plan, id) -- node `id`'s latency in frames; 0 if absent or for a 0 plan.
 fn dhvani_plan_latency_frames(plan, id) {
     if (plan == 0) { return 0; }
     var node = dh_plan_node(plan, id);
@@ -576,6 +596,8 @@ struct DhGraphProc {
     buf_pool;
 }
 
+# proc_new(channels, sample_rate, buffer_frames) -- a GraphProcessor with no plan yet;
+# every node output buffer it makes is channels x buffer_frames at sample_rate.
 fn dhvani_graph_proc_new(channels, sample_rate, buffer_frames) {
     var self = alloc(sizeof(DhGraphProc));
     DhGraphProc_set_current_plan(self, 0);
@@ -599,6 +621,8 @@ fn dhvani_graph_proc_new(channels, sample_rate, buffer_frames) {
 #derive(accessors)
 struct DhSwapHandle { pending; }
 
+# proc_swap_handle(self) -- a GraphSwapHandle over this processor's pending-plan cell,
+# for handing in plans with dhvani_swap_handle_swap; 0 for a null processor.
 fn dhvani_graph_proc_swap_handle(self) {
     if (self == 0) { return 0; }
     var h = alloc(sizeof(DhSwapHandle));
@@ -739,6 +763,8 @@ fn dhvani_graph_proc_process(self) {
     return vec_get(outputs, np - 1);
 }
 
+# proc_is_finished(self) -- 1 if the current plan's last node is finished; 0 when no
+# plan has been picked up yet or for a null processor.
 fn dhvani_graph_proc_is_finished(self) {
     if (self == 0) { return 0; }
     var plan = DhGraphProc_current_plan(self);

@@ -81,21 +81,28 @@ fn dhvani_osc_sample(self, freq) {
     return value;
 }
 
+# set_waveform(wf) -- select the waveform code (DH_WAVE_SINE .. DH_WAVE_NOISE; any other
+# code plays noise). Returns 0.
 fn dhvani_osc_set_waveform(self, wf) { DhOscillator_set_waveform(self, wf); return 0; }
+# waveform() -- the current waveform code (DH_WAVE_*).
 #inline
 #must_use
 fn dhvani_osc_waveform(self) { return DhOscillator_waveform(self); }
 
+# reset() -- phase and the triangle integrator back to 0; the noise RNG state is kept.
 fn dhvani_osc_reset(self) {
     DhOscillator_set_phase(self, 0);
     DhOscillator_set_tri_integrator(self, 0);
     return 0;
 }
 
+# phase() -- the current phase in cycles, 0.0..1.0 while 0 <= freq < sample_rate.
 #inline
 #must_use
 fn dhvani_osc_phase(self) { return DhOscillator_phase(self); }
 
+# set_sample_rate(sample_rate) -- set the rate from integer Hz (stored as f64); not
+# checked here, validate() reports a rate <= 0. Returns 0.
 fn dhvani_osc_set_sample_rate(self, sample_rate) {
     DhOscillator_set_sample_rate(self, f64_from(sample_rate));
     return 0;

@@ -58,30 +58,40 @@ fn dhvani_voice_new() {
     return v;
 }
 
+# state -- DH_VOICE_STATE_IDLE (0), _ACTIVE (1) or _RELEASING (2).
 #inline
 #must_use
 fn dhvani_voice_state(v) { return DhVoice_state(v); }
+# note -- MIDI note number.
 #inline
 #must_use
 fn dhvani_voice_note(v) { return DhVoice_note(v); }
+# velocity -- MIDI velocity.
 #inline
 #must_use
 fn dhvani_voice_velocity(v) { return DhVoice_velocity(v); }
+# channel -- MIDI channel.
 #inline
 #must_use
 fn dhvani_voice_channel(v) { return DhVoice_channel(v); }
+# envelope_level -- amplitude envelope level (f64, nominally 0.0..1.0, not clamped), as the
+# consumer last wrote it with set_envelope_level; 0 after note_on.
 #inline
 #must_use
 fn dhvani_voice_envelope_level(v) { return DhVoice_envelope_level(v); }
+# age -- age in process blocks (counted by dhvani_voice_manager_tick_age).
 #inline
 #must_use
 fn dhvani_voice_age(v) { return DhVoice_age(v); }
+# pitch_bend -- per-note pitch bend (f64, -1.0..+1.0, 0.0 = no bend).
 #inline
 #must_use
 fn dhvani_voice_pitch_bend(v) { return DhVoice_pitch_bend(v); }
+# pressure -- per-note pressure / aftertouch (f64, 0.0..1.0).
 #inline
 #must_use
 fn dhvani_voice_pressure(v) { return DhVoice_pressure(v); }
+# brightness -- per-note brightness (CC#74, f64, 0.0..1.0).
 #inline
 #must_use
 fn dhvani_voice_brightness(v) { return DhVoice_brightness(v); }

@@ -55,6 +55,7 @@ assert_streq(dhvani_chroma_pitch_class_name(11), "B", "PITCH_CLASSES[11] = B");
 # 2.3.2 audit regressions (not in rust-old)
 # ================================================================
 
+# a vec of n copies of val
 fn chroma_vec(n, val) {
     var v = vec_new();
     var i = 0;

@@ -169,6 +169,7 @@ fn dhvani_geq_settings_preset(name) {
 # preset_names() -> &'static [&str]). "flat" first, then the 9 named presets.
 #must_use
 fn dhvani_geq_preset_count() { return 10; }
+# preset_name(i) -- name of preset i: "flat" (0) .. "acoustic" (9); "?" outside 0..9.
 #must_use
 fn dhvani_geq_preset_name(i) {
     if (i == 0) { return "flat"; }
@@ -212,6 +213,7 @@ fn dh_geq_settings_copy_into(dst, src) {
     DhGraphicEqSettings_set_enabled(dst, DhGraphicEqSettings_enabled(src));
     return 0;
 }
+# enabled() -- the settings' enabled flag: 1 active, 0 off (default/flat give 0, presets 1).
 #inline
 #must_use
 fn dhvani_geq_settings_enabled(self) { return DhGraphicEqSettings_enabled(self); }

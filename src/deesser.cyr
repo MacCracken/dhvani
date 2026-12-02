@@ -93,7 +93,10 @@ fn dhvani_deesser_new(params, sample_rate, channels) {
     return self;
 }
 
+# set_bypass(bypassed) -- 1 bypasses the de-esser (process() leaves the buffer as is), 0
+# re-enables it; any other value counts as not bypassed. Returns 0.
 fn dhvani_deesser_set_bypass(self, bypassed) { DhDeEsser_set_bypassed(self, bypassed); return 0; }
+# is_bypassed() -- 1 when bypassed, else 0.
 #must_use
 fn dhvani_deesser_is_bypassed(self) { if (DhDeEsser_bypassed(self) == 1) { return 1; } return 0; }
 
@@ -199,6 +202,7 @@ fn dhvani_deesser_set_params(self, params) {
     return DHVANI_ERR_NONE;
 }
 
+# detector() -- the band-pass BiquadFilter sidechain detector (owned by the de-esser).
 #inline
 #must_use
 fn dhvani_deesser_detector(self) { return DhDeEsser_detector(self); }

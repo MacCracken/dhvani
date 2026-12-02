@@ -41,6 +41,8 @@ var DH_FFT_TW_CACHE_MAX = 0x10000;
 var dh_fft_tw_tab[136];      # 17 slots: log2(n) -> table pointer (0 = not built)
 var dh_fft_tw_ready = 0;
 
+# Allocate and fill the [cos | sin] twiddle table for power-of-two n (layout above),
+# 16 (n - 1) bytes; 0 when the allocation fails. Uncached: dh_fft_twiddles caches it.
 #must_use
 fn dh_fft_build_twiddles(n) {
     var cnt = n - 1;

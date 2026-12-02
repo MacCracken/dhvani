@@ -13,14 +13,15 @@ alloc_init();
 
 # ---- helpers ----------------------------------------------------------------
 
+# 1 iff |a - b| < tol.
 fn near(a, b, tol) { return f64_lt(f64_abs(f64_sub(a, b)), tol); }
 
-# push a ramp of `n` interleaved samples in [-1, 1] into a fresh vec.
+# push a ramp of `n` interleaved samples, -1 + 2*i/n, so -1 up to 1 - 2/n, into a fresh vec.
 fn make_ramp(n) {
     var out = vec_new();
     var i = 0;
     while (i < n) {
-        # -1 + 2*i/(n-1)  spread across [-1, 1]
+        # -1 + 2*i/n: from -1 up to (but not reaching) 1
         var t = f64_div(f64_from(i), f64_from(n));
         vec_push(out, f64_sub(f64_mul(2.0, t), 1.0));
         i = i + 1;
@@ -40,6 +41,7 @@ fn make_sine(n, freq, amp, sr) {
     return out;
 }
 
+# a fresh vec of `n` copies of `v`.
 fn const_vec(n, v) {
     var out = vec_new();
     var i = 0;
@@ -56,6 +58,7 @@ fn all_finite(buf) {
     return 1;
 }
 
+# 1 iff every slot of vec `v` is finite.
 fn vec_all_finite(v) {
     var n = vec_len(v);
     var i = 0;

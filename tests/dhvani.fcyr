@@ -1,10 +1,13 @@
 # dhvani fuzz harness
 
+# fuzz_main(data, len) -- the fuzz entry point: one input of len bytes at data. A stub
+# from the `cyrius port` scaffold: it exercises nothing yet and returns 0.
 fn fuzz_main(data, len) {
     if (len == 0) { return 0; }
     return 0;
 }
 
+# main() -- runs fuzz_main once on a 4-byte input and prints "fuzz: ok".
 fn main() {
     alloc_init();
     fuzz_main("test", 4);

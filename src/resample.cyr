@@ -22,6 +22,8 @@ var DH_RESAMPLE_DRAFT = 0;   # 4-point  (half-width 2)
 var DH_RESAMPLE_GOOD  = 1;   # 16-point (half-width 8)
 var DH_RESAMPLE_BEST  = 2;   # 64-point (half-width 32)
 
+# kernel_half_width(quality) -- sinc kernel half-width in samples: 2 (DRAFT), 8 (GOOD),
+# 32 (BEST); an unknown code gives 8, as GOOD.
 #must_use
 fn dhvani_resample_kernel_half_width(quality) {
     if (quality == DH_RESAMPLE_DRAFT) { return 2; }

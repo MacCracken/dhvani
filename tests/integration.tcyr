@@ -17,8 +17,10 @@ alloc_init();
 # ---- helpers ----
 fn near(a, b, tol) { return f64_lt(f64_abs(f64_sub(a, b)), tol); }
 
+# a vec of n copies of v
 fn fill(n, v) { var out = vec_new(); var i = 0; while (i < n) { vec_push(out, v); i = i + 1; } return out; }
 
+# 1 iff every sample of buf is finite
 fn all_finite(buf) {
     var s = dhvani_buffer_samples(buf);
     var n = vec_len(s); var i = 0;

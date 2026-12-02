@@ -8,6 +8,7 @@
 include "lib/abaco.cyr"
 include "dist/dhvani.cyr"
 
+# run fp n times as the bench row `name` and print it
 fn bench_block(name, fp, n) {
     var b = bench_new(name);
     bench_run(b, fp, n);
@@ -22,15 +23,24 @@ var _bq = 0;
 var _comp = 0;
 var _lim = 0;
 
+# row: apply_gain (x1.0), stereo_1s
 fn b_gain() { return dhvani_buffer_apply_gain(_s1s, F64_ONE); }
+# row: buffer peak, stereo_1s
 fn b_peak() { return dhvani_buffer_peak(_s1s); }
+# row: 1 kHz lowpass biquad, stereo_1s
 fn b_bq()   { return dhvani_biquad_process(_bq, _s1s); }
+# row: compressor (-20 dB, 4:1, 2 dB knee), stereo_1s
 fn b_comp() { return dhvani_comp_process(_comp, _s1s); }
+# row: limiter (default params), stereo_1s
 fn b_lim()  { return dhvani_lim_process(_lim, _s1s); }
+# row: 4096-point FFT spectrum of the 4096-frame mono sine
 fn b_fft()  { return dhvani_fft_spectrum(_m4096, 4096); }
+# row: EBU R128 loudness measurement, stereo_1s
 fn b_r128() { return dhvani_loudness_measure_r128(_s1s); }
+# row: dynamics analysis, mono_1s
 fn b_dyn()  { return dhvani_analyze_dynamics(_m1s); }
 
+# a stereo buffer of frames frames at sr, the same freq Hz sine on both channels
 fn stereo_sine(frames, freq, sr) {
     var v = vec_new();
     var i = 0;
@@ -42,6 +52,7 @@ fn stereo_sine(frames, freq, sr) {
     }
     return dhvani_buffer_from_interleaved(v, 2, sr);
 }
+# a mono buffer of frames samples of a freq Hz sine at sr
 fn mono_sine(frames, freq, sr) {
     var v = vec_new();
     var i = 0;
@@ -52,6 +63,7 @@ fn mono_sine(frames, freq, sr) {
     return dhvani_buffer_from_interleaved(v, 1, sr);
 }
 
+# build the fixtures, then run each row
 fn main() {
     alloc_init();
     _s1s   = stereo_sine(44100, f64_from(440), 44100);

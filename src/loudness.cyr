@@ -16,12 +16,18 @@ struct DhR128Loudness { integrated_lufs; range_lu; short_term_lufs; momentary_lu
 #inline
 #must_use
 fn dhvani_r128_integrated_lufs(self) { return DhR128Loudness_integrated_lufs(self); }
+# range_lu() -- loudness range (LRA) in LU: 95th - 10th percentile of the gated blocks;
+# 0 when fewer than 2 blocks pass the gates.
 #inline
 #must_use
 fn dhvani_r128_range_lu(self) { return DhR128Loudness_range_lu(self); }
+# short_term_lufs() -- short-term loudness in LUFS: the power mean of the last 30 blocks
+# (~3 s); the last block when none passes the -70 LUFS gate, -inf with no full block.
 #inline
 #must_use
 fn dhvani_r128_short_term_lufs(self) { return DhR128Loudness_short_term_lufs(self); }
+# momentary_lufs() -- momentary loudness in LUFS: the last 400 ms block; -inf when that
+# block is silent or the buffer holds no full block.
 #inline
 #must_use
 fn dhvani_r128_momentary_lufs(self) { return DhR128Loudness_momentary_lufs(self); }

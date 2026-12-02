@@ -158,12 +158,17 @@ fn dhvani_delay_process(self, buf) {
     return 0;
 }
 
+# set_bypass(bypassed) -- 1 makes process() a no-op, 0 re-enables it.
 fn dhvani_delay_set_bypass(self, bypassed) { DhDelayLine_set_bypassed(self, bypassed); return 0; }
+# is_bypassed() -- 1 if bypassed, else 0.
 #must_use
 fn dhvani_delay_is_bypassed(self) { if (DhDelayLine_bypassed(self) == 1) { return 1; } return 0; }
+# latency_frames() -- the latency this delay introduces: the current delay in frames.
 #inline
 #must_use
 fn dhvani_delay_latency_frames(self) { return DhDelayLine_delay_samples(self); }
+# set_delay_ms(delay_ms, sample_rate) -- the delay time in ms at sample_rate Hz, capped at
+# the ring length (a negative or NaN time is 0 samples). The ring is not resized.
 fn dhvani_delay_set_delay_ms(self, delay_ms, sample_rate) {
     var samples = dh_delay_ms_to_samples(delay_ms, sample_rate);
     var max = DhDelayLine_max_delay_samples(self);
@@ -171,6 +176,7 @@ fn dhvani_delay_set_delay_ms(self, delay_ms, sample_rate) {
     DhDelayLine_set_delay_samples(self, samples);
     return 0;
 }
+# reset() -- silence every channel's ring and restart write_pos at 0.
 fn dhvani_delay_reset(self) {
     var buffers = DhDelayLine_buffers(self);
     var nc = vec_len(buffers);
@@ -234,6 +240,7 @@ fn dhvani_moddelayparams_new(base_delay_ms, depth_ms, rate_hz, feedback, mix) {
     DhModulatedDelayParams_set_mix(p, mix);
     return p;
 }
+# default() -- chorus settings: base 7 ms, depth 3 ms, rate 0.5 Hz, feedback 0.3, mix 0.5.
 #must_use
 fn dhvani_moddelayparams_default() { return dhvani_moddelayparams_new(7.0, 3.0, 0.5, 0.3, 0.5); }
 
@@ -290,6 +297,10 @@ fn dhvani_moddelay_new(params, sample_rate, channels) {
     return self;
 }
 
+# process(buf) -- chorus / flanger in place: a sine LFO sweeps the read point over
+# base +- depth ms (linear interpolation, clamped to the ring), with feedback and dry/wet
+# mix from the params. A non-finite output sample becomes 0; channels without a ring
+# pass through.
 fn dhvani_moddelay_process(self, buf) {
     if (DhModulatedDelay_bypassed(self) == 1) { return 0; }
     var ch = DhAudioBuffer_channels(buf);
@@ -356,16 +367,20 @@ fn dhvani_moddelay_process(self, buf) {
     return 0;
 }
 
+# latency_frames() -- the base delay in frames (base_delay_ms at the current sample rate).
 #inline
 #must_use
 fn dhvani_moddelay_latency_frames(self) {
     var p = DhModulatedDelay_params(self);
     return dh_delay_ms_to_samples(DhModulatedDelayParams_base_delay_ms(p), DhModulatedDelay_sample_rate(self));
 }
+# lfo_phase() -- the sine LFO's phase in cycles, 0..1 (wrapped as Rust's `% 1.0`).
 #inline
 #must_use
 fn dhvani_moddelay_lfo_phase(self) { return DhModulatedDelay_lfo_phase(self); }
+# set_bypass(bypassed) -- 1 makes process() a no-op, 0 re-enables it.
 fn dhvani_moddelay_set_bypass(self, bypassed) { DhModulatedDelay_set_bypassed(self, bypassed); return 0; }
+# is_bypassed() -- 1 if bypassed, else 0.
 #must_use
 fn dhvani_moddelay_is_bypassed(self) { if (DhModulatedDelay_bypassed(self) == 1) { return 1; } return 0; }
 
@@ -383,6 +398,8 @@ fn dhvani_moddelay_set_params(self, params) {
     dh_delay_grow(delay, need);
     return 0;
 }
+# set_sample_rate(sample_rate) -- Hz; rebuilds the delay line (a fresh, silent
+# base + depth + 1 ms ring, so it allocates) and restarts the LFO at phase 0.
 fn dhvani_moddelay_set_sample_rate(self, sample_rate) {
     DhModulatedDelay_set_sample_rate(self, sample_rate);
     var p = DhModulatedDelay_params(self);
@@ -391,6 +408,7 @@ fn dhvani_moddelay_set_sample_rate(self, sample_rate) {
     DhModulatedDelay_set_lfo_phase(self, 0);
     return 0;
 }
+# reset() -- silence the delay rings and restart the LFO at phase 0.
 fn dhvani_moddelay_reset(self) {
     dhvani_delay_reset(DhModulatedDelay_delay(self));
     DhModulatedDelay_set_lfo_phase(self, 0);

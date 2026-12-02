@@ -14,6 +14,7 @@ include "src/simd.cyr"
 
 alloc_init();
 
+# 1 iff |a - b| < tol
 fn near(a, b, tol) { return f64_lt(f64_abs(f64_sub(a, b)), tol); }
 
 # ---- add_buffers_basic ----
@@ -194,18 +195,21 @@ assert_eq(f64_to(f64_mul(np, 100.0)), 80, "peak keeps the true max (0.8), not th
 # tolerances. (Ours are tighter: every element-wise kernel is bit-identical.)
 # ================================================================
 
+# a vec of n zeros.
 fn vzeros(n) {
     var v = vec_new();
     var i = 0;
     while (i < n) { vec_push(v, 0); i = i + 1; }
     return v;
 }
+# a fresh copy of vec src.
 fn vcopy(src) {
     var v = vec_new();
     var i = 0;
     while (i < vec_len(src)) { vec_push(v, vec_get(src, i)); i = i + 1; }
     return v;
 }
+# 1 iff a and b have the same length and the same bits.
 fn vec_bits_eq(a, b) {
     if (vec_len(a) != vec_len(b)) { return 0; }
     var i = 0;
@@ -215,6 +219,7 @@ fn vec_bits_eq(a, b) {
     }
     return 1;
 }
+# 1 iff every a[i] is within tol of b[i] (over a's length).
 fn vec_all_near(a, b, tol) {
     var i = 0;
     while (i < vec_len(a)) {
@@ -223,6 +228,7 @@ fn vec_all_near(a, b, tol) {
     }
     return 1;
 }
+# 1 iff every integer a[i] is within d of b[i] (over a's length).
 fn vec_all_within_int(a, b, d) {
     var i = 0;
     while (i < vec_len(a)) {
@@ -421,6 +427,7 @@ fn vsame(a, b) {
     }
     return 1;
 }
+# 1 iff the 6 slots past a's length still hold CANARY.
 fn vcanary(a) {
     var i = vec_len(a);
     while (i < vec_len(a) + 6) {

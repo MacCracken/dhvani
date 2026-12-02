@@ -7,10 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [2.7.1] — the 2.6.3 sweep's untaken refactors, each kept only with a measured win
+## [2.7.1] — the 2.6.3 sweep's untaken refactors, and the docs debt
 
-The second release of the 2.7.x debt line. The 2.6.3 sweep left seven refactors on the
-table. Each was tried here as its own change and kept only if it met two conditions:
+The second and last release of the 2.7.x debt line. It has two parts:
+- **the untaken refactors**, each kept only with a measured win;
+- **the docs debt**: every fn the audit's docs check flagged now has a doc comment, so
+  `cyrius audit` passes whole for the first time.
+
+The 2.6.3 sweep left seven refactors on the table. Each was tried here as its own change and kept only if it met two conditions:
 - **bit-identical output**, against the 2.7.0 module compiled beside it under other names;
 - **a bench win in an isolated A/B**: the bundle without the change against the bundle with
   it, four rounds in alternating order.
@@ -21,8 +25,8 @@ No behaviour change, no dependency or toolchain change (cyrius 6.7.18).
 **77 suites, 4,165 assertions, all green headless** (the CI shape; 2.7.0 had 77 /
 4,153). Every refactor gives the same bits. The 12 new assertions cover the new fast paths,
 which the mutation check showed the suites did not reach (below).
-- `cyrius audit`: fmt, lint, tests and benches pass. Its docs check still fails on the 463
-  older undocumented fns, which is 2.7.2.
+- `cyrius audit` passes whole (exit 0) for the first time: fmt, lint, docs, tests and
+  benches.
 
 ### Kept
 
@@ -90,6 +94,30 @@ which the mutation check showed the suites did not reach (below).
   - `clock follow F8 + bpm`: one clock byte, then the tempo read;
   - `mpe rac zone of 15`: Reset All Controllers on a 15-member zone, 15 notes held;
   - `g711 alaw i16 rt 4096`: 4096 16-bit samples to A-law and back.
+
+### Docs — every function documented
+
+- **All 463 fns the docs check flagged now have a doc comment:** 333 in `src/` and 130
+  test, bench and fuzz helpers. `cyrius audit` passes whole for the first time.
+  - The most were in `midi_v2` (51), `midi` (41), `capture` (22) and `graph` (18).
+  - Public fns follow the house form, `# name(args) -- what it does`, with units, ranges and
+    sentinel returns. Helpers get a plain sentence, and bench rows `# row: ...`.
+- **Sources.** Most comments come from the Rust `///` docs in `rust-old/`, checked against
+  the Cyrius body. Where the port differs, the comment says what the Cyrius code does:
+  - integer codes and sentinels instead of `Result` / `Option`;
+  - f64 throughout;
+  - the `*_into` forms that do not allocate;
+  - -1 for a `None` channel.
+- **Comments only.** The diff against the tree before the pass adds 557 comment lines in 82
+  files and changes no code line. A script checks this: every inserted line is a `#`
+  comment that is not an attribute.
+- **Wrong comments corrected (5):**
+  - `meter`'s `peak_db`, `rms_db` and `peak_hold_db` said "0.0 if out of range". They
+    return -200 dB, the floor.
+  - `tests/proptest.tcyr`'s `make_ramp` said its ramp spans [-1, 1]. It runs from -1 to
+    1 - 2/n.
+- **Every release keeps the audit whole:** a new fn lands with its doc comment
+  (`roadmap.md`).
 
 ## [2.7.0] — window-sized scratch for the offline phase vocoder
 

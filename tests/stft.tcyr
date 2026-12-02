@@ -13,7 +13,9 @@ include "src/stft.cyr"
 
 alloc_init();
 
+# 1 iff |a - b| < tol
 fn near(a, b, tol) { return f64_lt(f64_abs(f64_sub(a, b)), tol); }
+# a mono buffer of frames samples of a freq Hz sine at sr
 fn make_sine(freq, sr, frames) {
     var v = vec_new();
     var i = 0;
@@ -118,6 +120,7 @@ fn ref_stft_frames(window, window_size, buf, hop_size) {
     return frames;
 }
 
+# 1 iff frame lists a and b match in shape and in every bin's bits
 fn frames_bit_equal(a, b) {
     if (vec_len(a) != vec_len(b)) { return 0; }
     var f = 0;

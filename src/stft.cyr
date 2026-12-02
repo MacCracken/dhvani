@@ -15,15 +15,19 @@ struct DhSpectrogram { frames; num_bins; freq_resolution; time_resolution; sampl
 #inline
 #must_use
 fn dhvani_spectrogram_frames(self) { return DhSpectrogram_frames(self); }
+# num_bins() -- frequency bins per frame (window_size / 2).
 #inline
 #must_use
 fn dhvani_spectrogram_num_bins(self) { return DhSpectrogram_num_bins(self); }
+# freq_resolution() -- Hz per bin: sample_rate / window_size (f64).
 #inline
 #must_use
 fn dhvani_spectrogram_freq_resolution(self) { return DhSpectrogram_freq_resolution(self); }
+# time_resolution() -- seconds per frame: hop_size / sample_rate (f64).
 #inline
 #must_use
 fn dhvani_spectrogram_time_resolution(self) { return DhSpectrogram_time_resolution(self); }
+# sample_rate() -- the analysed buffer's sample rate in Hz (an integer).
 #inline
 #must_use
 fn dhvani_spectrogram_sample_rate(self) { return DhSpectrogram_sample_rate(self); }

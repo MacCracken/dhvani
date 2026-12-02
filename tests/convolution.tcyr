@@ -222,11 +222,13 @@ assert_eq(conv_all_finite(buf_g3), 1, "longer ir after process: no OOB, output f
 
 # ---- helpers (regression groups, 2.3.2) ----
 var cv_lcg = 777;
+# next white-noise sample in [-1, 1) from the cv_lcg LCG
 fn cv_noise() {
     cv_lcg = cv_lcg * 6364136223846793005 + 1442695040888963407;
     var m = (cv_lcg >> 11) & 0x1FFFFFFFFFFFFF;
     return f64_sub(f64_mul(f64_div(f64_from(m), 9007199254740992.0), 2.0), 1.0);
 }
+# an n-tap noise IR from seed, decaying by 0.999 per tap
 fn cv_ir(n, seed) {
     cv_lcg = seed;
     var v = vec_new();
@@ -235,6 +237,7 @@ fn cv_ir(n, seed) {
     while (i < n) { vec_push(v, f64_mul(env, cv_noise())); env = f64_mul(env, 0.999); i = i + 1; }
     return v;
 }
+# frames x ch interleaved noise at 0.5 amplitude from seed, @44100
 fn cv_sig(frames, ch, seed) {
     cv_lcg = seed;
     var v = vec_new();
@@ -242,6 +245,7 @@ fn cv_sig(frames, ch, seed) {
     while (i < frames * ch) { vec_push(v, f64_mul(0.5, cv_noise())); i = i + 1; }
     return dhvani_buffer_from_interleaved(v, ch, 44100);
 }
+# number of sample slots where buffers a and b differ
 fn cv_ndiff(a, b) {
     var sa = dhvani_buffer_samples(a);
     var sb = dhvani_buffer_samples(b);
@@ -322,12 +326,14 @@ dhvani_conv_process(sw_rev_c, ma_r);
 dhvani_conv_process(fresh_r5, mb_r);
 assert_eq(cv_ndiff(ma_r, mb_r), 0, "and a later channel switch still matches");
 
+# a vec of n copies of x
 fn const_vec(n, x) {
     var v = vec_new();
     var i = 0;
     while (i < n) { vec_push(v, x); i = i + 1; }
     return v;
 }
+# 1 iff a and b have the same length and the same sample bits
 fn vec_bits_equal(a, b) {
     if (vec_len(a) != vec_len(b)) { return 0; }
     var i = 0;

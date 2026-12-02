@@ -106,11 +106,13 @@ fn ref_process(self, win, buf) {
 
 # deterministic finite pseudo-random samples in [-1, 1)
 var lcg_s = 12345;
+# the next LCG sample: 20 bits scaled to [-1, 1)
 fn lcg_sample() {
     lcg_s = lcg_s * 6364136223846793005 + 1442695040888963407;
     var v = ((lcg_s >> 33) & 0xFFFFF) - 0x80000;
     return f64_div(f64_from(v), 524288.0);
 }
+# ch x frames interleaved LCG samples as a buffer at 4000 Hz
 fn randbuf(ch, frames) {
     var d = vec_new();
     var i = 0;
@@ -129,6 +131,7 @@ fn meters_same(a, b) {
 
 alloc_init();
 
+# 1 iff |a - b| < tol
 fn near(a, b, tol) { return f64_lt(f64_abs(f64_sub(a, b)), tol); }
 
 # ---- peak_meter_store_load ----

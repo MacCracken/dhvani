@@ -10,6 +10,7 @@ include "src/convert.cyr"
 
 alloc_init();
 
+# 1 iff |a - b| < tol
 fn near(a, b, tol) { return f64_lt(f64_abs(f64_sub(a, b)), tol); }
 
 # |src[i]-dst[i]| <= tol for all i in [0,n)  -> 1 else 0 (integer PCM)

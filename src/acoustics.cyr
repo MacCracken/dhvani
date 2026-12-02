@@ -173,24 +173,29 @@ fn dhvani_acoustics_export_ir_wav(ir) {
 fn dhvani_acoustics_preset_studio() {
     return acoustic_room_shoebox(4.5, 3.5, 2.8, acoustic_material_carpet());
 }
+# rehearsal_room() -- medium rehearsal room (~120 m^3): an 8 x 5 x 3 m wood shoebox.
 #must_use
 fn dhvani_acoustics_preset_rehearsal_room() {
     return acoustic_room_shoebox(8.0, 5.0, 3.0, acoustic_material_wood());
 }
+# concert_hall() -- concert hall (~15000 m^3): a 40 x 25 x 15 m concrete shoebox.
 #must_use
 fn dhvani_acoustics_preset_concert_hall() {
     return acoustic_room_shoebox(f64_from(40), f64_from(25), f64_from(15),
       acoustic_material_concrete());
 }
+# bathroom() -- small, very reflective bathroom: a 2.5 x 2 x 2.4 m glass shoebox (12 m^3).
 #must_use
 fn dhvani_acoustics_preset_bathroom() {
     return acoustic_room_shoebox(2.5, f64_from(2), 2.4, acoustic_material_glass());
 }
+# cathedral() -- cathedral (~50000 m^3, long reverb): a 60 x 30 x 28 m concrete shoebox.
 #must_use
 fn dhvani_acoustics_preset_cathedral() {
     return acoustic_room_shoebox(f64_from(60), f64_from(30), f64_from(28),
       acoustic_material_concrete());
 }
+# outdoor() -- open air, approximated by a 100 x 100 x 50 m carpet (absorptive) shoebox.
 #must_use
 fn dhvani_acoustics_preset_outdoor() {
     return acoustic_room_shoebox(f64_from(100), f64_from(100), f64_from(50),

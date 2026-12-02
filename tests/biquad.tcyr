@@ -10,6 +10,7 @@ include "src/biquad.cyr"
 
 alloc_init();
 
+# a mono buffer of frames samples of a freq Hz sine at sr
 fn make_sine(freq, sr, frames) {
     var v = vec_new();
     var i = 0;
@@ -165,6 +166,7 @@ fn stereo_block(frames, phase0) {
     }
     return dhvani_buffer_from_interleaved(v, 2, 44100);
 }
+# 1 iff buf holds the bits twin's process_sample gives on ref (channel i % 2); fast unused
 fn twin_matches(fast, twin, buf, ref) {
     var s = dhvani_buffer_samples(buf);
     var r = dhvani_buffer_samples(ref);

@@ -42,9 +42,11 @@ fn dhvani_routing_gain(self, output_ch, input_ch) {
     return 0;
 }
 
+# inputs -- number of input channels.
 #inline
 #must_use
 fn dhvani_routing_inputs(self) { return DhRoutingMatrix_inputs(self); }
+# outputs -- number of output channels.
 #inline
 #must_use
 fn dhvani_routing_outputs(self) { return DhRoutingMatrix_outputs(self); }
@@ -57,6 +59,7 @@ fn dhvani_routing_identity(channels) {
     while (i < channels) { dhvani_routing_set_gain(m, i, i, 1.0); i = i + 1; }
     return m;
 }
+# mono_to_stereo() -- 1 in, 2 out: the mono input copied to both channels at unity.
 #must_use
 fn dhvani_routing_mono_to_stereo() {
     var m = dhvani_routing_new(1, 2);
@@ -64,6 +67,7 @@ fn dhvani_routing_mono_to_stereo() {
     dhvani_routing_set_gain(m, 1, 0, 1.0);
     return m;
 }
+# stereo_to_mono() -- 2 in, 1 out: the average of L and R (0.5 each).
 #must_use
 fn dhvani_routing_stereo_to_mono() {
     var m = dhvani_routing_new(2, 1);
@@ -71,6 +75,7 @@ fn dhvani_routing_stereo_to_mono() {
     dhvani_routing_set_gain(m, 0, 1, 0.5);
     return m;
 }
+# mid_side_encode() -- stereo to M/S: M = 0.5*(L + R), S = 0.5*(L - R).
 #must_use
 fn dhvani_routing_mid_side_encode() {
     var m = dhvani_routing_new(2, 2);
@@ -80,6 +85,7 @@ fn dhvani_routing_mid_side_encode() {
     dhvani_routing_set_gain(m, 1, 1, f64_neg(0.5));
     return m;
 }
+# mid_side_decode() -- M/S to stereo: L = M + S, R = M - S.
 #must_use
 fn dhvani_routing_mid_side_decode() {
     var m = dhvani_routing_new(2, 2);

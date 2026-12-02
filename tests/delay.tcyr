@@ -8,6 +8,7 @@ include "src/delay.cyr"
 
 alloc_init();
 
+# 1 iff |a - b| < tol
 fn near(a, b, tol) { return f64_lt(f64_abs(f64_sub(a, b)), tol); }
 
 # ---- zero_mix_passthrough ----
@@ -90,12 +91,14 @@ assert(f64_lt(f64_abs(dhvani_moddelay_lfo_phase(md2)), 0.0000001), "lfo phase re
 # ================================================================
 var x_nan = 0x7FF8000000000000;
 
+# n mono samples, all val, at sr
 fn x_mono(n, val, sr) {
     var v = vec_new();
     var i = 0;
     while (i < n) { vec_push(v, val); i = i + 1; }
     return dhvani_buffer_from_interleaved(v, 1, sr);
 }
+# frames stereo frames at sr from frame phase0: 0.8*sin(0.0627 t) L, 0.5*sin(0.4274 t) R
 fn x_stereo(frames, phase0, sr) {
     var v = vec_new();
     var i = 0;
@@ -107,6 +110,7 @@ fn x_stereo(frames, phase0, sr) {
     }
     return dhvani_buffer_from_interleaved(v, 2, sr);
 }
+# number of samples of buf whose bits are +0.0
 fn x_count_zero(buf) {
     var s = DhAudioBuffer_samples(buf);
     var n = 0;
@@ -114,6 +118,7 @@ fn x_count_zero(buf) {
     while (i < vec_len(s)) { if (vec_get(s, i) == 0) { n = n + 1; } i = i + 1; }
     return n;
 }
+# 1 iff every sample of buf is finite
 fn x_all_finite(buf) {
     var s = DhAudioBuffer_samples(buf);
     var i = 0;
@@ -341,6 +346,7 @@ dhvani_moddelay_process(x_fm, x_mono(4, 0.1, 1000));
 assert_eq(dhvani_moddelay_lfo_phase(x_fm), F64_HALF, "after 7 frames: 0.5 (rust-old)");
 # x % 1.0 on the pinned Rust toolchain: { x bits, (x % 1.0) bits }
 var x_fq = vec_new();
+# push one { x bits, (x % 1.0) bits } pair onto v
 fn x_fq2(v, x, r) { vec_push(v, x); vec_push(v, r); return 0; }
 x_fq2(x_fq, 0x0000000000000000, 0x0000000000000000);
 x_fq2(x_fq, 0x8000000000000000, 0x8000000000000000);
@@ -391,6 +397,7 @@ assert_eq(DhModulatedDelayParams_base_delay_ms(DhModulatedDelay_params(x_om)), 6
 
 # ---- moddelay_validate_rejects_nan ----
 test_group("moddelay_validate_rejects_nan");
+# validate() code of moddelay params built from these five values
 fn x_mdv(base, depth, rate, fb, mix) {
     return dhvani_moddelayparams_validate(dhvani_moddelayparams_new(base, depth, rate, fb, mix));
 }

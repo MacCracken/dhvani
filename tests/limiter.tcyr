@@ -10,6 +10,7 @@ include "src/limiter.cyr"
 
 alloc_init();
 
+# amplitude * sin(2*pi*440*i/44100) mono @44100 (frames samples).
 fn make_sine(amplitude, frames) {
     var v = vec_new();
     var i = 0;
@@ -20,6 +21,7 @@ fn make_sine(amplitude, frames) {
     }
     return dhvani_buffer_from_interleaved(v, 1, 44100);
 }
+# 1 iff every sample of buf is finite.
 fn all_finite(buf) {
     var s = dhvani_buffer_samples(buf);
     var n = vec_len(s); var i = 0;
@@ -121,12 +123,14 @@ assert(f64_lt(err9, 0.000001), "100 ms release @48k: env -120*(1-exp(-0.1)) afte
 # ================================================================
 var lx_nan = 0x7FF8000000000000;
 
+# n mono samples, all val, @48000.
 fn lx_mono(n, val) {
     var v = vec_new();
     var i = 0;
     while (i < n) { vec_push(v, val); i = i + 1; }
     return dhvani_buffer_from_interleaved(v, 1, 48000);
 }
+# frames stereo frames @48000 from frame phase0: 1.4*sin(0.0627 t) L, 0.6*sin(0.31 t) R.
 fn lx_stereo(frames, phase0) {
     var v = vec_new();
     var i = 0;
@@ -162,6 +166,7 @@ assert_eq(dhvani_is_finite(dhvani_lim_envelope_db(lx_n)), 1, "NaN never reaches 
 # ---- validate_rejects_nan ----
 # The oracle's `ceiling_db > 0.0` / `release_ms < 0.0` tests let a NaN through.
 test_group("validate_rejects_nan");
+# validate() code of limiter params with this ceiling/release/knee (mix 1).
 fn lx_pv(ceiling, release, knee) {
     return dhvani_limparams_validate(dhvani_limparams_new(ceiling, release, knee, 1.0));
 }

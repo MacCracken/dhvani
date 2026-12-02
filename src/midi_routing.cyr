@@ -101,18 +101,24 @@ fn dhvani_midiroute_passthrough() {
 #must_use
 fn dhvani_midiroute_default() { return dhvani_midiroute_passthrough(); }
 
+# channel_filter(self) -- the channel filter, 0..15, or -1 for None (all channels).
 #inline
 #must_use
 fn dhvani_midiroute_channel_filter(self) { return DhMidiRoute_channel_filter(self); }
+# velocity_curve(self) -- the velocity-curve code, one of DH_MIDIROUTE_CURVE_*.
 #inline
 #must_use
 fn dhvani_midiroute_velocity_curve(self) { return DhMidiRoute_velocity_curve(self); }
+# velocity_fixed(self) -- the Fixed-curve velocity payload (only used when the
+# curve is FIXED).
 #inline
 #must_use
 fn dhvani_midiroute_velocity_fixed(self) { return DhMidiRoute_velocity_fixed(self); }
+# note_min(self) -- the lowest note that passes (inclusive), <= note_max.
 #inline
 #must_use
 fn dhvani_midiroute_note_min(self) { return DhMidiRoute_note_min(self); }
+# note_max(self) -- the highest note that passes (inclusive), <= 127.
 #inline
 #must_use
 fn dhvani_midiroute_note_max(self) { return DhMidiRoute_note_max(self); }
@@ -195,6 +201,8 @@ fn dhvani_midiroute_filter_event(self, event) {
 #derive(accessors)
 struct DhCcMapping { cc; param_index; min_value; max_value; }
 
+# cc_new(cc, param_index, min_value, max_value) -- a new DhCcMapping. min_value and
+# max_value are f64 parameter bounds; fields are stored as given.
 #must_use
 fn dhvani_midiroute_cc_new(cc, param_index, min_value, max_value) {
     var m = alloc(sizeof(DhCcMapping));
@@ -205,15 +213,20 @@ fn dhvani_midiroute_cc_new(cc, param_index, min_value, max_value) {
     return m;
 }
 
+# cc_number(m) -- the mapped MIDI CC number, 0..127.
 #inline
 #must_use
 fn dhvani_midiroute_cc_number(m) { return DhCcMapping_cc(m); }
+# cc_param_index(m) -- the target parameter index.
 #inline
 #must_use
 fn dhvani_midiroute_cc_param_index(m) { return DhCcMapping_param_index(m); }
+# cc_min_value(m) -- the f64 parameter value that CC value 0 maps to.
 #inline
 #must_use
 fn dhvani_midiroute_cc_min_value(m) { return DhCcMapping_min_value(m); }
+# cc_max_value(m) -- the f64 parameter value that the top CC value maps to (127, or
+# 4294967295 for map_value_32).
 #inline
 #must_use
 fn dhvani_midiroute_cc_max_value(m) { return DhCcMapping_max_value(m); }

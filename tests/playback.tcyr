@@ -35,6 +35,7 @@ fn ref_pack(samples, n, dst, bit_depth, bytes) {
     }
     return 0;
 }
+# n LE bit_depth-bit words (bytes wide) at src, sign-extended, / 2^(bit_depth-1) into dst.
 fn ref_unpack(src, n, dst, bit_depth, bytes) {
     var scale = dh_pcm_dscale(bit_depth);
     var i = 0;

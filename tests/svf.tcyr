@@ -8,6 +8,7 @@ include "src/svf.cyr"
 
 alloc_init();
 
+# a vec of frames samples of 0.8*sin at freq Hz, sample rate sr
 fn make_sine_vec(freq, sr, frames) {
     var v = vec_new();
     var i = 0;
@@ -18,7 +19,9 @@ fn make_sine_vec(freq, sr, frames) {
     }
     return v;
 }
+# make_sine_vec as a mono buffer at sr
 fn make_sine(freq, sr, frames) { return dhvani_buffer_from_interleaved(make_sine_vec(freq, sr, frames), 1, sr); }
+# a fresh copy of vec src
 fn copy_vec(src) {
     var d = vec_new();
     var i = 0;
@@ -26,6 +29,7 @@ fn copy_vec(src) {
     while (i < n) { vec_push(d, vec_get(src, i)); i = i + 1; }
     return d;
 }
+# 1 unless x < lo or x > hi (so a NaN x passes)
 fn in_range(x, lo, hi) { if (f64_lt(x, lo) == 1) { return 0; } if (f64_gt(x, hi) == 1) { return 0; } return 1; }
 
 # ---- lowpass_attenuates_highs ----

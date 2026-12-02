@@ -30,6 +30,7 @@
 #derive(accessors)
 struct DhComplexBuf { real; imag; }
 
+# new(fft_size) -- a ComplexBuf whose real and imag vecs each hold fft_size zeros.
 #must_use
 fn dhvani_cbuf_new(fft_size) {
     var self = alloc(sizeof(DhComplexBuf));
@@ -224,6 +225,7 @@ fn dhvani_conv_set_mix(self, mix) {
     return 0;
 }
 
+# mix() -- the dry/wet mix, 0.0 (dry) .. 1.0 (wet); new() and set_mix() clamp it.
 #inline
 #must_use
 fn dhvani_conv_mix(self) { return DhConvolutionReverb_mix(self); }

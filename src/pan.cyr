@@ -31,12 +31,15 @@ fn dhvani_pan_set_pan(self, pan) {
     return 0;
 }
 
+# pan() -- the current pan position, -1.0 (left) .. +1.0 (right) after set_pan's clamp.
 #inline
 #must_use
 fn dhvani_pan_pan(self) { return DhStereoPanner_pan(self); }
+# gain_l() -- left gain from the last set_pan: cos((pan + 1) * pi / 4), 1.0 at hard left.
 #inline
 #must_use
 fn dhvani_pan_gain_l(self) { return DhStereoPanner_gain_l(self); }
+# gain_r() -- right gain from the last set_pan: sin((pan + 1) * pi / 4), 1.0 at hard right.
 #inline
 #must_use
 fn dhvani_pan_gain_r(self) { return DhStereoPanner_gain_r(self); }

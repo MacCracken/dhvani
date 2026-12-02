@@ -5,8 +5,9 @@
 
 ## Version
 
-**2.7.1** — **The 2.6.3 sweep's untaken refactors**, each kept only with bit-identical
-output and a win in an isolated bench A/B.
+**2.7.1** — **The 2.6.3 sweep's untaken refactors and the docs debt.**
+- **Refactors:** each kept only with bit-identical output and a win in an isolated bench
+  A/B.
 - **Kept:**
   - the stretcher's accessor hoist, which leaves the offline vocoder 1–4% faster than
     2.6.3, where 2.7.0 had made it 3–5% slower;
@@ -18,6 +19,8 @@ output and a win in an isolated bench A/B.
 - **Dropped:** the multiband FIR single scrub, which showed no win in isolation.
 - Three bench rows and 12 assertions are new; the assertions cover fast paths the
   mutation check found unreached.
+- **Docs debt:** all 463 fns the docs check flagged now have a doc comment, so
+  `cyrius audit` passes whole for the first time. Every release keeps it so.
 - No behaviour, dependency or toolchain change.
 
 **2.7.0** — **Window-sized scratch for the offline phase vocoder** (ADRs 008, 009), the
@@ -443,9 +446,10 @@ roadmap says why):
 - **2.10.x, phase-vocoder quality;**
 - **2.11.x, formats and spatial audio.**
 
-Each feature line closes with a sweep. 2.7.0 (the vocoder's window-sized scratch) and
-2.7.1 (the untaken refactors) are done. Next is **2.7.2, the docs debt**: the fns the
-audit's docs check flags, so that `cyrius audit` passes whole before the 2.8.x features.
+Each feature line closes with a sweep. The 2.7.x debt line is done: 2.7.0 (the vocoder's
+window-sized scratch) and 2.7.1 (the untaken refactors and the docs debt), and
+`cyrius audit` passes whole. Next is **2.8.0, the streaming resampler** (2.8.x, the live
+path).
 
 Waiting on something outside dhvani (2.x.x):
 - `voice_synth/bhava_bridge`, until bhava ports;

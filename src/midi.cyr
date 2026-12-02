@@ -24,22 +24,29 @@ fn dhvani_note_event_init(e, position, duration, note, velocity, channel) {
     DhNoteEvent_set_channel(e, channel);
     return e;
 }
+# note_event_new(position, duration, note, velocity, channel) -- a new DhNoteEvent
+# handle (alloc + _init). Fields are stored as given, not range-checked.
 #must_use
 fn dhvani_note_event_new(position, duration, note, velocity, channel) {
     return dhvani_note_event_init(alloc(sizeof(DhNoteEvent)), position, duration, note, velocity, channel);
 }
+# note_event_position(e) -- the note's start position in frames.
 #inline
 #must_use
 fn dhvani_note_event_position(e) { return DhNoteEvent_position(e); }
+# note_event_duration(e) -- the note's duration in frames.
 #inline
 #must_use
 fn dhvani_note_event_duration(e) { return DhNoteEvent_duration(e); }
+# note_event_note(e) -- the MIDI note number, 0..127.
 #inline
 #must_use
 fn dhvani_note_event_note(e) { return DhNoteEvent_note(e); }
+# note_event_velocity(e) -- the note-on velocity, 7-bit, 0..127.
 #inline
 #must_use
 fn dhvani_note_event_velocity(e) { return DhNoteEvent_velocity(e); }
+# note_event_channel(e) -- the MIDI channel, 0..15.
 #inline
 #must_use
 fn dhvani_note_event_channel(e) { return DhNoteEvent_channel(e); }
@@ -55,19 +62,25 @@ fn dhvani_cc_init(e, position, controller, value, channel) {
     DhControlChange_set_channel(e, channel);
     return e;
 }
+# cc_new(position, controller, value, channel) -- a new DhControlChange handle
+# (alloc + _init). Fields are stored as given, not range-checked.
 #must_use
 fn dhvani_cc_new(position, controller, value, channel) {
     return dhvani_cc_init(alloc(sizeof(DhControlChange)), position, controller, value, channel);
 }
+# cc_position(e) -- the CC event's position in frames.
 #inline
 #must_use
 fn dhvani_cc_position(e) { return DhControlChange_position(e); }
+# cc_controller(e) -- the CC number, 0..127.
 #inline
 #must_use
 fn dhvani_cc_controller(e) { return DhControlChange_controller(e); }
+# cc_value(e) -- the CC value, 7-bit, 0..127.
 #inline
 #must_use
 fn dhvani_cc_value(e) { return DhControlChange_value(e); }
+# cc_channel(e) -- the MIDI channel, 0..15.
 #inline
 #must_use
 fn dhvani_cc_channel(e) { return DhControlChange_channel(e); }
@@ -106,74 +119,100 @@ fn dhvani_midi_note_on_init(e, position, note, velocity, channel) {
     DhMidiEvent_set_velocity(e, velocity);
     return e;
 }
+# note_off_init(e, position, note, velocity, channel) -- re-tag e as NOTE_OFF;
+# velocity is the release velocity, 0..127. Returns e.
 fn dhvani_midi_note_off_init(e, position, note, velocity, channel) {
     dh_midi_event_reset(e, DH_MIDI_NOTE_OFF, position, channel);
     DhMidiEvent_set_note(e, note);
     DhMidiEvent_set_velocity(e, velocity);
     return e;
 }
+# control_change_init(e, position, controller, value, channel) -- re-tag e as
+# CONTROL_CHANGE (controller and value 0..127). Returns e.
 fn dhvani_midi_control_change_init(e, position, controller, value, channel) {
     dh_midi_event_reset(e, DH_MIDI_CONTROL_CHANGE, position, channel);
     DhMidiEvent_set_controller(e, controller);
     DhMidiEvent_set_value(e, value);
     return e;
 }
+# pitch_bend_init(e, position, value, channel) -- re-tag e as PITCH_BEND; value is
+# 14-bit, 0..16383, 8192 = center. Returns e.
 fn dhvani_midi_pitch_bend_init(e, position, value, channel) {
     dh_midi_event_reset(e, DH_MIDI_PITCH_BEND, position, channel);
     DhMidiEvent_set_value(e, value);
     return e;
 }
+# aftertouch_init(e, position, pressure, channel) -- re-tag e as channel
+# AFTERTOUCH (pressure 0..127). Returns e.
 fn dhvani_midi_aftertouch_init(e, position, pressure, channel) {
     dh_midi_event_reset(e, DH_MIDI_AFTERTOUCH, position, channel);
     DhMidiEvent_set_pressure(e, pressure);
     return e;
 }
+# poly_aftertouch_init(e, position, note, pressure, channel) -- re-tag e as
+# POLY_AFTERTOUCH (per-note pressure 0..127). Returns e.
 fn dhvani_midi_poly_aftertouch_init(e, position, note, pressure, channel) {
     dh_midi_event_reset(e, DH_MIDI_POLY_AFTERTOUCH, position, channel);
     DhMidiEvent_set_note(e, note);
     DhMidiEvent_set_pressure(e, pressure);
     return e;
 }
+# program_change_init(e, position, program, channel) -- re-tag e as
+# PROGRAM_CHANGE (program 0..127). Returns e.
 fn dhvani_midi_program_change_init(e, position, program, channel) {
     dh_midi_event_reset(e, DH_MIDI_PROGRAM_CHANGE, position, channel);
     DhMidiEvent_set_program(e, program);
     return e;
 }
 
+# note_on(position, note, velocity, channel) -- a new NOTE_ON DhMidiEvent.
 #must_use
 fn dhvani_midi_note_on(position, note, velocity, channel) {
     return dhvani_midi_note_on_init(alloc(sizeof(DhMidiEvent)), position, note, velocity, channel);
 }
+# note_off(position, note, velocity, channel) -- a new NOTE_OFF DhMidiEvent;
+# velocity is the release velocity.
 #must_use
 fn dhvani_midi_note_off(position, note, velocity, channel) {
     return dhvani_midi_note_off_init(alloc(sizeof(DhMidiEvent)), position, note, velocity, channel);
 }
+# control_change(position, controller, value, channel) -- a new CONTROL_CHANGE
+# DhMidiEvent.
 #must_use
 fn dhvani_midi_control_change(position, controller, value, channel) {
     return dhvani_midi_control_change_init(alloc(sizeof(DhMidiEvent)), position, controller, value, channel);
 }
+# pitch_bend(position, value, channel) -- a new PITCH_BEND DhMidiEvent; value is
+# 14-bit, 0..16383, 8192 = center.
 #must_use
 fn dhvani_midi_pitch_bend(position, value, channel) {
     return dhvani_midi_pitch_bend_init(alloc(sizeof(DhMidiEvent)), position, value, channel);
 }
+# aftertouch(position, pressure, channel) -- a new channel-AFTERTOUCH DhMidiEvent.
 #must_use
 fn dhvani_midi_aftertouch(position, pressure, channel) {
     return dhvani_midi_aftertouch_init(alloc(sizeof(DhMidiEvent)), position, pressure, channel);
 }
+# poly_aftertouch(position, note, pressure, channel) -- a new POLY_AFTERTOUCH
+# DhMidiEvent.
 #must_use
 fn dhvani_midi_poly_aftertouch(position, note, pressure, channel) {
     return dhvani_midi_poly_aftertouch_init(alloc(sizeof(DhMidiEvent)), position, note, pressure, channel);
 }
+# program_change(position, program, channel) -- a new PROGRAM_CHANGE DhMidiEvent.
 #must_use
 fn dhvani_midi_program_change(position, program, channel) {
     return dhvani_midi_program_change_init(alloc(sizeof(DhMidiEvent)), position, program, channel);
 }
+# event_kind(e) -- the variant code, one of DH_MIDI_NOTE_ON .. DH_MIDI_PROGRAM_CHANGE.
 #inline
 #must_use
 fn dhvani_midi_event_kind(e) { return DhMidiEvent_kind(e); }
+# event_position(e) -- the event's position in frames (any variant).
 #inline
 #must_use
 fn dhvani_midi_event_position(e) { return DhMidiEvent_position(e); }
+# event_channel(e) -- the event's MIDI channel, 0..15 (any variant).
 #inline
 #must_use
 fn dhvani_midi_event_channel(e) { return DhMidiEvent_channel(e); }
@@ -190,6 +229,8 @@ fn dhvani_midi_event_channel(e) { return DhMidiEvent_channel(e); }
 #     search in the queries sound for any mix of durations.
 #derive(accessors)
 struct DhMidiClip { name; notes; control_changes; timeline_pos; duration; max_note_duration; }
+# clip_new(name, timeline_pos, duration) -- a new empty DhMidiClip. name is a
+# string handle; timeline_pos and duration are in frames.
 #must_use
 fn dhvani_midi_clip_new(name, timeline_pos, duration) {
     var c = alloc(sizeof(DhMidiClip));
@@ -201,23 +242,32 @@ fn dhvani_midi_clip_new(name, timeline_pos, duration) {
     DhMidiClip_set_max_note_duration(c, 0);
     return c;
 }
+# clip_name(c) -- the clip's name (string handle).
 #inline
 #must_use
 fn dhvani_midi_clip_name(c) { return DhMidiClip_name(c); }
+# clip_notes(c) -- the clip's DhNoteEvent vec, sorted by position. A read-only
+# view: change it only through the clip_* mutators (see the invariants above).
 #inline
 #must_use
 fn dhvani_midi_clip_notes(c) { return DhMidiClip_notes(c); }
+# clip_control_changes(c) -- the clip's DhControlChange vec, sorted by position.
+# A read-only view, like clip_notes.
 #inline
 #must_use
 fn dhvani_midi_clip_control_changes(c) { return DhMidiClip_control_changes(c); }
+# clip_timeline_pos(c) -- the clip's position on the timeline in frames.
 #inline
 #must_use
 fn dhvani_midi_clip_timeline_pos(c) { return DhMidiClip_timeline_pos(c); }
+# clip_duration(c) -- the clip's duration in frames.
 #inline
 #must_use
 fn dhvani_midi_clip_duration(c) { return DhMidiClip_duration(c); }
+# clip_end_pos(c) -- the clip's end on the timeline, timeline_pos + duration.
 #must_use
 fn dhvani_midi_clip_end_pos(c) { return DhMidiClip_timeline_pos(c) + DhMidiClip_duration(c); }
+# clip_event_count(c) -- the total number of events, notes + CCs.
 #must_use
 fn dhvani_midi_clip_event_count(c) { return vec_len(DhMidiClip_notes(c)) + vec_len(DhMidiClip_control_changes(c)); }
 
@@ -247,10 +297,14 @@ fn dh_midi_clip_insert_note(self, e) {
     }
     return 0;
 }
+# clip_add_note(self, position, duration, note, velocity, channel) -- add a new
+# note, kept sorted by position (after any at an equal position). Returns 0.
 fn dhvani_midi_clip_add_note(self, position, duration, note, velocity, channel) {
     dh_midi_clip_insert_note(self, dhvani_note_event_new(position, duration, note, velocity, channel));
     return 0;
 }
+# clip_add_cc(self, position, controller, value, channel) -- add a new CC event,
+# kept sorted by position (after any at an equal position). Returns 0.
 fn dhvani_midi_clip_add_cc(self, position, controller, value, channel) {
     var ccs = DhMidiClip_control_changes(self);
     var e = dhvani_cc_new(position, controller, value, channel);
@@ -303,6 +357,8 @@ fn dhvani_midi_clip_notes_at_into(self, frame, out) {
     }
     return vec_len(out);
 }
+# clip_notes_at(self, frame) -- a NEW vec of the clip's notes active at frame.
+# Allocates per call; real-time callers use notes_at_into.
 #must_use
 fn dhvani_midi_clip_notes_at(self, frame) {
     var out = vec_new();
@@ -324,6 +380,8 @@ fn dhvani_midi_clip_note_ons_at_into(self, frame, out) {
     }
     return vec_len(out);
 }
+# clip_note_ons_at(self, frame) -- a NEW vec of the clip's notes starting
+# exactly at frame. Allocates per call; see note_ons_at_into.
 #must_use
 fn dhvani_midi_clip_note_ons_at(self, frame) {
     var out = vec_new();
@@ -347,6 +405,8 @@ fn dhvani_midi_clip_note_offs_at_into(self, frame, out) {
     }
     return vec_len(out);
 }
+# clip_note_offs_at(self, frame) -- a NEW vec of the clip's notes ending exactly
+# at frame. Allocates per call; see note_offs_at_into.
 #must_use
 fn dhvani_midi_clip_note_offs_at(self, frame) {
     var out = vec_new();
@@ -377,6 +437,8 @@ fn dhvani_midi_clip_events_in_range_into(self, start, end, out) {
     }
     return vec_len(out);
 }
+# clip_events_in_range(self, start, end) -- a NEW vec of the clip's notes
+# overlapping [start, end). Allocates per call; see events_in_range_into.
 #must_use
 fn dhvani_midi_clip_events_in_range(self, start, end) {
     var out = vec_new();

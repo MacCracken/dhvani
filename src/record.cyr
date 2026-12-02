@@ -45,6 +45,7 @@ var DH_RECORD_CHUNK = 65536;
 #derive(accessors)
 struct DhRecordAcc { chunks; len; }
 
+# Empty accumulator: no chunks allocated yet, 0 samples stored.
 #must_use
 fn dh_record_acc_new() {
     var a = alloc(sizeof(DhRecordAcc));

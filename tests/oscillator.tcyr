@@ -138,6 +138,7 @@ while (ofi < 8) {
 assert_eq(ofok, 1, "square at 1.7x the sample rate = rust-old, 8 samples");
 # x % 1.0 on the pinned Rust toolchain: { x bits, (x % 1.0) bits }
 var ofm = vec_new();
+# push one { x bits, (x % 1.0) bits } pair onto v
 fn of2(v, x, r) { vec_push(v, x); vec_push(v, r); return 0; }
 of2(ofm, 0x0000000000000000, 0x0000000000000000);
 of2(ofm, 0x8000000000000000, 0x8000000000000000);

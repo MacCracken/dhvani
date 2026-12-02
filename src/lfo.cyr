@@ -73,8 +73,10 @@ fn dhvani_lfo_tick(self) {
     return f64_mul(raw, DhLfo_depth(self));
 }
 
+# set_sample_rate(sample_rate) -- the rate in Hz (an integer, stored as f64); phase kept.
 fn dhvani_lfo_set_sample_rate(self, sample_rate) { DhLfo_set_sample_rate(self, f64_from(sample_rate)); return 0; }
 
+# reset() -- zero the phase, previous phase and held S&H value (the RNG state is kept).
 fn dhvani_lfo_reset(self) {
     DhLfo_set_phase(self, 0);
     DhLfo_set_prev_phase(self, 0);
@@ -82,19 +84,26 @@ fn dhvani_lfo_reset(self) {
     return 0;
 }
 
+# set_rate(rate) -- the rate in Hz; a negative or NaN rate becomes 0.
 fn dhvani_lfo_set_rate(self, rate) { DhLfo_set_rate(self, f64_max(rate, 0)); return 0; }
+# set_depth(depth) -- the output amplitude, clamped to 0..1.
 fn dhvani_lfo_set_depth(self, depth) { DhLfo_set_depth(self, f64_clamp(depth, 0, 1.0)); return 0; }
+# set_shape(shape) -- the waveform (a DH_LFO_* code).
 fn dhvani_lfo_set_shape(self, shape) { DhLfo_set_shape(self, shape); return 0; }
 
+# rate() -- the rate in Hz.
 #inline
 #must_use
 fn dhvani_lfo_rate(self) { return DhLfo_rate(self); }
+# depth() -- the output amplitude, 0..1.
 #inline
 #must_use
 fn dhvani_lfo_depth(self) { return DhLfo_depth(self); }
+# shape() -- the waveform (a DH_LFO_* code).
 #inline
 #must_use
 fn dhvani_lfo_shape(self) { return DhLfo_shape(self); }
+# phase() -- the current phase in cycles (0..1 while rate < sample_rate).
 #inline
 #must_use
 fn dhvani_lfo_phase(self) { return DhLfo_phase(self); }

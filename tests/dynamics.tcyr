@@ -10,6 +10,7 @@ include "src/dynamics.cyr"
 
 alloc_init();
 
+# 1 iff |a - b| < tol
 fn near(a, b, tol) { return f64_lt(f64_abs(f64_sub(a, b)), tol); }
 
 # make_sine(amplitude, freq, frames) -- mono buffer at 44100, sin(2*PI*f*i/44100).
@@ -128,6 +129,7 @@ assert(f64_lt(f64_abs(f64_sub(vec_get(dhvani_dynamics_true_peak(d_sf), 0), 0.75)
 # 2.3.2 audit regressions (not in rust-old)
 # ================================================================
 
+# a vec of n copies of val
 fn dyn_filled(n, val) {
     var v = vec_new();
     var i = 0;

@@ -54,6 +54,7 @@ fn dhvani_reverbparams_new(room_size, damping, mix) {
     DhReverbParams_set_mix(p, mix);
     return p;
 }
+# default() -- room_size 0.5, damping 0.5, mix 0.3.
 #must_use
 fn dhvani_reverbparams_default() { return dhvani_reverbparams_new(0.5, 0.5, 0.3); }
 # validate -- each of room_size / damping / mix in [0, 1]; NaN is rejected.
@@ -118,6 +119,7 @@ fn dhvani_comb_process(self, input) {
     DhCombFilter_set_write_pos(self, wp);
     return output;
 }
+# reset() -- silence the comb's ring and clear its write position and damping state.
 fn dhvani_comb_reset(self) {
     var ring = DhCombFilter_buffer(self);
     var p = dh_vec_data(ring);
@@ -185,6 +187,7 @@ fn dhvani_allpass_process(self, input) {
     DhAllpassFilter_set_write_pos(self, wp);
     return f64_add(f64_neg(input), buffered);
 }
+# reset() -- silence the allpass ring and rewind its write position.
 fn dhvani_allpass_reset(self) {
     var ring = DhAllpassFilter_buffer(self);
     var p = dh_vec_data(ring);
@@ -263,6 +266,8 @@ fn dh_reverb_lane(combs, allpasses, ip, stride, acc, n, dry, mix) {
     return 0;
 }
 
+# set_combs_fd(combs, feedback, damp) -- set the feedback and damping of every comb in
+# the vec.
 fn dhvani_reverb_set_combs_fd(combs, feedback, damp) {
     var n = vec_len(combs); var i = 0;
     while (i < n) {
@@ -273,6 +278,8 @@ fn dhvani_reverb_set_combs_fd(combs, feedback, damp) {
     }
     return 0;
 }
+# update_params(params) -- push params onto both comb banks: feedback = room_size
+# (clamped to 0..1) * 0.9 + 0.05, damping clamped to 0..1. Mix is read by process().
 fn dhvani_reverb_update_params(self, params) {
     var feedback = f64_add(f64_mul(f64_clamp(DhReverbParams_room_size(params), 0, 1.0), 0.9), 0.05);
     var damp = f64_clamp(DhReverbParams_damping(params), 0, 1.0);
@@ -348,7 +355,9 @@ fn dhvani_reverb_process(self, buf) {
     return 0;
 }
 
+# set_bypass(bypassed) -- 1 makes process() a no-op, 0 re-enables it.
 fn dhvani_reverb_set_bypass(self, bypassed) { DhReverb_set_bypassed(self, bypassed); return 0; }
+# is_bypassed() -- 1 if bypassed, else 0.
 #must_use
 fn dhvani_reverb_is_bypassed(self) { if (DhReverb_bypassed(self) == 1) { return 1; } return 0; }
 
@@ -377,16 +386,19 @@ fn dhvani_reverb_set_sample_rate(self, sample_rate) {
     return 0;
 }
 
+# reset_combs(combs) -- reset every comb in the vec.
 fn dhvani_reverb_reset_combs(combs) {
     var n = vec_len(combs); var i = 0;
     while (i < n) { dhvani_comb_reset(vec_get(combs, i)); i = i + 1; }
     return 0;
 }
+# reset_allpasses(aps) -- reset every allpass in the vec.
 fn dhvani_reverb_reset_allpasses(aps) {
     var n = vec_len(aps); var i = 0;
     while (i < n) { dhvani_allpass_reset(vec_get(aps, i)); i = i + 1; }
     return 0;
 }
+# reset() -- silence every comb and allpass on the L and R paths; params and bypass stay.
 fn dhvani_reverb_reset(self) {
     dhvani_reverb_reset_combs(DhReverb_combs_l(self));
     dhvani_reverb_reset_combs(DhReverb_combs_r(self));

@@ -21,15 +21,19 @@ struct DhBeatResult { bpm; confidence; beat_positions; }
 #inline
 #must_use
 fn dhvani_beat_bpm(self) { return DhBeatResult_bpm(self); }
+# confidence() -- confidence of the BPM estimate, 0.0..1.0 (0 for an empty result).
 #inline
 #must_use
 fn dhvani_beat_confidence(self) { return DhBeatResult_confidence(self); }
+# positions() -- the beat positions as integer sample indices (the result's own vec).
 #inline
 #must_use
 fn dhvani_beat_positions(self) { return DhBeatResult_beat_positions(self); }
+# count() -- number of detected beats (the length of positions).
 #inline
 #must_use
 fn dhvani_beat_count(self) { return vec_len(DhBeatResult_beat_positions(self)); }
+# position(i) -- sample index of beat i; i must be in 0..count (vec_get aborts otherwise).
 #inline
 #must_use
 fn dhvani_beat_position(self, i) { return vec_get(DhBeatResult_beat_positions(self), i); }

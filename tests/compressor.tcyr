@@ -21,6 +21,7 @@ fn make_sine(amplitude, frames) {
     }
     return dhvani_buffer_from_interleaved(v, 1, 44100);
 }
+# 1 iff every sample of buf is finite.
 fn all_finite(buf) {
     var s = dhvani_buffer_samples(buf);
     var n = vec_len(s);
@@ -107,12 +108,14 @@ assert(f64_lt(err7, 0.000001), "10 ms attack @48k: env -120*exp(-0.1) after 1 ms
 # ================================================================
 var cx_nan = 0x7FF8000000000000;
 
+# n mono samples, all val, @48000.
 fn cx_mono(n, val) {
     var v = vec_new();
     var i = 0;
     while (i < n) { vec_push(v, val); i = i + 1; }
     return dhvani_buffer_from_interleaved(v, 1, 48000);
 }
+# frames stereo frames @48000 from frame phase0: 0.9*sin(0.0627 t) L, 0.4*sin(0.31 t) R.
 fn cx_stereo(frames, phase0) {
     var v = vec_new();
     var i = 0;
@@ -156,6 +159,7 @@ assert_eq(vec_get(dhvani_buffer_samples(cx_gb), 1), 0, "-Inf -> 0 even with no g
 # ---- validate_rejects_nan ----
 # The oracle's `ratio < 1.0` / `attack_ms < 0.0` tests let a NaN through.
 test_group("validate_rejects_nan");
+# validate() code of -20 dB params with this ratio/attack/release/knee (makeup 0, mix 1).
 fn cx_pv(ratio, attack, release, knee) {
     return dhvani_compparams_validate(dhvani_compparams_new(f64_neg(20.0), ratio, attack, release, 0, knee, 1.0));
 }

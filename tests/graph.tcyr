@@ -76,6 +76,7 @@ fn sum_process(state, inputs, output) {
     return 0;
 }
 
+# NoopNode (test-only): no-op process, the node the topo-order cases use.
 fn noop_process(state, inputs, output) { return 0; }
 
 # PatternNode (test-only): output[i] = state[i % len(state)] (raw f64 bits).
@@ -98,7 +99,9 @@ fn shrink_process(state, inputs, output) {
     return 0;
 }
 
+# a 0-in/1-out GeneratorNode that fills its output with v.
 fn gnode(v) { return dhvani_graph_node_new(&gen_process, mkf(v), 0, 1, 0, 0, 0, 0, "generator"); }
+# a 1-in/1-out GainNode that scales its input by v.
 fn knode(v) { return dhvani_graph_node_new(&gain_process, mkf(v), 1, 1, 0, 0, 0, 0, "gain"); }
 
 # rust-old oracle cases. Format: "n id1..idn m from1 to1 .. fromm tom k order1..orderk"
@@ -107,6 +110,7 @@ fn knode(v) { return dhvani_graph_node_new(&gain_process, mkf(v), 1, 1, 0, 0, 0,
 # generated DAGs, of which the first 40 are below). A max-ready-first sort --
 # the pre-2.3.3 port -- disagrees with 226 of those 400.
 var tp_pos = 0;
+# the next (optionally negative) integer in s from tp_pos; advances tp_pos past it.
 fn tp_int(s) {
     while (load8(s + tp_pos) == 32) { tp_pos = tp_pos + 1; }
     var neg = 0;
@@ -164,6 +168,7 @@ fn topo_check(s) {
 # buffer, tc_run() checks the assembled case and clears the buffer.
 var tc_buf = 0;
 var tc_len = 0;
+# append chunk s and a space to the case buffer.
 fn tc(s) {
     if (tc_buf == 0) { tc_buf = alloc(4096); }
     var i = 0;
@@ -177,6 +182,7 @@ fn tc(s) {
     store8(tc_buf + tc_len, 0);
     return 0;
 }
+# topo_check the assembled case, clear the buffer, and return the check's 1/0.
 fn tc_run() {
     var r = topo_check(tc_buf);
     tc_len = 0;
@@ -572,6 +578,7 @@ assert_eq(dhvani_graph_compile(em), 0, "valid chain + dangling edge -> Err");
 # draw from it. rust-old frees + re-allocates; under the bump allocator the
 # pre-2.3.3 port leaked ~32 KB per swap of this 4-node 2ch x 256 plan.
 test_group("plan_swap_reuses_buffers");
+# compile a diamond: generator 0.5 -> gains g1 and g2 -> sum.
 fn mkdiamond(g1, g2) {
     var g = dhvani_graph_new();
     dhvani_graph_add_node(g, 1, gnode(0.5));

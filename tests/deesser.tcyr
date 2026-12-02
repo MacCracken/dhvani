@@ -25,6 +25,7 @@ fn make_sine(freq, amplitude, frames) {
     }
     return dhvani_buffer_from_interleaved(v, 1, 44100);
 }
+# 1 iff every sample of buf is finite.
 fn all_finite(buf) {
     var s = dhvani_buffer_samples(buf);
     var n = vec_len(s);
@@ -113,6 +114,7 @@ assert_eq(vec_len(DhDeEsser_sidechain(d7)), len_after_first, "sidechain length s
 # the detector state ran 256 frames ahead and the next block's gains were wrong
 # (58 of 512 samples differed). Mono never took the fast path and was unaffected.
 test_group("block_split_invariance");
+# n frames of 0.5*sin at 6 kHz from frame f0, copied to ch channels, @44100.
 fn ds_sig(f0, n, ch) {
     var v = vec_new();
     var f = 0;
@@ -125,6 +127,7 @@ fn ds_sig(f0, n, ch) {
     }
     return dhvani_buffer_from_interleaved(v, ch, 44100);
 }
+# number of sample slots where buffers a and b differ.
 fn ds_ndiff(a, b) {
     var sa = dhvani_buffer_samples(a);
     var sb = dhvani_buffer_samples(b);
@@ -134,6 +137,7 @@ fn ds_ndiff(a, b) {
     while (i < n) { if (vec_get(sa, i) != vec_get(sb, i)) { d = d + 1; } i = i + 1; }
     return d;
 }
+# samples differing in the last two blocks of 4x256 vs 512+256+256 frames on ch channels.
 fn ds_split_diffs(ch) {
     var da = dhvani_deesser_new(dhvani_deesserparams_new(6000.0, f64_neg(30.0), 12.0, 2.0), 44100, ch);
     var db = dhvani_deesser_new(dhvani_deesserparams_new(6000.0, f64_neg(30.0), 12.0, 2.0), 44100, ch);

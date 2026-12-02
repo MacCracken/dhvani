@@ -26,33 +26,44 @@ struct DhDynamicsAnalysis {
 #inline
 #must_use
 fn dhvani_dynamics_peak(self) { return DhDynamicsAnalysis_peak(self); }
+# peak_db() -- per-channel peak in dB (vec; -inf for a silent channel).
 #inline
 #must_use
 fn dhvani_dynamics_peak_db(self) { return DhDynamicsAnalysis_peak_db(self); }
+# true_peak() -- per-channel true peak, linear (vec; 4x oversampled inter-sample detection).
 #inline
 #must_use
 fn dhvani_dynamics_true_peak(self) { return DhDynamicsAnalysis_true_peak(self); }
+# true_peak_db() -- per-channel true peak in dB (vec).
 #inline
 #must_use
 fn dhvani_dynamics_true_peak_db(self) { return DhDynamicsAnalysis_true_peak_db(self); }
+# rms() -- per-channel RMS level, linear (vec; 0 when the buffer has no frames).
 #inline
 #must_use
 fn dhvani_dynamics_rms(self) { return DhDynamicsAnalysis_rms(self); }
+# rms_db() -- per-channel RMS level in dB (vec).
 #inline
 #must_use
 fn dhvani_dynamics_rms_db(self) { return DhDynamicsAnalysis_rms_db(self); }
+# crest_factor_db() -- per-channel crest factor, peak dB - RMS dB (vec; 0 when RMS is -inf).
 #inline
 #must_use
 fn dhvani_dynamics_crest_factor_db(self) { return DhDynamicsAnalysis_crest_factor_db(self); }
+# lufs() -- simplified loudness, -0.691 + 10 * log10(mean square over all channels): no
+# K-weighting or gating; -inf when the mean square is <= 1e-20.
 #inline
 #must_use
 fn dhvani_dynamics_lufs(self) { return DhDynamicsAnalysis_lufs(self); }
+# dynamic_range_db() -- max peak dB minus mean RMS dB across channels.
 #inline
 #must_use
 fn dhvani_dynamics_dynamic_range_db(self) { return DhDynamicsAnalysis_dynamic_range_db(self); }
+# frame_count() -- the number of frames analysed.
 #inline
 #must_use
 fn dhvani_dynamics_frame_count(self) { return DhDynamicsAnalysis_frame_count(self); }
+# channel_count() -- the number of channels analysed.
 #inline
 #must_use
 fn dhvani_dynamics_channel_count(self) { return DhDynamicsAnalysis_channel_count(self); }

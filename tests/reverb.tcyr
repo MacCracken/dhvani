@@ -15,6 +15,7 @@ fn tail_rms(samples, start, end) {
     while (i < end) { var s = vec_get(samples, i); sum = f64_add(sum, f64_mul(s, s)); i = i + 1; }
     return f64_sqrt(f64_div(sum, f64_from(end - start)));
 }
+# 1 iff every sample of buf is finite.
 fn all_finite(buf) {
     var s = dhvani_buffer_samples(buf);
     var n = vec_len(s); var i = 0;
@@ -91,6 +92,7 @@ fn rv_const(val, frames, ch) {
     while (i < frames * ch) { vec_push(v, val); i = i + 1; }
     return dhvani_buffer_from_interleaved(v, ch, 44100);
 }
+# number of samples of buf whose bits are +0.0.
 fn rv_zeros(buf) {
     var s = dhvani_buffer_samples(buf);
     var n = vec_len(s);
@@ -99,6 +101,7 @@ fn rv_zeros(buf) {
     while (i < n) { if (vec_get(s, i) == 0) { z = z + 1; } i = i + 1; }
     return z;
 }
+# frames x ch at 44100 from frame f0: channel c is 0.5*sin at 330 + 110*c Hz.
 fn rv_sig(frames, ch, f0) {
     var v = vec_new();
     var i = 0;
@@ -110,6 +113,7 @@ fn rv_sig(frames, ch, f0) {
     }
     return dhvani_buffer_from_interleaved(v, ch, 44100);
 }
+# number of sample slots where buffers a and b differ.
 fn rv_ndiff(a, b) {
     var sa = dhvani_buffer_samples(a);
     var sb = dhvani_buffer_samples(b);
@@ -242,6 +246,7 @@ var r11 = dhvani_reverb_new(dhvani_reverbparams_new(1.0, 0.2, 1.0), 44100);
 var tiny11 = 1.0;
 var t11 = 0;
 while (t11 < 990) { tiny11 = f64_mul(tiny11, 0.5); t11 = t11 + 1; }
+# fill every comb ring in bank with val.
 fn rv_seed(bank, val) {
     var i = 0;
     while (i < vec_len(bank)) {
@@ -252,6 +257,7 @@ fn rv_seed(bank, val) {
     }
     return 0;
 }
+# number of nonzero slots across every comb ring in bank.
 fn rv_nonzero_slots(bank) {
     var nz = 0;
     var i = 0;

@@ -11,12 +11,14 @@
 include "lib/abaco.cyr"
 include "dist/dhvani.cyr"
 
+# run fp in 200 timed batches of 1000 calls as the bench row `name` and print it
 fn bench_batch(name, fp) {
     var b = bench_new(name);
     bench_run_batch(b, fp, 1000, 200);   # 200k calls, batched to amortize clock overhead
     bench_report(b);
     return 0;
 }
+# run fp n times as the bench row `name` and print it
 fn bench_block(name, fp, n) {
     var b = bench_new(name);
     bench_run(b, fp, n);
@@ -44,23 +46,37 @@ var _stbufb = 0;
 
 # ---- per-sample bodies (state evolves but bounded on constant input) ----
 fn b_osc() { return dhvani_osc_sample(_osc, _freq); }
+# row: one sample through the 1 kHz mono lowpass biquad
 fn b_bq()  { return dhvani_biquad_process_sample(_bq, _half, 0); }
+# row: one sample through the 1 kHz mono lowpass SVF
 fn b_svf() { return dhvani_svf_process_sample(_svf, _half, 0); }
 
 # ---- per-block bodies (read-only or identity, so values stay in range) ----
 fn b_peak() { return dhvani_simd_peak_abs(_samples); }
+# row: SIMD apply_gain (x1.0) over the 512-sample block
 fn b_gain() { return dhvani_simd_apply_gain(_samples, F64_ONE); }
+# row: SIMD i16 -> f32 conversion, 512 samples
 fn b_conv() { return dhvani_simd_i16_to_f32(_i16src, _i16dst); }
+# row: SIMD add of a 512-sample zero vec into the block
 fn b_add()   { return dhvani_simd_add_buffers(_samples, _other); }
+# row: SIMD sum of squares over the 512-sample block
 fn b_sos()   { return dhvani_simd_sum_of_squares(_samples); }
+# row: SIMD clamp of the 512-sample block to [-1, 1]
 fn b_clamp() { return dhvani_simd_clamp(_samples, DH_NEG_ONE, F64_ONE); }
+# row: SIMD noise gate (threshold 0.001) over the 512-sample block
 fn b_gate()  { return dhvani_simd_noise_gate(_samples, 0.001); }
+# row: SIMD weighted sum of the 512-sample block against itself
 fn b_wsum()  { return dhvani_simd_weighted_sum(_samples, _samples, _ws, _ws + 8); }
+# row: SIMD f32 -> i16 conversion, 512 samples
 fn b_f2i()   { return dhvani_simd_f32_to_i16(_samples, _i16dst); }
+# row: SIMD stereo biquad kernel over 256 interleaved frames
 fn b_bqk()   { return dhvani_simd_biquad_stereo(_stbuf, _coeffs, _state); }
+# row: full-wet stereo lowpass biquad process() (the fast path), 256 frames
 fn b_bqst()  { return dhvani_biquad_process(_bqst, _stbufb); }
+# row: 1024-point FFT spectrum of a silent mono buffer
 fn b_fft()  { return dhvani_fft_spectrum(_fftbuf, 1024); }
 
+# build the fixtures, then run each row
 fn main() {
     alloc_init();
     _half = F64_HALF;

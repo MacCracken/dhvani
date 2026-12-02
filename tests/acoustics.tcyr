@@ -33,6 +33,7 @@ fn const_vec(n, val) {
     return v;
 }
 
+# 1 iff every sample of buf is finite.
 fn all_finite(buf) {
     var s = dhvani_buffer_samples(buf);
     var n = vec_len(s);

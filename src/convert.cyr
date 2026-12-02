@@ -98,6 +98,7 @@ fn dhvani_convert_f32_to_i8(src, dst) {
 
 # ---- f64 <-> f32 (identity in the all-f64 port; kept for API parity) ----
 fn dhvani_convert_f64_to_f32(src, dst) { return dh_convert_copy(src, dst); }
+# f32_to_f64(src, dst) -- copy min(len) samples into dst unchanged (identity); returns 0.
 fn dhvani_convert_f32_to_f64(src, dst) { return dh_convert_copy(src, dst); }
 
 # ---- 24-bit packed bytes <-> f32 (3 bytes/sample, little-endian) ----

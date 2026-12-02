@@ -77,15 +77,19 @@ fn dh_eq_band_config_copy(src) {
 #inline
 #must_use
 fn dhvani_eq_band_config_band_type(cfg) { return DhEqBandConfig_band_type(cfg); }
+# freq_hz(cfg) -- the centre / corner frequency in Hz.
 #inline
 #must_use
 fn dhvani_eq_band_config_freq_hz(cfg) { return DhEqBandConfig_freq_hz(cfg); }
+# gain_db(cfg) -- the gain in dB (used by the peaking and shelf types only).
 #inline
 #must_use
 fn dhvani_eq_band_config_gain_db(cfg) { return DhEqBandConfig_gain_db(cfg); }
+# q(cfg) -- the quality factor (bandwidth).
 #inline
 #must_use
 fn dhvani_eq_band_config_q(cfg) { return DhEqBandConfig_q(cfg); }
+# enabled(cfg) -- 1 if the band is active (process() runs it), else 0.
 #inline
 #must_use
 fn dhvani_eq_band_config_enabled(cfg) { return DhEqBandConfig_enabled(cfg); }
@@ -134,11 +138,13 @@ fn dhvani_eq_new(bands, sample_rate, channels) {
     return self;
 }
 
+# set_bypass(bypassed) -- 1 makes process() a no-op, 0 re-enables it.
 fn dhvani_eq_set_bypass(self, bypassed) {
     DhParametricEq_set_bypassed(self, bypassed);
     return 0;
 }
 
+# is_bypassed() -- 1 if bypassed, else 0.
 #must_use
 fn dhvani_eq_is_bypassed(self) {
     if (DhParametricEq_bypassed(self) == 1) { return 1; }
@@ -290,6 +296,7 @@ fn dhvani_eq_set_mix(self, mix) {
     return 0;
 }
 
+# mix() -- the dry/wet mix, 0..1.
 #inline
 #must_use
 fn dhvani_eq_mix(self) { return DhParametricEq_mix(self); }

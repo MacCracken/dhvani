@@ -250,6 +250,7 @@ fn dhvani_biquad_process_sample(self, sample, channel) {
     return sample;
 }
 
+# reset() -- zero every channel's filter state (e.g. on seek); the coefficients stay.
 fn dhvani_biquad_reset(self) {
     var states = DhBiquadFilter_states(self);
     var n = vec_len(states);
@@ -273,6 +274,8 @@ fn dhvani_biquad_set_params(self, filter_type, gain_db, freq_hz, q) {
       DhBiquadFilter_sample_rate(self));
     return 0;
 }
+# set_sample_rate(sample_rate) -- Hz; recomputes the coefficients in place (a rate under
+# 3 gives unity coefficients, see design_into).
 fn dhvani_biquad_set_sample_rate(self, sample_rate) {
     DhBiquadFilter_set_sample_rate(self, sample_rate);
     dhvani_biquad_design_into(
@@ -284,21 +287,28 @@ fn dhvani_biquad_set_sample_rate(self, sample_rate) {
       sample_rate);
     return 0;
 }
+# set_bypass(bypassed) -- 1 makes process() a no-op, 0 re-enables it.
 fn dhvani_biquad_set_bypass(self, bypassed) { DhBiquadFilter_set_bypassed(self, bypassed); return 0; }
+# set_mix(mix) -- dry/wet mix, clamped to 0..1 (0 = fully dry, 1 = fully wet).
 fn dhvani_biquad_set_mix(self, mix) { DhBiquadFilter_set_mix(self, f64_clamp(mix, 0, 1.0)); return 0; }
 
+# filter_type() -- the filter type (a DH_BQ_* code).
 #inline
 #must_use
 fn dhvani_biquad_filter_type(self) { return DhBiquadFilter_filter_type(self); }
+# freq_hz() -- the centre / cutoff frequency in Hz as set (before the Nyquist clamp).
 #inline
 #must_use
 fn dhvani_biquad_freq_hz(self) { return DhBiquadFilter_freq_hz(self); }
+# q() -- the Q factor as set (design_into floors it at 0.01).
 #inline
 #must_use
 fn dhvani_biquad_q(self) { return DhBiquadFilter_q(self); }
+# mix() -- the dry/wet mix, 0..1.
 #inline
 #must_use
 fn dhvani_biquad_mix(self) { return DhBiquadFilter_mix(self); }
+# is_bypassed() -- 1 if bypassed, else 0.
 #must_use
 fn dhvani_biquad_is_bypassed(self) {
     if (DhBiquadFilter_bypassed(self) == 1) { return 1; }

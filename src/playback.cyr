@@ -177,6 +177,7 @@ fn dhvani_playback_to_pcm(buf, bit_depth) {
     dh_pack_le(samples, n, pcm, bit_depth);
     return pcm;
 }
+# to_s16le(buf) -- dhvani_playback_to_pcm(buf, 16): fresh S16 LE PCM, caller-owned, or 0.
 #must_use
 fn dhvani_playback_to_s16le(buf) { return dhvani_playback_to_pcm(buf, 16); }
 
@@ -211,6 +212,7 @@ fn dhvani_capture_from_pcm(pcm, frames, channels, sample_rate, bit_depth) {
     dh_unpack_le(pcm, n, f, bit_depth);
     return dhvani_buffer_from_interleaved(f, channels, sample_rate);
 }
+# from_s16le(pcm, frames, channels, sample_rate) -- dhvani_capture_from_pcm at 16 bits.
 #must_use
 fn dhvani_capture_from_s16le(pcm, frames, channels, sample_rate) {
     return dhvani_capture_from_pcm(pcm, frames, channels, sample_rate, 16);
@@ -309,6 +311,7 @@ fn dhvani_playback_open_fmt(card, device, sample_rate, channels, bit_depth) {
     if (is_ok(pres_tag) == 0) { vani_close(d); return 0; }
     return d;
 }
+# open(card, device, sample_rate, channels) -- dhvani_playback_open_fmt at S16; handle or 0.
 fn dhvani_playback_open(card, device, sample_rate, channels) {
     return dhvani_playback_open_fmt(card, device, sample_rate, channels, 16);
 }
@@ -341,6 +344,8 @@ fn dhvani_playback_write(dev, buf) {
     return pres;
 }
 
+# close(dev) -- vani_close: release any vani handle (playback or capture). Always 0; null is
+# a no-op and a second close of the same handle does nothing.
 fn dhvani_playback_close(dev) { return vani_close(dev); }
 
 # Open + configure + prepare + start a capture device at `bit_depth`. Handle, or 0.
@@ -359,6 +364,7 @@ fn dhvani_capture_open_fmt(card, device, sample_rate, channels, bit_depth) {
     if (is_ok(sres_tag) == 0) { vani_close(d); return 0; }
     return d;
 }
+# open(card, device, sample_rate, channels) -- dhvani_capture_open_fmt at S16; handle or 0.
 fn dhvani_capture_open(card, device, sample_rate, channels) {
     return dhvani_capture_open_fmt(card, device, sample_rate, channels, 16);
 }
@@ -399,6 +405,7 @@ fn dhvani_capture_read_fmt(dev, frames, channels, sample_rate, bit_depth) {
     dh_unpack_ptr(_dh_cap_scratch, n, dh_vec_data(f), bit_depth, dh_pcm_store_bytes(bit_depth));
     return dhvani_buffer_from_interleaved(f, channels, sample_rate);
 }
+# read(dev, frames, channels, sample_rate) -- dhvani_capture_read_fmt at S16; buffer or 0.
 #must_use
 fn dhvani_capture_read(dev, frames, channels, sample_rate) {
     return dhvani_capture_read_fmt(dev, frames, channels, sample_rate, 16);
@@ -460,6 +467,7 @@ fn dhvani_player_new_fmt(ring_bytes, max_frames, channels, bit_depth) {
     DhPlayer_set_channels(self, channels);
     return self;
 }
+# new(ring_bytes, max_frames, channels) -- dhvani_player_new_fmt at S16; player, or 0.
 #must_use
 fn dhvani_player_new(ring_bytes, max_frames, channels) {
     return dhvani_player_new_fmt(ring_bytes, max_frames, channels, 16);
@@ -560,11 +568,14 @@ fn dhvani_recorder_new_fmt(ring_bytes, max_frames, channels, sample_rate, bit_de
     DhRecorder_set_out(self, out);
     return self;
 }
+# new(ring_bytes, max_frames, channels, sample_rate) -- dhvani_recorder_new_fmt at S16:
+# a recorder, or 0.
 #must_use
 fn dhvani_recorder_new(ring_bytes, max_frames, channels, sample_rate) {
     return dhvani_recorder_new_fmt(ring_bytes, max_frames, channels, sample_rate, 16);
 }
 
+# ring -- the underlying vani ring (pass to vani_record_to_ring); 0 for a null recorder.
 fn dhvani_recorder_ring(self) {
     if (self == 0) { return 0; }
     return DhRecorder_ring(self);

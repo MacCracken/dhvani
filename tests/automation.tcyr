@@ -7,6 +7,7 @@ include "src/automation.cyr"
 
 alloc_init();
 
+# 1 iff |a - b| < tol
 fn near(a, b, tol) { return f64_lt(f64_abs(f64_sub(a, b)), tol); }
 
 # ---- empty_lane_returns_default ----
@@ -113,6 +114,7 @@ assert_eq(DhBreakpoint_frame(vec_get(dhvani_auto_breakpoints(l10), 0)), 200, "re
 # AutomationLane on its pinned 1.89 toolchain, f32)
 # ================================================================
 
+# a vec of n zeros
 fn ax_zeros(n) {
     var v = vec_new();
     var i = 0;
@@ -178,6 +180,7 @@ if (DhBreakpoint_value(vec_get(ax_qb, 3)) != 0.25) { ax_order_ok = 0; }
 assert_eq(ax_order_ok, 1, "order [0, 0.75, 0.5, 0.25, 1] (rust-old)");
 var ax_fr = vec_new();
 var ax_ex = vec_new();
+# push query frame f onto fr and its expected value v onto ex
 fn ax_pair(fr, ex, f, v) { vec_push(fr, f); vec_push(ex, v); return 0; }
 ax_pair(ax_fr, ax_ex, 0, 0);
 ax_pair(ax_fr, ax_ex, 50, 0.375);

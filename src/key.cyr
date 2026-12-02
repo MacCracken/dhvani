@@ -60,15 +60,21 @@ struct DhKeyResult { key; root; is_major; confidence; correlations; }
 #inline
 #must_use
 fn dhvani_key_result_key(self) { return DhKeyResult_key(self); }
+# root() -- root pitch class of the detected key, 0..11 (0 = C, 1 = C#, ..., 11 = B).
 #inline
 #must_use
 fn dhvani_key_result_root(self) { return DhKeyResult_root(self); }
+# is_major() -- 1 if the detected key is major, 0 if minor.
 #inline
 #must_use
 fn dhvani_key_result_is_major(self) { return DhKeyResult_is_major(self); }
+# confidence() -- 0.0..1.0: the best correlation's lead over the runner-up, relative to
+# the best (0 when the best correlation is <= 0).
 #inline
 #must_use
 fn dhvani_key_result_confidence(self) { return DhKeyResult_confidence(self); }
+# correlations() -- 24-slot vec of Pearson correlations: C..B major (0..11), then C..B
+# minor (12..23).
 #inline
 #must_use
 fn dhvani_key_result_correlations(self) { return DhKeyResult_correlations(self); }

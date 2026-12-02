@@ -19,11 +19,14 @@ fn dhvani_gsparams_new(attack, release) {
     DhGainSmootherParams_set_release(p, release);
     return p;
 }
+# default() -- attack 0.3, release 0.05.
 #must_use
 fn dhvani_gsparams_default() { return dhvani_gsparams_new(0.3, 0.05); }
+# attack(p) -- the EMA coefficient used while the gain falls (0..1; higher = faster).
 #inline
 #must_use
 fn dhvani_gsparams_attack(p) { return DhGainSmootherParams_attack(p); }
+# release(p) -- the EMA coefficient used while the gain rises (0..1; higher = faster).
 #inline
 #must_use
 fn dhvani_gsparams_release(p) { return DhGainSmootherParams_release(p); }
@@ -53,6 +56,8 @@ fn dhvani_gs_new(attack, release) {
     DhGainSmoother_set_current(self, 1.0);
     return self;
 }
+# from_params(params) -- a smoother on a copy of params (not clamped or validated);
+# current starts at 1.0.
 #must_use
 fn dhvani_gs_from_params(params) {
     var self = alloc(sizeof(DhGainSmoother));
@@ -73,11 +78,15 @@ fn dhvani_gs_smooth(self, target) {
     return current;
 }
 
+# current() -- the current smoothed gain.
 #inline
 #must_use
 fn dhvani_gs_current(self) { return DhGainSmoother_current(self); }
+# reset(value) -- jump the smoothed gain to value (e.g. 1.0 on a track change).
 fn dhvani_gs_reset(self, value) { DhGainSmoother_set_current(self, value); return 0; }
+# set_params(params) -- copy params into the smoother's own (not clamped or validated).
 fn dhvani_gs_set_params(self, params) { dh_gsparams_copy(DhGainSmoother_params(self), params); return 0; }
+# params() -- the smoother's own params handle (a write through it reaches the smoother).
 #inline
 #must_use
 fn dhvani_gs_params(self) { return DhGainSmoother_params(self); }

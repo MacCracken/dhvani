@@ -30,6 +30,7 @@ fn dhvani_adsr_new(attack, decay, sustain, release) {
     DhAdsrParams_set_release(p, release);
     return p;
 }
+# default() -- attack 0.01 s, decay 0.1 s, sustain 0.7, release 0.3 s.
 #must_use
 fn dhvani_adsr_default() { return dhvani_adsr_new(0.01, 0.1, 0.7, 0.3); }
 
@@ -133,19 +134,25 @@ fn dhvani_env_tick(self) {
     return DhEnvelope_level(self);
 }
 
+# level() -- the level from the last tick (0..1 with valid params).
 #inline
 #must_use
 fn dhvani_env_level(self) { return DhEnvelope_level(self); }
+# state() -- the current stage (a DH_ENV_* code).
 #inline
 #must_use
 fn dhvani_env_state(self) { return DhEnvelope_state(self); }
+# is_finished() -- 1 if Idle (before trigger, after the release ends or reset), else 0.
 #must_use
 fn dhvani_env_is_finished(self) {
     if (DhEnvelope_state(self) == DH_ENV_IDLE) { return 1; }
     return 0;
 }
+# set_sample_rate(sample_rate) -- the rate in Hz (an integer, stored as f64); the stage and
+# its position are kept.
 fn dhvani_env_set_sample_rate(self, sample_rate) { DhEnvelope_set_sample_rate(self, f64_from(sample_rate)); return 0; }
 
+# reset() -- back to Idle at level 0.
 fn dhvani_env_reset(self) {
     DhEnvelope_set_state(self, DH_ENV_IDLE);
     DhEnvelope_set_level(self, 0);

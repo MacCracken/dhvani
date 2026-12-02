@@ -44,9 +44,11 @@ fn dhvani_zcr_compute(buf) {
     return self;
 }
 
+# rate_hz() -- mean zero-crossing rate over the channels, in crossings per second (f64).
 #inline
 #must_use
 fn dhvani_zcr_rate_hz(self) { return DhZcrResult_rate_hz(self); }
+# total_crossings() -- sign changes (+ to - or - to +) summed over all channels.
 #inline
 #must_use
 fn dhvani_zcr_total_crossings(self) { return DhZcrResult_total_crossings(self); }

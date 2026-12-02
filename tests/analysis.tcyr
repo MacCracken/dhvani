@@ -10,8 +10,11 @@ include "src/fft.cyr"
 
 alloc_init();
 
+# 1 iff |a - b| < tol
 fn near(a, b, tol) { return f64_lt(f64_abs(f64_sub(a, b)), tol); }
+# a vec of n copies of v
 fn fill_c(n, v) { var out = vec_new(); var i = 0; while (i < n) { vec_push(out, v); i = i + 1; } return out; }
+# a mono buffer of frames samples of a freq Hz sine at sr
 fn make_sine(freq, sr, frames) {
     var v = vec_new();
     var i = 0;
@@ -21,6 +24,7 @@ fn make_sine(freq, sr, frames) {
     }
     return dhvani_buffer_from_interleaved(v, 1, sr);
 }
+# 1 iff every magnitude bin of spec is exactly 0
 fn all_mags_zero(spec) {
     var m = dhvani_spectrum_magnitudes(spec);
     var n = vec_len(m); var i = 0;

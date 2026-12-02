@@ -1,8 +1,8 @@
 # dhvani — Roadmap
 
 > Open work only, in release order. What shipped is in [`CHANGELOG.md`](../../CHANGELOG.md):
-> the 2.4.x, 2.5.x and 2.6.x lines are done, and 2.7.0 and 2.7.1 opened the 2.7.x debt
-> line. Live state is in [`state.md`](state.md), per-module parity in
+> the 2.4.x, 2.5.x, 2.6.x and 2.7.x lines are done (2.7.0 and 2.7.1 paid the debt). Live
+> state is in [`state.md`](state.md), per-module parity in
 > [`port-audit.md`](port-audit.md), and each module's decisions in
 > [`docs/decisions/`](../decisions/).
 >
@@ -15,16 +15,16 @@
 > - **One change at a time.** Every bullet is its own change, tested and benched before
 >   the next.
 > - **Each feature line closes with a sweep:** a P(-1) audit of everything the line added,
->   as 2.3.3 and 2.6.3 did. The 2.7.x debt line needs none, because each of its changes is
->   checked against the output as it stands.
+>   as 2.3.3 and 2.6.3 did.
+> - **Docs are not a release of their own.** Documentation work rides with the code release
+>   in progress. Since 2.7.1 `cyrius audit` passes whole, and every release keeps it so: a
+>   new fn lands with its doc comment.
 > - **Shipped work leaves this file.** When a release ships, its entry goes to the
 >   CHANGELOG and comes out of here.
 
 ## How the order is set
 
-1. **Debt before features.** The 2.7.x debt line ends with the docs, so they describe the
-   code as it ends up, and the audit gate is green before any feature work starts.
-2. **Then by who uses it.** Consumer use was checked in each consumer's code on 2026-12-01:
+1. **By who uses it.** Consumer use was checked in each consumer's code on 2026-12-01:
    - **shruti (DAW):** its Rust code uses `dsp`, `buffer`, `meter`, `graph` and
      `capture`, and a little `midi`.
    - **aethersafta (compositor):** `dsp` and `graph`.
@@ -37,16 +37,8 @@
    - MIDI, which shruti uses;
    - vocoder quality, a feature already shipped that nothing uses yet;
    - new formats, which no consumer has asked for.
-3. **Within a line, foundations before what builds on them.** Each line says which item
+2. **Within a line, foundations before what builds on them.** Each line says which item
    waits on which.
-
-## 2.7.x — Debt
-
-- **2.7.2 — Docs debt.**
-  - Document every fn that `cyrius audit`'s docs check flags: 463 at 2.6.3.
-    - 333 are in `src/`, most of them in `midi_v2`, `midi`, `capture` and `graph`.
-    - The rest are test and bench helpers.
-  - The audit then passes whole, and from then on a release adds no undocumented fn.
 
 ## 2.8.x — The live path
 

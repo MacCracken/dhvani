@@ -10,7 +10,9 @@ include "src/fft.cyr"
 
 alloc_init();
 
+# 1 iff |a - b| < tol
 fn near(a, b, tol) { return f64_lt(f64_abs(f64_sub(a, b)), tol); }
+# a mono buffer of frames samples of a freq Hz sine at sr
 fn make_sine(freq, sr, frames) {
     var v = vec_new();
     var i = 0;
@@ -129,4 +131,5 @@ assert(dhvani_fft_spectrum(tiny, 16) != 0, "small window still ok");
 var rc = assert_summary();
 syscall(60, rc);
 
+# a vec of n copies of v
 fn fill_np(n, v) { var out = vec_new(); var i = 0; while (i < n) { vec_push(out, v); i = i + 1; } return out; }

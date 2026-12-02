@@ -137,15 +137,19 @@ fn dhvani_buffer_silence(channels, frames, sample_rate) {
 #inline
 #must_use
 fn dhvani_buffer_samples(self) { return DhAudioBuffer_samples(self); }
+# channels() -- number of interleaved channels (an integer count).
 #inline
 #must_use
 fn dhvani_buffer_channels(self) { return DhAudioBuffer_channels(self); }
+# sample_rate() -- the sample rate in Hz (an integer).
 #inline
 #must_use
 fn dhvani_buffer_sample_rate(self) { return DhAudioBuffer_sample_rate(self); }
+# frames() -- number of frames (samples per channel).
 #inline
 #must_use
 fn dhvani_buffer_frames(self) { return DhAudioBuffer_frames(self); }
+# total_samples() -- length of the samples vec (frames * channels for a consistent buffer).
 #inline
 #must_use
 fn dhvani_buffer_total_samples(self) { return vec_len(DhAudioBuffer_samples(self)); }

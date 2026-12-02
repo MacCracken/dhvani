@@ -3,6 +3,7 @@
 
 # Stdlib auto-included via cyrius.cyml
 
+# Binary entry point: initialise the allocator, print "dhvani ready" and return 0.
 fn main() {
     alloc_init();
     println("dhvani ready");

@@ -70,6 +70,7 @@ fn dhvani_clock_advance(self, frames) {
 
 # start / stop -- toggle the running flag.
 fn dhvani_clock_start(self) { DhAudioClock_set_running(self, 1); return 0; }
+# stop -- clear the running flag (position is kept).
 fn dhvani_clock_stop(self)  { DhAudioClock_set_running(self, 0); return 0; }
 
 # reset -- position back to 0 (running state unchanged).
@@ -102,12 +103,15 @@ fn dhvani_clock_pts_us(self) {
 #inline
 #must_use
 fn dhvani_clock_position_samples(self) { return DhAudioClock_position_samples(self); }
+# sample_rate -- sample rate in Hz (integer).
 #inline
 #must_use
 fn dhvani_clock_sample_rate(self) { return DhAudioClock_sample_rate(self); }
+# tempo_bpm -- tempo in BPM as f64 (0 = no tempo).
 #inline
 #must_use
 fn dhvani_clock_tempo_bpm(self) { return DhAudioClock_tempo_bpm(self); }
+# is_running -- 1 if the clock is running, else 0.
 #inline
 #must_use
 fn dhvani_clock_is_running(self) { return DhAudioClock_running(self); }

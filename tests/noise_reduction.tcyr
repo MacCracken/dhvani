@@ -107,6 +107,7 @@ assert_eq(nr_all_finite(buf_of), 1, "ramp output all finite");
 # call (392,592 bytes per stereo 4096-frame call, never freed). They are now
 # grow-only fields: after the first call at a size, later calls allocate nothing.
 test_group("reducer_is_alloc_free");
+# frames stereo frames from frame f0: 0.4*sin at 440 Hz @44100, +0.05 on every 7th sample.
 fn nr_stereo(frames, f0) {
     var v = vec_new();
     var i = 0;
