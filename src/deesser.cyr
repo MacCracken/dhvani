@@ -54,12 +54,14 @@ fn dh_deesserparams_copy_into(dst, src) {
     return 0;
 }
 
-# validate -- freq_hz>0, reduction_db>=0, q>0.
+# validate -- freq_hz>0, reduction_db>=0, q>0. Each test is written in its positive
+# form, so a NaN fails it (2.7.2): the oracle's `freq_hz <= 0.0` / `< 0.0` let a NaN
+# through, and a NaN frequency or reduction made every output NaN.
 #must_use
 fn dhvani_deesserparams_validate(p) {
-    if (f64_le(DhDeEsserParams_freq_hz(p), 0) == 1)     { return DHVANI_ERR_INVALID_PARAMETER; }
-    if (f64_lt(DhDeEsserParams_reduction_db(p), 0) == 1) { return DHVANI_ERR_INVALID_PARAMETER; }
-    if (f64_le(DhDeEsserParams_q(p), 0) == 1)            { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (f64_gt(DhDeEsserParams_freq_hz(p), 0) == 0)      { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (f64_ge(DhDeEsserParams_reduction_db(p), 0) == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (f64_gt(DhDeEsserParams_q(p), 0) == 0)            { return DHVANI_ERR_INVALID_PARAMETER; }
     return DHVANI_ERR_NONE;
 }
 

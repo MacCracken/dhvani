@@ -235,12 +235,14 @@ fn dhvani_analyze_dynamics(buf) {
         c = c + 1;
     }
 
-    # rms per channel: sqrt(sum / frames), or 0.0 when frames == 0.
+    # rms per channel: sqrt(sum / nf), or 0.0 when nf == 0. The sums cover the nf frames
+    # read, so they are divided by nf: a frames field past the storage no longer scales the
+    # RMS and LUFS down (2.7.2; nf == frames for any buffer the constructors build).
     var rms = dh_vec_zeros(ch);
     var ri = 0;
     while (ri < ch) {
-        if (frames > 0) {
-            vec_set(rms, ri, f64_sqrt(f64_div(vec_get(rms_sum, ri), f64_from(frames))));
+        if (nf > 0) {
+            vec_set(rms, ri, f64_sqrt(f64_div(vec_get(rms_sum, ri), f64_from(nf))));
         }
         ri = ri + 1;
     }
@@ -273,7 +275,7 @@ fn dhvani_analyze_dynamics(buf) {
     var total_sq_sum = 0;
     var ti = 0;
     while (ti < ch) { total_sq_sum = f64_add(total_sq_sum, vec_get(rms_sum, ti)); ti = ti + 1; }
-    var frames_denom = frames;
+    var frames_denom = nf;
     if (frames_denom < 1) { frames_denom = 1; }
     var total_rms_sq = f64_div(total_sq_sum, f64_mul(f64_from(ch), f64_from(frames_denom)));
     var lufs = DH_NEG_INF;
@@ -306,7 +308,7 @@ fn dhvani_analyze_dynamics(buf) {
     DhDynamicsAnalysis_set_crest_factor_db(self, crest_factor_db);
     DhDynamicsAnalysis_set_lufs(self, lufs);
     DhDynamicsAnalysis_set_dynamic_range_db(self, dynamic_range_db);
-    DhDynamicsAnalysis_set_frame_count(self, frames);
+    DhDynamicsAnalysis_set_frame_count(self, nf);   # the frames analyzed (ADR 005 clamp)
     DhDynamicsAnalysis_set_channel_count(self, ch);
     return self;
 }

@@ -69,9 +69,9 @@ fn dhvani_spectrum_bin_count(self) { return vec_len(DhSpectrum_magnitudes(self))
 # bin_frequency(bin) -- frequency of bin index `bin` in Hz: bin * freq_resolution.
 #must_use
 fn dhvani_spectrum_bin_frequency(self, bin) { return f64_mul(f64_from(bin), DhSpectrum_freq_resolution(self)); }
-# magnitude at bin k.
+# magnitude at bin k; NaN for k out of range.
 #must_use
-fn dhvani_spectrum_magnitude(self, k) { return vec_get(DhSpectrum_magnitudes(self), k); }
+fn dhvani_spectrum_magnitude(self, k) { return dh_vec_at_or(DhSpectrum_magnitudes(self), k, DH_NAN); }
 # dominant frequency (peak bin frequency). The oracle's Option: None only for an
 # empty spectrum (bin_count 0), where this returns 0.0 -- check bin_count to tell
 # that apart from a DC peak. Ties go to the LAST bin (silence -> (n-1) * fr).

@@ -139,5 +139,18 @@ var fk = 0;
 while (fk < 100) { dhvani_midiroute_filter_event_into(rfi, efi, ofi); fk = fk + 1; }
 assert_eq(alloc_used() - fa0, 0, "filter_event_into 0 B/call");
 
+# ---- note_range_clamped_at_zero (2.7.2) ----
+# The oracle's u8 bounds cannot be negative; through 2.7.1 a negative one was stored.
+test_group("note_range_clamped_at_zero");
+var mrn = dhvani_midiroute_new(0 - 1, DH_MIDIROUTE_CURVE_LINEAR, 0, 0 - 5, 0 - 3);
+assert_eq(dhvani_midiroute_note_min(mrn), 0, "new: min -5 -> 0");
+assert_eq(dhvani_midiroute_note_max(mrn), 0, "new: max -3 -> 0");
+dhvani_midiroute_set_note_range(mrn, 0 - 10, 60);
+assert_eq(dhvani_midiroute_note_min(mrn), 0, "set: min -10 -> 0");
+assert_eq(dhvani_midiroute_note_max(mrn), 60, "set: max 60");
+dhvani_midiroute_set_note_range(mrn, 200, 0 - 4);
+assert_eq(dhvani_midiroute_note_min(mrn), 127, "set: min 200 -> 127");
+assert_eq(dhvani_midiroute_note_max(mrn), 127, "set: max below min -> min");
+
 var rc = assert_summary();
 syscall(60, rc);

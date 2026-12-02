@@ -30,15 +30,15 @@ fn dhvani_onset_strengths(self) { return DhOnsetResult_strengths(self); }
 #must_use
 fn dhvani_onset_count(self) { return vec_len(DhOnsetResult_positions(self)); }
 
-# position (sample offset) of onset index i.
+# position (sample offset) of onset index i; -1 for i out of range.
 #inline
 #must_use
-fn dhvani_onset_position(self, i) { return vec_get(DhOnsetResult_positions(self), i); }
+fn dhvani_onset_position(self, i) { return dh_vec_at_or(DhOnsetResult_positions(self), i, 0 - 1); }
 
-# strength (flux) of onset index i.
+# strength (flux) of onset index i; NaN for i out of range.
 #inline
 #must_use
-fn dhvani_onset_strength(self, i) { return vec_get(DhOnsetResult_strengths(self), i); }
+fn dhvani_onset_strength(self, i) { return dh_vec_at_or(DhOnsetResult_strengths(self), i, DH_NAN); }
 
 # spectral_flux(sg) -- the onset strength envelope shared by detect_onsets and
 # beat's onset_strength_envelope (identical in rust-old: onset.rs's flux before

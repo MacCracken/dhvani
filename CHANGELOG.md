@@ -7,6 +7,141 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.7.2] — hardening: what the 2.7.1 docs pass found
+
+While writing every function's doc comment in 2.7.1, the agents reported places that broke
+the project's own rules: a public call that could abort the process, a bound that let a
+NaN through, a bad value that stayed in state. This release checks each report against the
+code and the oracle, sweeps each class for every member (the reports named about half), and
+fixes them. ADR 005 gains a 2.7.2 section.
+
+Finite, in-range input gives the same bits as 2.7.1 everywhere: for the oscillator and the
+LFO that means any frequency below the sample rate. No dependency or toolchain
+change (cyrius 6.7.18).
+
+**77 suites, 4,306 assertions, all green headless** (2.7.1: 77 / 4,165). `cyrius audit`
+passes whole.
+
+### Fixed
+
+**Public calls that aborted the process** (CLAUDE.md: never let a public entry point reach
+`vec_get`'s `exit(1)`).
+- Eight result accessors indexed straight into `vec_get`, as the oracle indexes its public
+  fields (and panics). An index out of range, negative included, now answers as the other
+  accessors already did:
+  - NaN: `waveform_min` / `waveform_max` (channel or peak), `zcr_per_channel`,
+    `spectrum_magnitude`, `onset_strength`;
+  - −1: `beat_position`, `onset_position`;
+  - 0 (null): `spectrogram_frame`.
+- Six calls walked a buffer's frames field past its storage into `vec_get`: zcr, R128
+  loudness, `interleaved_to_planar`, `stereo_to_mono`, `downmix_5_1_to_stereo` and
+  `routing_apply`. They now clamp to the storage, as ADR 005's shapes rule has it. R128
+  also refuses a negative channel count.
+
+**A wrong result.** `analyze_dynamics` clamped its reads to the storage but divided its
+sums by the frames field, so such a buffer's RMS and LUFS came out low. It now divides by
+the frames it read, and reports those as its frame count.
+
+**NaN parameters.** A clamp passes a NaN through (as Rust's `f32::clamp` does), and a stored
+NaN parameter makes every later output NaN.
+- **Setters that clamp refuse a NaN.** The value is kept, and they return
+  `DHVANI_ERR_INVALID_PARAMETER` where they returned 0. A caller that ignores the code is
+  unaffected. These are:
+  - `set_mix` on the biquad, svf, EQ and convolution;
+  - the LFO's `set_depth`, the graphic EQ's `set_band`, and CC 74 brightness;
+  - the modulated delay's `set_params`, for feedback and mix.
+- **Constructors that clamp refuse a NaN with 0:** `delay_new` and `moddelay_new`
+  (feedback, mix), `conv_new` (mix) and `gs_new` (attack, release).
+- **A biquad or svf design whose coefficients come out non-finite is a pass-through**, as a
+  too-low rate already was. A NaN frequency or a NaN or infinite gain gives one. The EQ,
+  graphic EQ, de-esser and K-weighting all design through the biquad.
+- **`deesserparams_validate` rejects NaN.** The oracle's `freq_hz <= 0.0`,
+  `reduction_db < 0.0` and `q <= 0.0` let one through.
+- **The modulated delay reads the clamped feedback and mix.** The oracle clamps them onto
+  its delay line in `set_params`, but `process` reads the raw params, so a feedback above 1
+  ran away. A NaN or infinite rate no longer holds the LFO phase at NaN.
+- **The MIDI route keeps its note bounds in 0..127.** A negative bound was stored as given;
+  the oracle's `u8` cannot hold one.
+
+**A bad value that stayed in state** (ADR 005's first rule).
+- **Convolution.** A non-finite input sample enters the block as 0, and a non-finite IR
+  sample is read as 0. The first made the wet output NaN for the IR's whole length, the
+  second for good. The output is now the output for 0 there, bit for bit.
+- **Gain smoother.** A non-finite target is skipped (current is kept and returned), and
+  `reset()` refuses one. One NaN or Inf target left the smoothed gain NaN for good.
+- **Oscillator and LFO.** A phase, or the triangle's integrator, that went non-finite
+  restarts at 0, where a fresh one starts. One NaN or infinite frequency held it at NaN.
+
+**Oscillator and LFO phases wrap at any frequency** (user decision; this reverses a 2.3.2
+parity pin).
+- **The oracle** subtracts 1 once when the phase reaches 1. So at or above the sample rate
+  the phase grew without bound, and the saw, square and triangle left −1..1: its square at
+  1.7× the rate reached 10.4 by the 8th sample. A negative frequency ran the phase down for
+  ever. `tests/oscillator.tcyr` had pinned that square since 2.3.2.
+- **Now** a phase that leaves [0, 1) either way wraps back as x − floor(x), the new
+  `dh_wrap01`. A frequency past the rate aliases as a sampled one does: a sine at the rate
+  + 440 Hz plays the 440 Hz sine. A negative frequency runs the phase backwards.
+- **Below the sample rate the output is unchanged, bit for bit.** In [1, 2) the wrap is
+  the oracle's x − 1.
+
+### Checked, not changed
+
+- **ADSR with an infinite stage time.** Reported as a bad cast. `f64_to` saturates (+Inf
+  gives `INT64_MAX`), so the stage never ends, as the oracle's saturating `as u64` makes it.
+- **zcr of a 0-channel buffer** is a NaN rate, the oracle's 0 / 0.
+- **Graph nodes fix `finished` and latency when they are built**, where the oracle's trait
+  methods are asked each time. Nothing changes that yet. It is now a requirement of 2.8.2's
+  node forms in the roadmap, since the pitch shift's latency moves with its settings.
+- **Helpers the oracle keeps private** (convolution's `process_block`, key's
+  `pearson_correlation`, beat's autocorrelation and peak picking) take unchecked indices.
+  They are not entry points, and their callers pass valid ones.
+
+### Tests (+141)
+
+Every fix has a regression test that fails without it: delay 13, gain smoother 11, error
+10 (`dh_wrap01`), biquad 10, zcr 9, svf 8, LFO 8, oscillator 7, convert 7, waveform 6,
+onset 6, MIDI routing 6, de-esser 6, loudness 5, convolution 5, stft 4, and 2–3 each in
+voice, routing, EQ, dynamics, beat, analysis and graphic EQ.
+- `tests/oscillator.tcyr`'s 2.3.2 pin of rust-old's square at 1.7× the rate is replaced.
+  The new `phase_wraps_past_the_sample_rate` keeps its first two oracle samples, pins the
+  wrapped phase sequence bit for bit, and bounds the output.
+  `frequency_past_the_rate_aliases` checks a sine at the rate + 440 Hz and at −440 Hz
+  against 440 Hz.
+- `tests/svf.tcyr`'s `in_range` helper used the negated form, which passes a NaN. It now
+  calls `dh_in_range`.
+- **Mutation check:** 50 mutants, each undoing one guard. 44 were caught on the first
+  pass. Of the other 6:
+  - four were per-coefficient finiteness checks in the biquad and svf designs, each
+    redundant because a NaN frequency or gain spoils several coefficients at once. Each
+    design now tests the sum of its coefficients once, and removing that test is caught;
+  - one was equivalent: clamping a negative route maximum to 0, which the min ≤ max rule
+    already does. The line is gone;
+  - one was real: no test ran the modulated delay with a mix above 1. A new assertion
+    does.
+
+  Re-runs on the revised code caught all 12 of their mutants. Those were the folded sum
+  tests, the delay's raw feedback and mix, and each guard in its final exponent-bit form,
+  including a mask off by one bit.
+- **The phase wrap:** 13 mutants, all caught. They covered `dh_wrap01`'s three parts, the
+  wrap test in each of the oscillator and the LFO (removed, off by one exponent, or the
+  oracle's single subtract), and the negative branch of an earlier two-compare form.
+
+### Bench
+
+A/B of the 2.7.2 bundle against 2.7.1 (`BENCHMARKS.md`, 2.7.2):
+- **The per-sample and per-block guards cost within noise:** ±1 ns per sample on the
+  oscillator, LFO and gain smoother, and under 1% on the modulated delay and convolution
+  blocks. The finiteness tests read the exponent bits; an earlier `f64_abs` form cost the
+  triangle oscillator 10%.
+- **The phase wrap costs nothing measurable.** The oscillator and the LFO match 2.7.1. The
+  wrap's one integer test, `(phase >> 52) >= 0x3FF`, replaces the oracle's float compare
+  and also catches a negative, NaN or infinite phase. A two-compare form had cost them
+  2 ns a sample.
+- **A biquad redesign costs 6 ns more (+5%)** for the coefficient-sum test. That is paid per
+  `set_params`, not per sample.
+- **Four new `hotpath.bcyr` rows** time paths that gained a guard and had no row:
+  `osc_sample triangle`, `lfo tick sine`, `gain smoother step` and `biquad set_params`.
+
 ## [2.7.1] — the 2.6.3 sweep's untaken refactors, and the docs debt
 
 The second and last release of the 2.7.x debt line. It has two parts:

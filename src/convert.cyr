@@ -139,12 +139,14 @@ fn dhvani_convert_f32_to_i24_packed(samples) {
 
 # ---- layout: interleaved <-> planar ----
 
-# interleaved_to_planar(buf) -> a vec of `channels` plane vecs.
+# interleaved_to_planar(buf) -> a vec of `channels` plane vecs. A frames field past the
+# storage is clamped to it (ADR 005).
 #must_use
 fn dhvani_convert_interleaved_to_planar(buf) {
     var ch = DhAudioBuffer_channels(buf);
-    var frames = DhAudioBuffer_frames(buf);
     var samples = DhAudioBuffer_samples(buf);
+    var frames = 0;
+    if (ch > 0) { frames = dh_imin(DhAudioBuffer_frames(buf), vec_len(samples) / ch); }
     var planes = vec_new();
     var c = 0;
     while (c < ch) { vec_push(planes, vec_new()); c = c + 1; }
@@ -204,12 +206,13 @@ fn dhvani_convert_mono_to_stereo(buf) {
     return dhvani_buffer_from_interleaved(out, 2, DhAudioBuffer_sample_rate(buf));
 }
 
-# stereo_to_mono(buf) -- average L and R; 0 if not stereo.
+# stereo_to_mono(buf) -- average L and R; 0 if not stereo. A frames field past the
+# storage is clamped to it (ADR 005).
 #must_use
 fn dhvani_convert_stereo_to_mono(buf) {
     if (DhAudioBuffer_channels(buf) != 2) { return 0; }
     var src = DhAudioBuffer_samples(buf);
-    var frames = DhAudioBuffer_frames(buf);
+    var frames = dh_imin(DhAudioBuffer_frames(buf), vec_len(src) / 2);
     var out = vec_new();
     var frame = 0;
     while (frame < frames) {
@@ -222,12 +225,12 @@ fn dhvani_convert_stereo_to_mono(buf) {
 }
 
 # downmix_5_1_to_stereo(buf) -- ITU-R BS.775 (L,R,C,LFE,Ls,Rs); LFE dropped.
-# 0 if not 6 channels.
+# 0 if not 6 channels. A frames field past the storage is clamped to it (ADR 005).
 #must_use
 fn dhvani_convert_downmix_5_1_to_stereo(buf) {
     if (DhAudioBuffer_channels(buf) != 6) { return 0; }
     var src = DhAudioBuffer_samples(buf);
-    var frames = DhAudioBuffer_frames(buf);
+    var frames = dh_imin(DhAudioBuffer_frames(buf), vec_len(src) / 6);
     var out = vec_new();
     var frame = 0;
     while (frame < frames) {

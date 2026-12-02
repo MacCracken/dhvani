@@ -11,6 +11,8 @@
 #     (any rate under 3) makes the filter a pass-through: the oracle's
 #     `f64::clamp(1.0, sr * 0.499)` panics there, and tan(pi * 0 / 0) would make every
 #     later output NaN.
+#   - So does a design whose coefficients come out non-finite: a NaN frequency, or a NaN
+#     or infinite gain (2.7.2). The oracle keeps them, and every later output is NaN.
 #   - A state that went non-finite (a NaN or Inf input reached it) is cleared at the end
 #     of the block it arrived in. The oracle keeps it, so one bad sample made every later
 #     output NaN until reset().
@@ -63,26 +65,28 @@ fn dhvani_svf_new(mode, freq_hz, q, gain_db, sample_rate, channels) {
     return self;
 }
 
-# recompute g/k/a1/a2/a3/a from current params.
+# Make the filter a pass-through (thru = 1, coefficients zeroed, a = 1); returns 0.
+fn dh_svf_set_thru(self) {
+    DhSvfFilter_set_thru(self, 1);
+    DhSvfFilter_set_g(self, 0);
+    DhSvfFilter_set_k(self, 0);
+    DhSvfFilter_set_a1(self, 0);
+    DhSvfFilter_set_a2(self, 0);
+    DhSvfFilter_set_a3(self, 0);
+    DhSvfFilter_set_a(self, 1.0);
+    return 0;
+}
+
+# recompute g/k/a1/a2/a3/a from current params; a pass-through when the rate is too low
+# or a coefficient comes out non-finite (see the header).
 fn dhvani_svf_update_coeffs(self) {
     var sr = f64_from(DhSvfFilter_sample_rate(self));
-    if (f64_lt(f64_mul(sr, 0.499), 1.0) == 1) {
-        DhSvfFilter_set_thru(self, 1);
-        DhSvfFilter_set_g(self, 0);
-        DhSvfFilter_set_k(self, 0);
-        DhSvfFilter_set_a1(self, 0);
-        DhSvfFilter_set_a2(self, 0);
-        DhSvfFilter_set_a3(self, 0);
-        DhSvfFilter_set_a(self, 1.0);
-        return 0;
-    }
-    DhSvfFilter_set_thru(self, 0);
+    if (f64_lt(f64_mul(sr, 0.499), 1.0) == 1) { return dh_svf_set_thru(self); }
     var freq = f64_clamp(DhSvfFilter_freq_hz(self), 1.0, f64_mul(sr, 0.499));
     var g = dhvani_tan(f64_div(f64_mul(F64_PI, freq), sr));
     var q = f64_max(DhSvfFilter_q(self), 0.01);
     var k = f64_div(1.0, q);
     var a = f64_pow(10.0, f64_div(DhSvfFilter_gain_db(self), 40.0));
-    DhSvfFilter_set_a(self, a);
     var mode = DhSvfFilter_mode(self);
     if (mode == DH_SVF_PEAK) {
         k = f64_div(1.0, f64_mul(q, a));
@@ -95,6 +99,12 @@ fn dhvani_svf_update_coeffs(self) {
     var a1 = f64_div(1.0, denom);
     var a2 = f64_mul(g, a1);
     var a3 = f64_mul(g, a2);
+    # one test covers all six: a NaN or an infinity in any of them makes the sum
+    # non-finite (only values near f64::MAX could overflow a finite sum)
+    var sum = f64_add(f64_add(f64_add(f64_add(f64_add(g, k), a), a1), a2), a3);
+    if ((sum & 0x7FF0000000000000) == 0x7FF0000000000000) { return dh_svf_set_thru(self); }   # NaN or +-Inf
+    DhSvfFilter_set_thru(self, 0);
+    DhSvfFilter_set_a(self, a);
     DhSvfFilter_set_g(self, g);
     DhSvfFilter_set_k(self, k);
     DhSvfFilter_set_a1(self, a1);
@@ -263,8 +273,14 @@ fn dhvani_svf_set_sample_rate(self, sample_rate) {
 }
 # set_bypass(bypassed) -- 1 makes process() a no-op, 0 re-enables it.
 fn dhvani_svf_set_bypass(self, bypassed) { DhSvfFilter_set_bypassed(self, bypassed); return 0; }
-# set_mix(mix) -- dry/wet mix, clamped to 0..1 (0 = dry, 1 = wet).
-fn dhvani_svf_set_mix(self, mix) { DhSvfFilter_set_mix(self, f64_clamp(mix, 0, 1.0)); return 0; }
+# set_mix(mix) -- dry/wet mix, clamped to 0..1 (0 = dry, 1 = wet). A NaN is refused: the
+# mix is kept and DHVANI_ERR_INVALID_PARAMETER returned (the oracle's clamp keeps it, and
+# every later output is NaN).
+fn dhvani_svf_set_mix(self, mix) {
+    if (dh_is_nan(mix) == 1) { return DHVANI_ERR_INVALID_PARAMETER; }
+    DhSvfFilter_set_mix(self, f64_clamp(mix, 0, 1.0));
+    return DHVANI_ERR_NONE;
+}
 
 # reset() -- zero every channel's integrator state (ic1eq / ic2eq).
 fn dhvani_svf_reset(self) {

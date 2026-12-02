@@ -409,5 +409,78 @@ assert_eq(x_mdv(7.0, x_nan, 0.5, 0.3, 0.5), x_bad, "NaN depth");
 assert_eq(x_mdv(7.0, 3.0, x_nan, 0.3, 0.5), x_bad, "NaN rate");
 assert_eq(dhvani_moddelayparams_validate(dhvani_moddelayparams_default()), DHVANI_ERR_NONE, "default valid");
 
+# ---- nan_feedback_or_mix_refused (2.7.2) ----
+# The oracle's clamp keeps a NaN feedback or mix; a NaN mix made every output NaN.
+test_group("nan_feedback_or_mix_refused");
+assert_eq(dhvani_delay_new(1.0, 1.0, DH_NAN, 0.5, 1000, 1), 0, "delay: NaN feedback -> 0");
+assert_eq(dhvani_delay_new(1.0, 1.0, 0.5, DH_NAN, 1000, 1), 0, "delay: NaN mix -> 0");
+var xnpf = dhvani_moddelayparams_new(5.0, 2.0, 1.0, DH_NAN, 0.5);
+var xnpm = dhvani_moddelayparams_new(5.0, 2.0, 1.0, 0.3, DH_NAN);
+assert_eq(dhvani_moddelay_new(xnpf, 1000, 1), 0, "moddelay: NaN feedback -> 0");
+assert_eq(dhvani_moddelay_new(xnpm, 1000, 1), 0, "moddelay: NaN mix -> 0");
+var xna = dhvani_moddelay_new(dhvani_moddelayparams_default(), 1000, 1);
+var xnbad = DHVANI_ERR_INVALID_PARAMETER;
+assert_eq(dhvani_moddelay_set_params(xna, xnpf), xnbad, "set_params: NaN feedback refused");
+assert_eq(dhvani_moddelay_set_params(xna, xnpm), xnbad, "set_params: NaN mix refused");
+var xnba = x_stereo(300, 0, 1000);
+var xnbb = x_stereo(300, 0, 1000);
+var xn1 = dhvani_moddelay_new(dhvani_moddelayparams_default(), 1000, 2);
+var xn2 = dhvani_moddelay_new(dhvani_moddelayparams_default(), 1000, 2);
+dhvani_moddelay_set_params(xn1, dhvani_moddelayparams_new(7.0, 3.0, 0.5, DH_NAN, 0.5));
+dhvani_moddelay_process(xn1, xnba);
+dhvani_moddelay_process(xn2, xnbb);
+var xnok = 1;
+var xni = 0;
+while (xni < 600) {
+    if (vec_get(DhAudioBuffer_samples(xnba), xni) != vec_get(DhAudioBuffer_samples(xnbb), xni)) { xnok = 0; }
+    xni = xni + 1;
+}
+assert_eq(xnok, 1, "a refused set_params changes nothing");
+
+# ---- moddelay_reads_clamped_feedback (2.7.2) ----
+# The oracle clamps feedback and mix onto its delay line but process reads the raw
+# params, so a feedback above 1 ran away. They are now the 0.99 and 1.0 the line holds,
+# bit for bit.
+test_group("moddelay_reads_clamped_feedback");
+var xfa = dhvani_moddelay_new(dhvani_moddelayparams_new(5.0, 2.0, 1.0, 1.5, 0.5), 1000, 1);
+var xfb = dhvani_moddelay_new(dhvani_moddelayparams_new(5.0, 2.0, 1.0, 0.99, 0.5), 1000, 1);
+var xfba = x_mono(2000, 0.5, 1000);
+var xfbb = x_mono(2000, 0.5, 1000);
+dhvani_moddelay_process(xfa, xfba);
+dhvani_moddelay_process(xfb, xfbb);
+var xfok = 1;
+var xfi = 0;
+while (xfi < 2000) {
+    if (vec_get(DhAudioBuffer_samples(xfba), xfi) != vec_get(DhAudioBuffer_samples(xfbb), xfi)) { xfok = 0; }
+    xfi = xfi + 1;
+}
+assert_eq(xfok, 1, "feedback 1.5 runs as 0.99");
+var xma = dhvani_moddelay_new(dhvani_moddelayparams_new(5.0, 2.0, 1.0, 0.3, 1.5), 1000, 1);
+var xmb = dhvani_moddelay_new(dhvani_moddelayparams_new(5.0, 2.0, 1.0, 0.3, 1.0), 1000, 1);
+var xmba = x_mono(200, 0.5, 1000);
+var xmbb = x_mono(200, 0.5, 1000);
+dhvani_moddelay_process(xma, xmba);
+dhvani_moddelay_process(xmb, xmbb);
+var xmq = 1;
+var xmi = 0;
+while (xmi < 200) {
+    if (vec_get(DhAudioBuffer_samples(xmba), xmi) != vec_get(DhAudioBuffer_samples(xmbb), xmi)) { xmq = 0; }
+    xmi = xmi + 1;
+}
+assert_eq(xmq, 1, "mix 1.5 runs as 1.0");
+assert(f64_lt(f64_abs(vec_get(DhAudioBuffer_samples(xfba), 1999)), 100.0) == 1, "and stays bounded");
+
+# ---- moddelay_nan_rate_keeps_phase_finite (2.7.2) ----
+# A NaN rate held the LFO phase at NaN until reset(); its increment is now 0.
+test_group("moddelay_nan_rate_keeps_phase_finite");
+var xr = dhvani_moddelay_new(dhvani_moddelayparams_new(5.0, 2.0, DH_NAN, 0.3, 0.5), 1000, 1);
+var xrb = x_mono(100, 0.5, 1000);
+dhvani_moddelay_process(xr, xrb);
+assert_eq(dhvani_moddelay_lfo_phase(xr), 0, "phase stays 0");
+assert_eq(x_all_finite(xrb), 1, "output finite");
+dhvani_moddelay_set_params(xr, dhvani_moddelayparams_new(5.0, 2.0, 100.0, 0.3, 0.5));
+dhvani_moddelay_process(xr, x_mono(5, 0.5, 1000));
+assert(f64_gt(dhvani_moddelay_lfo_phase(xr), 0) == 1, "a good rate moves it again");
+
 var rc = assert_summary();
 syscall(60, rc);

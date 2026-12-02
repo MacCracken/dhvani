@@ -295,5 +295,46 @@ test_group("nan_input_does_not_persist");
 assert_eq(nan_recovers(1), 1, "mono (generic loop): next block finite");
 assert_eq(nan_recovers(2), 1, "stereo (fast path): next block finite");
 
+# ---- non_finite_design_is_unity (2.7.2) ----
+# A NaN frequency, or a NaN / infinite gain, gave NaN coefficients, so every later output
+# was NaN (the oracle's too). Such a design is now unity, as a too-low rate already was.
+# 1 iff coefficient set c is exactly unity (b0 = 1, the rest 0)
+fn bq_is_unity(c) {
+    if (DhBiquadCoeffs_b0(c) != 1.0) { return 0; }
+    if (DhBiquadCoeffs_b1(c) != 0) { return 0; }
+    if (DhBiquadCoeffs_b2(c) != 0) { return 0; }
+    if (DhBiquadCoeffs_a1(c) != 0) { return 0; }
+    if (DhBiquadCoeffs_a2(c) != 0) { return 0; }
+    return 1;
+}
+test_group("non_finite_design_is_unity");
+assert_eq(bq_is_unity(dhvani_biquad_design(DH_BQ_LOWPASS, 0, DH_NAN, 0.707, 44100)), 1, "NaN freq -> unity");
+var bqpk = dhvani_biquad_design(DH_BQ_PEAKING, DH_NAN, 1000.0, 1.0, 44100);
+assert_eq(bq_is_unity(bqpk), 1, "peaking, NaN gain -> unity");
+var bqhs = dhvani_biquad_design(DH_BQ_HIGHSHELF, DH_POS_INF, 1000.0, 0.707, 44100);
+assert_eq(bq_is_unity(bqhs), 1, "shelf, +Inf gain -> unity");
+assert_eq(bq_is_unity(dhvani_biquad_design(DH_BQ_LOWPASS, 0, 1000.0, 0.707, 44100)), 0, "a real design is not unity");
+var bqn = dhvani_biquad_new(DH_BQ_LOWPASS, 0, DH_NAN, 0.707, 44100, 1);
+var bqnb = make_sine(440.0, 44100, 256);
+dhvani_biquad_process(bqn, bqnb);
+var bqns = DhAudioBuffer_samples(make_sine(440.0, 44100, 256));
+var bqnok = 1;
+var bqni = 0;
+while (bqni < 256) {
+    if (vec_get(DhAudioBuffer_samples(bqnb), bqni) != vec_get(bqns, bqni)) { bqnok = 0; }
+    bqni = bqni + 1;
+}
+assert_eq(bqnok, 1, "a NaN-freq filter passes its input through, bit for bit");
+
+# ---- set_mix_refuses_nan (2.7.2) ----
+# The oracle's clamp keeps a NaN mix, which makes every output NaN.
+test_group("set_mix_refuses_nan");
+var bqm = dhvani_biquad_new(DH_BQ_LOWPASS, 0, 1000.0, 0.707, 44100, 1);
+assert_eq(dhvani_biquad_set_mix(bqm, 0.25), DHVANI_ERR_NONE, "0.25 accepted");
+assert_eq(dhvani_biquad_set_mix(bqm, DH_NAN), DHVANI_ERR_INVALID_PARAMETER, "NaN refused");
+assert_eq(dhvani_biquad_mix(bqm), 0.25, "mix kept");
+assert_eq(dhvani_biquad_set_mix(bqm, 7.0), DHVANI_ERR_NONE, "out of range still clamps");
+assert_eq(dhvani_biquad_mix(bqm), 1.0, "clamped to 1");
+
 var rc = assert_summary();
 syscall(60, rc);

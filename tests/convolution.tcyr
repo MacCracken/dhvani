@@ -509,5 +509,41 @@ assert(rev_bb != 0, "block_size 1 is valid");
 assert_eq(DhConvolutionReverb_block_size(rev_bb), 1, "block_size 1 kept");
 assert_eq(DhConvolutionReverb_block_size(dhvani_conv_with_block_size(ir_bb, 300, 1.0, 44100)), 512, "300 -> 512");
 
+# ---- non_finite_samples_read_as_zero (2.7.2) ----
+# A non-finite IR sample made every later wet output NaN, and a non-finite input sample
+# made it NaN for the IR's whole length (the oracle's do both). Each now reads as 0, so
+# the output is the output for 0 there, bit for bit. A NaN mix is refused.
+test_group("non_finite_samples_read_as_zero");
+assert_eq(dhvani_conv_new(cv_ir(64, 7), DH_NAN, 44100), 0, "NaN mix -> 0");
+var cnm = dhvani_conv_new(cv_ir(64, 7), 0.5, 44100);
+assert_eq(dhvani_conv_set_mix(cnm, DH_NAN), DHVANI_ERR_INVALID_PARAMETER, "set_mix(NaN) refused");
+assert_eq(dhvani_conv_mix(cnm), 0.5, "mix kept");
+var cnia = cv_ir(700, 11);
+vec_set(cnia, 3, DH_NAN);
+vec_set(cnia, 600, DH_POS_INF);
+var cnib = cv_ir(700, 11);
+vec_set(cnib, 3, 0);
+vec_set(cnib, 600, 0);
+var cnca = dhvani_conv_new(cnia, 0.5, 44100);
+var cncb = dhvani_conv_new(cnib, 0.5, 44100);
+var cnsa = cv_sig(2048, 1, 99);
+var cnsb = cv_sig(2048, 1, 99);
+dhvani_conv_process(cnca, cnsa);
+dhvani_conv_process(cncb, cnsb);
+var cnsq = vec_bits_equal(DhAudioBuffer_samples(cnsa), DhAudioBuffer_samples(cnsb));
+assert_eq(cnsq, 1, "NaN / Inf IR samples = 0 there");
+var cnxa = cv_sig(3000, 2, 5);
+vec_set(DhAudioBuffer_samples(cnxa), 100, DH_NAN);
+vec_set(DhAudioBuffer_samples(cnxa), 1001, DH_NEG_INF);
+var cnxb = cv_sig(3000, 2, 5);
+vec_set(DhAudioBuffer_samples(cnxb), 100, 0);
+vec_set(DhAudioBuffer_samples(cnxb), 1001, 0);
+var cnpa = dhvani_conv_new(cv_ir(700, 11), 0.5, 44100);
+var cnpb = dhvani_conv_new(cv_ir(700, 11), 0.5, 44100);
+dhvani_conv_process(cnpa, cnxa);
+dhvani_conv_process(cnpb, cnxb);
+var cnxq = vec_bits_equal(DhAudioBuffer_samples(cnxa), DhAudioBuffer_samples(cnxb));
+assert_eq(cnxq, 1, "NaN / -Inf input samples = 0 there");
+
 var rc = assert_summary();
 syscall(60, rc);

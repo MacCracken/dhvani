@@ -81,5 +81,26 @@ assert_eq(alloc_used() - gsu, 0, "set_params allocates nothing");
 DhGainSmootherParams_set_attack(gsq, 1.0);
 assert_eq(dhvani_gsparams_attack(dhvani_gs_params(gso)), 0.125, "set_params: attack still 0.125");
 
+# ---- non_finite_targets_skipped (2.7.2) ----
+# In the oracle one NaN or Inf target leaves current NaN for good (Inf - Inf), and a NaN
+# attack or release does the same on the first smooth().
+test_group("non_finite_targets_skipped");
+assert_eq(dhvani_gs_new(DH_NAN, 0.05), 0, "new: NaN attack -> 0");
+assert_eq(dhvani_gs_new(0.3, DH_NAN), 0, "new: NaN release -> 0");
+var gna = dhvani_gs_new(0.3, 0.05);
+var gnb = dhvani_gs_new(0.3, 0.05);
+dhvani_gs_smooth(gna, 0.5);
+dhvani_gs_smooth(gnb, 0.5);
+var gnc = dhvani_gs_current(gna);
+assert_eq(dhvani_gs_smooth(gna, DH_NAN), gnc, "NaN target: current returned");
+assert_eq(dhvani_gs_smooth(gna, DH_POS_INF), gnc, "+Inf target: current returned");
+assert_eq(dhvani_gs_smooth(gna, DH_NEG_INF), gnc, "-Inf target: current returned");
+assert_eq(dhvani_gs_smooth(gna, 0.25), dhvani_gs_smooth(gnb, 0.25), "then as if they never came");
+assert_eq(dhvani_gs_reset(gna, DH_NAN), DHVANI_ERR_INVALID_PARAMETER, "reset(NaN) refused");
+assert_eq(dhvani_gs_reset(gna, DH_POS_INF), DHVANI_ERR_INVALID_PARAMETER, "reset(+Inf) refused");
+assert_eq(dhvani_gs_current(gna), dhvani_gs_current(gnb), "current kept");
+assert_eq(dhvani_gs_reset(gna, 0.75), DHVANI_ERR_NONE, "reset(0.75) accepted");
+assert_eq(dhvani_gs_current(gna), 0.75, "current 0.75");
+
 var rc = assert_summary();
 syscall(60, rc);

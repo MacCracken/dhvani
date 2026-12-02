@@ -248,5 +248,13 @@ var u23c = alloc_used();
 assert_eq(u23c - u23b, 0, "steady-state mix<1 process allocates 0 bytes");
 assert(u23b - u23a > 0, "sanity: building the input did allocate");
 
+# ---- set_mix_refuses_nan (2.7.2) ----
+# The oracle's clamp keeps a NaN mix, which makes every output NaN.
+test_group("set_mix_refuses_nan");
+var eqm = dhvani_eq_new(vec_new(), 44100, 1);
+assert_eq(dhvani_eq_set_mix(eqm, 0.75), DHVANI_ERR_NONE, "0.75 accepted");
+assert_eq(dhvani_eq_set_mix(eqm, DH_NAN), DHVANI_ERR_INVALID_PARAMETER, "NaN refused");
+assert_eq(dhvani_eq_mix(eqm), 0.75, "mix kept");
+
 var rc = assert_summary();
 syscall(60, rc);

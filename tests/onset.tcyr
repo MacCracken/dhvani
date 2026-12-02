@@ -235,5 +235,18 @@ var fu3 = alloc_used();
 assert(fu3 - fu2 > 858 * 1024 * 8, "the spectrogram path holds every frame");
 assert_eq(bits_equal(fl2, dhvani_spectral_flux(fsg2)), 1, "same bits on the long buffer");
 
+# ---- accessors_out_of_range (2.7.2) ----
+# Through 2.7.1 position(i) and strength(i) reached vec_get's exit(1) out of range.
+test_group("accessors_out_of_range");
+var orp = vec_new(); vec_push(orp, 512);
+var ors = vec_new(); vec_push(ors, 0.75);
+var orr = dhvani_onset_make_result(orp, ors);
+assert_eq(dhvani_onset_position(orr, 0 - 1), 0 - 1, "position(-1) -> -1");
+assert_eq(dhvani_onset_position(orr, 1), 0 - 1, "position(count) -> -1");
+assert_eq(dh_is_nan(dhvani_onset_strength(orr, 0 - 1)), 1, "strength(-1) -> NaN");
+assert_eq(dh_is_nan(dhvani_onset_strength(orr, 1)), 1, "strength(count) -> NaN");
+assert_eq(dhvani_onset_position(orr, 0), 512, "position(0) reads");
+assert_eq(dhvani_onset_strength(orr, 0), 0.75, "strength(0) reads");
+
 var rc = assert_summary();
 syscall(60, rc);

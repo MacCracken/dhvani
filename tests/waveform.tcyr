@@ -117,5 +117,18 @@ var wzd = dhvani_waveform_compute(dhvani_buffer_from_interleaved(wz5, 1, 5), 1);
 assert_eq(dhvani_waveform_min(wzd, 0, 0), wz_lo, "min: the helper fold's bits (signed zeros)");
 assert_eq(dhvani_waveform_max(wzd, 0, 0), wz_hi, "max: the helper fold's bits (signed zeros)");
 
+# ---- out_of_range_peaks_are_nan (2.7.2) ----
+# The oracle indexes its public field, which panics; through 2.7.1 these reached
+# vec_get's exit(1). Now NaN for any channel or peak out of range, negatives included.
+test_group("out_of_range_peaks_are_nan");
+var wo = dhvani_waveform_compute(dhvani_buffer_silence(2, 4410, 44100), 100);
+var wo_n = dhvani_waveform_num_peaks(wo);
+assert_eq(wo_n, 10, "10 peaks per channel");
+assert_eq(dh_is_nan(dhvani_waveform_min(wo, 0 - 1, 0)), 1, "min: channel -1 -> NaN");
+assert_eq(dh_is_nan(dhvani_waveform_max(wo, 2, 0)), 1, "max: channel 2 of 2 -> NaN");
+assert_eq(dh_is_nan(dhvani_waveform_min(wo, 0, 0 - 1)), 1, "min: peak -1 -> NaN");
+assert_eq(dh_is_nan(dhvani_waveform_max(wo, 1, wo_n)), 1, "max: peak num_peaks -> NaN");
+assert_eq(dhvani_waveform_max(wo, 1, wo_n - 1), 0, "the last peak still reads");
+
 var rc = assert_summary();
 syscall(60, rc);

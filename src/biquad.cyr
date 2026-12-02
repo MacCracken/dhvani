@@ -30,17 +30,12 @@ struct DhBiquadFilter { coeffs; states; filter_type; gain_db; freq_hz; q; sample
 # 40-byte coeffs struct, which leaked at the automation rate.)
 # A rate whose Nyquist clamp `sample_rate * 0.499` falls below the 1 Hz floor (any rate
 # under 3) gives unity coefficients: the oracle's `f32::clamp(1.0, sr * 0.499)` panics
-# there, and w0 = 0/0 would otherwise make every later output NaN.
+# there, and w0 = 0/0 would otherwise make every later output NaN. So does a design whose
+# coefficients come out non-finite (a NaN frequency or a NaN / infinite gain, which the
+# oracle keeps, so every later output is NaN), 2.7.2.
 fn dhvani_biquad_design_into(c, filter_type, gain_db, freq_hz, q, sample_rate) {
     var sr = f64_from(sample_rate);
-    if (f64_lt(f64_mul(sr, 0.499), 1.0) == 1) {
-        DhBiquadCoeffs_set_b0(c, 1.0);
-        DhBiquadCoeffs_set_b1(c, 0);
-        DhBiquadCoeffs_set_b2(c, 0);
-        DhBiquadCoeffs_set_a1(c, 0);
-        DhBiquadCoeffs_set_a2(c, 0);
-        return 0;
-    }
+    if (f64_lt(f64_mul(sr, 0.499), 1.0) == 1) { return dh_bq_set_unity(c); }
     var f0 = f64_clamp(freq_hz, 1.0, f64_mul(sr, 0.499));
     var qq = f64_max(q, 0.01);
     var w0 = angular_frequency(f0, sr);
@@ -98,11 +93,30 @@ fn dhvani_biquad_design_into(c, filter_type, gain_db, freq_hz, q, sample_rate) {
         a1 = f64_mul(2.0, f64_sub(f64_sub(a, 1.0), f64_mul(f64_add(a, 1.0), cos_w0)));
         a2 = f64_sub(f64_sub(f64_add(a, 1.0), f64_mul(f64_sub(a, 1.0), cos_w0)), tsa);
     }
-    DhBiquadCoeffs_set_b0(c, f64_div(b0, a0));
-    DhBiquadCoeffs_set_b1(c, f64_div(b1, a0));
-    DhBiquadCoeffs_set_b2(c, f64_div(b2, a0));
-    DhBiquadCoeffs_set_a1(c, f64_div(a1, a0));
-    DhBiquadCoeffs_set_a2(c, f64_div(a2, a0));
+    var nb0 = f64_div(b0, a0);
+    var nb1 = f64_div(b1, a0);
+    var nb2 = f64_div(b2, a0);
+    var na1 = f64_div(a1, a0);
+    var na2 = f64_div(a2, a0);
+    # one test covers all five: a NaN or an infinity in any of them makes the sum
+    # non-finite (only coefficients near f64::MAX could overflow a finite sum)
+    var sum = f64_add(f64_add(f64_add(f64_add(nb0, nb1), nb2), na1), na2);
+    if ((sum & 0x7FF0000000000000) == 0x7FF0000000000000) { return dh_bq_set_unity(c); }   # NaN or +-Inf
+    DhBiquadCoeffs_set_b0(c, nb0);
+    DhBiquadCoeffs_set_b1(c, nb1);
+    DhBiquadCoeffs_set_b2(c, nb2);
+    DhBiquadCoeffs_set_a1(c, na1);
+    DhBiquadCoeffs_set_a2(c, na2);
+    return 0;
+}
+
+# Write unity (pass-through) coefficients into c; returns 0.
+fn dh_bq_set_unity(c) {
+    DhBiquadCoeffs_set_b0(c, 1.0);
+    DhBiquadCoeffs_set_b1(c, 0);
+    DhBiquadCoeffs_set_b2(c, 0);
+    DhBiquadCoeffs_set_a1(c, 0);
+    DhBiquadCoeffs_set_a2(c, 0);
     return 0;
 }
 
@@ -118,11 +132,7 @@ fn dhvani_biquad_design(filter_type, gain_db, freq_hz, q, sample_rate) {
 #must_use
 fn dhvani_biquad_coeffs_unity() {
     var c = alloc(sizeof(DhBiquadCoeffs));
-    DhBiquadCoeffs_set_b0(c, 1.0);
-    DhBiquadCoeffs_set_b1(c, 0);
-    DhBiquadCoeffs_set_b2(c, 0);
-    DhBiquadCoeffs_set_a1(c, 0);
-    DhBiquadCoeffs_set_a2(c, 0);
+    dh_bq_set_unity(c);
     return c;
 }
 
@@ -289,8 +299,14 @@ fn dhvani_biquad_set_sample_rate(self, sample_rate) {
 }
 # set_bypass(bypassed) -- 1 makes process() a no-op, 0 re-enables it.
 fn dhvani_biquad_set_bypass(self, bypassed) { DhBiquadFilter_set_bypassed(self, bypassed); return 0; }
-# set_mix(mix) -- dry/wet mix, clamped to 0..1 (0 = fully dry, 1 = fully wet).
-fn dhvani_biquad_set_mix(self, mix) { DhBiquadFilter_set_mix(self, f64_clamp(mix, 0, 1.0)); return 0; }
+# set_mix(mix) -- dry/wet mix, clamped to 0..1 (0 = fully dry, 1 = fully wet). A NaN is
+# refused: the mix is kept and DHVANI_ERR_INVALID_PARAMETER returned (the oracle's clamp
+# keeps it, and every later output is NaN).
+fn dhvani_biquad_set_mix(self, mix) {
+    if (dh_is_nan(mix) == 1) { return DHVANI_ERR_INVALID_PARAMETER; }
+    DhBiquadFilter_set_mix(self, f64_clamp(mix, 0, 1.0));
+    return DHVANI_ERR_NONE;
+}
 
 # filter_type() -- the filter type (a DH_BQ_* code).
 #inline

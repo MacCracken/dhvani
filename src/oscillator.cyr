@@ -33,9 +33,16 @@ fn dhvani_osc_validate(self) {
     return DHVANI_ERR_NONE;
 }
 
-# Phase wraps use dh_fmod1 (error.cyr), Rust's `x % 1.0`. Through 2.3.2 the port
-# subtracted 1 once when x >= 1, which differs from x >= 2 on (a frequency above the
-# sample rate grows the phase past 1.5).
+# The square / triangle half-phase wraps use dh_fmod1 (error.cyr), Rust's `x % 1.0`.
+# Through 2.3.2 the port subtracted 1 once there, which differs from x >= 2 on.
+# The phase advance wraps with dh_wrap01 (error.cyr), 2.7.2, user decision. The oracle
+# subtracts 1 once when the phase reaches 1. So a frequency at or above the sample rate
+# grew the phase without bound (the saw, square and triangle left -1..1; 2.3.2 had pinned
+# the oracle's square there), a negative frequency ran it down for ever, and one NaN or
+# infinite frequency held it at NaN. Now a phase that leaves [0, 1) either way wraps
+# back, a frequency past the sample rate aliases as a sampled one does, and a non-finite
+# phase restarts at 0. In [1, 2) the wrap is the oracle's x - 1, bit for bit. A
+# triangle integrator that went non-finite restarts at 0 too.
 
 # sample(freq) -- next sample; advances phase. Call once per sample.
 fn dhvani_osc_sample(self, freq) {
@@ -64,6 +71,7 @@ fn dhvani_osc_sample(self, freq) {
         # leaky integrator (stored unclamped; returned value is clamped)
         var tri = f64_add(DhOscillator_tri_integrator(self), f64_mul(f64_mul(sq_blep, 4.0), dt));
         tri = f64_mul(tri, f64_sub(1.0, dt));
+        if ((tri & 0x7FF0000000000000) == 0x7FF0000000000000) { tri = 0; }   # exponent all ones: NaN or +-Inf
         DhOscillator_set_tri_integrator(self, tri);
         value = f64_clamp(tri, f64_neg(1.0), 1.0);
     } else {
@@ -76,7 +84,9 @@ fn dhvani_osc_sample(self, freq) {
         value = f64_sub(f64_mul(f64_div(f64_from(s), f64_from(4294967295)), 2.0), 1.0);
     }
     phase = f64_add(phase, dt);
-    if (f64_ge(phase, 1.0) == 1) { phase = f64_sub(phase, 1.0); }
+    # out of [0, 1) either way: the sign and exponent bits (>> is logical) are below
+    # 1.0's 0x3FF only for 0 <= phase < 1, so one test also catches -0, NaN and +-Inf
+    if ((phase >> 52) >= 0x3FF) { phase = dh_wrap01(phase); }
     DhOscillator_set_phase(self, phase);
     return value;
 }
@@ -96,7 +106,7 @@ fn dhvani_osc_reset(self) {
     return 0;
 }
 
-# phase() -- the current phase in cycles, 0.0..1.0 while 0 <= freq < sample_rate.
+# phase() -- the current phase in cycles, 0.0..1.0 (wrapped at any frequency since 2.7.2).
 #inline
 #must_use
 fn dhvani_osc_phase(self) { return DhOscillator_phase(self); }

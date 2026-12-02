@@ -98,8 +98,10 @@ fn dhvani_geq_settings_is_flat(self) {
 }
 
 # set_band(band, gain_db) -- set a band's gain, clamped to [-12, 12]. No-op if
-# band is outside 0..9.
+# band is outside 0..9. A NaN gain is refused: the band keeps its gain and
+# DHVANI_ERR_INVALID_PARAMETER is returned (2.7.2; the oracle's clamp keeps it).
 fn dhvani_geq_settings_set_band(self, band, gain_db) {
+    if (dh_is_nan(gain_db) == 1) { return DHVANI_ERR_INVALID_PARAMETER; }
     if (band < 0) { return 0; }
     if (band < 10) {
         vec_set(DhGraphicEqSettings_bands(self), band,

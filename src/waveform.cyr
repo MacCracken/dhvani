@@ -24,13 +24,32 @@ fn dhvani_waveform_duration_secs(self) {
     if (pps == 0) { return 0; }
     return f64_div(f64_from(dhvani_waveform_num_peaks(self)), f64_from(pps));
 }
-# (min,max) of peak i on channel c.
+# The (min, max) pair vec of channel c holding peak i, or 0 when c or i is out of range
+# (negative included). The oracle indexes its public field, which panics there (ADR 005).
 #must_use
-fn dhvani_waveform_min(self, c, i) { return vec_get(vec_get(DhWaveformData_channels(self), c), i * 2); }
-# max(c, i) -- the max of peak i on channel c; both must be in range (vec_get aborts
-# otherwise).
+fn dh_waveform_pairs(self, c, i) {
+    var channels = DhWaveformData_channels(self);
+    if (c < 0) { return 0; }
+    if (c >= vec_len(channels)) { return 0; }
+    var pairs = vec_get(channels, c);
+    if (i < 0) { return 0; }
+    if (i >= vec_len(pairs) / 2) { return 0; }
+    return pairs;
+}
+# min(c, i) -- the min of peak i on channel c; NaN when c or i is out of range.
 #must_use
-fn dhvani_waveform_max(self, c, i) { return vec_get(vec_get(DhWaveformData_channels(self), c), i * 2 + 1); }
+fn dhvani_waveform_min(self, c, i) {
+    var pairs = dh_waveform_pairs(self, c, i);
+    if (pairs == 0) { return DH_NAN; }
+    return vec_get(pairs, i * 2);
+}
+# max(c, i) -- the max of peak i on channel c; NaN when c or i is out of range.
+#must_use
+fn dhvani_waveform_max(self, c, i) {
+    var pairs = dh_waveform_pairs(self, c, i);
+    if (pairs == 0) { return DH_NAN; }
+    return vec_get(pairs, i * 2 + 1);
+}
 
 # compute_waveform(buf, peaks_per_second) -- (min,max) per time window per channel.
 #must_use

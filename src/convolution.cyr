@@ -86,7 +86,9 @@ fn dh_conv_num_partitions(ir_len, block_size) {
     return (ir_len + block_size - 1) / block_size;
 }
 
-# FFT one zero-padded IR segment ir[start..end) into the partition buffer cb.
+# FFT one zero-padded IR segment ir[start..end) into the partition buffer cb. A
+# non-finite IR sample is read as 0 (2.7.2): one would make every partition product, so
+# every later wet output, NaN (the oracle's does).
 fn dh_conv_fill_partition(cb, ir, start, end, fft_size) {
     var real = DhComplexBuf_real(cb);
     dh_conv_zero(real, fft_size);
@@ -94,7 +96,13 @@ fn dh_conv_fill_partition(cb, ir, start, end, fft_size) {
     var src = dh_vec_data(ir) + start * 8;
     var dst = dh_vec_data(real);
     var send = dh_vec_data(ir) + end * 8;
-    while (src < send) { store64(dst, load64(src)); src = src + 8; dst = dst + 8; }
+    while (src < send) {
+        var v = load64(src);
+        if (dhvani_is_finite(v) == 0) { v = 0; }
+        store64(dst, v);
+        src = src + 8;
+        dst = dst + 8;
+    }
     dhvani_fft_in_place(real, DhComplexBuf_imag(cb));
     return 0;
 }
@@ -177,9 +185,11 @@ fn dh_conv_grow(self, ch, slots) {
 # exceed the FFT limit). The oracle clamps 0 up to 1 (`block_size.max(1)`); here
 # 0 and negatives are rejected like the other out-of-range sizes, so a bad size
 # can never reach partition_ir. sample_rate is for the caller's bookkeeping only
-# (the IR is assumed to match), as in the oracle.
+# (the IR is assumed to match), as in the oracle. A NaN mix is refused too (0, 2.7.2);
+# the oracle's clamp keeps it, and every output is NaN.
 #must_use
 fn dhvani_conv_with_block_size(ir_samples, block_size, mix, sample_rate) {
+    if (dh_is_nan(mix) == 1) { return 0; }
     # rust-old: `block_size.max(1).next_power_of_two()` -- 0 (and so anything below 1)
     # becomes 1; only sizes whose power of two would pass the FFT limit are refused
     var bsz = block_size;
@@ -219,10 +229,13 @@ fn dhvani_conv_new(ir_samples, mix, sample_rate) {
     return dhvani_conv_with_block_size(ir_samples, 512, mix, sample_rate);
 }
 
-# set_mix(mix) -- clamp to [0,1].
+# set_mix(mix) -- clamp to [0,1]. A NaN is refused: the mix is kept and
+# DHVANI_ERR_INVALID_PARAMETER returned (the oracle's clamp keeps it, and every later
+# output is NaN).
 fn dhvani_conv_set_mix(self, mix) {
+    if (dh_is_nan(mix) == 1) { return DHVANI_ERR_INVALID_PARAMETER; }
     DhConvolutionReverb_set_mix(self, f64_clamp(mix, 0, 1.0));
-    return 0;
+    return DHVANI_ERR_NONE;
 }
 
 # mix() -- the dry/wet mix, 0.0 (dry) .. 1.0 (wet); new() and set_mix() clamp it.
@@ -398,7 +411,9 @@ fn dhvani_conv_latency_frames(self) {
 # back only into the call that completed it, so with a host block that is not a
 # multiple of B some frames came back raw (with 256-frame calls against B = 512,
 # every other call was dry), and a one-shot call left its last frames % B raw.
-# Nothing here aborts: `frames` is clamped to the sample storage.
+# Nothing here aborts: `frames` is clamped to the sample storage. A non-finite input
+# sample is stored (dry path and FFT block) as 0, so it costs one output sample, not
+# the IR's length of NaN output (2.7.2).
 fn dhvani_conv_process(self, buf) {
     var ir_partitions = DhConvolutionReverb_ir_partitions(self);
     if (vec_len(ir_partitions) == 0) { return 0; }
@@ -439,6 +454,9 @@ fn dhvani_conv_process(self, buf) {
             while (ib < iend) {
                 var x = load64(sp);
                 store64(sp, f64_add(f64_mul(load64(ib), dry), f64_mul(load64(ov), mix)));
+                # a non-finite sample enters the block (so the FDL) as 0: in the oracle it
+                # makes the wet output NaN for the IR's whole length (2.7.2, ADR 005)
+                if ((x & 0x7FF0000000000000) == 0x7FF0000000000000) { x = 0; }   # NaN or +-Inf
                 store64(ib, x);
                 ib = ib + 8;
                 ov = ov + 8;

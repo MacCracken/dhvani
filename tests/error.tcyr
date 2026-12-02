@@ -45,5 +45,20 @@ assert_eq(dhvani_is_finite(NAN_BITS), 0, "NaN not finite");
 assert_eq(dhvani_is_finite(DH_POS_INF), 0, "+inf not finite");
 assert_eq(dhvani_is_finite(DH_NEG_INF), 0, "-inf not finite");
 
+# ---- wrap01 (2.7.2) ----
+# The oscillator and LFO phase wrap: x - floor(x), 0 for a non-finite x, and 0 where a
+# tiny negative x would round up to a whole cycle. In [1, 2) it is the oracle's x - 1.
+test_group("wrap01");
+assert_eq(dh_wrap01(1.7), f64_sub(1.7, 1.0), "1.7 -> 1.7 - 1, the oracle's bits");
+assert_eq(dh_wrap01(1.0), 0, "1 -> 0");
+assert_eq(dh_wrap01(2.4), f64_sub(2.4, 2.0), "2.4 -> 2.4 - 2");
+assert_eq(dh_wrap01(f64_neg(0.25)), 0.75, "-0.25 -> 0.75");
+assert_eq(dh_wrap01(f64_neg(3.5)), 0.5, "-3.5 -> 0.5");
+assert_eq(dh_wrap01(f64_neg(0.00000000000000000001)), 0, "-1e-20 -> 0, not 1.0");
+assert_eq(dh_wrap01(0x7E37E43C8800759C), 0, "1e300 -> 0");
+assert_eq(dh_wrap01(DH_NAN), 0, "NaN -> 0");
+assert_eq(dh_wrap01(DH_POS_INF), 0, "+Inf -> 0");
+assert_eq(dh_wrap01(DH_NEG_INF), 0, "-Inf -> 0");
+
 var rc = assert_summary();
 syscall(60, rc);

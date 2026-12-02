@@ -290,10 +290,13 @@ fn dhvani_eq_set_params(self, bands) {
     return 0;
 }
 
-# set_mix(mix) -- clamp to [0, 1].
+# set_mix(mix) -- clamp to [0, 1]. A NaN is refused: the mix is kept and
+# DHVANI_ERR_INVALID_PARAMETER returned (the oracle's clamp keeps it, and every later
+# output is NaN).
 fn dhvani_eq_set_mix(self, mix) {
+    if (dh_is_nan(mix) == 1) { return DHVANI_ERR_INVALID_PARAMETER; }
     DhParametricEq_set_mix(self, f64_clamp(mix, 0, 1.0));
-    return 0;
+    return DHVANI_ERR_NONE;
 }
 
 # mix() -- the dry/wet mix, 0..1.

@@ -117,25 +117,57 @@ assert_eq(dhvani_osc_waveform(xo), DH_WAVE_SAW, "switched to saw");
 # 2.3.2 parity + hardening regressions (each fails on the 2.3.2 code)
 # ================================================================
 
-# ---- square_phase_wrap_is_fmod ----
-# Rust: poly_blep((phase + 0.5) % 1.0, dt). At a frequency above the sample rate
-# (dt = 1.7) the phase passes 1.5 and the single conditional subtract kept 1.6 where
-# fmod gives 0.6. Expected: rust-old's Oscillator on its pinned toolchain (f32 out).
-test_group("square_phase_wrap_is_fmod");
-var ofq = vec_new();
-vec_push(ofq, 0.4982699); vec_push(ofq, f64_neg(0.56747407)); vec_push(ofq, f64_neg(0.80968857));
-vec_push(ofq, 2.1314878); vec_push(ofq, 3.916955); vec_push(ofq, 6.103806);
-vec_push(ofq, 7.6539793); vec_push(ofq, 10.4359865);
+# ---- phase_wraps_past_the_sample_rate (2.7.2, reverses the 2.3.2 pin) ----
+# Through 2.7.1 this pinned rust-old's square at 1.7x the sample rate. Its single
+# subtract let the phase grow by 0.7 a sample, so the output reached 10.4 by the 8th
+# sample. Since 2.7.2 (user decision, ADR 005) the phase wraps as x - floor(x). The
+# first two samples (phases 0 and 0.7) are still rust-old's, every phase is the wrapped
+# running sum bit for bit, and the square stays bounded.
+test_group("phase_wraps_past_the_sample_rate");
 var ofo = dhvani_osc_new(DH_WAVE_SQUARE, 44100);
-var ofok = 1;
+var ofs0 = dhvani_osc_sample(ofo, 74970.0);
+var ofs1 = dhvani_osc_sample(ofo, 74970.0);
+assert(f64_lt(f64_abs(f64_sub(ofs0, 0.4982699)), 0.00001) == 1, "sample 0 = rust-old");
+assert(f64_lt(f64_abs(f64_sub(ofs1, f64_neg(0.56747407))), 0.00001) == 1, "sample 1 = rust-old");
+var ofdt = f64_div(74970.0, f64_from(44100));
+var ofp = f64_sub(ofdt, f64_floor(ofdt));
+ofp = f64_add(ofp, ofdt);
+ofp = f64_sub(ofp, f64_floor(ofp));
+var ofph = 1;
+var ofbd = 1;
 var ofi = 0;
-while (ofi < 8) {
-    var ofw = vec_get(ofq, ofi);
-    var oftol = f64_mul(0.00001, f64_max(1.0, f64_abs(ofw)));
-    if (f64_lt(f64_abs(f64_sub(dhvani_osc_sample(ofo, 74970.0), ofw)), oftol) == 0) { ofok = 0; }
+while (ofi < 64) {
+    if (dhvani_osc_phase(ofo) != ofp) { ofph = 0; }
+    if (f64_gt(f64_abs(dhvani_osc_sample(ofo, 74970.0)), 3.0) == 1) { ofbd = 0; }
+    ofp = f64_add(ofp, ofdt);
+    ofp = f64_sub(ofp, f64_floor(ofp));
     ofi = ofi + 1;
 }
-assert_eq(ofok, 1, "square at 1.7x the sample rate = rust-old, 8 samples");
+assert_eq(ofph, 1, "phase = the wrapped running sum, 64 samples");
+assert_eq(ofbd, 1, "square stays within 3 (rust-old: 10.4 by sample 8)");
+
+# ---- frequency_past_the_rate_aliases (2.7.2) ----
+# A sine at the sample rate + 440 Hz is the 440 Hz sine, as a sampled one is; a negative
+# frequency runs the phase backwards and stays in [0, 1).
+test_group("frequency_past_the_rate_aliases");
+var oaa = dhvani_osc_new(DH_WAVE_SINE, 44100);
+var oab = dhvani_osc_new(DH_WAVE_SINE, 44100);
+var oan = dhvani_osc_new(DH_WAVE_SINE, 44100);
+var oaok = 1;
+var oanok = 1;
+var oain = 1;
+var oai = 0;
+while (oai < 200) {
+    var oar = dhvani_osc_sample(oab, 440.0);
+    if (f64_gt(f64_abs(f64_sub(dhvani_osc_sample(oaa, 44540.0), oar)), 0.000000001) == 1) { oaok = 0; }
+    if (f64_gt(f64_abs(f64_add(dhvani_osc_sample(oan, f64_neg(440.0)), oar)), 0.000000001) == 1) { oanok = 0; }
+    if (dh_in_range(dhvani_osc_phase(oan), 0, 1.0) == 0) { oain = 0; }
+    if (dhvani_osc_phase(oan) == 1.0) { oain = 0; }
+    oai = oai + 1;
+}
+assert_eq(oaok, 1, "44100 + 440 Hz plays as 440 Hz");
+assert_eq(oanok, 1, "-440 Hz plays the 440 Hz sine negated");
+assert_eq(oain, 1, "-440 Hz: phase in [0, 1)");
 # x % 1.0 on the pinned Rust toolchain: { x bits, (x % 1.0) bits }
 var ofm = vec_new();
 # push one { x bits, (x % 1.0) bits } pair onto v
@@ -190,6 +222,33 @@ DhOscillator_set_sample_rate(ofv, 0x7FF8000000000000);
 assert_eq(dhvani_osc_validate(ofv), DHVANI_ERR_INVALID_SAMPLE_RATE, "NaN sample rate rejected");
 assert_eq(dhvani_osc_validate(dhvani_osc_new(DH_WAVE_SINE, 0)), DHVANI_ERR_INVALID_SAMPLE_RATE, "0 Hz rejected");
 assert_eq(dhvani_osc_validate(dhvani_osc_new(DH_WAVE_SINE, 48000)), DHVANI_ERR_NONE, "48 kHz valid");
+
+# ---- non_finite_frequency_does_not_persist (2.7.2) ----
+# One NaN or infinite frequency held the phase (and the triangle's integrator) at NaN, so
+# every later sample was NaN. Both now restart at 0, which is where a fresh one starts.
+# 1 iff an oscillator of waveform wf, after one sample at freq bad, plays the next 64
+# samples at 440 Hz bit for bit as a fresh one does
+fn osc_recovers(wf, bad) {
+    var a = dhvani_osc_new(wf, 44100);
+    var b = dhvani_osc_new(wf, 44100);
+    dhvani_osc_sample(a, bad);
+    var i = 0;
+    while (i < 64) {
+        if (dhvani_osc_sample(a, 440.0) != dhvani_osc_sample(b, 440.0)) { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+test_group("non_finite_frequency_does_not_persist");
+var onw = 0;
+var onok = 1;
+while (onw < 4) {
+    if (osc_recovers(onw, DH_NAN) == 0) { onok = 0; }
+    if (osc_recovers(onw, DH_POS_INF) == 0) { onok = 0; }
+    if (osc_recovers(onw, DH_NEG_INF) == 0) { onok = 0; }
+    onw = onw + 1;
+}
+assert_eq(onok, 1, "sine, saw, square, triangle: NaN / +Inf / -Inf, then as fresh");
 
 var rc = assert_summary();
 syscall(60, rc);

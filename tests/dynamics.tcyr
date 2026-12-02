@@ -234,5 +234,23 @@ assert_eq(bok, 1, "peak / rms / true_peak bit-identical to pre-fix loop (3 ch)")
 var b1 = dhvani_analyze_dynamics(dhvani_buffer_from_interleaved(dyn_filled(1, 0.4), 1, 44100));
 assert_eq(vec_get(dhvani_dynamics_true_peak(b1), 0), 0.4, "1 frame: true_peak = peak");
 
+# ---- frames_past_storage_divide_by_stored (2.7.2) ----
+# The sums cover the stored frames only; through 2.7.1 the RMS and LUFS divided them by
+# the frames field, so a field past the storage scaled both down.
+test_group("frames_past_storage_divide_by_stored");
+var dfv = vec_new();
+var dfi = 0;
+while (dfi < 4800) {
+    vec_push(dfv, f64_mul(0.5, f64_sin(f64_div(f64_mul(f64_mul(2.0, F64_PI), f64_from(dfi)), 48.0))));
+    dfi = dfi + 1;
+}
+var dgood = dhvani_analyze_dynamics(dhvani_buffer_from_interleaved(dfv, 1, 48000));
+var dbadb = dhvani_buffer_from_interleaved(dfv, 1, 48000);
+DhAudioBuffer_set_frames(dbadb, 48000);
+var dbad = dhvani_analyze_dynamics(dbadb);
+assert_eq(vec_get(dhvani_dynamics_rms(dbad), 0), vec_get(dhvani_dynamics_rms(dgood), 0), "rms of the stored frames");
+assert_eq(dhvani_dynamics_lufs(dbad), dhvani_dynamics_lufs(dgood), "lufs of the stored frames");
+assert_eq(dhvani_dynamics_frame_count(dbad), 4800, "frame_count: the frames analyzed");
+
 var rc = assert_summary();
 syscall(60, rc);

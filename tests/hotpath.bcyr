@@ -2,8 +2,9 @@
 # Run: cyrius bench tests/hotpath.bcyr
 #
 # Baseline throughput for the inner loops a real-time consumer runs every
-# sample/block: oscillator + biquad/SVF filters (per-sample), the SIMD buffer
-# kernels, the stereo biquad block + FFT (per-block). These are the alloc-free hot paths the free-less
+# sample/block: oscillator (sine, triangle) + biquad/SVF filters + LFO tick + gain
+# smoother step (per-sample), a biquad redesign (per automation step), the SIMD
+# buffer kernels, the stereo biquad block + FFT (per-block). These are the alloc-free hot paths the free-less
 # bump allocator demands stay zero-bytes/sample; the numbers here are the proof
 # the port didn't regress (capture before claiming a win). Links the assembled
 # bundle (abaco + dist/dhvani.cyr) — the same surface a consumer ships.
@@ -43,6 +44,11 @@ var _bqst = 0;
 var _stbuf = 0;
 var _ws = 0;
 var _stbufb = 0;
+var _osct = 0;
+var _lfo = 0;
+var _gs = 0;
+var _bqd = 0;
+var _gsflip = 0;
 
 # ---- per-sample bodies (state evolves but bounded on constant input) ----
 fn b_osc() { return dhvani_osc_sample(_osc, _freq); }
@@ -50,6 +56,18 @@ fn b_osc() { return dhvani_osc_sample(_osc, _freq); }
 fn b_bq()  { return dhvani_biquad_process_sample(_bq, _half, 0); }
 # row: one sample through the 1 kHz mono lowpass SVF
 fn b_svf() { return dhvani_svf_process_sample(_svf, _half, 0); }
+# row: one 440 Hz triangle sample (the leaky integrator path)
+fn b_osct() { return dhvani_osc_sample(_osct, _freq); }
+# row: one tick of a 2 Hz sine LFO
+fn b_lfo() { return dhvani_lfo_tick(_lfo); }
+# row: one gain-smoother step, the target alternating 0.25 / 1.0 (attack, then release)
+fn b_gs() {
+    _gsflip = 1 - _gsflip;
+    if (_gsflip == 1) { return dhvani_gs_smooth(_gs, 0.25); }
+    return dhvani_gs_smooth(_gs, F64_ONE);
+}
+# row: one coefficient redesign (peaking, +3 dB at 1 kHz), as an automation step does
+fn b_bqd() { return dhvani_biquad_set_params(_bqd, DH_BQ_PEAKING, 3.0, 1000.0, F64_ONE); }
 
 # ---- per-block bodies (read-only or identity, so values stay in range) ----
 fn b_peak() { return dhvani_simd_peak_abs(_samples); }
@@ -86,6 +104,10 @@ fn main() {
     _osc = dhvani_osc_new(DH_WAVE_SINE, 44100);
     _bq  = dhvani_biquad_new(DH_BQ_LOWPASS, 0, f64_from(1000), 0.707106781, 44100, 1);
     _svf = dhvani_svf_new(DH_SVF_LOWPASS, f64_from(1000), 0.707106781, 0, 44100, 1);
+    _osct = dhvani_osc_new(DH_WAVE_TRIANGLE, 44100);
+    _lfo = dhvani_lfo_new(DH_LFO_SINE, 2.0, F64_ONE, 44100);
+    _gs = dhvani_gs_new(0.3, 0.05);
+    _bqd = dhvani_biquad_new(DH_BQ_PEAKING, 3.0, f64_from(1000), F64_ONE, 44100, 1);
 
     # 512-sample block for the SIMD kernels
     _samples = vec_new();
@@ -121,6 +143,10 @@ fn main() {
     bench_batch("osc_sample sine     ", &b_osc);
     bench_batch("biquad per-sample   ", &b_bq);
     bench_batch("svf per-sample      ", &b_svf);
+    bench_batch("osc_sample triangle ", &b_osct);
+    bench_batch("lfo tick sine       ", &b_lfo);
+    bench_batch("gain smoother step  ", &b_gs);
+    bench_batch("biquad set_params   ", &b_bqd);
     bench_block("simd peak_abs 512   ", &b_peak, 20000);
     bench_block("simd apply_gain 512 ", &b_gain, 20000);
     bench_block("simd i16->f32 512   ", &b_conv, 20000);

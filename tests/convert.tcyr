@@ -215,5 +215,29 @@ dhvani_simd_f32_to_i24(ci24s, ci24d);
 assert_eq(vec_get(ci24d, 0), 8388607, "2.0 -> 8388607");
 assert_eq(vec_get(ci24d, 1), -8388607, "-2.0 -> -8388607");
 
+# ---- frames_past_storage_clamped (2.7.2) ----
+# Through 2.7.1 these three walked the frames field into vec_get's exit(1).
+test_group("frames_past_storage_clamped");
+var cfs = vec_new();
+var cfi = 0;
+while (cfi < 18) { vec_push(cfs, f64_div(f64_from(cfi + 1), 32.0)); cfi = cfi + 1; }
+var cfst = dhvani_buffer_from_interleaved(cfs, 2, 48000);
+DhAudioBuffer_set_frames(cfst, 500);
+var cfpl = dhvani_convert_interleaved_to_planar(cfst);
+assert_eq(vec_len(cfpl), 2, "planar: 2 planes");
+assert_eq(vec_len(vec_get(cfpl, 0)), 9, "planar: the 9 stored frames");
+assert_eq(vec_get(vec_get(cfpl, 1), 8), vec_get(cfs, 17), "planar: last sample");
+var cfmo = dhvani_convert_stereo_to_mono(cfst);
+assert_eq(DhAudioBuffer_frames(cfmo), 9, "mono: 9 frames");
+var cfml = f64_mul(f64_add(vec_get(cfs, 16), vec_get(cfs, 17)), 0.5);
+assert_eq(vec_get(DhAudioBuffer_samples(cfmo), 8), cfml, "mono: last frame");
+var cf51 = dhvani_buffer_from_interleaved(cfs, 6, 48000);
+DhAudioBuffer_set_frames(cf51, 500);
+var cfdm = dhvani_convert_downmix_5_1_to_stereo(cf51);
+var cfdg = dhvani_convert_downmix_5_1_to_stereo(dhvani_buffer_from_interleaved(cfs, 6, 48000));
+assert_eq(DhAudioBuffer_frames(cfdm), 3, "5.1: the 3 stored frames");
+var cfdw = vec_get(DhAudioBuffer_samples(cfdg), 5);
+assert_eq(vec_get(DhAudioBuffer_samples(cfdm), 5), cfdw, "5.1: as the well-formed buffer");
+
 var rc = assert_summary();
 syscall(60, rc);

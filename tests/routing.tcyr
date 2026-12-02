@@ -114,5 +114,20 @@ var rx_v = vec_new(); vec_push(rx_v, 0.5); vec_push(rx_v, 0x7FF8000000000000);
 var rx_o = dhvani_routing_apply(rx_z, dhvani_buffer_from_interleaved(rx_v, 2, 44100));
 assert_eq(vec_get(dhvani_buffer_samples(rx_o), 0), 0.5, "-0.0 crosspoint skipped: 0.5, not NaN");
 
+# ---- frames_past_storage_clamped (2.7.2) ----
+# Through 2.7.1 apply() walked the frames field into vec_get's exit(1).
+test_group("frames_past_storage_clamped");
+var rfm = dhvani_routing_new(2, 1);
+dhvani_routing_set_gain(rfm, 0, 0, 0.5);
+dhvani_routing_set_gain(rfm, 0, 1, 0.5);
+var rfs = vec_new();
+vec_push(rfs, 1.0); vec_push(rfs, 0.5); vec_push(rfs, 0.25); vec_push(rfs, 0.75);
+var rfb = dhvani_buffer_from_interleaved(rfs, 2, 48000);
+DhAudioBuffer_set_frames(rfb, 1000000);
+var rfo = dhvani_routing_apply(rfm, rfb);
+assert_eq(DhAudioBuffer_frames(rfo), 2, "the 2 stored frames");
+assert_eq(vec_get(DhAudioBuffer_samples(rfo), 0), 0.75, "frame 0 routed");
+assert_eq(vec_get(DhAudioBuffer_samples(rfo), 1), 0.5, "frame 1 routed");
+
 var rc = assert_summary();
 syscall(60, rc);

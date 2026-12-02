@@ -227,5 +227,21 @@ var z10 = dhvani_buffer_silence(0, 16, 44100);
 dhvani_deesser_process(d10, z10);
 assert_eq(vec_len(dhvani_buffer_samples(z10)), 0, "0-channel buffer is a no-op");
 
+# ---- validate_rejects_nan (2.7.2) ----
+# The oracle's `freq_hz <= 0.0` / `reduction_db < 0.0` / `q <= 0.0` let a NaN through.
+test_group("validate_rejects_nan");
+# validate() of de-esser params (freq, reduction, q), threshold -20 dB
+fn dsv(freq, reduction, q) {
+    return dhvani_deesserparams_validate(dhvani_deesserparams_new(freq, f64_neg(20.0), reduction, q));
+}
+var dsvbad = DHVANI_ERR_INVALID_PARAMETER;
+assert_eq(dsv(DH_NAN, 6.0, 2.0), dsvbad, "NaN freq");
+assert_eq(dsv(6000.0, DH_NAN, 2.0), dsvbad, "NaN reduction");
+assert_eq(dsv(6000.0, 6.0, DH_NAN), dsvbad, "NaN q");
+assert_eq(dsv(6000.0, 6.0, 2.0), DHVANI_ERR_NONE, "good params pass");
+assert_eq(dsv(6000.0, 0, 2.0), DHVANI_ERR_NONE, "reduction 0 passes");
+var dsvp = dhvani_deesserparams_new(DH_NAN, f64_neg(20.0), 6.0, 2.0);
+assert_eq(dhvani_deesser_new(dsvp, 44100, 1), 0, "new refuses NaN freq");
+
 var rc = assert_summary();
 syscall(60, rc);

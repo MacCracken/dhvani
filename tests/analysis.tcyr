@@ -120,5 +120,15 @@ var pk_sine = dhvani_fft_spectrum(make_sine(440.0, 44100, 4096), 4096);
 var pk_tol = f64_mul(dhvani_spectrum_freq_resolution(pk_sine), 2.0);
 assert(near(dhvani_spectrum_dominant_frequency(pk_sine), 440.0, pk_tol), "sine peak unchanged");
 
+# ---- magnitude_out_of_range_is_nan (2.7.2) ----
+# Through 2.7.1 magnitude(k) reached vec_get's exit(1) for k outside 0..bin_count.
+test_group("magnitude_out_of_range_is_nan");
+var amm = vec_new(); vec_push(amm, 0.25); vec_push(amm, 1.0); vec_push(amm, 0.5);
+var amsp = dhvani_spectrum_from_magnitudes(amm, 10.0, 40, 4);
+assert_eq(dh_is_nan(dhvani_spectrum_magnitude(amsp, 0 - 1)), 1, "magnitude(-1) -> NaN");
+var amn = dhvani_spectrum_bin_count(amsp);
+assert_eq(dh_is_nan(dhvani_spectrum_magnitude(amsp, amn)), 1, "magnitude(bin_count) -> NaN");
+assert_eq(dhvani_spectrum_magnitude(amsp, 1), vec_get(dhvani_spectrum_magnitudes(amsp), 1), "magnitude(1) reads");
+
 var rc = assert_summary();
 syscall(60, rc);

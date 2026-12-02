@@ -123,5 +123,46 @@ var lv0 = dhvani_lfo_new(DH_LFO_SINE, 1.0, 0.5, 0);
 assert_eq(dhvani_lfo_validate(lv0), DHVANI_ERR_INVALID_SAMPLE_RATE, "0 Hz rejected");
 assert_eq(dhvani_lfo_validate(dhvani_lfo_new(DH_LFO_SINE, 0, 0, 44100)), DHVANI_ERR_NONE, "rate 0, depth 0 valid");
 
+# ---- non_finite_rate_does_not_persist (2.7.2) ----
+# A NaN or infinite rate (validate() rejects both) held the phase at NaN, so every later
+# tick was NaN even after a good set_rate. The phase now restarts at 0.
+test_group("non_finite_rate_does_not_persist");
+var lnr = dhvani_lfo_new(DH_LFO_SINE, DH_NAN, 1.0, 1000);
+dhvani_lfo_tick(lnr);
+assert_eq(dhvani_lfo_phase(lnr), 0, "NaN rate: phase restarts at 0");
+dhvani_lfo_set_rate(lnr, 10.0);
+dhvani_lfo_tick(lnr);
+assert_eq(dhvani_lfo_phase(lnr), f64_div(10.0, 1000.0), "a good rate moves it again");
+var lir = dhvani_lfo_new(DH_LFO_TRIANGLE, DH_POS_INF, 1.0, 1000);
+dhvani_lfo_tick(lir);
+assert_eq(dhvani_lfo_phase(lir), 0, "+Inf rate: phase restarts at 0");
+
+# ---- phase_wraps_at_any_rate (2.7.2, user decision) ----
+# The oracle subtracts 1 once, so a rate at or above the sample rate grew the phase
+# without bound and a triangle left -depth..depth. The phase now wraps back into [0, 1),
+# for a negative rate (which validate() rejects) too.
+test_group("phase_wraps_at_any_rate");
+var lwh = dhvani_lfo_new(DH_LFO_TRIANGLE, 1700.0, 0.5, 1000);
+var lwn = dhvani_lfo_new(DH_LFO_SAWUP, f64_neg(3.0), 0.5, 1000);
+var lwok = 1;
+var lwi = 0;
+while (lwi < 200) {
+    if (f64_gt(f64_abs(dhvani_lfo_tick(lwh)), 0.5) == 1) { lwok = 0; }
+    if (f64_gt(f64_abs(dhvani_lfo_tick(lwn)), 0.5) == 1) { lwok = 0; }
+    if (dh_in_range(dhvani_lfo_phase(lwh), 0, 1.0) == 0) { lwok = 0; }
+    if (dh_in_range(dhvani_lfo_phase(lwn), 0, 1.0) == 0) { lwok = 0; }
+    lwi = lwi + 1;
+}
+assert_eq(lwok, 1, "1.7x and negative rates: output within depth, phase in 0..1");
+
+# ---- set_depth_refuses_nan (2.7.2) ----
+# The oracle's clamp keeps a NaN depth, and every tick is NaN.
+test_group("set_depth_refuses_nan");
+var lsd = dhvani_lfo_new(DH_LFO_SINE, 1.0, 0.5, 1000);
+assert_eq(dhvani_lfo_set_depth(lsd, DH_NAN), DHVANI_ERR_INVALID_PARAMETER, "NaN refused");
+assert_eq(dhvani_lfo_depth(lsd), 0.5, "depth kept");
+assert_eq(dhvani_lfo_set_depth(lsd, 3.0), DHVANI_ERR_NONE, "out of range still clamps");
+assert_eq(dhvani_lfo_depth(lsd), 1.0, "clamped to 1");
+
 var rc = assert_summary();
 syscall(60, rc);

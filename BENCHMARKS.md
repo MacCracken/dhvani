@@ -132,6 +132,46 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.7.2 — hardening guards (A/B against 2.7.1)
+
+The 2.7.2 bundle against the 2.7.1 bundle, in alternating order, on every row whose code
+gained a guard, plus untouched rows as controls. Four new `hotpath.bcyr` rows cover guarded
+paths no row timed: the triangle oscillator, the LFO tick, the gain-smoother step and a
+biquad redesign. Another session's test runs loaded the box for the first passes (load
+average 8–10), which doubled some rounds. The table is from a later pass at load 3, six
+rounds per side, giving each side's minimum and median.
+
+| row | guard | 2.7.1 min / med | 2.7.2 min / med |
+|-----|-------|----------------:|----------------:|
+| `osc_sample sine` | non-finite phase → 0 (first form; wrap below) | 47 / 51 ns | 47 / 52 ns |
+| `osc_sample triangle` (new) | phase, integrator (first form) | 39 / 40 ns | 38 / 41 ns |
+| `lfo tick sine` (new) | non-finite phase → 0 (first form) | 48 / 51 ns | 49 / 52 ns |
+| `gain smoother step` (new) | non-finite target skipped | 10 / 11 ns | 10 / 11 ns |
+| `biquad set_params` (new) | coefficient-sum test | 126 / 135 ns | 132 / 142 ns |
+| `moddelay stereo 512` | per-block increment test | 63.8 / 65.3 µs | 63.3 / 64.1 µs |
+| `conv 4k-ir st 512` | per-sample input test | 557.0 / 564.2 µs | 556.4 / 562.7 µs |
+| `biquad per-sample` (control) | — | 24 / 26 ns | 25 / 26 ns |
+| `svf lp stereo 512` (control) | — | 15.0 / 15.2 µs | 14.9 / 15.2 µs |
+| `delay stereo 512` (control) | — | 15.5 / 15.7 µs | 15.6 / 15.7 µs |
+| `eq 3-band stereo 512` (control) | — | 23.6 / 23.9 µs | 24.2 / 24.6 µs |
+
+- **Per-sample and per-block guards cost within noise:** ±1 ns per sample, under 1% per
+  block. The untouched control rows moved by as much (up to +2.3%).
+- **A biquad redesign costs 6 ns more (+5%)**, for the five-coefficient sum. It is paid per
+  `set_params`, not per sample.
+- **The finiteness tests read the exponent bits.** `(x & 0x7FF0000000000000) ==
+  0x7FF0000000000000` is true for a NaN or ±Inf. The first build used
+  `f64_lt(f64_abs(x), +Inf)`, and the triangle oscillator measured 40 → 44–45 ns. The bit
+  test brought it back to 2.7.1's figure.
+- **The oscillator and LFO phase wrap** (added after the table, at load 3–4, six rounds):
+  `osc_sample sine` 51 / 51 ns, `osc_sample triangle` 40 / 40 ns, `lfo tick sine` 52 / 51 ns
+  (2.7.1 / 2.7.2 minimums). The wrap's test is one integer compare of the sign and
+  exponent bits, `(phase >> 52) >= 0x3FF`. A first form, two float compares (≥ 1, then
+  < 0), cost both 2 ns a sample (40 → 42 ns, 51 → 53 ns).
+- `bench_compare.bcyr` (loaded box, six rounds): `r128 stereo_1s` +1.0%,
+  `dynamics mono_1s` −0.7%, `biquad_lp stereo_1s` +1.6% on minimums, all inside that
+  run's noise.
+
 ## 2.7.1 — the untaken refactors (isolated A/Bs, then against 2.7.0)
 
 Each refactor was measured on its own: the bundle just before it against the bundle with

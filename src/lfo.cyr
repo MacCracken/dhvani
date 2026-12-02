@@ -68,7 +68,13 @@ fn dhvani_lfo_tick(self) {
     }
     DhLfo_set_prev_phase(self, phase);
     var new_phase = f64_add(phase, f64_div(DhLfo_rate(self), DhLfo_sample_rate(self)));
-    if (f64_ge(new_phase, 1.0) == 1) { new_phase = f64_sub(new_phase, 1.0); }
+    # out of [0, 1) either way: wrap back in (2.7.2, user decision). The sign and exponent
+    # bits (>> is logical) are below 1.0's 0x3FF only for 0 <= phase < 1, so one test also
+    # catches -0, NaN and +-Inf. The oracle subtracts 1 once, so a rate at or above the
+    # sample rate grew the phase without bound and the output left -depth..depth, and a
+    # NaN or infinite rate (which validate() rejects) held it at NaN. In [1, 2) the wrap
+    # is the oracle's x - 1, bit for bit.
+    if ((new_phase >> 52) >= 0x3FF) { new_phase = dh_wrap01(new_phase); }
     DhLfo_set_phase(self, new_phase);
     return f64_mul(raw, DhLfo_depth(self));
 }
@@ -86,8 +92,13 @@ fn dhvani_lfo_reset(self) {
 
 # set_rate(rate) -- the rate in Hz; a negative or NaN rate becomes 0.
 fn dhvani_lfo_set_rate(self, rate) { DhLfo_set_rate(self, f64_max(rate, 0)); return 0; }
-# set_depth(depth) -- the output amplitude, clamped to 0..1.
-fn dhvani_lfo_set_depth(self, depth) { DhLfo_set_depth(self, f64_clamp(depth, 0, 1.0)); return 0; }
+# set_depth(depth) -- the output amplitude, clamped to 0..1. A NaN is refused: the depth
+# is kept and DHVANI_ERR_INVALID_PARAMETER returned (2.7.2; the oracle's clamp keeps it).
+fn dhvani_lfo_set_depth(self, depth) {
+    if (dh_is_nan(depth) == 1) { return DHVANI_ERR_INVALID_PARAMETER; }
+    DhLfo_set_depth(self, f64_clamp(depth, 0, 1.0));
+    return DHVANI_ERR_NONE;
+}
 # set_shape(shape) -- the waveform (a DH_LFO_* code).
 fn dhvani_lfo_set_shape(self, shape) { DhLfo_set_shape(self, shape); return 0; }
 
@@ -103,7 +114,7 @@ fn dhvani_lfo_depth(self) { return DhLfo_depth(self); }
 #inline
 #must_use
 fn dhvani_lfo_shape(self) { return DhLfo_shape(self); }
-# phase() -- the current phase in cycles (0..1 while rate < sample_rate).
+# phase() -- the current phase in cycles, 0..1 (wrapped at any rate since 2.7.2).
 #inline
 #must_use
 fn dhvani_lfo_phase(self) { return DhLfo_phase(self); }

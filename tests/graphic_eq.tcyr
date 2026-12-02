@@ -295,5 +295,13 @@ var uo2 = alloc_used();
 assert_eq(uo2 - uo1, 0, "steady-state process allocates 0 bytes");
 assert(uo1 - uo0 > 0, "sanity: building the input did allocate");
 
+# ---- set_band_refuses_nan (2.7.2) ----
+# The oracle's clamp keeps a NaN gain.
+test_group("set_band_refuses_nan");
+var gqn = dhvani_geq_settings_flat();
+dhvani_geq_settings_set_band(gqn, 3, 6.0);
+assert_eq(dhvani_geq_settings_set_band(gqn, 3, DH_NAN), DHVANI_ERR_INVALID_PARAMETER, "NaN refused");
+assert_eq(dhvani_geq_settings_band(gqn, 3), 6.0, "gain kept");
+
 var rc = assert_summary();
 syscall(60, rc);

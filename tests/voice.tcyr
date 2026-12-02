@@ -162,5 +162,14 @@ while (vj < 1000) {
 }
 assert_eq(alloc_used() - va0, 0, "1000 note_on/off/tick/free: 0 B");
 
+# ---- brightness_refuses_nan (2.7.2) ----
+# The oracle's clamp keeps a NaN brightness.
+test_group("brightness_refuses_nan");
+var vbn = dhvani_voice_new();
+dhvani_voice_apply_per_note_cc(vbn, 74, 0.25);
+assert_eq(dhvani_voice_apply_per_note_cc(vbn, 74, DH_NAN), DHVANI_ERR_INVALID_PARAMETER, "CC74 NaN refused");
+assert_eq(dhvani_voice_brightness(vbn), 0.25, "brightness kept");
+assert_eq(dhvani_voice_apply_per_note_cc(vbn, 1, DH_NAN), 0, "other controllers still ignored");
+
 var rc = assert_summary();
 syscall(60, rc);

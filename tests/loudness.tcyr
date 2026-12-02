@@ -174,5 +174,27 @@ assert_eq(lsame, 1, "sort_asc order bit-identical to insertion sort");
 var l2 = vec_new(); vec_push(l2, f64_neg(20.0)); vec_push(l2, f64_neg(10.0));
 assert_eq(dhvani_loudness_compute_lra(l2), ref_lra(l2), "2 blocks == reference");
 
+# ---- frames_past_storage_clamped (2.7.2) ----
+# Through 2.7.1 the block loop walked the frames field into vec_get's exit(1).
+test_group("frames_past_storage_clamped");
+var lfv = vec_new();
+var lfi = 0;
+while (lfi < 48000) {
+    var lfs = f64_mul(0.5, f64_sin(f64_div(f64_mul(f64_mul(2.0, F64_PI), f64_from(lfi)), 48.0)));
+    vec_push(lfv, lfs); vec_push(lfv, lfs);
+    lfi = lfi + 1;
+}
+var lgood = dhvani_loudness_measure_r128(dhvani_buffer_from_interleaved(lfv, 2, 48000));
+var lbadb = dhvani_buffer_from_interleaved(lfv, 2, 48000);
+DhAudioBuffer_set_frames(lbadb, 96000);
+var lbad = dhvani_loudness_measure_r128(lbadb);
+assert(lbad != 0, "a result");
+assert_eq(dhvani_r128_integrated_lufs(lbad), dhvani_r128_integrated_lufs(lgood), "integrated: the stored frames'");
+assert_eq(dhvani_r128_range_lu(lbad), dhvani_r128_range_lu(lgood), "range: the stored frames'");
+assert_eq(dhvani_r128_momentary_lufs(lbad), dhvani_r128_momentary_lufs(lgood), "momentary: the stored frames'");
+var lnegb = dhvani_buffer_from_interleaved(lfv, 2, 48000);
+DhAudioBuffer_set_channels(lnegb, 0 - 1);
+assert_eq(dhvani_loudness_measure_r128(lnegb), 0, "negative channels -> 0");
+
 var rc = assert_summary();
 syscall(60, rc);

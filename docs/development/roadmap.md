@@ -68,6 +68,13 @@
   This comes after 2.8.1, so each node wraps its processor's final form and is tested in
   both phase modes. Each amends its processor's ADR. The resampler stays outside the
   graph, which runs at one rate.
+
+  **Nodes must report live state first** (found by the 2.7.1 docs pass). A graph node's
+  `finished` flag and latency are fields fixed when the node is built, where rust-old's
+  `AudioNode` methods are asked each time. The pitch shift's latency moves with its
+  settings, and the denoiser and oversampler differ by mode. So a node needs a way to
+  report a changed latency, and the plan's compensation, fixed at compile time (ADR 005),
+  must follow it by a recompile and swap.
 - **2.8.3 — Close-out sweep.**
 
 ## 2.9.x — MIDI completeness (ADRs 012–015)

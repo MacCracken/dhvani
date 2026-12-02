@@ -48,9 +48,13 @@ fn dh_gsparams_copy(dst, src) {
 }
 
 # ---- GainSmoother ----
-# new(attack, release) -- clamps coeffs to [0,1]; current starts at 1.0.
+# new(attack, release) -- clamps coeffs to [0,1]; current starts at 1.0. 0 (null) for a
+# NaN attack or release (2.7.2): the oracle's clamp keeps it, and current goes NaN for
+# good on the first smooth().
 #must_use
 fn dhvani_gs_new(attack, release) {
+    if (dh_is_nan(attack) == 1) { return 0; }
+    if (dh_is_nan(release) == 1) { return 0; }
     var self = alloc(sizeof(DhGainSmoother));
     DhGainSmoother_set_params(self, dhvani_gsparams_new(f64_clamp(attack, 0, 1.0), f64_clamp(release, 0, 1.0)));
     DhGainSmoother_set_current(self, 1.0);
@@ -67,9 +71,12 @@ fn dhvani_gs_from_params(params) {
 }
 
 # smooth(target) -- converge toward target (attack coeff if decreasing, else
-# release); returns the new smoothed value.
+# release); returns the new smoothed value. A non-finite target is skipped: current is
+# kept and returned (2.7.2). In the oracle one NaN or Inf target leaves current NaN
+# for good.
 fn dhvani_gs_smooth(self, target) {
     var current = DhGainSmoother_current(self);
+    if ((target & 0x7FF0000000000000) == 0x7FF0000000000000) { return current; }   # exponent all ones: NaN or +-Inf
     var p = DhGainSmoother_params(self);
     var alpha = DhGainSmootherParams_release(p);
     if (f64_lt(target, current) == 1) { alpha = DhGainSmootherParams_attack(p); }
@@ -82,8 +89,14 @@ fn dhvani_gs_smooth(self, target) {
 #inline
 #must_use
 fn dhvani_gs_current(self) { return DhGainSmoother_current(self); }
-# reset(value) -- jump the smoothed gain to value (e.g. 1.0 on a track change).
-fn dhvani_gs_reset(self, value) { DhGainSmoother_set_current(self, value); return 0; }
+# reset(value) -- jump the smoothed gain to value (e.g. 1.0 on a track change). A
+# non-finite value is refused: current is kept and DHVANI_ERR_INVALID_PARAMETER
+# returned (2.7.2).
+fn dhvani_gs_reset(self, value) {
+    if (dhvani_is_finite(value) == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    DhGainSmoother_set_current(self, value);
+    return DHVANI_ERR_NONE;
+}
 # set_params(params) -- copy params into the smoother's own (not clamped or validated).
 fn dhvani_gs_set_params(self, params) { dh_gsparams_copy(DhGainSmoother_params(self), params); return 0; }
 # params() -- the smoother's own params handle (a write through it reaches the smoother).

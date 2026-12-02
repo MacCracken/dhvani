@@ -97,15 +97,16 @@ fn dhvani_routing_mid_side_decode() {
 }
 
 # apply(buf) -- route to a new buffer with `outputs` channels; 0 on channel
-# count mismatch.
+# count mismatch. A frames field past the storage is clamped to it (ADR 005).
 #must_use
 fn dhvani_routing_apply(self, buf) {
     var in_ch = DhAudioBuffer_channels(buf);
     var inputs = DhRoutingMatrix_inputs(self);
     if (in_ch != inputs) { return 0; }
-    var frames = DhAudioBuffer_frames(buf);
     var out_ch = DhRoutingMatrix_outputs(self);
     var samples = DhAudioBuffer_samples(buf);
+    var frames = DhAudioBuffer_frames(buf);
+    if (in_ch > 0) { frames = dh_imin(frames, vec_len(samples) / in_ch); }
     var gains = DhRoutingMatrix_gains(self);
     var output = dh_vec_zeros(frames * out_ch);
     var frame = 0;

@@ -196,5 +196,15 @@ assert_eq(env_same, 1, "envelope == spectrogram flux, bit for bit");
 assert(vec_len(env_s) > 4, "envelope has frames");
 assert_eq(dhvani_beat_onset_strength_envelope(evb, 2048, 0), 0, "hop 0 -> 0");
 
+# ---- position_out_of_range_is_minus_one (2.7.2) ----
+# Through 2.7.1 position(i) reached vec_get's exit(1) for i outside 0..count.
+test_group("position_out_of_range_is_minus_one");
+var bpp = vec_new();
+vec_push(bpp, 100); vec_push(bpp, 200);
+var bpr = dhvani_beat_make_result(120.0, 0.5, bpp);
+assert_eq(dhvani_beat_position(bpr, 0 - 1), 0 - 1, "position(-1) -> -1");
+assert_eq(dhvani_beat_position(bpr, 2), 0 - 1, "position(count) -> -1");
+assert_eq(dhvani_beat_position(bpr, 1), 200, "position(1) reads");
+
 var rc = assert_summary();
 syscall(60, rc);

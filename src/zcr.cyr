@@ -5,13 +5,17 @@
 #derive(accessors)
 struct DhZcrResult { rate_hz; per_channel; total_crossings; }
 
-# zero_crossing_rate(buf) -> result handle, or 0 if fewer than 2 frames.
+# zero_crossing_rate(buf) -> result handle, or 0 if fewer than 2 frames or a negative
+# channel count. A frames field past the storage is clamped to it (ADR 005). A 0-channel
+# buffer gives a NaN rate, as the oracle's 0 / 0.
 #must_use
 fn dhvani_zcr_compute(buf) {
-    var frames = DhAudioBuffer_frames(buf);
-    if (frames < 2) { return 0; }
     var ch = DhAudioBuffer_channels(buf);
+    if (ch < 0) { return 0; }
     var samples = DhAudioBuffer_samples(buf);
+    var frames = DhAudioBuffer_frames(buf);
+    if (ch > 0) { frames = dh_imin(frames, vec_len(samples) / ch); }
+    if (frames < 2) { return 0; }
     var per_channel = vec_new();
     var total = 0;
     var c = 0;
@@ -52,6 +56,6 @@ fn dhvani_zcr_rate_hz(self) { return DhZcrResult_rate_hz(self); }
 #inline
 #must_use
 fn dhvani_zcr_total_crossings(self) { return DhZcrResult_total_crossings(self); }
-# per-channel rate at index c.
+# per-channel rate at index c; NaN for c out of range.
 #must_use
-fn dhvani_zcr_per_channel(self, c) { return vec_get(DhZcrResult_per_channel(self), c); }
+fn dhvani_zcr_per_channel(self, c) { return dh_vec_at_or(DhZcrResult_per_channel(self), c, DH_NAN); }

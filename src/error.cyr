@@ -83,6 +83,14 @@ fn dh_in_range(x, lo, hi) {
     return 1;
 }
 
+# 1 iff x is a NaN (the one value not equal to itself). A setter that clamps a value into
+# range refuses a NaN with it: f64_clamp passes a NaN through unchanged (2.7.2, ADR 005).
+#must_use
+fn dh_is_nan(x) {
+    if (f64_eq(x, x) == 0) { return 1; }
+    return 0;
+}
+
 # Rust's `x % 1.0` (fmod: the remainder keeps the dividend's sign; NaN and +-Inf give
 # NaN). For |x| < 2^52, x - trunc(x) IS that remainder, exactly: the fractional part is
 # representable and the subtraction rounds nothing. From 2^52 up x is an integer and the
@@ -92,6 +100,31 @@ fn dh_in_range(x, lo, hi) {
 fn dh_fmod1(x) {
     var r = f64_sub(x, f64_trunc(x));
     if (f64_eq(r, 0) == 1) { return x & 0x8000000000000000; }
+    return r;
+}
+
+# Element i of vec v, or `missing` when i is outside 0 .. len - 1 (negative included).
+# The result accessors answer with it where the oracle indexes a public field and
+# panics: never let a public entry point reach vec_get's exit(1) (2.7.2, ADR 005).
+#must_use
+fn dh_vec_at_or(v, i, missing) {
+    if (i < 0) { return missing; }
+    if (i >= vec_len(v)) { return missing; }
+    return vec_get(v, i);
+}
+
+# A phase that a step took out of [0, 1) wrapped back in: x - floor(x), whether the
+# step went past 1 by any number of cycles or below 0, and 0 for a NaN or +-Inf. For x
+# in [1, 2) that is x - 1 exactly, the oracle's single subtract, so a frequency below
+# the sample rate keeps its bits. The oscillator and the LFO wrap with it (2.7.2): the
+# oracle subtracts 1 once, so a frequency at or above the sample rate grew the phase
+# without bound, and a negative one ran it down for ever.
+#must_use
+fn dh_wrap01(x) {
+    if ((x & 0x7FF0000000000000) == 0x7FF0000000000000) { return 0; }   # NaN or +-Inf
+    var r = f64_sub(x, f64_floor(x));
+    # a tiny negative x rounds r up to 1.0, which is a whole cycle
+    if (f64_ge(r, 1.0) == 1) { return 0; }
     return r;
 }
 

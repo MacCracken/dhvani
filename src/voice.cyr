@@ -122,9 +122,11 @@ fn dhvani_voice_frequency(v) {
 }
 
 # apply_per_note_cc -- only CC#74 (brightness) is handled; others ignored.
-# value clamped to [0, 1].
+# value clamped to [0, 1]. A NaN value is refused: brightness is kept and
+# DHVANI_ERR_INVALID_PARAMETER returned (2.7.2; the oracle's clamp keeps it).
 fn dhvani_voice_apply_per_note_cc(v, controller, value_normalized) {
     if (controller == 74) {
+        if (dh_is_nan(value_normalized) == 1) { return DHVANI_ERR_INVALID_PARAMETER; }
         DhVoice_set_brightness(v, f64_clamp(value_normalized, 0, 1.0));
     }
     return 0;

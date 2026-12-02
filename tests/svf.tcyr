@@ -29,8 +29,8 @@ fn copy_vec(src) {
     while (i < n) { vec_push(d, vec_get(src, i)); i = i + 1; }
     return d;
 }
-# 1 unless x < lo or x > hi (so a NaN x passes)
-fn in_range(x, lo, hi) { if (f64_lt(x, lo) == 1) { return 0; } if (f64_gt(x, hi) == 1) { return 0; } return 1; }
+# 1 iff lo <= x <= hi; a NaN x is outside (dh_in_range; the negated form let one pass)
+fn in_range(x, lo, hi) { return dh_in_range(x, lo, hi); }
 
 # ---- lowpass_attenuates_highs ----
 test_group("lowpass_attenuates_highs");
@@ -298,6 +298,38 @@ assert_eq(sx_nf, 1, "the next block is finite");
 var sx_st = vec_get(DhSvfFilter_states(sx_n), 0);
 assert_eq(DhSvfState_ic1eq(sx_st), 0, "ic1eq cleared");
 assert_eq(DhSvfState_ic2eq(sx_st), 0, "ic2eq cleared");
+
+# ---- non_finite_design_is_thru (2.7.2) ----
+# A NaN frequency, or a NaN / infinite gain, made the coefficients NaN (the oracle's too),
+# so every later output was NaN. Such a design now passes the signal through.
+# 1 iff svf f leaves n samples of a 440 Hz sine unchanged, bit for bit
+fn sv_is_thru(f, n) {
+    var b = make_sine(440.0, 44100, n);
+    dhvani_svf_process(f, b);
+    var ref = make_sine_vec(440.0, 44100, n);
+    var i = 0;
+    while (i < n) {
+        if (vec_get(DhAudioBuffer_samples(b), i) != vec_get(ref, i)) { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+test_group("non_finite_design_is_thru");
+assert_eq(sv_is_thru(dhvani_svf_new(DH_SVF_LOWPASS, DH_NAN, 0.707, 0, 44100, 1), 256), 1, "NaN freq -> thru");
+assert_eq(sv_is_thru(dhvani_svf_new(DH_SVF_PEAK, 1000.0, 1.0, DH_NAN, 44100, 1), 256), 1, "peak, NaN gain -> thru");
+var svhs = dhvani_svf_new(DH_SVF_HIGHSHELF, 1000.0, 0.707, DH_POS_INF, 44100, 1);
+assert_eq(sv_is_thru(svhs, 256), 1, "shelf, +Inf gain -> thru");
+assert_eq(sv_is_thru(dhvani_svf_new(DH_SVF_LOWPASS, 1000.0, 0.707, 0, 44100, 1), 256), 0, "a real design filters");
+var svr = dhvani_svf_new(DH_SVF_LOWPASS, DH_NAN, 0.707, 0, 44100, 1);
+dhvani_svf_set_frequency(svr, 1000.0);
+assert_eq(sv_is_thru(svr, 256), 0, "a later good frequency leaves thru");
+
+# ---- set_mix_refuses_nan (2.7.2) ----
+test_group("set_mix_refuses_nan");
+var svm = dhvani_svf_new(DH_SVF_LOWPASS, 1000.0, 0.707, 0, 44100, 1);
+assert_eq(dhvani_svf_set_mix(svm, 0.5), DHVANI_ERR_NONE, "0.5 accepted");
+assert_eq(dhvani_svf_set_mix(svm, DH_NAN), DHVANI_ERR_INVALID_PARAMETER, "NaN refused");
+assert_eq(dhvani_svf_mix(svm), 0.5, "mix kept");
 
 var rc = assert_summary();
 syscall(60, rc);

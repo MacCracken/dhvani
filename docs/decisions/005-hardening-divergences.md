@@ -2,7 +2,8 @@
 
 ## Status
 **Accepted** (2026-11-18, dhvani 2.3.3). Extended with the MIDI 1.0 → 2.0 upscaling
-section, which shipped in 2.3.4, and with the 2.6.3 section (the 2.6.x close-out sweep).
+section, which shipped in 2.3.4, with the 2.6.3 section (the 2.6.x close-out sweep), and
+with the 2.7.2 section (what the 2.7.1 docs pass found).
 
 ## Context
 
@@ -194,6 +195,77 @@ regression test that fails on the 2.6.2 sources.
   So one second of 44.1 → 48 kHz came out as 48001 frames, and 147 frames as 161. The
   length is now ceil(frames × target / source) in integers: 48000 and 160.
 
+### Added in 2.7.2 (what the 2.7.1 docs pass found)
+
+Agents reading every function for its doc comment in 2.7.1 reported these. Each was then
+checked in the code and the oracle, and the classes were swept for every member, not just
+the ones reported. Each fix has a regression test that fails without it.
+- **Result accessors no longer abort.**
+  - `waveform_min` / `max`, `zcr_per_channel`, `beat_position`, `onset_position` /
+    `strength`, `spectrum_magnitude` and `spectrogram_frame` indexed straight into
+    `vec_get`, as the oracle indexes its public fields (and panics).
+  - An index out of range, negative included, now answers NaN for a float, −1 for an
+    integer and 0 for a handle, as the other accessors already did.
+  - Helpers the oracle keeps private (convolution's `process_block`, key's
+    `pearson_correlation`, beat's autocorrelation and peak picking) are not entry points.
+    Their callers pass valid indices.
+- **More buffers are clamped to their storage** (the shapes rule above).
+  - zcr, R128 loudness, `interleaved_to_planar`, `stereo_to_mono`,
+    `downmix_5_1_to_stereo` and `routing_apply` walked a frames field past the storage
+    into `vec_get`.
+  - `analyze_dynamics` already clamped its reads, but divided its sums by the frames
+    field, so such a buffer's RMS and LUFS came out low. It divides by the frames read,
+    and reports those as its frame count.
+- **NaN parameters.** A clamp passes a NaN through (`f64_clamp`, as Rust's `f32::clamp`),
+  and a stored NaN parameter makes every later output NaN.
+  - **Setters that clamp refuse a NaN.** The value stays as it was, and the call returns
+    `DHVANI_ERR_INVALID_PARAMETER` where it returned 0. These are:
+    - `set_mix` on the biquad, svf, EQ and convolution;
+    - the LFO's `set_depth`, the graphic EQ's `set_band`, and CC 74 brightness;
+    - the modulated delay's `set_params`, for feedback and mix.
+  - **Constructors that clamp refuse a NaN with 0:** `delay_new` and `moddelay_new`
+    (feedback, mix), `conv_new` (mix) and `gs_new` (attack, release).
+  - **A biquad or svf design whose coefficients come out non-finite is a pass-through**,
+    as a too-low rate already was. A NaN frequency or a NaN or infinite gain gives one.
+    The EQ, graphic EQ, de-esser and K-weighting all design through the biquad.
+  - **`deesserparams_validate` rejects NaN.** The oracle's `freq_hz <= 0.0`,
+    `reduction_db < 0.0` and `q <= 0.0` let one through.
+  - **The modulated delay's `process` reads its line's clamped feedback and mix.** The
+    oracle clamps them onto the line in `set_params`, but `process` reads the raw params,
+    so a feedback above 1 ran away. A non-finite LFO increment (a NaN or infinite rate)
+    is 0, so the phase cannot go NaN.
+  - **The MIDI route keeps its note bounds in 0..127.** A negative bound was stored as
+    given; the oracle's `u8` cannot hold one.
+- **More state keeps a bad value out** (the first rule above).
+  - **Convolution.** A non-finite input sample enters the input block (the dry path and
+    the FFT) as 0, and a non-finite IR sample is read as 0. In the oracle the first makes
+    the wet output NaN for the IR's whole length, and the second for good. The output is
+    the output for 0 there, bit for bit.
+  - **Gain smoother.** A non-finite target is skipped: current is kept and returned.
+    `reset()` refuses a non-finite value. In the oracle one NaN or Inf target leaves
+    current NaN for good.
+  - **Oscillator and LFO.** A phase, or the triangle's integrator, that went non-finite
+    restarts at 0, where a fresh one starts. In the oracle one NaN or infinite frequency
+    holds it at NaN.
+- **Oscillator and LFO phases wrap at any frequency (user decision, 2026-12-02).**
+  - **The oracle** subtracts 1 once when the phase reaches 1. So at or above the sample
+    rate the phase grew without bound, and the saw, square and triangle left −1..1: the
+    oracle's square at 1.7× the rate reached 10.4 by its 8th sample. A negative frequency
+    ran the phase down for ever. `tests/oscillator.tcyr` had pinned that square since
+    2.3.2.
+  - **Now** a phase that leaves [0, 1) either way wraps back as x − floor(x)
+    (`dh_wrap01`, error.cyr), and a non-finite one restarts at 0.
+    - A frequency past the sample rate aliases as a sampled one does: a sine at the rate
+      + 440 Hz plays the 440 Hz sine.
+    - A negative frequency runs the phase backwards.
+  - **Below the sample rate nothing changes.** In [1, 2) the wrap is the oracle's x − 1,
+    bit for bit. The first two samples of the old pinned case (phases 0 and 0.7) are
+    still the oracle's. The test now pins the wrapped phase sequence.
+  - **Cost: none measurable.** One integer test of the sign and exponent bits,
+    `(phase >> 52) >= 0x3FF`, covers ≥ 1, negative, NaN and ±Inf. It replaces the
+    oracle's float compare. A two-compare form cost the triangle oscillator and the LFO
+    2 ns a sample (`BENCHMARKS.md`, 2.7.2).
+
 ### Convolution streams with one block of latency (user decision, 2026-11-18)
 
 - **The oracle's timing.** It writes a block's output only when that block completes,
@@ -242,6 +314,9 @@ regression test that fails on the 2.6.2 sources.
 ### Not changed (parity kept, documented)
 - **clamp / noise_gate** pass NaN through, as the oracle's scalar and NEON paths do. Its
   x86 SIMD path did not, and it was inconsistent across platforms.
+- **ADSR with an infinite stage time** (checked in 2.7.2). `f64_to` saturates (+Inf gives
+  `INT64_MAX`), so the stage never ends, as the oracle's saturating `as u64` makes it.
+- **zcr of a 0-channel buffer** is a NaN rate, the oracle's 0 / 0.
 
 ## Consequences
 

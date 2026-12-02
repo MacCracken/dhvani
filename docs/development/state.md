@@ -5,6 +5,30 @@
 
 ## Version
 
+**2.7.2** — **Hardening: what the 2.7.1 docs pass found** (ADR 005, 2.7.2 section).
+- Each report was checked against the code and the oracle, and each class swept for every
+  member.
+- **Fixed:**
+  - eight result accessors and six buffer walks that could reach `vec_get`'s `exit(1)`;
+  - `analyze_dynamics` dividing by a frames field past the storage;
+  - NaN parameters through a clamp. Setters refuse them, constructors return 0, and a
+    non-finite filter design is a pass-through;
+  - the de-esser's NaN-accepting `validate`;
+  - the modulated delay reading its raw feedback and mix;
+  - non-finite values persisting in the convolution, the gain smoother, the oscillator and
+    the LFO;
+  - negative MIDI route bounds.
+- **Oscillator and LFO phases wrap at any frequency** (user decision; this reverses the
+  2.3.2 pin of the oracle's runaway square). Below the sample rate the output is the same
+  bits.
+- **Kept at parity:** ADSR with an infinite stage time (already the oracle's behaviour).
+- **For 2.8.2:** graph nodes must report a changed latency.
+- +141 assertions. Of 50 mutants, 44 were caught; the 6 survivors were resolved (checks
+  folded, a line dropped, a test added). The 25 re-run and wrap mutants were all caught. Finite,
+  in-range input gives the same bits as 2.7.1.
+- **Bench:** guards cost ±1 ns per sample (within noise). A biquad redesign costs 6 ns
+  more (+5%).
+
 **2.7.1** — **The 2.6.3 sweep's untaken refactors and the docs debt.**
 - **Refactors:** each kept only with bit-identical output and a win in an isolated bench
   A/B.
@@ -322,6 +346,9 @@ externalized from the dist like the Wave F siblings; stdlib gained only `hashmap
 (the dictionary `map_*`) — not `mmap`/`bayan` (unreachable, DCE-prune). Parity `tests/g2p.tcyr` (14 one-for-one) +
 `tests/bundle_g2p.tcyr`. **Full CI suite: 1692 assertions across 64 top-level
 suites, all green on 6.4.12** (+ `tests/hw/device.tcyr`, HW-gated, excluded from CI).
+**As of 2.7.2: 77 suites green on 6.7.18**: 4,306 assertions headless (the CI shape).
+- New since 2.7.1: +141 across 23 suites, one regression test per hardening fix.
+
 **As of 2.7.1: 77 suites green on 6.7.18**: 4,165 assertions headless (the CI shape).
 - New since 2.7.0: +2 `tests/resample_hq.tcyr`, +3 `tests/midi_sync.tcyr`, +7 `tests/mpe.tcyr`.
 
@@ -429,8 +456,8 @@ Per-module parity ledger + conventions: [`port-audit.md`](port-audit.md).
 
 One `tests/<module>.tcyr` per ported module, each Rust `#[test]` ported one-for-one
 (serde round-trip + Display tests dropped), plus the integration / dsp-reference /
-proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **77 suites, 4,137
-assertions headless** (4,005 at 2.6.2, 3,911 at 2.6.1, 3,809 at 2.6.0, 3,715 at 2.5.3, 3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
+proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **77 suites, 4,306
+assertions headless** (4,165 at 2.7.1, 4,153 at 2.7.0, 4,137 at 2.6.3, 4,005 at 2.6.2, 3,911 at 2.6.1, 3,809 at 2.6.0, 3,715 at 2.5.3, 3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
 tests, dropped while only the scalar path existed, are ported since 2.3.2.
 
 ## Next
@@ -447,9 +474,9 @@ roadmap says why):
 - **2.11.x, formats and spatial audio.**
 
 Each feature line closes with a sweep. The 2.7.x debt line is done: 2.7.0 (the vocoder's
-window-sized scratch) and 2.7.1 (the untaken refactors and the docs debt), and
-`cyrius audit` passes whole. Next is **2.8.0, the streaming resampler** (2.8.x, the live
-path).
+window-sized scratch), 2.7.1 (the untaken refactors and the docs debt) and 2.7.2 (the
+hardening gaps the docs pass found), and `cyrius audit` passes whole. Next is **2.8.0,
+the streaming resampler** (2.8.x, the live path).
 
 Waiting on something outside dhvani (2.x.x):
 - `voice_synth/bhava_bridge`, until bhava ports;

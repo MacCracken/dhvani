@@ -119,12 +119,13 @@ fn dhvani_loudness_compute_lra(blocks) {
 }
 
 # Measure EBU R128 integrated loudness. Returns an R128Loudness handle, or 0
-# (null) on error (empty buffer / zero channels).
+# (null) on error (empty buffer / zero or negative channels). A frames field past the
+# storage is clamped to it (ADR 005).
 #must_use
 fn dhvani_loudness_measure_r128(buf) {
     var samples = DhAudioBuffer_samples(buf);
     if (vec_len(samples) == 0) { return 0; }
-    if (DhAudioBuffer_channels(buf) == 0) { return 0; }
+    if (DhAudioBuffer_channels(buf) < 1) { return 0; }
 
     var sr = DhAudioBuffer_sample_rate(buf);
     var ch = DhAudioBuffer_channels(buf);
@@ -139,7 +140,7 @@ fn dhvani_loudness_measure_r128(buf) {
     if (hop_samples < 1) { hop_samples = 1; }
 
     var block_loudness = vec_new();
-    var frames = DhAudioBuffer_frames(buf);
+    var frames = dh_imin(DhAudioBuffer_frames(buf), vec_len(filtered) / ch);
     var pos = 0;
     while ((pos + block_samples) <= frames) {
         var mean_sq = 0;

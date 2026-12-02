@@ -81,14 +81,23 @@ fn dhvani_midiroute_new(channel_filter, velocity_curve, velocity_fixed, note_min
     DhMidiRoute_set_channel_filter(self, dh_midiroute_clamp_channel(channel_filter));
     DhMidiRoute_set_velocity_curve(self, dh_midiroute_curve_code(velocity_curve));
     DhMidiRoute_set_velocity_fixed(self, velocity_fixed);
-    var lo = note_min;
+    dh_midiroute_store_range(self, note_min, note_max);
+    return self;
+}
+
+# Store the note range: both bounds clamped to 0..127, then max raised to min if below
+# it (which also lifts a negative max). The oracle's u8 bounds cannot be negative;
+# through 2.7.1 a negative bound was stored as given (2.7.2).
+fn dh_midiroute_store_range(self, min, max) {
+    var lo = min;
+    if (lo < 0) { lo = 0; }
     if (lo > 127) { lo = 127; }
-    var hi = note_max;
+    var hi = max;
     if (hi > 127) { hi = 127; }
     if (hi < lo) { hi = lo; }
     DhMidiRoute_set_note_min(self, lo);
     DhMidiRoute_set_note_max(self, hi);
-    return self;
+    return 0;
 }
 
 # passthrough -- all events unmodified: no channel filter, Linear, full range.
@@ -139,14 +148,7 @@ fn dhvani_midiroute_set_velocity_curve(self, velocity_curve, velocity_fixed) {
 
 # set_note_range -- clamp to 0..127 with min <= max.
 fn dhvani_midiroute_set_note_range(self, min, max) {
-    var lo = min;
-    if (lo > 127) { lo = 127; }
-    var hi = max;
-    if (hi > 127) { hi = 127; }
-    if (hi < lo) { hi = lo; }
-    DhMidiRoute_set_note_min(self, lo);
-    DhMidiRoute_set_note_max(self, hi);
-    return 0;
+    return dh_midiroute_store_range(self, min, max);
 }
 
 # 1 iff `event` passes the channel filter and the note range.

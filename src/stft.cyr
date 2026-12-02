@@ -49,11 +49,11 @@ fn dhvani_spectrogram_frame_time(self, frame) {
     return f64_mul(f64_from(frame), DhSpectrogram_time_resolution(self));
 }
 
-# the magnitude `vec` for one frame index.
+# the magnitude `vec` for one frame index; 0 (null) for a frame out of range.
 #inline
 #must_use
 fn dhvani_spectrogram_frame(self, frame) {
-    return vec_get(DhSpectrogram_frames(self), frame);
+    return dh_vec_at_or(DhSpectrogram_frames(self), frame, 0);
 }
 
 # ---- Hann window builder: 0.5 * (1 - cos(2*pi*i/(window_size-1))) ----
