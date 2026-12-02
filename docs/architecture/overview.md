@@ -34,6 +34,7 @@ src/
 ├── g711.cyr           G.711 A-law / µ-law codecs and converters, 16-bit scale (2.6.0, ADR 016)
 ├── resample.cyr       Linear + sinc resampling (Blackman-Harris window)
 ├── resample_hq.cyr    Multi-stage resampling: halfband stages + a polyphase stage, to a stated spec (2.6.1, ADR 017)
+├── oversample.cyr     Streaming 2x / 4x oversampling for nonlinear stages + a tanh saturator (2.6.2, ADR 018)
 ├── dither.cyr         Dither for bit-depth reduction
 │   dsp layer
 ├── dsp.cyr            noise_gate, hard_limiter, normalize, dB conversions

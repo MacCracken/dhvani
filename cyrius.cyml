@@ -44,6 +44,7 @@ modules = [
     "src/dither.cyr",
     "src/resample.cyr",
     "src/resample_hq.cyr",      # 2.6.1: multi-stage resampling, halfband + polyphase (resample)
+    "src/oversample.cyr",       # 2.6.2: streaming 2x / 4x oversampling + tanh saturator (resample_hq)
     "src/waveform.cyr",
     "src/zcr.cyr",
     "src/pan.cyr",

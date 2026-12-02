@@ -1,0 +1,110 @@
+# ADR 018: Nonlinear stages run inside a streaming 2× / 4× halfband oversampler with a whole-frame latency
+
+## Status
+**Accepted** (2026-12-01, 2.6.2). This is the third item of the 2.6.x "Formats and sample
+rates" line (`roadmap.md`): a 2× / 4× oversampling wrapper for the nonlinear stages
+(limiter, saturation). rust-old has no oversampling, so there is no oracle. The filters
+are ADR 017's halfbands; the checks measure what oversampling is for.
+
+## Context
+
+A nonlinear stage makes harmonics. At the base rate, any harmonic above the Nyquist
+frequency folds back into the band as an inharmonic alias. Clipping a full-scale 9 kHz
+tone at 44.1 kHz puts its 3rd harmonic (27 kHz) at 17.1 kHz, only 17 dB down. dhvani has
+three such stages:
+- **`dhvani_dsp_hard_limiter`**, a clamp.
+- **The envelope limiter (`dhvani_lim_process`).** Its attack is instant and its
+  safety net is a hard clamp.
+- **A saturator**, which the roadmap names but dhvani did not have.
+
+Running a stage at 2× or 4× the rate leaves room above the base band for its harmonics,
+and the filter coming back down removes them before they can fold. The wrapper has to:
+- run in real time, with state across blocks of any size and no allocation per block;
+- hand the stage a normal buffer, so the existing processors run unchanged;
+- report its latency as a whole number of frames, for the graph's delay compensation.
+
+## Decision
+
+1. **`DhOversampler`**, a streaming processor (`dhvani_oversampler_new(factor, channels,
+   max_block, quality)`, factor 2 or 4).
+   - `up(buf)` returns the block at factor × the rate, in a buffer the oversampler owns
+     and reuses. Its vec length is set to exactly the block, so processors that walk the
+     vec (`dhvani_dsp_hard_limiter`) see only it.
+   - `down(buf)` filters and decimates that buffer back into `buf`. It refuses a block
+     whose frame count, or a top buffer whose frame count, no longer matches the
+     `up()`.
+   - `process(buf, fp, state)` runs up, `fp(state, top)` and down, in chunks of
+     max_block, so any block length goes. `fp` has the signature of
+     `dhvani_lim_process(self, buf)`, so the limiter, the saturator and any processor
+     with that shape plug in directly. A null `fp` runs the filters alone.
+2. **The filters are ADR 017's halfbands**, to the same spec per quality (60 / 100 /
+   130 dB, flat to 0.80 / 0.90 / 0.95 of the base Nyquist), designed 20 dB beyond it.
+   - **2×** is one halfband pair. Its transition runs from P to (2 − P) of the base
+     Nyquist, so a harmonic folding into the passband is at least A dB down.
+   - **4×** adds an inner pair between 2× and 4×. Its transition runs from P to (4 − P),
+     which is wide, so the pair is short: half-length 15 at GOOD (8 non-zero taps a side),
+     against 79 for the outer pair (40).
+3. **The streaming stages.**
+   - **Up:** an output pair m is emitted (hl + 1) / 2 inputs after x[m] arrives. The even
+     output is x[m] itself, and the odd one is the halfband interpolation.
+   - **Down:** an output is the halfband centred hl samples before the newest input of
+     each pair. Pairs start on even samples, so that centre is always even.
+   - **State:** each stage keeps only its input history, per channel, sized at `new()`.
+4. **Latency is a whole number of base frames**, reported by `latency_frames()`.
+   - **2×:** the up and down delays add to 2·hl at the 2× rate, which is hl base frames
+     (79 at GOOD).
+   - **4×:** the delays add to 4·hl1 + 2·hl2 at the 4× rate. hl2 is odd, so that is half a
+     base frame short of whole, and a 2-sample delay at the 4× rate rounds it up. The
+     latency is hl1 + (hl2 + 1) / 2 (87 at GOOD).
+   - **With nothing in the middle**, the chain is a pure delay of exactly that many
+     frames, within the spec, up to the passband edge.
+5. **`DhSaturator`:** y = tanh(drive · x), with drive in (0, 100]. Output stays in
+   (−1, 1). A non-finite sample comes out as 0, per CLAUDE.md's rule that a bad sample
+   must not persist. It is a processor with the same signature, for use alone or inside
+   the oversampler.
+
+## Verification (`tests/oversample.tcyr`)
+
+**Aliasing**, measured on a full-scale 9 kHz tone at 44.1 kHz, GOOD:
+
+| stage | alias | 1× | 2× | 4× |
+|-------|-------|---:|---:|---:|
+| clip at 0.5 | 3rd harmonic → 17.1 kHz | −17.2 dB | −155 dB | −192 dB |
+| clip at 0.5 | 9th harmonic → 7.2 kHz | −37.2 dB | −37.2 dB | −156 dB |
+| tanh, drive 8 | 3rd harmonic → 17.1 kHz | −7.9 dB | −139 dB | −149 dB |
+
+The 9th harmonic (81 kHz) is past the 2× Nyquist, so it still folds at 2×: that is the
+case for 4×. A symmetric clip has only odd harmonics, and none of them aliases onto 17.1
+or 7.2 kHz at the 2× or 4× rate, so the two frequencies isolate the folds being measured.
+
+**The rest:**
+- an impulse peaks exactly `latency_frames()` later, at every factor and quality;
+- the identity chain matches the input delayed by that latency, within the spec;
+- random block sizes, a block past max_block, and empty blocks in the stream all give
+  the same bits as one block;
+- reset gives a new oversampler's state;
+- stereo is bit for bit each channel alone;
+- 0 bytes per block;
+- the limiter at 4×, built at the top rate, holds a full-scale tone to its −6 dB
+  ceiling.
+
+**Mutation check:** 32 mutants, all caught. 28 fail assertions. The other 4 crash the
+test process (segfault or divide-by-zero): they remove the guards that exist to prevent
+that crash (the factor and channel checks, the frames-to-storage hold, and `up`'s
+max_block check).
+
+## Consequences
+
+- **Cost** (`BENCHMARKS.md`, 2.6.2): 512 stereo frames through the 2× GOOD oversampler
+  with a saturator take about 0.4 ms, against 13 µs for the saturator alone. That is
+  about 4% of one core at 48 kHz; at 4×, about 0.63 ms. DRAFT's shorter filters cost
+  less.
+- **The stage runs at the top rate.** A processor with rate-dependent settings
+  (the limiter's release, a filter) must be built at factor × the base rate.
+- **Latency:** 79 frames at 2× GOOD, 1.8 ms at 44.1 kHz. A graph using the wrapper
+  compensates it like any node's latency.
+- **Not done, demand-gated:**
+  - minimum-phase (IIR allpass) halfbands for near-zero latency, at the cost of phase
+    distortion;
+  - 8× and beyond;
+  - a graph-node form of the wrapper.

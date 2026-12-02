@@ -5,6 +5,13 @@
 
 ## Version
 
+**2.6.2** — **Oversampled DSP** (`src/oversample.cyr`, ADR 018).
+- **`DhOversampler`:** streaming 2× / 4× with up / down / process(fp, state), on 2.6.1's
+  halfbands. Its latency is a whole number of frames, and it allocates nothing per block.
+- **`DhSaturator`:** tanh with a drive.
+- **Measured:** a clipped 9 kHz tone's 17.1 kHz alias falls from −17 dB to −155 dB at 2×.
+- No dependency or toolchain change. The planned 2.6.x items are done.
+
 **2.6.1** — **High sample rates** (`src/resample_hq.cyr`, ADR 017).
 - **`dhvani_resample_multistage`:** halfband ÷2 / ×2 stages plus at most one exact-phase
   polyphase stage. Each quality has a stated spec (60 / 100 / 130 dB, flat to 0.80 / 0.90
@@ -258,6 +265,9 @@ externalized from the dist like the Wave F siblings; stdlib gained only `hashmap
 (the dictionary `map_*`) — not `mmap`/`bayan` (unreachable, DCE-prune). Parity `tests/g2p.tcyr` (14 one-for-one) +
 `tests/bundle_g2p.tcyr`. **Full CI suite: 1692 assertions across 64 top-level
 suites, all green on 6.4.12** (+ `tests/hw/device.tcyr`, HW-gated, excluded from CI).
+**As of 2.6.2: 77 suites green on 6.7.18**: 4,005 assertions headless (the CI shape).
+- New since 2.6.1: `tests/oversample.tcyr` (92) and +2 bundle.
+
 **As of 2.6.1: 76 suites green on 6.7.18**: 3,911 assertions headless (the CI shape).
 - New since 2.6.0: `tests/resample_hq.tcyr` (84), `tests/high_rate.tcyr` (17) and +1 bundle.
 
@@ -315,11 +325,11 @@ constants (`DB_SCALE`/`DB_EXP`/`DB_GAIN_EXP`) encoding a wrong `ln(10)` — ~0.0
 error across 8 dhvani DSP modules. Fixed upstream (abaco 2.3.2), re-vendored;
 `dsp_reference` now tests the real shipped dB path.
 
-**Bundle:** `[lib].modules` = all 64 modules in L0→L4 order: 54 ports, plus the 2.3.4
+**Bundle:** `[lib].modules` = all 65 modules in L0→L4 order: 54 ports, plus the 2.3.4
 multiband compressor, the 2.4.0 vocoder, the 2.4.1 stretcher, the 2.4.2 suppressor, the
 2.5.0 SMF module, the 2.5.1 sync module, the 2.5.2 SysEx module, the 2.5.3 MPE module, the
-2.6.0 G.711 module and the 2.6.1 multistage resampler. `cyrius distlib` → `dist/dhvani.cyr`
-(18.9k lines at 2.6.1). It **externalizes abaco + the 10 siblings**
+2.6.0 G.711 module, the 2.6.1 multistage resampler and the 2.6.2 oversampler.
+`cyrius distlib` → `dist/dhvani.cyr` (19.3k lines at 2.6.2). It **externalizes abaco + the 10 siblings**
 — dhvani ships only its own auditable code; a consumer links the siblings for the
 features it uses (unused refs DCE-prune). Validated by `tests/bundle.tcyr` (core:
 abaco+dist) + `tests/bundle_synth.tcyr` (synthesis feature: naad chain+abaco+dist).
@@ -353,15 +363,16 @@ Per-module parity ledger + conventions: [`port-audit.md`](port-audit.md).
 
 One `tests/<module>.tcyr` per ported module, each Rust `#[test]` ported one-for-one
 (serde round-trip + Display tests dropped), plus the integration / dsp-reference /
-proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **76 suites, 3,911
-assertions headless** (3,809 at 2.6.0, 3,715 at 2.5.3, 3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
+proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **77 suites, 4,005
+assertions headless** (3,911 at 2.6.1, 3,809 at 2.6.0, 3,715 at 2.5.3, 3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
 tests, dropped while only the scalar path existed, are ported since 2.3.2.
 
 ## Next
 
-The release lines are in [`roadmap.md`](roadmap.md). The 2.4.x and 2.5.x lines are done;
-2.6.0 (G.711 and i8) and 2.6.1 (high sample rates) shipped. Next up is 2.6.2: a 2× / 4×
-oversampling wrapper for the nonlinear stages, on 2.6.1's halfband design.
+The release lines are in [`roadmap.md`](roadmap.md). The 2.4.x and 2.5.x lines are done,
+and the planned 2.6.x items shipped: 2.6.0 (G.711 and i8), 2.6.1 (high sample rates) and
+2.6.2 (oversampling). What remains is demand-gated (DSD, ambisonics) or waiting on
+something outside dhvani (the 2.x.x table).
 
 Waiting on something outside dhvani (2.x.x):
 - `voice_synth/bhava_bridge`, until bhava ports;

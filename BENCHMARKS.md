@@ -132,6 +132,22 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.6.2 — the oversampler (new rows)
+
+`src/oversample.cyr` is new in 2.6.2. Three runs were taken in one session (two bench runs
+and the audit's) at a load average of 3–4. The table gives the minimums' range.
+
+| per call (`tests/bench_dsp.bcyr`), 512 stereo frames, tanh at drive 4 | minimum |
+|----------|------:|
+| `sat 1x stereo 512`: the saturator alone | 12.3–13.2 µs |
+| `sat 2x os stereo 512`: inside the 2× oversampler, GOOD | 397–421 µs |
+| `sat 4x os stereo 512`: inside the 4× oversampler, GOOD | 617–653 µs |
+
+The filters are the cost. At 2× GOOD each base sample of each channel takes one 40-tap
+interpolation and one 40-pair decimation, about 80 multiply-adds. 0.4 ms per 512 frames is
+about 4% of one core at 48 kHz. The inner 4× pair is short (8 taps), so 4× costs about
+1.5× what 2× does, not 2×. All rows allocate nothing.
+
 ## 2.6.1 — multi-stage resampling (new rows, against the sinc path)
 
 `src/resample_hq.cyr` is new in 2.6.1. Three runs were taken in one session (two bench

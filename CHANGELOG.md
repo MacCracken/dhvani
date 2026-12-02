@@ -7,6 +7,83 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.6.2] — Oversampled DSP: streaming 2× / 4× oversampler, tanh saturator
+
+Nonlinear stages can run at 2× or 4× the rate, so their harmonics are filtered out instead
+of folding back as aliases (ADR 018). This completes the planned 2.6.x items. No
+dependency or toolchain change (cyrius 6.7.18).
+
+**77 suites, 4,005 assertions, all green headless** (the CI shape; 2.6.1 had 76 /
+3,911). New: `tests/oversample.tcyr` (92) and +2 bundle.
+- `cyrius audit`: fmt, lint, tests and benches pass. Its docs check still fails, on the 464
+  older undocumented fns; 2.6.2 adds none.
+
+### Added — `src/oversample.cyr` (ADR 018)
+
+- **`DhOversampler`:** `dhvani_oversampler_new(factor, channels, max_block, quality)`,
+  factor 2 or 4. It is a real-time processor: state carries across blocks and nothing is
+  allocated after `new()`.
+  - `up(buf)` gives the block at factor × the rate, in a buffer the oversampler owns.
+  - `down(buf)` writes it back, filtered and decimated, and refuses a block or top buffer
+    whose frame count no longer matches.
+  - `process(buf, fp, state)` runs up, `fp(state, top)` and down, in chunks of
+    max_block, so any length goes.
+  - `fp` has the signature of `dhvani_lim_process`, so the limiter and the saturator plug
+    in directly.
+  - Also `latency_frames`, `factor`, `max_block` and `reset`.
+- **The filters** are 2.6.1's Kaiser halfbands, to the same spec per quality: 60 / 100 /
+  130 dB, flat to 0.80 / 0.90 / 0.95 of the base Nyquist.
+  - **4×** cascades a short inner pair (8 non-zero taps a side at GOOD) inside the 2× pair
+    (40).
+  - **Latency** is a whole number of base frames: 79 at 2× GOOD, 87 at 4× (4× adds a
+    2-sample top-rate delay to make it whole). With nothing in the middle, the chain is
+    a pure delay of exactly that, within the spec.
+- **`DhSaturator`:** `dhvani_saturator_new(drive)`, y = tanh(drive · x) with drive in
+  (0, 100]. A non-finite sample comes out as 0. Also `_process`, `_drive` and
+  `_set_drive`.
+- **In the bundle:** `[lib].modules` lists 65 modules, with `src/oversample.cyr` after
+  `src/resample_hq.cyr`. `tests/bundle.tcyr` runs a 4× oversampled saturator and checks
+  its latency.
+
+### Tests
+
+- **`tests/oversample.tcyr`** (92 assertions, 7 groups):
+  - **Aliasing,** measured on a full-scale 9 kHz tone at 44.1 kHz (GOOD):
+    - clipped at 0.5, the 3rd harmonic's alias at 17.1 kHz goes from −17.2 dB (1×) to
+      −155 dB (2×) and −192 dB (4×);
+    - the 9th harmonic's at 7.2 kHz stays at −37.2 dB at 2×, because 81 kHz is past the
+      2× Nyquist, and goes to −156 dB at 4×;
+    - a tanh at drive 8 goes from −7.9 dB to −139 dB at 2×.
+  - **The limiter at 4×** holds a full-scale tone to its −6 dB ceiling.
+  - **Latency and identity:** an impulse peaks exactly `latency_frames()` later at each
+    factor and quality. The identity chain is the input delayed by that, within the spec,
+    up to the passband edge.
+  - **Streaming:**
+    - random block sizes, a block past max_block, and empty blocks between blocks all
+      give the same bits as one block;
+    - reset gives a new oversampler's state;
+    - stereo is bit for bit each channel alone;
+    - a frame count claiming more than the storage is walked only to the storage.
+  - **up / down:**
+    - 4× the frames and the rate, and a vec of exactly the block;
+    - the refusals: wrong channels, past max_block, rate 0, frame-count mismatches;
+    - up + down by hand equals process;
+    - 2× up keeps every input sample on the even outputs.
+  - **Saturator:** the drive range and NaN, `set_drive`, tanh values, non-finite to 0,
+    and the bound.
+  - **No allocation:** 0 bytes for 50 × (process + up / down) of 256 stereo frames at
+    4×.
+  - **Mutation check:** 32 mutants, all caught. 28 fail assertions. The other 4 crash the test
+    process (segfault or divide-by-zero), because they remove the guards whose job is to
+    prevent exactly that crash: the factor check, the channel check, the frames-to-storage
+    hold, and the max_block check in `up`.
+- **`tests/bench_dsp.bcyr`, three rows:** 
+  - `sat 1x stereo 512`: 12.3–13.5 µs;
+  - `sat 2x os stereo 512`: 397–421 µs, about 4% of a core at 48 kHz;
+  - `sat 4x os stereo 512`: 617–653 µs.
+
+  The halfband filters are the cost, about 80 multiply-adds a sample a channel at 2× GOOD.
+
 ## [2.6.1] — High sample rates: multi-stage resampling, 44.1 – 768 kHz checks
 
 Resampling for large ratios, to a stated and tested spec (ADR 017), and checks that the

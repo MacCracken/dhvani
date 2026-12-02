@@ -9,9 +9,9 @@
 # two vocoder rows added in 2.4.0, the two stretcher rows added in 2.4.1, the two denoiser
 # rows added in 2.4.2, the two multiband rows added in 2.4.3, the two SMF rows added in 2.5.0,
 # the two sync rows added in 2.5.1, the two SysEx rows added in 2.5.2, the two MPE rows
-# added in 2.5.3, the two G.711 rows added in 2.6.0 and the four resampling rows added in
-# 2.6.1 (three multistage, one sinc for comparison): drop those to run the file on an
-# older tree. Inputs
+# added in 2.5.3, the two G.711 rows added in 2.6.0, the four resampling rows added in
+# 2.6.1 (three multistage, one sinc for comparison) and the three saturation rows added
+# in 2.6.2 (1x, 2x, 4x): drop those to run the file on an older tree. Inputs
 # are in-band sines so the in-place, repeated processing stays bounded. Links abaco +
 # the assembled bundle, as a consumer does.
 
@@ -65,6 +65,9 @@ var _g7c = 0;      # 4096 codes
 var _g7d = 0;      # 4096 decoded floats
 var _hr768 = 0;    # 1 s mono at 768 kHz (a 1 kHz sine at 0.5)
 var _hr441 = 0;    # 1 s mono at 44.1 kHz (the same)
+var _sat = 0;      # a tanh saturator, drive 4
+var _os2 = 0;      # 2x oversampler, stereo, 512-frame blocks, GOOD
+var _os4 = 0;      # 4x
 
 # row: svf lowpass, 512 stereo
 fn b_svf()  { return dhvani_svf_process(_svf, _st512); }
@@ -180,6 +183,12 @@ fn b_rhqd() { return dhvani_resample_multistage(_hr768, 44100, DH_RESAMPLE_GOOD)
 fn b_rsnd() { return dhvani_resample_sinc(_hr768, 44100, DH_RESAMPLE_GOOD); }
 # row: 1 s mono 44.1 -> 768 kHz, multistage GOOD
 fn b_rhqu() { return dhvani_resample_multistage(_hr441, 768000, DH_RESAMPLE_GOOD); }
+# row: the saturator on 512 stereo frames at the base rate
+fn b_sat1() { return dhvani_saturator_process(_sat, _st512); }
+# row: the same inside the 2x oversampler
+fn b_sat2() { return dhvani_oversampler_process(_os2, _st512, &dhvani_saturator_process, _sat); }
+# row: the same inside the 4x oversampler
+fn b_sat4() { return dhvani_oversampler_process(_os4, _st512, &dhvani_saturator_process, _sat); }
 # row: noise suppression, 512 stereo
 fn b_dn()   { return dhvani_denoiser_process(_dn, _st512); }
 # row: noise suppression, 1 s stereo
@@ -285,6 +294,9 @@ fn main() {
         hri = hri + 1;
     }
     _hr441 = dhvani_buffer_from_interleaved(hrw, 1, 44100);
+    _sat = dhvani_saturator_new(4.0);
+    _os2 = dhvani_oversampler_new(2, 2, 512, DH_RESAMPLE_GOOD);
+    _os4 = dhvani_oversampler_new(4, 2, 512, DH_RESAMPLE_GOOD);
     var g7i = 0;
     while (g7i < 4096) {
         vec_push(_g7f, f64_mul(0.8, f64_sin(f64_div(f64_mul(F64_TAU, f64_from(g7i * 440)), 8000.0))));
@@ -330,6 +342,9 @@ fn main() {
     bench_block("rs hq 768k->44.1k 1s ", &b_rhqd, 10);
     bench_block("rs sinc 768k->44.1k 1s", &b_rsnd, 3);
     bench_block("rs hq 44.1k->768k 1s ", &b_rhqu, 10);
+    bench_block("sat 1x stereo 512    ", &b_sat1, 5000);
+    bench_block("sat 2x os stereo 512 ", &b_sat2, 2000);
+    bench_block("sat 4x os stereo 512 ", &b_sat4, 2000);
     return 0;
 }
 

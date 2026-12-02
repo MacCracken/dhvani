@@ -77,6 +77,11 @@ assert_eq(dhvani_g711_ulaw_decode(dhvani_g711_ulaw_encode(0 - 30076)), 0 - 30076
 var hr_b = dhvani_buffer_silence(1, 768, 768000);
 var hr_o = dhvani_resample_multistage(hr_b, 44100, DH_RESAMPLE_GOOD);
 assert_eq(DhAudioBuffer_frames(hr_o), 45, "multistage 768 -> 44.1 kHz: 768 frames -> 45 (2.6.1)");
+var os_o = dhvani_oversampler_new(4, 1, 64, DH_RESAMPLE_GOOD);
+var os_b = dhvani_buffer_silence(1, 64, 48000);
+assert_eq(dhvani_oversampler_process(os_o, os_b, &dhvani_saturator_process, dhvani_saturator_new(2.0)), 0,
+  "4x oversampled saturator (2.6.2)");
+assert_eq(dhvani_oversampler_latency_frames(os_o), 87, "its latency (2.6.2)");
 
 # ---- ops::normalize (L2, needs loudness -- cross-layer within the bundle) ----
 test_group("bundle_ops");

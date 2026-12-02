@@ -1,6 +1,6 @@
 # dhvani — Roadmap
 
-> What is left after 2.6.1, in release order. What shipped is in
+> What is left after 2.6.2, in release order. What shipped is in
 > [`CHANGELOG.md`](../../CHANGELOG.md); live state in [`state.md`](state.md); per-module
 > parity in [`port-audit.md`](port-audit.md).
 >
@@ -12,7 +12,8 @@
 > 2.5.0 added Standard MIDI File read / write (ADR 012), 2.5.1 MIDI clock, SPP and MTC
 > (ADR 013), 2.5.2 SysEx framing for MIDI 1.0 and UMP (ADR 014), and 2.5.3 MPE (ADR 015):
 > the 2.5.x line is done. 2.6.0 added G.711 A-law / µ-law and i8 conversions (ADR 016), and
-> 2.6.1 multi-stage resampling and the high-rate checks (ADR 017).
+> 2.6.1 multi-stage resampling and the high-rate checks (ADR 017), and 2.6.2 the streaming
+> oversampler with a saturation stage (ADR 018): the planned 2.6.x items are done.
 >
 > Rules for the work below:
 > - **No oracle.** None of it exists in `rust-old/`, so each new module gets an ADR that
@@ -24,8 +25,6 @@
 
 ## 2.6.x — Formats and sample rates
 
-- **2.6.2 — Oversampled DSP.** A 2× / 4× oversampling wrapper for the nonlinear stages
-  (limiter, saturation).
 - Later, demand-gated: DSD (DoP) and ambisonic channel layouts.
 
 ## 2.x.x — waiting on something outside dhvani

@@ -1,0 +1,386 @@
+# oversample.cyr -- 2x / 4x oversampling for nonlinear stages, streaming, plus a tanh
+# saturation stage. New in 2.6.2; rust-old has no oversampling, so there is no oracle.
+# Design: docs/decisions/018-oversampling.md.
+#
+# A nonlinear stage (a clipper, a saturator, an instant-attack limiter) makes harmonics
+# above the Nyquist frequency, and at the base rate they fold back into the band as
+# inharmonic aliases. Run at 2x or 4x the rate, the harmonics land above the base band,
+# where the down-sampling filter removes them before they can fold.
+#
+# DhOversampler is a real-time processor: per-channel state carries across blocks,
+# nothing is allocated after new(), and any block of up to max_block frames goes in.
+#   up(buf)    -> the block at factor x the rate, in a buffer the oversampler owns;
+#   down(buf)  <- writes that buffer, filtered and decimated, back into buf;
+#   process(buf, fp, state) does up, fp(state, top), down, for any block length, in
+#   chunks of max_block. fp has the signature of dhvani_lim_process(self, buf).
+#
+# The filters are 2.6.1's halfbands (dh_rsm_halfband, Kaiser), to the same spec per
+# quality as dhvani_resample_multistage (DRAFT 60 dB / 0.80, GOOD 100 dB / 0.90, BEST
+# 130 dB / 0.95), designed 20 dB beyond it. 4x is two 2x stages; the outer one (base <->
+# 2x) carries the narrow transition, the inner one (2x <-> 4x) a wide one.
+#
+# Latency: the stages are linear phase, so the chain delays the signal by a whole number
+# of base-rate frames, latency_frames(): hl at 2x, hl1 + (hl2 + 1) / 2 at 4x (hl = a
+# stage's halfband half-length; 4x adds a 2-sample delay at the top rate to make the
+# total whole). With an identity in the middle, output frame n is input frame n - latency.
+
+# ================================================================
+# Saturation stage
+# ================================================================
+#derive(accessors)
+struct DhSaturator { drive; }
+
+# saturator_new(drive) -- y = tanh(drive * x), drive in (0, 100]. 0 for a drive outside
+# that range or not finite. drive 1 maps full scale to 0.76; larger drives clip harder.
+#must_use
+fn dhvani_saturator_new(drive) {
+    if (dh_in_range(drive, 0, 100.0) == 0) { return 0; }
+    if (f64_gt(drive, 0) == 0) { return 0; }
+    var s = alloc(sizeof(DhSaturator));
+    DhSaturator_set_drive(s, drive);
+    return s;
+}
+
+# saturator_drive(s) -- the drive.
+#must_use
+fn dhvani_saturator_drive(s) { return DhSaturator_drive(s); }
+
+# saturator_set_drive(s, drive) -- change the drive; 0 on success, -1 (unchanged) for a
+# drive the constructor would refuse.
+fn dhvani_saturator_set_drive(s, drive) {
+    if (dh_in_range(drive, 0, 100.0) == 0) { return 0 - 1; }
+    if (f64_gt(drive, 0) == 0) { return 0 - 1; }
+    DhSaturator_set_drive(s, drive);
+    return 0;
+}
+
+# saturator_process(s, buf) -- saturate buf in place. A non-finite sample comes out as 0.
+fn dhvani_saturator_process(s, buf) {
+    var samples = DhAudioBuffer_samples(buf);
+    var ch = DhAudioBuffer_channels(buf);
+    if (ch < 1) { return 0; }
+    var n = dh_imin(DhAudioBuffer_frames(buf), vec_len(samples) / ch) * ch;
+    var g = DhSaturator_drive(s);
+    var p = dh_vec_data(samples);
+    var end = p + n * 8;
+    while (p < end) {
+        var x = load64(p);
+        var y = 0;
+        if (dhvani_is_finite(x) == 1) { y = f64_tanh(f64_mul(g, x)); }
+        store64(p, y);
+        p = p + 8;
+    }
+    return 0;
+}
+
+# ================================================================
+# Oversampler
+# ================================================================
+# Per channel (vecs of `channels` raw pointers):
+#   u1 / u2 -- the up stages' input histories (base -> 2x, 2x -> 4x)
+#   d2 / d1 -- the down stages' input histories (4x -> 2x, 2x -> base)
+#   pad     -- the 4x top-rate delay (2 samples)
+# Scratch (raw, shared by the channels in turn): lo (max_block), mid (2 max_block),
+# hi (4 max_block). top: the interleaved top-rate buffer up() returns.
+#derive(accessors)
+struct DhOversampler {
+    factor; channels; max_block; quality; latency;
+    taps1; taps2; hl1; hl2;
+    u1; u2; d2; d1; pad;
+    lo; mid; hi; top; frames;
+}
+
+# a raw zeroed f64 array of n slots
+fn dh_os_zeros(n) {
+    var p = alloc(n * 8);
+    var i = 0;
+    while (i < n) { store64(p + i * 8, 0); i = i + 1; }
+    return p;
+}
+
+# a vec of `ch` raw zeroed arrays of n slots
+fn dh_os_per_channel(ch, n) {
+    var v = vec_new();
+    var c = 0;
+    while (c < ch) { vec_push(v, dh_os_zeros(n)); c = c + 1; }
+    return v;
+}
+
+# oversampler_new(factor, channels, max_block, quality) -- 0 unless factor is 2 or 4,
+# channels >= 1 and max_block >= 1 (and the top buffer fits a vec). quality is a
+# DH_RESAMPLE_* code (unknown = GOOD).
+#must_use
+fn dhvani_oversampler_new(factor, channels, max_block, quality) {
+    if (factor != 2) { if (factor != 4) { return 0; } }
+    if (channels < 1) { return 0; }
+    if (max_block < 1) { return 0; }
+    if (max_block > VEC_CAP_MAX / (4 * channels)) { return 0; }
+    var a = f64_add(dhvani_resample_hq_stopband_db(quality), 20.0);
+    var pb = dhvani_resample_hq_passband(quality);
+    # the outer stage: transition from pb * Nyquist to (2 - pb) * Nyquist, at the 2x rate
+    var taps1 = dh_rsm_halfband(a, f64_mul(f64_sub(1.0, pb), 0.5));
+    var hl1 = 2 * vec_len(taps1) - 1;
+    var os = alloc(sizeof(DhOversampler));
+    DhOversampler_set_factor(os, factor);
+    DhOversampler_set_channels(os, channels);
+    DhOversampler_set_max_block(os, max_block);
+    DhOversampler_set_quality(os, quality);
+    DhOversampler_set_taps1(os, taps1);
+    DhOversampler_set_hl1(os, hl1);
+    DhOversampler_set_u1(os, dh_os_per_channel(channels, hl1 + max_block));
+    DhOversampler_set_d1(os, dh_os_per_channel(channels, 2 * hl1 - 1 + 2 * max_block));
+    DhOversampler_set_lo(os, dh_os_zeros(max_block));
+    DhOversampler_set_mid(os, dh_os_zeros(2 * max_block));
+    DhOversampler_set_hi(os, dh_os_zeros(4 * max_block));
+    DhOversampler_set_latency(os, hl1);
+    DhOversampler_set_taps2(os, 0);
+    DhOversampler_set_hl2(os, 0);
+    if (factor == 4) {
+        # the inner stage: from pb * Nyquist to (4 - pb) * Nyquist, at the 4x rate
+        var taps2 = dh_rsm_halfband(a, f64_mul(f64_sub(2.0, pb), 0.25));
+        var hl2 = 2 * vec_len(taps2) - 1;
+        DhOversampler_set_taps2(os, taps2);
+        DhOversampler_set_hl2(os, hl2);
+        DhOversampler_set_u2(os, dh_os_per_channel(channels, hl2 + 2 * max_block));
+        DhOversampler_set_d2(os, dh_os_per_channel(channels, 2 * hl2 - 1 + 4 * max_block));
+        DhOversampler_set_pad(os, dh_os_per_channel(channels, 2));
+        DhOversampler_set_latency(os, hl1 + (hl2 + 1) / 2);
+    }
+    var topv = dh_vec_zeros(factor * max_block * channels);
+    DhOversampler_set_top(os, dhvani_buffer_from_interleaved(topv, channels, 48000));
+    DhOversampler_set_frames(os, 0);
+    return os;
+}
+
+# oversampler_latency_frames(os) -- the chain's delay in base-rate frames.
+#must_use
+fn dhvani_oversampler_latency_frames(os) { return DhOversampler_latency(os); }
+
+# oversampler_factor(os) -- 2 or 4.
+#must_use
+fn dhvani_oversampler_factor(os) { return DhOversampler_factor(os); }
+
+# oversampler_max_block(os) -- the largest block up() / down() take.
+#must_use
+fn dhvani_oversampler_max_block(os) { return DhOversampler_max_block(os); }
+
+# zero every array of a per-channel vec, n slots each
+fn dh_os_clear(v, n) {
+    var c = 0;
+    while (c < vec_len(v)) {
+        var p = vec_get(v, c);
+        var i = 0;
+        while (i < n) { store64(p + i * 8, 0); i = i + 1; }
+        c = c + 1;
+    }
+    return 0;
+}
+
+# oversampler_reset(os) -- clear every stage's history, as new() left it.
+fn dhvani_oversampler_reset(os) {
+    var mb = DhOversampler_max_block(os);
+    var hl1 = DhOversampler_hl1(os);
+    dh_os_clear(DhOversampler_u1(os), hl1 + mb);
+    dh_os_clear(DhOversampler_d1(os), 2 * hl1 - 1 + 2 * mb);
+    if (DhOversampler_factor(os) == 4) {
+        var hl2 = DhOversampler_hl2(os);
+        dh_os_clear(DhOversampler_u2(os), hl2 + 2 * mb);
+        dh_os_clear(DhOversampler_d2(os), 2 * hl2 - 1 + 4 * mb);
+        dh_os_clear(DhOversampler_pad(os), 2);
+    }
+    DhOversampler_set_frames(os, 0);
+    return 0;
+}
+
+# One up stage on one channel: n samples at x -> 2n at y. w is the stage's history:
+# hl past samples, then room for the block. Output pair m sits (hl + 1) / 2 input
+# samples back: y[2m] = x[m], y[2m + 1] = 2 sum_t h_t (x[m - t] + x[m + 1 + t]).
+fn dh_os_up_stage(w, hl, taps, x, n, y) {
+    var i = 0;
+    while (i < n) { store64(w + (hl + i) * 8, load64(x + i * 8)); i = i + 1; }
+    var nt = vec_len(taps);
+    var tp = dh_vec_data(taps);
+    var d = (hl + 1) / 2;
+    i = 0;
+    while (i < n) {
+        var m = hl + i - d;
+        store64(y + 2 * i * 8, load64(w + m * 8));
+        var acc = 0;
+        var t = 0;
+        while (t < nt) {
+            var pair = f64_add(load64(w + (m - t) * 8), load64(w + (m + 1 + t) * 8));
+            acc = f64_add(acc, f64_mul(load64(tp + t * 8), pair));
+            t = t + 1;
+        }
+        store64(y + (2 * i + 1) * 8, f64_mul(2.0, acc));
+        i = i + 1;
+    }
+    # keep the newest hl samples
+    i = 0;
+    while (i < hl) { store64(w + i * 8, load64(w + (n + i) * 8)); i = i + 1; }
+    return 0;
+}
+
+# One down stage on one channel: 2n samples at x -> n at y. w is the history: 2 hl - 1
+# past samples, then room for the block. Output i is the halfband centred hl samples
+# before the newest input of pair i (an even sample of the stream, since pairs start
+# even): y[i] = w[c] / 2 + sum_t h_t (w[c - 2t - 1] + w[c + 2t + 1]).
+fn dh_os_down_stage(w, hl, taps, x, n, y) {
+    var hist = 2 * hl - 1;
+    var i = 0;
+    while (i < 2 * n) { store64(w + (hist + i) * 8, load64(x + i * 8)); i = i + 1; }
+    var nt = vec_len(taps);
+    var tp = dh_vec_data(taps);
+    i = 0;
+    while (i < n) {
+        var c = hist + 2 * i + 1 - hl;
+        var acc = f64_mul(0.5, load64(w + c * 8));
+        var t = 0;
+        while (t < nt) {
+            var off = 2 * t + 1;
+            var pair = f64_add(load64(w + (c - off) * 8), load64(w + (c + off) * 8));
+            acc = f64_add(acc, f64_mul(load64(tp + t * 8), pair));
+            t = t + 1;
+        }
+        store64(y + i * 8, acc);
+        i = i + 1;
+    }
+    i = 0;
+    while (i < hist) { store64(w + i * 8, load64(w + (2 * n + i) * 8)); i = i + 1; }
+    return 0;
+}
+
+# The top-rate delay of 2 samples (4x): m samples at h, through the 2-sample history p.
+fn dh_os_pad2(p, h, m) {
+    var t0 = load64(h + (m - 2) * 8);
+    var t1 = load64(h + (m - 1) * 8);
+    var j = m - 1;
+    while (j >= 2) { store64(h + j * 8, load64(h + (j - 2) * 8)); j = j - 1; }
+    store64(h, load64(p));
+    store64(h + 8, load64(p + 8));
+    store64(p, t0);
+    store64(p + 8, t1);
+    return 0;
+}
+
+# up on n frames of ch interleaved channels at data (n <= max_block, rate > 0): fills the
+# top buffer. Returns it.
+fn dh_os_up_raw(os, data, n, rate) {
+    var ch = DhOversampler_channels(os);
+    var f = DhOversampler_factor(os);
+    var lo = DhOversampler_lo(os);
+    var mid = DhOversampler_mid(os);
+    var hi = DhOversampler_hi(os);
+    var top = DhOversampler_top(os);
+    var tv = DhAudioBuffer_samples(top);
+    var tp = dh_vec_data(tv);
+    var c = 0;
+    if (n == 0) { c = ch; }   # nothing to run (and the 4x pad needs a sample)
+    while (c < ch) {
+        var i = 0;
+        while (i < n) { store64(lo + i * 8, load64(data + (i * ch + c) * 8)); i = i + 1; }
+        var w1 = vec_get(DhOversampler_u1(os), c);
+        if (f == 2) {
+            dh_os_up_stage(w1, DhOversampler_hl1(os), DhOversampler_taps1(os), lo, n, hi);
+        } else {
+            var w2 = vec_get(DhOversampler_u2(os), c);
+            dh_os_up_stage(w1, DhOversampler_hl1(os), DhOversampler_taps1(os), lo, n, mid);
+            dh_os_up_stage(w2, DhOversampler_hl2(os), DhOversampler_taps2(os), mid, 2 * n, hi);
+            dh_os_pad2(vec_get(DhOversampler_pad(os), c), hi, 4 * n);
+        }
+        i = 0;
+        while (i < f * n) { store64(tp + (i * ch + c) * 8, load64(hi + i * 8)); i = i + 1; }
+        c = c + 1;
+    }
+    store64(tv + 8, f * n * ch);   # the vec's length: exactly this block (capacity is max)
+    DhAudioBuffer_set_frames(top, f * n);
+    DhAudioBuffer_set_sample_rate(top, f * rate);
+    DhOversampler_set_frames(os, n);
+    return top;
+}
+
+# down onto n frames of ch interleaved channels at data, from the top buffer.
+fn dh_os_down_raw(os, data, n) {
+    var ch = DhOversampler_channels(os);
+    var f = DhOversampler_factor(os);
+    var lo = DhOversampler_lo(os);
+    var mid = DhOversampler_mid(os);
+    var hi = DhOversampler_hi(os);
+    var tp = dh_vec_data(DhAudioBuffer_samples(DhOversampler_top(os)));
+    var c = 0;
+    while (c < ch) {
+        var i = 0;
+        while (i < f * n) { store64(hi + i * 8, load64(tp + (i * ch + c) * 8)); i = i + 1; }
+        var v1 = vec_get(DhOversampler_d1(os), c);
+        if (f == 2) {
+            dh_os_down_stage(v1, DhOversampler_hl1(os), DhOversampler_taps1(os), hi, n, lo);
+        } else {
+            var v2 = vec_get(DhOversampler_d2(os), c);
+            dh_os_down_stage(v2, DhOversampler_hl2(os), DhOversampler_taps2(os), hi, 2 * n, mid);
+            dh_os_down_stage(v1, DhOversampler_hl1(os), DhOversampler_taps1(os), mid, n, lo);
+        }
+        i = 0;
+        while (i < n) { store64(data + (i * ch + c) * 8, load64(lo + i * 8)); i = i + 1; }
+        c = c + 1;
+    }
+    return 0;
+}
+
+# The frames of buf that can be walked: its frames field, held to its storage. -1 when
+# the channel count does not match the oversampler's.
+fn dh_os_frames(os, buf) {
+    var ch = DhAudioBuffer_channels(buf);
+    if (ch != DhOversampler_channels(os)) { return 0 - 1; }
+    return dh_imin(DhAudioBuffer_frames(buf), vec_len(DhAudioBuffer_samples(buf)) / ch);
+}
+
+# oversampler_up(os, buf) -- buf (up to max_block frames, the oversampler's channel
+# count) at factor x its rate, in a buffer the oversampler owns and reuses: valid until
+# the next up(). 0 for a block too long, a channel mismatch or a rate <= 0.
+#must_use
+fn dhvani_oversampler_up(os, buf) {
+    var n = dh_os_frames(os, buf);
+    if (n < 0) { return 0; }
+    if (n > DhOversampler_max_block(os)) { return 0; }
+    var rate = DhAudioBuffer_sample_rate(buf);
+    if (rate <= 0) { return 0; }
+    return dh_os_up_raw(os, dh_vec_data(DhAudioBuffer_samples(buf)), n, rate);
+}
+
+# oversampler_down(os, buf) -- the top buffer (as the last up() left it, processed or not)
+# filtered and decimated into buf, which must have that up()'s frame count and the
+# oversampler's channels. Returns 0, or -1 (buf untouched) on a mismatch.
+fn dhvani_oversampler_down(os, buf) {
+    var n = dh_os_frames(os, buf);
+    if (n < 0) { return 0 - 1; }
+    if (n != DhOversampler_frames(os)) { return 0 - 1; }
+    if (DhAudioBuffer_frames(DhOversampler_top(os)) != n * DhOversampler_factor(os)) { return 0 - 1; }
+    dh_os_down_raw(os, dh_vec_data(DhAudioBuffer_samples(buf)), n);
+    return 0;
+}
+
+# oversampler_process(os, buf, fp, state) -- buf through up, fp(state, top), down, in
+# place, in chunks of max_block, so any length goes. fp is a processor with the
+# signature of dhvani_lim_process(self, buf); 0 runs nothing in the middle (the filters
+# and the latency only). Returns 0, or -1 (buf untouched) for a channel mismatch or a
+# rate <= 0.
+fn dhvani_oversampler_process(os, buf, fp, state) {
+    var n = dh_os_frames(os, buf);
+    if (n < 0) { return 0 - 1; }
+    var rate = DhAudioBuffer_sample_rate(buf);
+    if (rate <= 0) { return 0 - 1; }
+    var ch = DhOversampler_channels(os);
+    var mb = DhOversampler_max_block(os);
+    var data = dh_vec_data(DhAudioBuffer_samples(buf));
+    var off = 0;
+    while (off < n) {
+        var k = n - off;
+        if (k > mb) { k = mb; }
+        var p = data + off * ch * 8;
+        var top = dh_os_up_raw(os, p, k, rate);
+        if (fp != 0) { fncall2(fp, state, top); }
+        dh_os_down_raw(os, p, k);
+        off = off + k;
+    }
+    return 0;
+}
