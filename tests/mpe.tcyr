@@ -742,5 +742,28 @@ assert_eq(dhvani_mpe_rx_voice_semitones(sv, sv_v), 0, "semitones 0 (2.6.2: SIGSE
 assert_eq(dhvani_mpe_rx_voice_pitch(sv, sv_v), 0, "pitch 0");
 assert_eq(dhvani_mpe_rx_voice_frequency(sv, sv_v), 0, "frequency 0");
 
+# ---- rac_stays_in_its_zone (2.7.1) ----
+test_group("rac_stays_in_its_zone");
+# Since 2.7.1 Reset All Controllers on a manager walks the voice pool once and picks the
+# zone's channels out of it: a note on a channel outside the zone keeps its expression.
+var rz_vm = dhvani_voice_manager_new(8, DH_STEAL_OLDEST);
+var rz = dhvani_mpe_rx_new(rz_vm);
+dhvani_mpe_rx_set_zone(rz, DH_MPE_ZONE_LOWER, 3);
+var rz_in = dhvani_voice_manager_voice(rz_vm, dhvani_mpe_rx_short(rz, 0x92, 60, 100));
+var rz_out = dhvani_voice_manager_voice(rz_vm, dhvani_mpe_rx_short(rz, 0x99, 64, 100));
+dhvani_mpe_rx_short(rz, 0xE2, 0x7F, 0x7F);
+dhvani_mpe_rx_short(rz, 0xD2, 90, 0);
+dhvani_mpe_rx_short(rz, 0xE9, 0x7F, 0x7F);
+dhvani_mpe_rx_short(rz, 0xD9, 90, 0);
+var rz_bend = dhvani_voice_pitch_bend(rz_out);
+var rz_pres = dhvani_voice_pressure(rz_out);
+assert(rz_bend != 0, "the note on channel 9 is bent");
+assert(rz_pres != 0, "and pressed");
+assert_eq(dhvani_mpe_rx_short(rz, 0xB0, 121, 0), DH_MPE_RX_DONE, "Reset All Controllers on the lower manager");
+assert_eq(dhvani_voice_pitch_bend(rz_in), 0, "the member note's bend is centred");
+assert_eq(dhvani_voice_pressure(rz_in), 0, "and its pressure 0");
+assert_eq(dhvani_voice_pitch_bend(rz_out), rz_bend, "the note on channel 9, outside the zone, keeps its bend");
+assert_eq(dhvani_voice_pressure(rz_out), rz_pres, "and its pressure");
+
 var rc = assert_summary();
 syscall(60, rc);

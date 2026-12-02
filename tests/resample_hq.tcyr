@@ -328,5 +328,124 @@ assert_eq(ir_bad, 0, "and they are the first 17 of the 20, bit for bit");
 assert_eq(len_of(44101, 44100, 768000), 768018, "44101 frames 44.1 -> 768 kHz: 768018");
 assert_eq(len_of(5, 22050, 705600), 160, "5 frames x32: 160");
 
+# ---- stages_read_only_their_input (2.7.1) ----
+test_group("stages_read_only_their_input");
+# Since 2.7.1 the halfband stages skip their bounds checks on frames whose every tap pair
+# lies inside the input. Here each stage reads an input with NaN slots on both sides,
+# through a vec header that points at the middle, so a frame that takes the fast path
+# wrongly reads a NaN. The output must be the bounds-checked loop's, bit for bit, at every
+# length across the edge regions.
+# n frames of ch channels of noise, pad NaN slots either side, as a vec of exactly n * ch
+fn rq_view(n, ch, pad) {
+    var big = dh_vec_zeros(n * ch + 2 * pad);
+    var bp = dh_vec_data(big);
+    var i = 0;
+    while (i < n * ch + 2 * pad) {
+        var x = DH_NAN;
+        if (i >= pad) { if (i < pad + n * ch) { x = f64_sub(f64_div(f64_from((i * 7919) % 1000), 500.0), 1.0); } }
+        store64(bp + i * 8, x);
+        i = i + 1;
+    }
+    var v = alloc(24);
+    store64(v, bp + pad * 8);
+    store64(v + 8, n * ch);
+    store64(v + 16, n * ch);
+    return v;
+}
+# the decimator with a bounds check on every tap (the loop before 2.7.1)
+fn rq_ref_dec(x, n, ch, taps) {
+    var no = (n + 1) / 2;
+    var y = dh_vec_zeros(no * ch);
+    var xp = dh_vec_data(x);
+    var nt = vec_len(taps);
+    var tp = dh_vec_data(taps);
+    var j = 0;
+    while (j < no) {
+        var c0 = 2 * j;
+        var c = 0;
+        while (c < ch) {
+            var acc = f64_mul(0.5, load64(xp + (c0 * ch + c) * 8));
+            var t = 0;
+            while (t < nt) {
+                var off = 2 * t + 1;
+                var s = 0;
+                if (c0 - off >= 0) { s = load64(xp + ((c0 - off) * ch + c) * 8); }
+                if (c0 + off < n) { s = f64_add(s, load64(xp + ((c0 + off) * ch + c) * 8)); }
+                acc = f64_add(acc, f64_mul(load64(tp + t * 8), s));
+                t = t + 1;
+            }
+            vec_set(y, j * ch + c, acc);
+            c = c + 1;
+        }
+        j = j + 1;
+    }
+    return y;
+}
+# the interpolator with a bounds check on every tap (the loop before 2.7.1)
+fn rq_ref_int(x, n, ch, taps, nm) {
+    var y = dh_vec_zeros(nm * ch);
+    var xp = dh_vec_data(x);
+    var nt = vec_len(taps);
+    var tp = dh_vec_data(taps);
+    var j = 0;
+    while (j < n) {
+        if (2 * j >= nm) { break; }
+        var c = 0;
+        while (c < ch) {
+            vec_set(y, 2 * j * ch + c, load64(xp + (j * ch + c) * 8));
+            if (2 * j + 1 < nm) {
+                var acc = 0;
+                var t = 0;
+                while (t < nt) {
+                    var s = 0;
+                    if (j - t >= 0) { s = load64(xp + ((j - t) * ch + c) * 8); }
+                    if (j + 1 + t < n) { s = f64_add(s, load64(xp + ((j + 1 + t) * ch + c) * 8)); }
+                    acc = f64_add(acc, f64_mul(load64(tp + t * 8), s));
+                    t = t + 1;
+                }
+                vec_set(y, (2 * j + 1) * ch + c, f64_mul(2.0, acc));
+            }
+            c = c + 1;
+        }
+        j = j + 1;
+    }
+    return y;
+}
+# 1 iff vecs a and b hold the same bits
+fn rq_same(a, b) {
+    if (vec_len(a) != vec_len(b)) { return 0; }
+    var i = 0;
+    while (i < vec_len(a)) { if (vec_get(a, i) != vec_get(b, i)) { return 0; } i = i + 1; }
+    return 1;
+}
+var rq_runs = 0;
+var rq_bad = 0;
+var rq_k = 0;
+while (rq_k < 2) {
+    var rq_taps = dh_rsm_halfband(80.0, 0.25);
+    if (rq_k == 1) { rq_taps = dh_rsm_halfband(120.0, 0.1); }
+    var rq_reach = 2 * vec_len(rq_taps) - 1;
+    var rq_ch = 1;
+    while (rq_ch <= 2) {
+        var rq_n = 1;
+        while (rq_n <= 2 * rq_reach + 6) {
+            var rq_x = rq_view(rq_n, rq_ch, 2 * rq_ch * (rq_reach + 2));
+            if (rq_same(dh_rsm_decimate(rq_x, rq_n, rq_ch, rq_taps), rq_ref_dec(rq_x, rq_n, rq_ch, rq_taps)) == 0) {
+                rq_bad = rq_bad + 1;
+            }
+            if (rq_same(dh_rsm_interpolate(rq_x, rq_n, rq_ch, rq_taps, 2 * rq_n),
+                rq_ref_int(rq_x, rq_n, rq_ch, rq_taps, 2 * rq_n)) == 0) {
+                rq_bad = rq_bad + 1;
+            }
+            rq_runs = rq_runs + 1;
+            rq_n = rq_n + 1;
+        }
+        rq_ch = rq_ch + 1;
+    }
+    rq_k = rq_k + 1;
+}
+assert(rq_runs > 200, "every length across both edge regions, two filters, mono and stereo");
+assert_eq(rq_bad, 0, "decimate and interpolate read only their input: the checked loop's bits");
+
 var rc = assert_summary();
 syscall(60, rc);

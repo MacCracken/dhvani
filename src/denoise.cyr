@@ -356,10 +356,16 @@ fn dhvani_denoiser_process(self, buf) {
     var hop = DhDenoiser_hop(self);
     var rg = dh_vec_data(DhDenoiser_ring(self));
     var oq = dh_vec_data(DhDenoiser_outq(self));
+    # the ring and queue positions live in locals for the block (2.7.1). They are written
+    # back before a frame runs, since dh_dn_frame reads them, and oq_len is read back after
+    # it, since the frame queues a hop.
+    var rpos = DhDenoiser_rpos(self);
+    var fill = DhDenoiser_fill(self);
+    var head = DhDenoiser_oq_head(self);
+    var qlen = DhDenoiser_oq_len(self);
     var t = 0;
     while (t < frames) {
         var fp = sp + t * ch * 8;
-        var rpos = DhDenoiser_rpos(self);
         var c = 0;
         while (c < ch) {
             var x = load64(fp + c * 8);
@@ -369,15 +375,16 @@ fn dhvani_denoiser_process(self, buf) {
         }
         rpos = rpos + 1;
         if (rpos == nw) { rpos = 0; }
-        DhDenoiser_set_rpos(self, rpos);
-        var fill = DhDenoiser_fill(self) + 1;
+        fill = fill + 1;
         if (fill == hop) {
+            DhDenoiser_set_rpos(self, rpos);
+            DhDenoiser_set_oq_head(self, head);
+            DhDenoiser_set_oq_len(self, qlen);
             dh_dn_frame(self);
+            qlen = DhDenoiser_oq_len(self);
             fill = 0;
         }
-        DhDenoiser_set_fill(self, fill);
         # the oldest queued output sample replaces this input sample
-        var head = DhDenoiser_oq_head(self);
         c = 0;
         while (c < ch) {
             store64(fp + c * 8, load64(oq + (c * nw + head) * 8));
@@ -385,10 +392,13 @@ fn dhvani_denoiser_process(self, buf) {
         }
         head = head + 1;
         if (head == nw) { head = 0; }
-        DhDenoiser_set_oq_head(self, head);
-        DhDenoiser_set_oq_len(self, DhDenoiser_oq_len(self) - 1);
+        qlen = qlen - 1;
         t = t + 1;
     }
+    DhDenoiser_set_rpos(self, rpos);
+    DhDenoiser_set_fill(self, fill);
+    DhDenoiser_set_oq_head(self, head);
+    DhDenoiser_set_oq_len(self, qlen);
     return 0;
 }
 

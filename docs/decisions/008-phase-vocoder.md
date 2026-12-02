@@ -150,3 +150,10 @@ roadmap. dhvani already has the parts a frequency-domain method needs:
   - About half of it is the engine reading each input sample through an accessor call.
     Hoisting that read is a 2.7.1 item.
   - The rest is the engine's FIFO copies and accumulator slides.
+
+## Amended in 2.7.1
+
+- **The 2.7.0 cost is gone.** `dh_str_pump` now reads its window and writes its hop into
+  the stretched FIFO without an accessor call per sample. The offline vocoder runs 1–4%
+  faster than 2.6.3, where 2.7.0 had left it 3–5% slower (`BENCHMARKS.md`, 2.7.1). The
+  output is the same bits.

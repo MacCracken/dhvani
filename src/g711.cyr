@@ -99,28 +99,64 @@ fn dhvani_g711_ulaw_decode(code) {
 
 # ---- buffer forms (vec in, vec out, min(len) slots, no allocation) ----
 
-# The shared walk: dst[i] = f(src[i]) for an integer -> integer codec fn pointer.
-fn dh_g711_map(src, dst, fp) {
+# Each i16 form calls its codec directly (2.7.1; until then one walk took the codec as a
+# fn pointer and called it through fncall1 per sample).
+
+# i16_to_alaw(src, dst) -- A-law codes for 16-bit linear samples.
+fn dhvani_convert_i16_to_alaw(src, dst) {
     var len = dh_imin(vec_len(src), vec_len(dst));
     var s = dh_vec_data(src);
     var d = dh_vec_data(dst);
     var end = s + len * 8;
     while (s < end) {
-        store64(d, fncall1(fp, load64(s)));
+        store64(d, dhvani_g711_alaw_encode(load64(s)));
         s = s + 8;
         d = d + 8;
     }
     return 0;
 }
 
-# i16_to_alaw(src, dst) -- A-law codes for 16-bit linear samples.
-fn dhvani_convert_i16_to_alaw(src, dst) { return dh_g711_map(src, dst, &dhvani_g711_alaw_encode); }
 # alaw_to_i16(src, dst) -- 16-bit linear quantized values for A-law codes.
-fn dhvani_convert_alaw_to_i16(src, dst) { return dh_g711_map(src, dst, &dhvani_g711_alaw_decode); }
+fn dhvani_convert_alaw_to_i16(src, dst) {
+    var len = dh_imin(vec_len(src), vec_len(dst));
+    var s = dh_vec_data(src);
+    var d = dh_vec_data(dst);
+    var end = s + len * 8;
+    while (s < end) {
+        store64(d, dhvani_g711_alaw_decode(load64(s)));
+        s = s + 8;
+        d = d + 8;
+    }
+    return 0;
+}
+
 # i16_to_ulaw(src, dst) -- mu-law codes for 16-bit linear samples.
-fn dhvani_convert_i16_to_ulaw(src, dst) { return dh_g711_map(src, dst, &dhvani_g711_ulaw_encode); }
+fn dhvani_convert_i16_to_ulaw(src, dst) {
+    var len = dh_imin(vec_len(src), vec_len(dst));
+    var s = dh_vec_data(src);
+    var d = dh_vec_data(dst);
+    var end = s + len * 8;
+    while (s < end) {
+        store64(d, dhvani_g711_ulaw_encode(load64(s)));
+        s = s + 8;
+        d = d + 8;
+    }
+    return 0;
+}
+
 # ulaw_to_i16(src, dst) -- 16-bit linear quantized values for mu-law codes.
-fn dhvani_convert_ulaw_to_i16(src, dst) { return dh_g711_map(src, dst, &dhvani_g711_ulaw_decode); }
+fn dhvani_convert_ulaw_to_i16(src, dst) {
+    var len = dh_imin(vec_len(src), vec_len(dst));
+    var s = dh_vec_data(src);
+    var d = dh_vec_data(dst);
+    var end = s + len * 8;
+    while (s < end) {
+        store64(d, dhvani_g711_ulaw_decode(load64(s)));
+        s = s + 8;
+        d = d + 8;
+    }
+    return 0;
+}
 
 # f32_to_alaw(src, dst) -- A-law codes for float samples, through the i16 rule.
 fn dhvani_convert_f32_to_alaw(src, dst) {

@@ -237,17 +237,6 @@ fn dh_str_in_compact(self, want) {
     return 0;
 }
 
-# input sample (absolute frame t, channel c), 0 outside what has been pushed
-#must_use
-fn dh_str_in_at(self, t, c) {
-    var off = t - DhStretcher_in_base(self);
-    if (off < 0) { return 0; }
-    if (off >= DhStretcher_in_len(self)) { return 0; }
-    var ch = DhStretcher_channels(self);
-    var bp = dh_vec_data(DhStretcher_in_buf(self));
-    return load64(bp + ((DhStretcher_in_head(self) + off) * ch + c) * 8);
-}
-
 # ---- the vocoder step ----
 
 # make room for `want` more stretched frames: drop the ones no future output reads (more
@@ -304,11 +293,19 @@ fn dh_str_pump(self) {
     var ip = dh_vec_data(DhPvScratch_imag(sc));
     var nb = half + 1;
     var ap = dh_vec_data(DhStretcher_acc(self));
+    # the window's input: frame a + i - half is FIFO entry ioff + i, 0 outside what has
+    # been pushed (2.7.1: read here, not through an accessor call per sample)
+    var ibp = dh_vec_data(DhStretcher_in_buf(self)) + DhStretcher_in_head(self) * ch * 8;
+    var ioff = a - half - DhStretcher_in_base(self);
+    var ilen = DhStretcher_in_len(self);
     var c = 0;
     while (c < ch) {
         var i = 0;
         while (i < nw) {
-            store64(rp + i * 8, f64_mul(dh_str_in_at(self, a + i - half, c), load64(wp + i * 8)));
+            var off = ioff + i;
+            var x = 0;
+            if (off >= 0) { if (off < ilen) { x = load64(ibp + (off * ch + c) * 8); } }
+            store64(rp + i * 8, f64_mul(x, load64(wp + i * 8)));
             store64(ip + i * 8, 0);
             i = i + 1;
         }
@@ -333,12 +330,12 @@ fn dh_str_pump(self) {
     # the first hop is final: normalize it into the stretched FIFO (accumulator index
     # m * hs + i is stretched sample m * hs + i - N/2; the ones before 0 are the centring
     # pad and are dropped, as the offline path drops them)
-    var sbp = dh_vec_data(DhStretcher_st_buf(self));
+    var slot = dh_vec_data(DhStretcher_st_buf(self)) + (DhStretcher_st_head(self) + DhStretcher_st_len(self)) * ch * 8;
+    var put = 0;
     var i2 = 0;
     while (i2 < hs) {
         var t = m * hs + i2 - half;
         if (t >= 0) {
-            var slot = sbp + (DhStretcher_st_head(self) + DhStretcher_st_len(self)) * ch * 8;
             var d = load64(np + i2 * 8);
             c = 0;
             while (c < ch) {
@@ -348,10 +345,12 @@ fn dh_str_pump(self) {
                 store64(slot + c * 8, y);
                 c = c + 1;
             }
-            DhStretcher_set_st_len(self, DhStretcher_st_len(self) + 1);
+            slot = slot + ch * 8;
+            put = put + 1;
         }
         i2 = i2 + 1;
     }
+    DhStretcher_set_st_len(self, DhStretcher_st_len(self) + put);
     # slide the accumulators one hop
     c = 0;
     while (c < ch) { dh_str_slide(ap + c * nw * 8, nw, hs); c = c + 1; }

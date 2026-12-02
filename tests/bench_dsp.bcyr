@@ -10,8 +10,9 @@
 # rows added in 2.4.2, the two multiband rows added in 2.4.3, the two SMF rows added in 2.5.0,
 # the two sync rows added in 2.5.1, the two SysEx rows added in 2.5.2, the two MPE rows
 # added in 2.5.3, the two G.711 rows added in 2.6.0, the four resampling rows added in
-# 2.6.1 (three multistage, one sinc for comparison) and the three saturation rows added
-# in 2.6.2 (1x, 2x, 4x): drop those to run the file on an older tree. Inputs
+# 2.6.1 (three multistage, one sinc for comparison), the three saturation rows added
+# in 2.6.2 (1x, 2x, 4x) and the clock-follower, MPE Reset All Controllers and G.711 i16 rows
+# added in 2.7.1: drop those to run the file on an older tree. Inputs
 # are in-band sines so the in-place, repeated processing stays bounded. Links abaco +
 # the assembled bundle, as a consumer does.
 
@@ -49,6 +50,8 @@ var _smfb = 0;
 var _smfp = 0;
 var _syc = 0;
 var _syo = 0;
+var _cf = 0;        # MIDI clock follower, its window full (2.7.1)
+var _cfat = 0;      # the sample the next clock byte arrives at
 var _syb = 0;
 var _syq = 0;
 var _sxr = 0;
@@ -63,6 +66,8 @@ var _mpb = 0;      # 16-byte write buffer
 var _g7f = 0;      # 4096 mono float samples (a 440 Hz sine at 0.8)
 var _g7c = 0;      # 4096 codes
 var _g7d = 0;      # 4096 decoded floats
+var _g7i = 0;      # 4096 16-bit linear samples (the same sine; 2.7.1)
+var _g7j = 0;      # 4096 decoded 16-bit values
 var _hr768 = 0;    # 1 s mono at 768 kHz (a 1 kHz sine at 0.5)
 var _hr441 = 0;    # 1 s mono at 44.1 kHz (the same)
 var _sat = 0;      # a tanh saturator, drive 4
@@ -115,6 +120,13 @@ fn b_mbsc() { return dhvani_mbcomp_process_sidechain(_mbsc, _st512, _st512); }
 fn b_smfp() { return dhvani_smf_parse(_smfb); }
 # row: write it back
 fn b_smfw() { return dhvani_smf_write(_smfp); }
+# row: the clock follower: one clock byte, then the tempo read (about a block's worth at
+# 120 bpm, where a clock arrives every ~20 ms; added in 2.7.1)
+fn b_cfol() {
+    _cfat = _cfat + 1000;
+    dhvani_clockfollow_byte(_cf, 0xF8, _cfat);
+    return dhvani_clockfollow_bpm(_cf);
+}
 # row: MIDI clock ticks for a 512-frame block (the clock advanced each call)
 fn b_syck() { var n = dhvani_midisync_clock_ticks_into(_syc, 512, _syo); dhvani_clock_advance(_syc, 512); return n; }
 # row: MTC quarter frames for a 512-frame block, 29.97 drop-frame
@@ -171,10 +183,15 @@ fn b_mpn() {
     dhvani_voice_manager_reset(_mpv2);
     return k;
 }
+# row: Reset All Controllers on the lower zone's manager, 15 notes held in a 16-voice
+# pool: every member channel and its voices back to rest (added in 2.7.1)
+fn b_mprac() { return dhvani_mpe_rx_short(_mpr, 0xB0, 121, 0); }
 # row: 4096 float samples to A-law and back
 fn b_g7a() { dhvani_convert_f32_to_alaw(_g7f, _g7c); return dhvani_convert_alaw_to_f32(_g7c, _g7d); }
 # row: 4096 float samples to mu-law and back
 fn b_g7u() { dhvani_convert_f32_to_ulaw(_g7f, _g7c); return dhvani_convert_ulaw_to_f32(_g7c, _g7d); }
+# row: 4096 16-bit samples to A-law and back (added in 2.7.1)
+fn b_g7ai() { dhvani_convert_i16_to_alaw(_g7i, _g7c); return dhvani_convert_alaw_to_i16(_g7c, _g7j); }
 # row: 1 s stereo 44.1 -> 48 kHz, multistage GOOD (compare `resample 1s st 48k`, the sinc path)
 fn b_rhq()  { return dhvani_resample_multistage(_st1s, 48000, DH_RESAMPLE_GOOD); }
 # row: 1 s mono 768 -> 44.1 kHz, multistage GOOD
@@ -260,6 +277,9 @@ fn main() {
     _syc = dhvani_clock_with_tempo(48000, 133.0);
     dhvani_clock_start(_syc);
     _syo = vec_new();
+    _cf = dhvani_clockfollow_new(48000);
+    var cfi = 0;
+    while (cfi < 30) { _cfat = _cfat + 1000; dhvani_clockfollow_byte(_cf, 0xF8, _cfat); cfi = cfi + 1; }
     _syb = vec_new();
     _sxr = dhvani_sysex_rx_new(2048);
     _sxu = dhvani_ump_sysex_rx_new(2048, 4);
@@ -280,6 +300,8 @@ fn main() {
     _g7f = vec_new();
     _g7c = vec_new();
     _g7d = vec_new();
+    _g7i = vec_new();
+    _g7j = vec_new();
     var hrv = vec_new();
     var hri = 0;
     while (hri < 768000) {
@@ -302,6 +324,8 @@ fn main() {
         vec_push(_g7f, f64_mul(0.8, f64_sin(f64_div(f64_mul(F64_TAU, f64_from(g7i * 440)), 8000.0))));
         vec_push(_g7c, 0);
         vec_push(_g7d, 0);
+        vec_push(_g7i, f64_to(f64_trunc(f64_mul(vec_get(_g7f, g7i), 32767.0))));
+        vec_push(_g7j, 0);
         g7i = g7i + 1;
     }
 
@@ -331,13 +355,16 @@ fn main() {
     bench_block("smf parse 10k events", &b_smfp, 50);
     bench_block("smf write 10k events", &b_smfw, 50);
     bench_block("midi clock ticks 512", &b_syck, 20000);
+    bench_block("clock follow F8 + bpm", &b_cfol, 20000);
     bench_block("mtc qf 512 (29.97df)", &b_syqf, 20000);
     bench_block("sysex 1.0 rx 1 KB   ", &b_sx1, 2000);
     bench_block("ump sysex8 1 KB rt  ", &b_sx8, 2000);
     bench_block("mpe rx 64 expr msgs ", &b_mpx, 20000);
     bench_block("mpe 15-note chord rt", &b_mpn, 5000);
+    bench_block("mpe rac zone of 15  ", &b_mprac, 20000);
     bench_block("g711 alaw rt 4096    ", &b_g7a, 2000);
     bench_block("g711 ulaw rt 4096    ", &b_g7u, 2000);
+    bench_block("g711 alaw i16 rt 4096", &b_g7ai, 2000);
     bench_block("rs hq 1s st 48k      ", &b_rhq, 10);
     bench_block("rs hq 768k->44.1k 1s ", &b_rhqd, 10);
     bench_block("rs sinc 768k->44.1k 1s", &b_rsnd, 3);

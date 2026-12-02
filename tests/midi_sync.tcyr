@@ -464,5 +464,20 @@ assert_eq(dhvani_mtc_follow_is_valid(sf), 1, "a follower with a timecode");
 assert_eq(dhvani_mtc_follow_position_samples(sf, 0), 0 - 1, "position at rate 0: -1 (2.6.2: 0)");
 assert_eq(dhvani_mtc_follow_position_samples(sf, 0 - 48000), 0 - 1, "at a negative rate: -1");
 
+# ---- follower_reset_clears_the_tempo (2.7.1) ----
+test_group("follower_reset_clears_the_tempo");
+# Since 2.7.1 the follower keeps a running sum of its intervals. reset() clears it with them,
+# so the tempo after a reset is the new intervals' alone.
+var fz = dhvani_clockfollow_new(48000);
+var fz_at = 0;
+var fz_i = 0;
+while (fz_i < 30) { fz_at = fz_at + 1000; dhvani_clockfollow_byte(fz, 0xF8, fz_at); fz_i = fz_i + 1; }
+assert_eq(dhvani_clockfollow_bpm(fz), 120.0, "120 BPM from intervals of 1000");
+dhvani_clockfollow_reset(fz);
+assert_eq(f64_eq(dhvani_clockfollow_bpm(fz), dhvani_clockfollow_bpm(fz)), 0, "no tempo after a reset");
+fz_i = 0;
+while (fz_i < 3) { fz_at = fz_at + 800; dhvani_clockfollow_byte(fz, 0xF8, fz_at); fz_i = fz_i + 1; }
+assert_eq(dhvani_clockfollow_bpm(fz), 150.0, "two intervals of 800 after it: 150 BPM exactly");
+
 var rc = assert_summary();
 syscall(60, rc);

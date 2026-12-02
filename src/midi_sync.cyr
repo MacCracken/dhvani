@@ -126,7 +126,7 @@ fn dhvani_midisync_spp_to_samples(pos, sample_rate, bpm) {
 
 #derive(accessors)
 struct DhClockFollow {
-    sample_rate; last_tick; have_last; iv; n_iv; iv_head;
+    sample_rate; last_tick; have_last; iv; n_iv; iv_head; iv_sum;
     running; armed; played; clocks; spp_state; spp_lsb;
 }
 
@@ -153,6 +153,7 @@ fn dhvani_clockfollow_reset(f) {
     DhClockFollow_set_played(f, 0);
     DhClockFollow_set_n_iv(f, 0);
     DhClockFollow_set_iv_head(f, 0);
+    DhClockFollow_set_iv_sum(f, 0);
     DhClockFollow_set_running(f, 0);
     DhClockFollow_set_clocks(f, 0);
     DhClockFollow_set_spp_state(f, 0);
@@ -169,10 +170,18 @@ fn dh_cf_tick(f, at) {
     if (DhClockFollow_have_last(f) == 1) {
         var d = at - last;
         if (d > 0) {
+            # the window's sum is kept as intervals come and go (2.7.1); integer, so exact
             var head = DhClockFollow_iv_head(f);
-            vec_set(DhClockFollow_iv(f), head, d);
+            var iv = DhClockFollow_iv(f);
+            var sum = DhClockFollow_iv_sum(f) + d;
+            if (DhClockFollow_n_iv(f) < DH_MIDISYNC_WINDOW) {
+                DhClockFollow_set_n_iv(f, DhClockFollow_n_iv(f) + 1);
+            } else {
+                sum = sum - vec_get(iv, head);
+            }
+            vec_set(iv, head, d);
+            DhClockFollow_set_iv_sum(f, sum);
             DhClockFollow_set_iv_head(f, (head + 1) % DH_MIDISYNC_WINDOW);
-            if (DhClockFollow_n_iv(f) < DH_MIDISYNC_WINDOW) { DhClockFollow_set_n_iv(f, DhClockFollow_n_iv(f) + 1); }
         }
     }
     DhClockFollow_set_last_tick(f, at);
@@ -236,10 +245,7 @@ fn dhvani_clockfollow_byte(f, b, at_sample) {
 fn dhvani_clockfollow_bpm(f) {
     var n = DhClockFollow_n_iv(f);
     if (n < 1) { return DH_NAN; }
-    var sum = 0;
-    var i = 0;
-    while (i < n) { sum = sum + vec_get(DhClockFollow_iv(f), i); i = i + 1; }
-    var mean = f64_div(f64_from(sum), f64_from(n));
+    var mean = f64_div(f64_from(DhClockFollow_iv_sum(f)), f64_from(n));
     return f64_div(f64_mul(f64_from(DhClockFollow_sample_rate(f)), 60.0), f64_mul(mean, 24.0));
 }
 

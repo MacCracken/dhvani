@@ -319,11 +319,35 @@ fn dh_mpe_rx_rac(rx, ch, r) {
         vec_set(DhMpeRx_pressure(rx), c, 0);
         vec_set(DhMpeRx_rpn_msb(rx), c, 127);
         vec_set(DhMpeRx_rpn_lsb(rx), c, 127);
-        var rel = 1;
-        if (dh_mpe_role(DhMpeRx_lower(rx), DhMpeRx_upper(rx), c) == DH_MPE_ROLE_MEMBER) { rel = 0; }
-        dh_mpe_rx_voices_put(rx, c, 0, 0, rel);
-        dh_mpe_rx_voices_put(rx, c, 1, 0, rel);
         c = c + 1;
+    }
+    # the voices on those channels, in one pass over the pool (2.7.1): bend and pressure to
+    # 0, on a member channel while ACTIVE, on the others while RELEASING too
+    var vm = DhMpeRx_vm(rx);
+    if (vm == 0) { return DH_MPE_RX_DONE; }
+    var lo = DhMpeRx_lower(rx);
+    var up = DhMpeRx_upper(rx);
+    var voices = DhVoiceManager_voices(vm);
+    var n = vec_len(voices);
+    var i = 0;
+    while (i < n) {
+        var v = vec_get(voices, i);
+        var vc = DhVoice_channel(v);
+        if (vc >= first) {
+            if (vc <= last) {
+                var st = DhVoice_state(v);
+                var put = 0;
+                if (st == DH_VOICE_STATE_ACTIVE) { put = 1; }
+                elif (st == DH_VOICE_STATE_RELEASING) {
+                    if (dh_mpe_role(lo, up, vc) != DH_MPE_ROLE_MEMBER) { put = 1; }
+                }
+                if (put == 1) {
+                    dh_mpe_voice_put(v, 0, 0);
+                    dh_mpe_voice_put(v, 1, 0);
+                }
+            }
+        }
+        i = i + 1;
     }
     return DH_MPE_RX_DONE;
 }

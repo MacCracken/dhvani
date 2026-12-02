@@ -158,22 +158,39 @@ fn dh_rsm_decimate(x, n, ch, taps) {
     var yp = dh_vec_data(y);
     var nt = vec_len(taps);
     var tp = dh_vec_data(taps);
+    # the outermost tap's offset: a frame whose every tap pair lies inside [0, n) takes the
+    # interior loop, with no bounds checks (2.7.1; the same sums in the same order)
+    var reach = 2 * nt - 1;
+    var step = 2 * ch * 8;
     var j = 0;
     while (j < no) {
         var c0 = 2 * j;
+        var inner = 0;
+        if (c0 >= reach) { if (c0 + reach < n) { inner = 1; } }
         var c = 0;
         while (c < ch) {
             var acc = f64_mul(0.5, load64(xp + (c0 * ch + c) * 8));
             var t = 0;
-            while (t < nt) {
-                var off = 2 * t + 1;
-                var s = 0;
-                var lo = c0 - off;
-                var hi = c0 + off;
-                if (lo >= 0) { s = load64(xp + (lo * ch + c) * 8); }
-                if (hi < n) { s = f64_add(s, load64(xp + (hi * ch + c) * 8)); }
-                acc = f64_add(acc, f64_mul(load64(tp + t * 8), s));
-                t = t + 1;
+            if (inner == 1) {
+                var pl = xp + ((c0 - 1) * ch + c) * 8;
+                var ph = xp + ((c0 + 1) * ch + c) * 8;
+                while (t < nt) {
+                    acc = f64_add(acc, f64_mul(load64(tp + t * 8), f64_add(load64(pl), load64(ph))));
+                    pl = pl - step;
+                    ph = ph + step;
+                    t = t + 1;
+                }
+            } else {
+                while (t < nt) {
+                    var off = 2 * t + 1;
+                    var s = 0;
+                    var lo = c0 - off;
+                    var hi = c0 + off;
+                    if (lo >= 0) { s = load64(xp + (lo * ch + c) * 8); }
+                    if (hi < n) { s = f64_add(s, load64(xp + (hi * ch + c) * 8)); }
+                    acc = f64_add(acc, f64_mul(load64(tp + t * 8), s));
+                    t = t + 1;
+                }
             }
             store64(yp + (j * ch + c) * 8, acc);
             c = c + 1;
@@ -193,15 +210,30 @@ fn dh_rsm_interpolate(x, n, ch, taps, nm) {
     var yp = dh_vec_data(y);
     var nt = vec_len(taps);
     var tp = dh_vec_data(taps);
+    var step = ch * 8;
     var j = 0;
     while (j < n) {
         if (2 * j >= nm) { break; }
+        # every tap pair inside [0, n): the interior loop, with no bounds checks (2.7.1;
+        # the same sums in the same order)
+        var inner = 0;
+        if (j >= nt - 1) { if (j + nt < n) { inner = 1; } }
         var c = 0;
         while (c < ch) {
             store64(yp + (2 * j * ch + c) * 8, load64(xp + (j * ch + c) * 8));
             if (2 * j + 1 < nm) {
                 var acc = 0;
                 var t = 0;
+                if (inner == 1) {
+                    var pl = xp + (j * ch + c) * 8;
+                    var ph = xp + ((j + 1) * ch + c) * 8;
+                    while (t < nt) {
+                        acc = f64_add(acc, f64_mul(load64(tp + t * 8), f64_add(load64(pl), load64(ph))));
+                        pl = pl - step;
+                        ph = ph + step;
+                        t = t + 1;
+                    }
+                }
                 while (t < nt) {
                     # offset m = 2t + 1 in the doubled stream: x[j - t] and x[j + 1 + t]
                     var s = 0;

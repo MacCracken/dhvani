@@ -3375,7 +3375,7 @@ fn dhvani_midisync_spp_to_samples(pos, sample_rate, bpm) {
 
 #derive(accessors)
 struct DhClockFollow {
-    sample_rate; last_tick; have_last; iv; n_iv; iv_head;
+    sample_rate; last_tick; have_last; iv; n_iv; iv_head; iv_sum;
     running; armed; played; clocks; spp_state; spp_lsb;
 }
 
@@ -3402,6 +3402,7 @@ fn dhvani_clockfollow_reset(f) {
     DhClockFollow_set_played(f, 0);
     DhClockFollow_set_n_iv(f, 0);
     DhClockFollow_set_iv_head(f, 0);
+    DhClockFollow_set_iv_sum(f, 0);
     DhClockFollow_set_running(f, 0);
     DhClockFollow_set_clocks(f, 0);
     DhClockFollow_set_spp_state(f, 0);
@@ -3418,10 +3419,18 @@ fn dh_cf_tick(f, at) {
     if (DhClockFollow_have_last(f) == 1) {
         var d = at - last;
         if (d > 0) {
+            # the window's sum is kept as intervals come and go (2.7.1); integer, so exact
             var head = DhClockFollow_iv_head(f);
-            vec_set(DhClockFollow_iv(f), head, d);
+            var iv = DhClockFollow_iv(f);
+            var sum = DhClockFollow_iv_sum(f) + d;
+            if (DhClockFollow_n_iv(f) < DH_MIDISYNC_WINDOW) {
+                DhClockFollow_set_n_iv(f, DhClockFollow_n_iv(f) + 1);
+            } else {
+                sum = sum - vec_get(iv, head);
+            }
+            vec_set(iv, head, d);
+            DhClockFollow_set_iv_sum(f, sum);
             DhClockFollow_set_iv_head(f, (head + 1) % DH_MIDISYNC_WINDOW);
-            if (DhClockFollow_n_iv(f) < DH_MIDISYNC_WINDOW) { DhClockFollow_set_n_iv(f, DhClockFollow_n_iv(f) + 1); }
         }
     }
     DhClockFollow_set_last_tick(f, at);
@@ -3485,10 +3494,7 @@ fn dhvani_clockfollow_byte(f, b, at_sample) {
 fn dhvani_clockfollow_bpm(f) {
     var n = DhClockFollow_n_iv(f);
     if (n < 1) { return DH_NAN; }
-    var sum = 0;
-    var i = 0;
-    while (i < n) { sum = sum + vec_get(DhClockFollow_iv(f), i); i = i + 1; }
-    var mean = f64_div(f64_from(sum), f64_from(n));
+    var mean = f64_div(f64_from(DhClockFollow_iv_sum(f)), f64_from(n));
     return f64_div(f64_mul(f64_from(DhClockFollow_sample_rate(f)), 60.0), f64_mul(mean, 24.0));
 }
 
@@ -4533,11 +4539,35 @@ fn dh_mpe_rx_rac(rx, ch, r) {
         vec_set(DhMpeRx_pressure(rx), c, 0);
         vec_set(DhMpeRx_rpn_msb(rx), c, 127);
         vec_set(DhMpeRx_rpn_lsb(rx), c, 127);
-        var rel = 1;
-        if (dh_mpe_role(DhMpeRx_lower(rx), DhMpeRx_upper(rx), c) == DH_MPE_ROLE_MEMBER) { rel = 0; }
-        dh_mpe_rx_voices_put(rx, c, 0, 0, rel);
-        dh_mpe_rx_voices_put(rx, c, 1, 0, rel);
         c = c + 1;
+    }
+    # the voices on those channels, in one pass over the pool (2.7.1): bend and pressure to
+    # 0, on a member channel while ACTIVE, on the others while RELEASING too
+    var vm = DhMpeRx_vm(rx);
+    if (vm == 0) { return DH_MPE_RX_DONE; }
+    var lo = DhMpeRx_lower(rx);
+    var up = DhMpeRx_upper(rx);
+    var voices = DhVoiceManager_voices(vm);
+    var n = vec_len(voices);
+    var i = 0;
+    while (i < n) {
+        var v = vec_get(voices, i);
+        var vc = DhVoice_channel(v);
+        if (vc >= first) {
+            if (vc <= last) {
+                var st = DhVoice_state(v);
+                var put = 0;
+                if (st == DH_VOICE_STATE_ACTIVE) { put = 1; }
+                elif (st == DH_VOICE_STATE_RELEASING) {
+                    if (dh_mpe_role(lo, up, vc) != DH_MPE_ROLE_MEMBER) { put = 1; }
+                }
+                if (put == 1) {
+                    dh_mpe_voice_put(v, 0, 0);
+                    dh_mpe_voice_put(v, 1, 0);
+                }
+            }
+        }
+        i = i + 1;
     }
     return DH_MPE_RX_DONE;
 }
@@ -6227,28 +6257,64 @@ fn dhvani_g711_ulaw_decode(code) {
 
 # ---- buffer forms (vec in, vec out, min(len) slots, no allocation) ----
 
-# The shared walk: dst[i] = f(src[i]) for an integer -> integer codec fn pointer.
-fn dh_g711_map(src, dst, fp) {
+# Each i16 form calls its codec directly (2.7.1; until then one walk took the codec as a
+# fn pointer and called it through fncall1 per sample).
+
+# i16_to_alaw(src, dst) -- A-law codes for 16-bit linear samples.
+fn dhvani_convert_i16_to_alaw(src, dst) {
     var len = dh_imin(vec_len(src), vec_len(dst));
     var s = dh_vec_data(src);
     var d = dh_vec_data(dst);
     var end = s + len * 8;
     while (s < end) {
-        store64(d, fncall1(fp, load64(s)));
+        store64(d, dhvani_g711_alaw_encode(load64(s)));
         s = s + 8;
         d = d + 8;
     }
     return 0;
 }
 
-# i16_to_alaw(src, dst) -- A-law codes for 16-bit linear samples.
-fn dhvani_convert_i16_to_alaw(src, dst) { return dh_g711_map(src, dst, &dhvani_g711_alaw_encode); }
 # alaw_to_i16(src, dst) -- 16-bit linear quantized values for A-law codes.
-fn dhvani_convert_alaw_to_i16(src, dst) { return dh_g711_map(src, dst, &dhvani_g711_alaw_decode); }
+fn dhvani_convert_alaw_to_i16(src, dst) {
+    var len = dh_imin(vec_len(src), vec_len(dst));
+    var s = dh_vec_data(src);
+    var d = dh_vec_data(dst);
+    var end = s + len * 8;
+    while (s < end) {
+        store64(d, dhvani_g711_alaw_decode(load64(s)));
+        s = s + 8;
+        d = d + 8;
+    }
+    return 0;
+}
+
 # i16_to_ulaw(src, dst) -- mu-law codes for 16-bit linear samples.
-fn dhvani_convert_i16_to_ulaw(src, dst) { return dh_g711_map(src, dst, &dhvani_g711_ulaw_encode); }
+fn dhvani_convert_i16_to_ulaw(src, dst) {
+    var len = dh_imin(vec_len(src), vec_len(dst));
+    var s = dh_vec_data(src);
+    var d = dh_vec_data(dst);
+    var end = s + len * 8;
+    while (s < end) {
+        store64(d, dhvani_g711_ulaw_encode(load64(s)));
+        s = s + 8;
+        d = d + 8;
+    }
+    return 0;
+}
+
 # ulaw_to_i16(src, dst) -- 16-bit linear quantized values for mu-law codes.
-fn dhvani_convert_ulaw_to_i16(src, dst) { return dh_g711_map(src, dst, &dhvani_g711_ulaw_decode); }
+fn dhvani_convert_ulaw_to_i16(src, dst) {
+    var len = dh_imin(vec_len(src), vec_len(dst));
+    var s = dh_vec_data(src);
+    var d = dh_vec_data(dst);
+    var end = s + len * 8;
+    while (s < end) {
+        store64(d, dhvani_g711_ulaw_decode(load64(s)));
+        s = s + 8;
+        d = d + 8;
+    }
+    return 0;
+}
 
 # f32_to_alaw(src, dst) -- A-law codes for float samples, through the i16 rule.
 fn dhvani_convert_f32_to_alaw(src, dst) {
@@ -6777,22 +6843,39 @@ fn dh_rsm_decimate(x, n, ch, taps) {
     var yp = dh_vec_data(y);
     var nt = vec_len(taps);
     var tp = dh_vec_data(taps);
+    # the outermost tap's offset: a frame whose every tap pair lies inside [0, n) takes the
+    # interior loop, with no bounds checks (2.7.1; the same sums in the same order)
+    var reach = 2 * nt - 1;
+    var step = 2 * ch * 8;
     var j = 0;
     while (j < no) {
         var c0 = 2 * j;
+        var inner = 0;
+        if (c0 >= reach) { if (c0 + reach < n) { inner = 1; } }
         var c = 0;
         while (c < ch) {
             var acc = f64_mul(0.5, load64(xp + (c0 * ch + c) * 8));
             var t = 0;
-            while (t < nt) {
-                var off = 2 * t + 1;
-                var s = 0;
-                var lo = c0 - off;
-                var hi = c0 + off;
-                if (lo >= 0) { s = load64(xp + (lo * ch + c) * 8); }
-                if (hi < n) { s = f64_add(s, load64(xp + (hi * ch + c) * 8)); }
-                acc = f64_add(acc, f64_mul(load64(tp + t * 8), s));
-                t = t + 1;
+            if (inner == 1) {
+                var pl = xp + ((c0 - 1) * ch + c) * 8;
+                var ph = xp + ((c0 + 1) * ch + c) * 8;
+                while (t < nt) {
+                    acc = f64_add(acc, f64_mul(load64(tp + t * 8), f64_add(load64(pl), load64(ph))));
+                    pl = pl - step;
+                    ph = ph + step;
+                    t = t + 1;
+                }
+            } else {
+                while (t < nt) {
+                    var off = 2 * t + 1;
+                    var s = 0;
+                    var lo = c0 - off;
+                    var hi = c0 + off;
+                    if (lo >= 0) { s = load64(xp + (lo * ch + c) * 8); }
+                    if (hi < n) { s = f64_add(s, load64(xp + (hi * ch + c) * 8)); }
+                    acc = f64_add(acc, f64_mul(load64(tp + t * 8), s));
+                    t = t + 1;
+                }
             }
             store64(yp + (j * ch + c) * 8, acc);
             c = c + 1;
@@ -6812,15 +6895,30 @@ fn dh_rsm_interpolate(x, n, ch, taps, nm) {
     var yp = dh_vec_data(y);
     var nt = vec_len(taps);
     var tp = dh_vec_data(taps);
+    var step = ch * 8;
     var j = 0;
     while (j < n) {
         if (2 * j >= nm) { break; }
+        # every tap pair inside [0, n): the interior loop, with no bounds checks (2.7.1;
+        # the same sums in the same order)
+        var inner = 0;
+        if (j >= nt - 1) { if (j + nt < n) { inner = 1; } }
         var c = 0;
         while (c < ch) {
             store64(yp + (2 * j * ch + c) * 8, load64(xp + (j * ch + c) * 8));
             if (2 * j + 1 < nm) {
                 var acc = 0;
                 var t = 0;
+                if (inner == 1) {
+                    var pl = xp + (j * ch + c) * 8;
+                    var ph = xp + ((j + 1) * ch + c) * 8;
+                    while (t < nt) {
+                        acc = f64_add(acc, f64_mul(load64(tp + t * 8), f64_add(load64(pl), load64(ph))));
+                        pl = pl - step;
+                        ph = ph + step;
+                        t = t + 1;
+                    }
+                }
                 while (t < nt) {
                     # offset m = 2t + 1 in the doubled stream: x[j - t] and x[j + 1 + t]
                     var s = 0;
@@ -12327,17 +12425,6 @@ fn dh_str_in_compact(self, want) {
     return 0;
 }
 
-# input sample (absolute frame t, channel c), 0 outside what has been pushed
-#must_use
-fn dh_str_in_at(self, t, c) {
-    var off = t - DhStretcher_in_base(self);
-    if (off < 0) { return 0; }
-    if (off >= DhStretcher_in_len(self)) { return 0; }
-    var ch = DhStretcher_channels(self);
-    var bp = dh_vec_data(DhStretcher_in_buf(self));
-    return load64(bp + ((DhStretcher_in_head(self) + off) * ch + c) * 8);
-}
-
 # ---- the vocoder step ----
 
 # make room for `want` more stretched frames: drop the ones no future output reads (more
@@ -12394,11 +12481,19 @@ fn dh_str_pump(self) {
     var ip = dh_vec_data(DhPvScratch_imag(sc));
     var nb = half + 1;
     var ap = dh_vec_data(DhStretcher_acc(self));
+    # the window's input: frame a + i - half is FIFO entry ioff + i, 0 outside what has
+    # been pushed (2.7.1: read here, not through an accessor call per sample)
+    var ibp = dh_vec_data(DhStretcher_in_buf(self)) + DhStretcher_in_head(self) * ch * 8;
+    var ioff = a - half - DhStretcher_in_base(self);
+    var ilen = DhStretcher_in_len(self);
     var c = 0;
     while (c < ch) {
         var i = 0;
         while (i < nw) {
-            store64(rp + i * 8, f64_mul(dh_str_in_at(self, a + i - half, c), load64(wp + i * 8)));
+            var off = ioff + i;
+            var x = 0;
+            if (off >= 0) { if (off < ilen) { x = load64(ibp + (off * ch + c) * 8); } }
+            store64(rp + i * 8, f64_mul(x, load64(wp + i * 8)));
             store64(ip + i * 8, 0);
             i = i + 1;
         }
@@ -12423,12 +12518,12 @@ fn dh_str_pump(self) {
     # the first hop is final: normalize it into the stretched FIFO (accumulator index
     # m * hs + i is stretched sample m * hs + i - N/2; the ones before 0 are the centring
     # pad and are dropped, as the offline path drops them)
-    var sbp = dh_vec_data(DhStretcher_st_buf(self));
+    var slot = dh_vec_data(DhStretcher_st_buf(self)) + (DhStretcher_st_head(self) + DhStretcher_st_len(self)) * ch * 8;
+    var put = 0;
     var i2 = 0;
     while (i2 < hs) {
         var t = m * hs + i2 - half;
         if (t >= 0) {
-            var slot = sbp + (DhStretcher_st_head(self) + DhStretcher_st_len(self)) * ch * 8;
             var d = load64(np + i2 * 8);
             c = 0;
             while (c < ch) {
@@ -12438,10 +12533,12 @@ fn dh_str_pump(self) {
                 store64(slot + c * 8, y);
                 c = c + 1;
             }
-            DhStretcher_set_st_len(self, DhStretcher_st_len(self) + 1);
+            slot = slot + ch * 8;
+            put = put + 1;
         }
         i2 = i2 + 1;
     }
+    DhStretcher_set_st_len(self, DhStretcher_st_len(self) + put);
     # slide the accumulators one hop
     c = 0;
     while (c < ch) { dh_str_slide(ap + c * nw * 8, nw, hs); c = c + 1; }
@@ -13198,10 +13295,16 @@ fn dhvani_denoiser_process(self, buf) {
     var hop = DhDenoiser_hop(self);
     var rg = dh_vec_data(DhDenoiser_ring(self));
     var oq = dh_vec_data(DhDenoiser_outq(self));
+    # the ring and queue positions live in locals for the block (2.7.1). They are written
+    # back before a frame runs, since dh_dn_frame reads them, and oq_len is read back after
+    # it, since the frame queues a hop.
+    var rpos = DhDenoiser_rpos(self);
+    var fill = DhDenoiser_fill(self);
+    var head = DhDenoiser_oq_head(self);
+    var qlen = DhDenoiser_oq_len(self);
     var t = 0;
     while (t < frames) {
         var fp = sp + t * ch * 8;
-        var rpos = DhDenoiser_rpos(self);
         var c = 0;
         while (c < ch) {
             var x = load64(fp + c * 8);
@@ -13211,15 +13314,16 @@ fn dhvani_denoiser_process(self, buf) {
         }
         rpos = rpos + 1;
         if (rpos == nw) { rpos = 0; }
-        DhDenoiser_set_rpos(self, rpos);
-        var fill = DhDenoiser_fill(self) + 1;
+        fill = fill + 1;
         if (fill == hop) {
+            DhDenoiser_set_rpos(self, rpos);
+            DhDenoiser_set_oq_head(self, head);
+            DhDenoiser_set_oq_len(self, qlen);
             dh_dn_frame(self);
+            qlen = DhDenoiser_oq_len(self);
             fill = 0;
         }
-        DhDenoiser_set_fill(self, fill);
         # the oldest queued output sample replaces this input sample
-        var head = DhDenoiser_oq_head(self);
         c = 0;
         while (c < ch) {
             store64(fp + c * 8, load64(oq + (c * nw + head) * 8));
@@ -13227,10 +13331,13 @@ fn dhvani_denoiser_process(self, buf) {
         }
         head = head + 1;
         if (head == nw) { head = 0; }
-        DhDenoiser_set_oq_head(self, head);
-        DhDenoiser_set_oq_len(self, DhDenoiser_oq_len(self) - 1);
+        qlen = qlen - 1;
         t = t + 1;
     }
+    DhDenoiser_set_rpos(self, rpos);
+    DhDenoiser_set_fill(self, fill);
+    DhDenoiser_set_oq_head(self, head);
+    DhDenoiser_set_oq_len(self, qlen);
     return 0;
 }
 

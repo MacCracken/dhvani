@@ -7,6 +7,90 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.7.1] — the 2.6.3 sweep's untaken refactors, each kept only with a measured win
+
+The second release of the 2.7.x debt line. The 2.6.3 sweep left seven refactors on the
+table. Each was tried here as its own change and kept only if it met two conditions:
+- **bit-identical output**, against the 2.7.0 module compiled beside it under other names;
+- **a bench win in an isolated A/B**: the bundle without the change against the bundle with
+  it, four rounds in alternating order.
+
+Six are kept (with the halfband split done in the interpolator too), and one is dropped.
+No behaviour change, no dependency or toolchain change (cyrius 6.7.18).
+
+**77 suites, 4,165 assertions, all green headless** (the CI shape; 2.7.0 had 77 /
+4,153). Every refactor gives the same bits. The 12 new assertions cover the new fast paths,
+which the mutation check showed the suites did not reach (below).
+- `cyrius audit`: fmt, lint, tests and benches pass. Its docs check still fails on the 463
+  older undocumented fns, which is 2.7.2.
+
+### Kept
+
+| change | row | before → after |
+|--------|-----|----------------|
+| **Stretcher:** `dh_str_pump` reads its window and writes its hop without an accessor call per sample (`dh_str_in_at` is gone) | `pitch 1s st +3 st` / `rt stretch 1.25 512` | 181–182 → 178–180 ms / 1.30 → 1.27–1.28 ms |
+| **Halfband decimator:** frames whose taps all lie inside the buffer take a loop with no bounds checks | `rs hq 768k->44.1k 1s` | 121–126 → 97–103 ms (−18%) |
+| **Halfband interpolator:** the same split | `rs hq 44.1k->768k 1s` | 114–117 → 104–106 ms (−9%) |
+| **Denoiser:** the ring and queue positions live in locals for the block, written back around each frame | `denoise stereo 512` | 453–455 → 442–455 µs (−1 to −2%) |
+| **Clock follower:** the 24-interval sum is kept as intervals come and go, not re-summed on each tempo read | `clock follow F8 + bpm` (new) | 169 → 39 ns |
+| **MPE:** Reset All Controllers on a manager walks the voice pool once, not twice per zone channel | `mpe rac zone of 15` (new) | 3.6 → 0.66 µs |
+| **G.711:** the four i16 converters call their codec directly, not through a fn pointer per sample | `g711 alaw i16 rt 4096` (new) | 92 → 86 µs (−7%) |
+
+- **The stretcher hoist** was 2.7.0's open item: the offline vocoder had become 3–5% slower
+  when it moved onto the engine. With the hop's FIFO writes hoisted as well, the offline
+  vocoder is now 1–4% faster than 2.6.3 (`BENCHMARKS.md`, 2.7.1).
+- **Bits:** each change was compared against its 2.7.0 module, compiled beside the new one
+  under other names:
+  - the stretcher: 788 offline calls, plus the whole-buffer reference in `tests/stretch.tcyr`;
+  - the resampler: 650 conversions (1–3 channels, 1–9001 frames, 9 rate pairs, 3 qualities,
+    NaN / Inf / −0, and 1 s at 768k → 44.1k BEST);
+  - the denoiser: 48 blocks (1–3 channels, windows 512 / 2048, blocks of 0–20000 frames,
+    NaN / −Inf, a reset);
+  - the clock follower: 200,000 random bytes, with transport, song position, zero, negative
+    and huge intervals, and resets;
+  - MPE: 60,000 random messages, 6,011 of them Reset All Controllers, with zone changes,
+    every voice compared;
+  - G.711: every integer from −70000 to 70000, and codes from −4096 to 4095.
+- **Mutation check:** 20 mutants of the new code, all caught.
+  - The existing suites caught 14.
+  - The other 6 survived, and the new tests below kill them:
+    - 4 halfband edge conditions that let a frame take the fast path one or two frames
+      early or late. They read a slot just outside the input, where the outermost tap's tiny
+      weight, times the near-zero memory there, changed nothing the spec tests could see.
+    - `reset()` not clearing the follower's sum: no test read the tempo after a reset.
+    - Reset All Controllers reaching channels past its zone: no test held a note outside the
+      zone while it was sent.
+
+### Tests (+12)
+
+- **`tests/resample_hq.tcyr`, `stages_read_only_their_input`:**
+  - Both halfband stages read an input with NaN slots on both sides. The test reads it
+    through a vec header that points at the middle, so a wrong fast path reads a NaN.
+  - The output must match the bounds-checked loop bit for bit, at every length across the
+    edge regions, for two filters, mono and stereo.
+- **`tests/midi_sync.tcyr`, `follower_reset_clears_the_tempo`:** after a reset, the tempo
+  comes from the new intervals alone (150 BPM exactly after 120).
+- **`tests/mpe.tcyr`, `rac_stays_in_its_zone`:** Reset All Controllers on the lower manager
+  centres a member note. A note on channel 9, outside the zone, keeps its bend and
+  pressure.
+
+### Dropped
+
+- **A single NaN scrub in the multiband FIR split.** It cleaned the input once, into
+  lowpass 0, and copied it to the others. The output was the same bits.
+  - Against the 2.7.0 bundle it looked 1.5–2.3% faster on `mbcomp lp4095 st 512`.
+  - The isolated A/B showed no win: 1.448 / 1.447 / 1.450 / 1.536 ms → 1.530 / 1.441 /
+    1.452 / 1.526 ms. The convolution dominates the row.
+  - The apparent gain was code layout: rows whose code did not change moved by up to ±5%
+    between the two bundles.
+
+### Bench file
+
+- **`tests/bench_dsp.bcyr`** has three new rows, for the paths no row timed:
+  - `clock follow F8 + bpm`: one clock byte, then the tempo read;
+  - `mpe rac zone of 15`: Reset All Controllers on a 15-member zone, 15 notes held;
+  - `g711 alaw i16 rt 4096`: 4096 16-bit samples to A-law and back.
+
 ## [2.7.0] — window-sized scratch for the offline phase vocoder
 
 The first release of the 2.7.x debt line (`roadmap.md`). The offline time stretch and pitch

@@ -132,6 +132,59 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.7.1 — the untaken refactors (isolated A/Bs, then against 2.7.0)
+
+Each refactor was measured on its own: the bundle just before it against the bundle with
+it, four runs per side in alternating order. Only the rows its code runs were measured,
+along with untouched rows as controls. Against 2.7.0 as a whole, rows whose code did not
+change moved by up to ±5% (code layout), so a gain that small is only believed when the
+isolated pair shows it. The table gives each kept change's isolated result, per-run
+minimums.
+
+| change | row | before | after |
+|--------|-----|-------:|------:|
+| stretcher accessor hoist | `pitch 1s st +3 st` | 181.2–182.4 ms | 177.8–179.6 ms |
+| | `rt stretch 1.25 512` | 1.30 ms | 1.27–1.28 ms |
+| halfband decimator split | `rs hq 768k->44.1k 1s` | 121.3–125.6 ms | 96.7–103.4 ms |
+| halfband interpolator split | `rs hq 44.1k->768k 1s` | 114.0–116.9 ms | 103.9–106.4 ms |
+| denoiser locals | `denoise stereo 512` | 452.7–455.2 µs | 442.5–455.5 µs |
+| clock-follower running sum | `clock follow F8 + bpm` (new) | 168–169 ns | 38–39 ns |
+| single-pass MPE Reset All Controllers | `mpe rac zone of 15` (new) | 3.41–3.63 µs | 0.66–0.68 µs |
+| direct G.711 i16 loops | `g711 alaw i16 rt 4096` (new) | 91.6–92.5 µs | 85.5–86.3 µs |
+
+**Dropped: the multiband FIR single scrub.** Against 2.7.0 it looked 1.5–2.3% faster on
+`mbcomp lp4095 st 512`. In isolation it gave 1.448 / 1.447 / 1.450 / 1.536 ms before and
+1.530 / 1.441 / 1.452 / 1.526 ms after, which is no win. The convolution dominates that
+row.
+
+**The vocoder against 2.6.3.** 2.7.0 had made the offline calls 3–5% slower. Three runs of
+each bundle, minimums:
+
+| row | 2.6.3 | 2.7.0 | 2.7.1 |
+|-----|------:|------:|------:|
+| `stretch 1s st 1.25x` | 144.1 / 141.6 / 141.0 ms | 148.9 / 146.7 / 145.4 ms | 142.2 / 139.0 / 137.9 ms |
+| `pitch 1s st +3 st` | 179.1 / 176.6 / 179.1 ms | 185.6 / 182.1 / 180.8 ms | 178.0 / 174.3 / 171.9 ms |
+
+The 2.7.0 trial hoisted only the input read and recovered about half. With the hop's
+FIFO writes hoisted too, the offline vocoder is now 1–4% faster than 2.6.3.
+
+**Every row, 2.7.0 against 2.7.1** (four runs, load 1.7–2.5; ratios 2.7.0 / 2.7.1, so above 1
+means 2.7.1 is faster):
+- **The changed rows:**
+  - `rs hq 768k->44.1k` 1.20–1.21;
+  - `rs hq 44.1k->768k` 1.05–1.14;
+  - `rt stretch` 1.06–1.10;
+  - `rt pitch` 1.05–1.06;
+  - `stretch` / `pitch 1s` 1.00–1.05;
+  - `denoise 1s stereo` 1.03–1.06;
+  - `g711 alaw i16` 1.06–1.09;
+  - the follower 4.2–4.5;
+  - MPE Reset All Controllers 5.4–5.7.
+- **`waveform 1s stereo` is 0.92–0.97, 3–8% slower in every run.** Its code and
+  everything it calls (`dh_imin`, `dh_vec_data`) are unchanged, so this is the bundle's
+  layout, as the FFT rows were in 2.6.3.
+- **Every other row** is 0.92–1.05, in no direction.
+
 ## 2.7.0 — the offline vocoder on the streaming engine (A/B against 2.6.3)
 
 The same `tests/bench_dsp.bcyr`, run against the committed 2.6.3 bundle and the 2.7.0

@@ -1,9 +1,10 @@
 # dhvani — Roadmap
 
 > Open work only, in release order. What shipped is in [`CHANGELOG.md`](../../CHANGELOG.md):
-> the 2.4.x, 2.5.x and 2.6.x lines are done, and 2.7.0 opened the 2.7.x debt line. Live state
-> is in [`state.md`](state.md), per-module parity in [`port-audit.md`](port-audit.md), and
-> each module's decisions in [`docs/decisions/`](../decisions/).
+> the 2.4.x, 2.5.x and 2.6.x lines are done, and 2.7.0 and 2.7.1 opened the 2.7.x debt
+> line. Live state is in [`state.md`](state.md), per-module parity in
+> [`port-audit.md`](port-audit.md), and each module's decisions in
+> [`docs/decisions/`](../decisions/).
 >
 > Rules for the work below:
 > - **No oracle.** None of it exists in `rust-old/`, so each new module gets an ADR that
@@ -21,11 +22,8 @@
 
 ## How the order is set
 
-1. **Debt before features, in the order that avoids rework.**
-   - The refactors come first, so the features that rework those modules start from the
-     new code.
-   - The docs come last, so they describe the code as it ends up. The audit gate is
-     still green before any feature work starts.
+1. **Debt before features.** The 2.7.x debt line ends with the docs, so they describe the
+   code as it ends up, and the audit gate is green before any feature work starts.
 2. **Then by who uses it.** Consumer use was checked in each consumer's code on 2026-12-01:
    - **shruti (DAW):** its Rust code uses `dsp`, `buffer`, `meter`, `graph` and
      `capture`, and a little `midi`.
@@ -44,19 +42,6 @@
 
 ## 2.7.x — Debt
 
-- **2.7.1 — The 2.6.3 sweep's untaken refactors** (CHANGELOG `[2.6.3]`, *Not taken*):
-  - the halfband decimator's interior / edge split, before 2.8.0 reuses those stages;
-  - a single NaN scrub in the multiband FIR split;
-  - the denoiser's locals;
-  - a running clock-follower sum;
-  - a single-pass MPE Reset All Controllers;
-  - the stretcher's per-sample accessor hoist. Since 2.7.0 this is the offline path's
-    too, and a trial showed it recovers about half of 2.7.0's 3–5% offline slowdown
-    (`BENCHMARKS.md`, 2.7.0);
-  - direct G.711 i16 loops.
-
-  Each one stays only with a bench win and bit-identical output. The others are dropped,
-  with the numbers recorded.
 - **2.7.2 — Docs debt.**
   - Document every fn that `cyrius audit`'s docs check flags: 463 at 2.6.3.
     - 333 are in `src/`, most of them in `midi_v2`, `midi`, `capture` and `graph`.

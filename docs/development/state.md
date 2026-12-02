@@ -5,6 +5,21 @@
 
 ## Version
 
+**2.7.1** — **The 2.6.3 sweep's untaken refactors**, each kept only with bit-identical
+output and a win in an isolated bench A/B.
+- **Kept:**
+  - the stretcher's accessor hoist, which leaves the offline vocoder 1–4% faster than
+    2.6.3, where 2.7.0 had made it 3–5% slower;
+  - the halfband stages' interior / edge split (−18% decimating, −9% interpolating);
+  - the denoiser's locals (1–2%);
+  - the clock follower's running sum (4.3×);
+  - a single-pass MPE Reset All Controllers (5.4×);
+  - direct G.711 i16 loops (−7%).
+- **Dropped:** the multiband FIR single scrub, which showed no win in isolation.
+- Three bench rows and 12 assertions are new; the assertions cover fast paths the
+  mutation check found unreached.
+- No behaviour, dependency or toolchain change.
+
 **2.7.0** — **Window-sized scratch for the offline phase vocoder** (ADRs 008, 009), the
 first release of the 2.7.x debt line.
 - `dhvani_time_stretch*` / `dhvani_pitch_shift*` now drive the real-time stretcher's
@@ -304,6 +319,9 @@ externalized from the dist like the Wave F siblings; stdlib gained only `hashmap
 (the dictionary `map_*`) — not `mmap`/`bayan` (unreachable, DCE-prune). Parity `tests/g2p.tcyr` (14 one-for-one) +
 `tests/bundle_g2p.tcyr`. **Full CI suite: 1692 assertions across 64 top-level
 suites, all green on 6.4.12** (+ `tests/hw/device.tcyr`, HW-gated, excluded from CI).
+**As of 2.7.1: 77 suites green on 6.7.18**: 4,165 assertions headless (the CI shape).
+- New since 2.7.0: +2 `tests/resample_hq.tcyr`, +3 `tests/midi_sync.tcyr`, +7 `tests/mpe.tcyr`.
+
 **As of 2.7.0: 77 suites green on 6.7.18**: 4,153 assertions headless (the CI shape).
 - New since 2.6.3: +16 in `tests/stretch.tcyr` (69 -> 85).
 
@@ -425,9 +443,9 @@ roadmap says why):
 - **2.10.x, phase-vocoder quality;**
 - **2.11.x, formats and spatial audio.**
 
-Each feature line closes with a sweep. 2.7.0 (the vocoder's window-sized scratch) is done.
-Next is **2.7.1, the 2.6.3 sweep's untaken refactors**, each kept only with a bench win
-and bit-identical output.
+Each feature line closes with a sweep. 2.7.0 (the vocoder's window-sized scratch) and
+2.7.1 (the untaken refactors) are done. Next is **2.7.2, the docs debt**: the fns the
+audit's docs check flags, so that `cyrius audit` passes whole before the 2.8.x features.
 
 Waiting on something outside dhvani (2.x.x):
 - `voice_synth/bhava_bridge`, until bhava ports;
