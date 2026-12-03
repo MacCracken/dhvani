@@ -7,6 +7,77 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.9.2] — UMP system messages: clock, SPP and MTC as MIDI 2.0 packets
+
+The third release of the 2.9.x MIDI line (ADR 013 amended). `midi_sync` speaks the
+Universal MIDI Packet as well as MIDI 1.0 bytes. Its system messages go as UMP words, its
+followers take them, and the SysEx-based MTC messages read straight from either SysEx
+assembler.
+
+No dependency or toolchain change (cyrius 6.7.18).
+
+**80 suites, 5,383 assertions, all green headless** (2.9.1: 80 / 5,307).
+
+### Added — system messages as UMP words (ADR 013)
+
+- **`dhvani_ump_system_word(group, status, d1, d2)`** writes the ten MIDI 1.0 system
+  messages in the UMP's format (message type 1, UMP spec §7.6): quarter frame, SPP, song
+  select, tune request, clock, start, continue, stop, active sensing and reset.
+  - It refuses a reserved status (F0, F4, F5, F7, F9, FD), a data byte past 127, and a
+    byte the message does not use that is not 0.
+- **`dhvani_ump_system_read(w)`** reads one. The bytes a message does not use are not read:
+  the spec reserves them for future revisions.
+- **`dhvani_midisync_spp_ump(group, pos)`**, and **`dhvani_mtc_qf_to_ump(group, bytes)`**,
+  which turns either quarter-frame generator's bytes into words in place.
+- **`dhvani_clockfollow_ump(f, w, group, at)` and `dhvani_mtc_follow_ump(f, w, group, at)`**
+  follow the group they are given, as §7.6.1 has a receiver choose one. Each word goes
+  through the byte path as the bytes it carries, so a follower behaves the same on both
+  transports.
+
+### Added — the SysEx MTC readers take a payload (ADR 013)
+
+- **`dhvani_mtc_full_frame_read_payload`, `_user_bits_read_payload` and
+  `_cue_read_payload`** read the bytes between F0 and F7. That is what both of
+  `sysex.cyr`'s assemblers give, from a MIDI 1.0 byte stream and from UMP SysEx7. Before,
+  a message that came through either one had to be framed again to be read.
+- To send one over UMP, write it and encode its payload with
+  `dhvani_ump_sysex7_encode_into(group, p + 1, n - 2, out)`.
+
+### Tests
+
+- **+76 assertions** in `tests/midi_sync.tcyr` (326), in `ump_system_2_9_2`:
+  - every status F0..FF, and every song position, against `spp_write`'s bytes;
+  - **two followers fed the same events,** one as bytes and one as UMP words, compared
+    after each event:
+    - the clock pair: start, 200 blocks of clocks, stop with an SPP, continue;
+    - the MTC pair: forward and reverse.
+
+    The UMP followers also see another group's clocks and quarter frames, channel-voice
+    words, and other system messages on their own group, and must ignore them.
+  - the full frame, user bits and a cue carried through both SysEx assemblers and read
+    from their payloads.
+- **2.9.1's 250 assertions pass unchanged** on the refactored readers. The new tests need
+  API that 2.9.1 does not have.
+- **Mutation check: 46 mutants, all caught.** The first run left three, each a test gap,
+  now closed:
+  - an SPP MSB of −1 OR-ed into the word gives −1, the refusal value, so −2 is tested
+    too;
+  - a malformed word reads as group 15 under one mutant, so group 15 is now followed in a
+    test;
+  - a framed message without its F0 is now tested.
+  Two checks the mutants showed to be redundant were removed before the run: the
+  followers' group-range check (a word's group is always 0..15) and the framed readers'
+  data-byte check (the payload readers make it).
+
+### Bench
+
+- **No benchmarked path changed,** and an interleaved A/B against 2.9.1 shows every sync
+  and SysEx row within its round-to-round spread (up to 2.8%).
+- **New rows** (`BENCHMARKS.md`, 2.9.2):
+  - `clock follow ump + bpm`: 55 ns, against 39 ns for the byte;
+  - `mtc qf 512 ump 29.97`: 195 ns for a block's quarter frames as words, against 162 ns
+    as bytes.
+
 ## [2.9.1] — MIDI 1.0 gaps: Modes 3 / 4, data increment / decrement, reverse-play MTC, MTC cueing and user bits
 
 The second release of the 2.9.x MIDI line (ADRs 013 and 015 amended). It fills the gaps

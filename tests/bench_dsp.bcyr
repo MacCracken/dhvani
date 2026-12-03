@@ -16,7 +16,8 @@
 # minimum-phase oversampler, two low-latency resampler and one low-delay crossover rows
 # added in 2.8.1, the two graph-node rows added in 2.8.2, and the two lenient-SMF rows
 # added in 2.9.0 (the to_clip row, also 2.9.0, runs on any tree since 2.5.0), and the reverse
-# MTC and two MPE Mode 4 rows added in 2.9.1: drop those to run the file on an older tree. Inputs
+# MTC and two MPE Mode 4 rows added in 2.9.1, and the two UMP rows added in 2.9.2: drop those
+# to run the file on an older tree. Inputs
 # are in-band sines so the in-place, repeated processing stays bounded. Links abaco +
 # the assembled bundle, as a consumer does.
 
@@ -58,6 +59,9 @@ var _syc = 0;
 var _syo = 0;
 var _cf = 0;        # MIDI clock follower, its window full (2.7.1)
 var _cfat = 0;      # the sample the next clock byte arrives at
+var _cfu = 0;       # the same follower fed UMP words (2.9.2)
+var _cfuat = 0;
+var _syuq = 0;      # the sample the next UMP quarter-frame block starts on
 var _syb = 0;
 var _syq = 0;
 var _sxr = 0;
@@ -164,6 +168,19 @@ fn b_cfol() {
     _cfat = _cfat + 1000;
     dhvani_clockfollow_byte(_cf, 0xF8, _cfat);
     return dhvani_clockfollow_bpm(_cf);
+}
+# row: the same through UMP: one timing-clock word on the followed group, then the tempo
+# read (2.9.2)
+fn b_cfou() {
+    _cfuat = _cfuat + 1000;
+    dhvani_clockfollow_ump(_cfu, 0x13F80000, 3, _cfuat);
+    return dhvani_clockfollow_bpm(_cfu);
+}
+# row: MTC quarter frames for a 512-frame block, 29.97 drop-frame, as UMP words (2.9.2)
+fn b_syqu() {
+    dhvani_mtc_qf_into(_syuq, 512, 48000, DH_MTC_2997DF, _syo, _syb);
+    _syuq = _syuq + 512;
+    return dhvani_mtc_qf_to_ump(3, _syb);
 }
 # row: MIDI clock ticks for a 512-frame block (the clock advanced each call)
 fn b_syck() { var n = dhvani_midisync_clock_ticks_into(_syc, 512, _syo); dhvani_clock_advance(_syc, 512); return n; }
@@ -391,6 +408,9 @@ fn main() {
     _cf = dhvani_clockfollow_new(48000);
     var cfi = 0;
     while (cfi < 30) { _cfat = _cfat + 1000; dhvani_clockfollow_byte(_cf, 0xF8, _cfat); cfi = cfi + 1; }
+    _cfu = dhvani_clockfollow_new(48000);
+    cfi = 0;
+    while (cfi < 30) { _cfuat = _cfuat + 1000; dhvani_clockfollow_ump(_cfu, 0x13F80000, 3, _cfuat); cfi = cfi + 1; }
     _syb = vec_new();
     _sxr = dhvani_sysex_rx_new(2048);
     _sxu = dhvani_ump_sysex_rx_new(2048, 4);
@@ -514,8 +534,10 @@ fn main() {
     bench_block("smf salvage 10k ev  ", &b_smfs, 50);
     bench_block("midi clock ticks 512", &b_syck, 20000);
     bench_block("clock follow F8 + bpm", &b_cfol, 20000);
+    bench_block("clock follow ump + bpm", &b_cfou, 20000);
     bench_block("mtc qf 512 (29.97df)", &b_syqf, 20000);
     bench_block("mtc qf rev 512 29.97", &b_syqr, 20000);
+    bench_block("mtc qf 512 ump 29.97", &b_syqu, 20000);
     bench_block("sysex 1.0 rx 1 KB   ", &b_sx1, 2000);
     bench_block("ump sysex8 1 KB rt  ", &b_sx8, 2000);
     bench_block("mpe rx 64 expr msgs ", &b_mpx, 20000);

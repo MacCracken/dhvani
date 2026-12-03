@@ -132,6 +132,38 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.9.2 — UMP system messages (A/B, two new rows)
+
+The release adds UMP code beside the byte paths and changes no benchmarked path: the
+reader refactor touches no row. The table is an interleaved A/B of the 2.9.1 bundle
+(commit 0a3bc29, the release) and 2.9.2's, on 2.9.1's bench file: two rounds each, old
+first, at a load average of about 4. Each cell is the better round's minimum.
+
+| row | 2.9.1 | 2.9.2 | 2.9.2 / 2.9.1 |
+|-----|------:|------:|------:|
+| `midi clock ticks 512` | 72 ns | 74 ns | 1.03 |
+| `clock follow F8 + bpm` | 39 ns | 38 ns | 0.97 |
+| `mtc qf 512 (29.97df)` | 157 ns | 160 ns | 1.02 |
+| `mtc qf rev 512 29.97` | 113 ns | 115 ns | 1.02 |
+| `sysex 1.0 rx 1 KB` | 9.250 µs | 9.313 µs | 1.01 |
+
+- **Every row is within its own round-to-round spread** (up to 2.8%). Three rows the
+  release does not touch moved 5.6–6% (`moddelay stereo 512`, `rt stretch 1.25 512`,
+  `sat 4x os stereo 512`), within their spreads of 5–7%.
+
+The two rows below are new in 2.9.2. Each figure is the minimum of one run of the full
+file, with its byte counterpart from the same run:
+
+| row | 2.9.2 | as bytes |
+|-----|------:|------:|
+| `clock follow ump + bpm` (a timing-clock word on the followed group) | 55 ns | 39 ns |
+| `mtc qf 512 ump 29.97` (a block's quarter frames, then their words) | 195 ns | 162 ns |
+
+- **A UMP clock word costs about 16 ns more than the byte:** the word is read and its
+  group checked before it goes through the byte path.
+- **Turning a block's quarter frames into words costs about 33 ns:** one pass to check the
+  bytes, one to write the words, so a refusal changes nothing.
+
 ## 2.9.1 — MIDI 1.0 gaps (A/B, three new rows)
 
 The MPE receiver gained a mode branch in its CC dispatch and a Mode 4 check on note-on,

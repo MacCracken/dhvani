@@ -2,8 +2,8 @@
 
 > Open work only, in release order. What shipped is in [`CHANGELOG.md`](../../CHANGELOG.md):
 > the 2.4.x, 2.5.x, 2.6.x, 2.7.x and 2.8.x lines are done (2.7.0 – 2.7.2 paid the debt;
-> 2.8.3 closed the live path with its sweep). In the MIDI line, 2.9.0 (SMF extras) and
-> 2.9.1 (the MIDI 1.0 gaps) are done. Live state is in [`state.md`](state.md), per-module parity in
+> 2.8.3 closed the live path with its sweep). In the MIDI line, 2.9.0 (SMF extras), 2.9.1
+> (the MIDI 1.0 gaps) and 2.9.2 (UMP system messages) are done. Live state is in [`state.md`](state.md), per-module parity in
 > [`port-audit.md`](port-audit.md), and each module's decisions in
 > [`docs/decisions/`](../decisions/).
 >
@@ -43,8 +43,6 @@
 
 ## 2.9.x — MIDI completeness (ADRs 012–015)
 
-- **2.9.2 — UMP system messages.** Clock, SPP and MTC as MIDI 2.0 system packets, so
-  `midi_sync` speaks UMP as well as bytes (ADR 013).
 - **2.9.3 — SysEx content** (ADR 014):
   - the SysEx8 Mixed Data Set (statuses 8 and 9), which is refused today as a malformed
     packet;

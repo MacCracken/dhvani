@@ -5,8 +5,8 @@
 line (`roadmap.md`). rust-old has no sync code, so there is no oracle. The references are
 the MIDI 1.0 specification (Timing Clock, Start / Continue / Stop, Song Position Pointer,
 MIDI Time Code quarter-frame and full-frame messages), the SMPTE drop-frame rule, and
-`DhAudioClock` itself. Amended in 2.6.3 (the close-out sweep) and 2.9.1 (reverse-play
-quarter frames, MTC user bits and cueing).
+`DhAudioClock` itself. Amended in 2.6.3 (the close-out sweep), 2.9.1 (reverse-play
+quarter frames, MTC user bits and cueing) and 2.9.2 (the system messages as UMP).
 
 ## Context
 
@@ -88,7 +88,7 @@ Both need it sample-accurate, block by block, without allocating.
 - **Not done, demand-gated:**
   - reverse-play quarter frames (pieces 7..0); *done in 2.9.1, see below;*
   - MTC cueing / user bits; *done in 2.9.1;*
-  - MIDI 2.0 UMP system messages (2.5.2 covers SysEx framing); *scheduled for 2.9.2.*
+  - MIDI 2.0 UMP system messages (2.5.2 covers SysEx framing); *done in 2.9.2.*
 
 ## Amended in 2.6.3 (the 2.6.x close-out sweep)
 
@@ -215,3 +215,66 @@ copies of it, each named below, cross-checked against one another.
 
 - **`mtc_full_frame_write` refuses a device outside 0..127.** It masked the device to 7
   bits, so a device of 0x80 addressed device 0. The new writers refuse it too.
+
+## Amended in 2.9.2 (UMP system messages)
+
+The last item "Not done" listed is done: the system messages as MIDI 2.0 Universal MIDI
+Packets, so `midi_sync` speaks UMP as well as bytes.
+
+- **Reference:** the UMP and MIDI 2.0 Protocol specification, M2-104-UM v1.1.1 (the AMEI
+  copy, read from the PDF).
+  - §7.6: "The same messages in the UMP Format are formatted to fit in a single 32-bit
+    UMP. Messages shorter than 3 bytes in the MIDI 1.0 Protocol have unused bytes in the
+    UMP. These unused bytes are Reserved, shall be set to zero, and shall not be used
+    because they might be defined by MMA/AMEI in future revisions."
+  - Its Table 17 lists the messages and reserves F0, F4, F5, F7, F9 and FD. SPP keeps "LSB
+    before MSB, as in the MIDI 1.0 Protocol".
+  - §7.6.1: "System Common and System Real Time may be sent to any Group. A Device selects
+    which Timing Clock(s) it is using from Timing Clocks received on different Groups."
+  - §7.7: SysEx goes as SysEx7, "discarding the 0xF0 and 0xF7 bytes".
+- **One word a message:** message type 1, group, status, then the MIDI 1.0 data bytes.
+  - `dhvani_ump_system_word(group, status, d1, d2)` writes the ten messages: quarter
+    frame, SPP, song select, tune request, clock, start, continue, stop, active sensing
+    and reset. It refuses a reserved status, a data byte past 127, and a byte the message
+    does not use that is not 0, since the sender sets those to zero.
+  - `dhvani_ump_system_read(w)` reads one. It **ignores the bytes a message does not use**:
+    the spec reserves them for future revisions, so a later use must not make the
+    message unreadable. A byte the message does use, past 127, is not MIDI 1.0 data, and
+    is refused.
+  - `dhvani_midisync_spp_ump(group, pos)` holds the position to 0..16383, as `spp_write`
+    does.
+- **`dhvani_mtc_qf_to_ump(group, bytes)`** turns the data bytes either quarter-frame
+  generator listed into words, in place, so the offsets go with words. It allocates
+  nothing, and changes nothing when it refuses.
+- **The followers take a group** (§7.6.1): `dhvani_clockfollow_ump(f, w, group, at)` and
+  `dhvani_mtc_follow_ump(f, w, group, at)`.
+  - Words on other groups, of other message types, or malformed ones change nothing.
+  - **A UMP message goes through the byte path as the bytes it carries,** so one
+    follower has one behaviour on both transports. An SPP arrives whole in one packet.
+- **The SysEx MTC messages travel as UMP SysEx7,** through `sysex.cyr`:
+  - To send one, write it, then encode its payload: `ump_sysex7_encode_into(group, p + 1,
+    n - 2, out)`.
+  - To read one, use the readers' payload forms, `mtc_full_frame_read_payload`,
+    `mtc_user_bits_read_payload` and `mtc_cue_read_payload`, which take the bytes between
+    F0 and F7. Both of `sysex.cyr`'s assemblers give exactly that, from a MIDI 1.0 byte
+    stream as from UMP, so before 2.9.2 neither one's output could be read directly.
+  - The framed readers check the framing and hand the payload over: one decoding path.
+- **`midi_sync` names the message type itself** (`DH_MSYNC_UMP_SYSTEM`, equal to
+  `midi_v2`'s `DH_UMP_SYSTEM_COMMON`), since `midi_v2` comes later in the bundle.
+- **Not done, demand-gated:**
+  - JR Timestamps (UMP utility messages), which time a word to within 32 µs on a UMP
+    transport. The generators give sample offsets, which a block-based consumer uses
+    directly.
+  - Flex Data's tempo and time-signature messages (message type D).
+- **Checked:**
+  - +76 assertions (`ump_system_2_9_2`);
+  - twin followers, one fed bytes and one UMP words, equal after every event. The UMP
+    followers also see other groups' clocks and quarter frames, channel-voice words, and
+    other system messages on their own group, and ignore them;
+  - every song position against `spp_write`;
+  - the SysEx MTC messages read from both assemblers' payloads;
+  - 46 mutants, all caught. The followers' group-range check and the framed readers'
+    data-byte check were redundant and are gone.
+- **Cost** (`BENCHMARKS.md`, 2.9.2): a UMP clock word takes 55 ns through the follower,
+  against 39 ns for the byte, and a 512-frame block's quarter frames as words 195 ns,
+  against 162 ns as bytes. No existing path changed.
