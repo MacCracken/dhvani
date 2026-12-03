@@ -4,7 +4,8 @@
 **Accepted** (2026-12-01, 2.5.0). This is the first item of the 2.5.x "MIDI advanced" line
 (`roadmap.md`). rust-old has no SMF code, so there is no oracle. The reference is the
 MMA's "Standard MIDI Files 1.0" specification, which `src/smf.cyr` and `tests/smf.tcyr`
-hold to.
+hold to. Amended in 2.6.3 (the close-out sweep) and 2.9.0 (lenient reading, per-track
+tempo maps, a clip with bend, pressure and program changes).
 
 ## Context
 
@@ -70,6 +71,7 @@ itself has to make every out-of-range access impossible.
    - The spec puts a format-1 tempo map in the first track, but real files scatter tempo
      events, and merging them gives the same answer for a conforming file.
    - Format 2 (independent sequences) shares that one map, a documented limitation.
+     (2.9.0: each format-2 track has its own map; see the amendment.)
    - Ticks convert to seconds (`tick_to_seconds`) and to frames at a sample rate
      (`tick_to_frame`, rounded half away from zero). `frame_to_tick` is the inverse.
    - An SMPTE division means fps × ticks-per-frame ticks per second, with 29 meaning
@@ -83,6 +85,8 @@ itself has to make every out-of-range access impossible.
      - Positions come from the tempo map across all tracks.
      - Pitch bend, pressure, program change, meta and sysex events are not carried into
        the clip, which has no slot for them; they remain readable in the parsed file.
+       (2.9.0: the clip keeps pitch bend, pressure and program change; see the
+       amendment.)
    - **`from_clip(clip, sample_rate, ppq, us_per_quarter)`** writes format 0 at one tempo.
      - Each note becomes a note-on and a note-off (0x80, velocity 64), with the offs before
        the ons at a shared tick, so back-to-back notes on one key survive.
@@ -93,7 +97,8 @@ itself has to make every out-of-range access impossible.
 
 - **Cost:** parsing or writing a 10,000-event file takes about 0.8 ms (`BENCHMARKS.md`,
   2.5.0). It is not a real-time path: the reader and writer allocate their results.
-- **Not done, demand-gated** (2.5.1 is sync, SysEx framing 2.5.2, MPE 2.5.3):
+- **Not done, demand-gated** (2.5.1 is sync, SysEx framing 2.5.2, MPE 2.5.3). All three
+  were done in 2.9.0 (the amendment below):
   - a lenient reading mode that salvages broken files;
   - per-track tempo maps for format 2;
   - keeping pitch bend, pressure and program changes in a clip (needs a richer clip
@@ -132,3 +137,152 @@ itself has to make every out-of-range access impossible.
   (checked against a copy of the old walk on random tempo maps).
 - **The sample rate is checked.** `tick_to_frame` and `frame_to_tick` return
   `DH_SMF_ERR_ARG` for a rate below 1, and `to_clip` returns 0.
+
+## Amended in 2.9.0 (SMF extras)
+
+The three items that "Not done" above listed are done: a lenient reading mode, per-track
+tempo maps for format 2, and a clip that keeps pitch bend, pressure and program changes.
+Building them turned up two more changes, to the reader's meta rule and the clip's order.
+
+### A lenient reader that salvages broken files
+
+`dhvani_smf_parse_lenient(str)` / `_parse_lenient_bytes(p, n)` and
+`dhvani_smf_check_lenient(str)` / `_check_lenient_bytes(p, n)`.
+
+- **References.** The SMF 1.0 text (the IMA text as Back republished it in 1999), and two
+  readers' sources (read, not run):
+  - midly 0.5.3 (Rust, master 0f652b5). Without its `strict` feature it is the model
+    here: a fault inside a track ends that track and keeps the events before it.
+  - mido (Python, main d261ee4). Its `clip=True` option is the model for data bytes
+    over 127.
+- **A file the strict reader accepts reads exactly as strict reads it, with no repairs.**
+  Lenient reading tries the strict reader first. So a valid file never changes under it:
+  bytes after the declared tracks stay ignored, even another MTrk chunk.
+- **A file it refuses is salvaged:**
+  - **Format.** A format past 2 reads as format 1, as the spec allows ("may still read
+    other MTrk chunks it finds … as format 1 or 2"). So does format 0 with several
+    tracks.
+  - **Tracks.** Every MTrk chunk to the end of the bytes is read, however many the header
+    declares.
+  - **Chunk length.** An MTrk chunk whose length runs past the end is the rest of the
+    bytes. An alien chunk past the end just ends the walk.
+  - **A track ends at an event it cannot read,** and keeps the events before it. That
+    covers:
+    - an event cut short;
+    - a VLQ over 4 bytes;
+    - a data byte with no status ever set;
+    - the undefined F4 / F5;
+    - a tick past `DH_SMF_MAX_TICK`.
+  - **Running status carries over a meta, sysex or system-common event.** The spec says
+    those cancel it. mido keeps it across metas, and real files rely on it.
+  - **A data byte ≥ 0x80 in a channel message reads as 127**, as mido's `clip` does.
+    - It is consumed as data, so the stream stays aligned.
+    - The commonest cause is a writer that computed a value past 127, which "as loud or
+      as high as it goes" reads truest. Masking would turn velocity 200 into 72; dropping
+      the event would lose a note, or hang one if it was a note-off.
+  - **A system message in a track is dropped with its MIDI 1.0 data bytes**: F1 and F3
+    one, F2 two, F6 and F8 – FE none. System common cancels running status; real time
+    does not.
+  - **A meta the reader refuses is dropped, and the track goes on:**
+    - a known type shorter than its defined length;
+    - a tempo of 0;
+    - a type of 0x80 or more.
+- **What still refuses** is where nothing can be salvaged:
+  - no `MThd`;
+  - a header under 6 bytes or cut short;
+  - a bad division, since there is no timing without one;
+  - no MTrk chunk at all;
+  - the event cap, which is a resource limit, not damage.
+- **Each kind of repair is a bit, and each repair counts.**
+  - `dhvani_smf_repairs(s)` gives the `DH_SMF_FIX_*` bits (FORMAT, TRACKS, CHUNK, CUT,
+    RUNNING, DATA, SYSTEM, META) and `dhvani_smf_repair_count(s)` the count.
+  - `dhvani_smf_repair_name(bit)` gives a short description.
+  - A file read strictly, or built, reports 0.
+- **The result is an ordinary, valid file object.**
+  - It converts to a clip.
+  - `write()` of it reads back strictly, with the same events.
+  - The one exception: a dropped event can leave a gap of 2^28 ticks or more, which no
+    delta can hold, and then `write()` returns 0.
+- **Not done:**
+  - RIFF RMID unwrapping (midly does it). It is a container, not damage;
+  - scanning for an MTrk past a broken chunk header.
+- **Proof:**
+  - every case above has its vector;
+  - every prefix of V1 and V2 salvages exactly the whole events before its cut, and
+    writes a strictly valid file;
+  - on the 3,000 random mutants:
+    - check and parse agree;
+    - each mutant the strict reader takes reads the same;
+    - 1,217 that it refuses are salvaged;
+    - every salvage writes a strictly valid file.
+
+### Known metas longer than defined are read, in both modes
+
+- **The reader:**
+  - The spec: a reader "shouldn't be surprised if it's bigger than expected. If so, they
+    must ignore everything past what they know about."
+  - 2.5.0 refused any known meta at another length. That broke this ADR's own rule,
+    "tolerant where the spec says to ignore".
+  - A longer one now reads: a tempo of 4 bytes is its first 3. A shorter one still
+    refuses, because the value is not there.
+- **The writer:**
+  - The builder still requires the defined length, since writers "must not add anything
+    of their own".
+  - A file read with a longer meta is written back as read.
+
+### Per-track tempo maps for format 2
+
+- **Each track has its own map.** A format-2 file's tracks are independent sequences, so
+  each is timed by its own tempo metas. 2.5.0 merged them, so one pattern's tempo moved
+  another's notes. Formats 0 and 1 keep one map merged from every track.
+- **`track_*` forms work for any format:** `track_tempo_at`, `track_tick_to_seconds`,
+  `track_tick_to_frame` and `track_frame_to_tick`. They read the track's own map in
+  format 2 and the file's otherwise.
+- **The file-wide forms refuse a format-2 file with a metrical division,** which has no
+  file-wide map. They return `DH_SMF_ERR_FORMAT`, and `tick_to_seconds` returns NaN.
+  - Answering from track 0, or from a merge, would be a guess.
+  - An SMPTE division is still answered: its ticks are absolute time for every track.
+- **`to_clip` times each track through its own map.**
+- **`track_to_clip(t, sample_rate, name)` is new:**
+  - one track alone, with the duration at its last tick;
+  - one lane per track for a format-1 import, or one pattern of a format-2 file.
+
+### A clip with pitch bend, pressure and program changes
+
+- **The clip gains `messages`:** `DhMidiEvent`s sorted by position, after equal ones, as
+  notes and CCs are. rust-old's clip held only notes and CCs, so a file lost the rest on
+  import.
+  - Adders: `dhvani_midi_clip_add_pitch_bend` (0 – 16383), `_add_aftertouch` (channel
+    pressure), `_add_poly_aftertouch` and `_add_program_change`. Each refuses a value or
+    channel out of range with `DHVANI_ERR_INVALID_PARAMETER` and adds nothing.
+  - Queries: `messages(c)`, and `messages_in_range[_into](start, end)`, which allocates
+    nothing once `out` has room.
+  - Getters on `DhMidiEvent`: `note`, `velocity`, `controller`, `value`, `pressure`,
+    `program`.
+  - `merge` copies the messages, `quantize` moves them, and `event_count` counts them.
+  - `transpose` moves a poly pressure's key with the notes, so it still addresses the key
+    it was played on.
+- **`to_clip` keeps them,** and `from_clip` writes them.
+- **The order at a shared tick in `from_clip`:**
+  1. the note-offs of earlier notes;
+  2. the control changes;
+  3. program change, channel pressure and pitch bend, in clip order;
+  4. the note-ons;
+  5. poly pressure;
+  6. the note-offs of zero-length notes.
+
+  The CCs came after the note-ons before. With program changes in the clip, a bank
+  select (CC 0 / 32) has to precede its program change, which has to precede the note
+  it is for, and the note-on has to come after the settings it starts with. Poly
+  pressure goes after the note-on of the key it addresses.
+- **`to_clip` orders events at one position by file order, notes by their note-ons.**
+  - 2.5.0 inserted each note as it closed, so simultaneous notes came back from a round
+    trip in close order. A grid clip now survives clip → SMF → clip exactly, note order
+    included.
+  - Messages at one position come back grouped as the writer orders them, poly pressure
+    last; each kind keeps its own order.
+- **`to_clip` builds the clip by one stable merge sort per kind.**
+  - 2.5.0 inserted each event into the clip's sorted vecs, which is quadratic when tracks
+    interleave: 16 tracks × 3,000 notes and CCs took 38 s, and now take 0.14 s.
+  - `vec_sort_by` is an introsort, not stable, so the sort is dhvani's own, and an
+    already-ordered list costs one pass.

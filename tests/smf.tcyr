@@ -240,7 +240,7 @@ assert_eq(dhvani_smf_check(trk("00 90 3C C0")), DH_SMF_ERR_DATA, "a data byte >=
 assert_eq(dhvani_smf_check(trk("00 C0 80")), DH_SMF_ERR_DATA, "program change data >= 0x80");
 assert_eq(dhvani_smf_check(trk("00 FF51 02 07A1")), DH_SMF_ERR_META, "tempo of length 2");
 assert_eq(dhvani_smf_check(trk("00 FF51 03 000000")), DH_SMF_ERR_META, "tempo of 0 us");
-assert_eq(dhvani_smf_check(trk("00 FF2F 01 00")), DH_SMF_ERR_META, "end of track of length 1");
+assert_eq(dhvani_smf_check(trk("00 FF2F 01 00")), DH_SMF_OK, "end of track of length 1: read (2.9.0, the spec's rule)");
 assert_eq(dhvani_smf_check(trk("00 FF58 03 040218")), DH_SMF_ERR_META, "time signature of length 3");
 assert_eq(dhvani_smf_check(trk("00 FF00 00 00FF2F00")), DH_SMF_OK, "sequence number of length 0 is allowed");
 assert_eq(dhvani_smf_check(trk("00 FF03 7F 41")), DH_SMF_ERR_TRUNCATED, "a meta length past the chunk");
@@ -567,8 +567,8 @@ assert(dhvani_smf_write(ts) != 0, "65535 tracks write");
 # the 2.6.2 tick_to_seconds walk
 fn ref_t2s(s, tick) {
     if (tick <= 0) { return 0; }
-    var tt = DhSmf_tempo_ticks(s);
-    var tu = DhSmf_tempo_us(s);
+    var tt = DhSmfTempo_ticks(DhSmf_tmap(s));
+    var tu = DhSmfTempo_us(DhSmf_tmap(s));
     var qn = f64_mul(1000000.0, f64_from(dhvani_smf_ppq(s)));
     var sec = 0;
     var at = 0;
@@ -587,8 +587,8 @@ fn ref_t2s(s, tick) {
 fn ref_f2t(s, frame, sr) {
     if (frame <= 0) { return 0; }
     var target = f64_div(f64_from(frame), f64_from(sr));
-    var tt = DhSmf_tempo_ticks(s);
-    var tu = DhSmf_tempo_us(s);
+    var tt = DhSmfTempo_ticks(DhSmf_tmap(s));
+    var tu = DhSmfTempo_us(DhSmf_tmap(s));
     var qn = f64_mul(1000000.0, f64_from(dhvani_smf_ppq(s)));
     var sec = 0;
     var at = 0;
@@ -610,12 +610,12 @@ fn ref_f2t(s, frame, sr) {
 }
 # the 2.6.2 tempo_at walk
 fn ref_tempo_at(s, tick) {
-    var tt = DhSmf_tempo_ticks(s);
+    var tt = DhSmfTempo_ticks(DhSmf_tmap(s));
     var us = DH_SMF_DEFAULT_TEMPO;
     var i = 0;
     while (i < vec_len(tt)) {
         if (vec_get(tt, i) > tick) { return us; }
-        us = vec_get(DhSmf_tempo_us(s), i);
+        us = vec_get(DhSmfTempo_us(DhSmf_tmap(s)), i);
         i = i + 1;
     }
     return us;
@@ -680,6 +680,511 @@ var fc_t = now_us();
 var fc_s = dhvani_smf_from_clip(fc, 48000, 960, 500000);
 assert(now_us() - fc_t < 1000000, "from_clip, 20000 notes: under 1 s (2.6.2: about 11 s)");
 assert_eq(dhvani_smf_check(dhvani_smf_write(fc_s)), DH_SMF_OK, "and it writes a valid file");
+
+# ---- clip_messages_2_9_0 ----
+# 2.9.0: pitch bend, channel pressure, poly pressure and program change survive the clip.
+test_group("clip_messages_2_9_0");
+# program 41 on channel 2 at tick 0, a note on channel 2; at tick 48 a bend (2B 41 = 8363:
+# unequal halves, so a swapped byte order shows), channel 3 pressure 90, channel 4 poly
+# pressure on key 61 at 70; the note off at tick 96
+var V5 = "4D546864 00000006 0000 0001 0060 4D54726B 00000021
+  00FF5103 07A120 00C229 00923C64 30E22B41 00D35A 00A43D46 30823C40 00FF2F00";
+var c5 = dhvani_smf_to_clip(dhvani_smf_parse(hx(V5)), 48000, "v5");
+var c5m = dhvani_midi_clip_messages(c5);
+assert_eq(vec_len(c5m), 4, "V5: four messages");
+var c5a = vec_get(c5m, 0);
+assert_eq(dhvani_midi_event_kind(c5a) * 1000 + dhvani_midi_event_program(c5a), 6041, "program 41");
+assert_eq(dhvani_midi_event_position(c5a) * 10 + dhvani_midi_event_channel(c5a), 2, "at frame 0, channel 2");
+var c5b = vec_get(c5m, 1);
+assert_eq(dhvani_midi_event_kind(c5b), DH_MIDI_PITCH_BEND, "then the bend");
+assert_eq(dhvani_midi_event_value(c5b), 8363, "value 0x2B | 0x41 << 7 = 8363");
+assert_eq(dhvani_midi_event_position(c5b), 12000, "at tick 48 = frame 12000");
+var c5c = vec_get(c5m, 2);
+assert_eq(dhvani_midi_event_kind(c5c) * 1000 + dhvani_midi_event_pressure(c5c), 4090, "channel pressure 90");
+assert_eq(dhvani_midi_event_channel(c5c), 3, "on channel 3");
+var c5d = vec_get(c5m, 3);
+assert_eq(dhvani_midi_event_kind(c5d), DH_MIDI_POLY_AFTERTOUCH, "poly pressure");
+assert_eq(dhvani_midi_event_note(c5d) * 1000 + dhvani_midi_event_pressure(c5d), 61070, "key 61 at 70");
+assert_eq(dhvani_midi_event_channel(c5d), 4, "on channel 4");
+assert_eq(vec_len(dhvani_midi_clip_notes(c5)), 1, "the note is still there");
+# a round trip on the tick grid, every kind (250 frames per tick at 96 ppq, 120 BPM, 48 kHz)
+var g5 = dhvani_midi_clip_new("g5", 0, 48000);
+dhvani_midi_clip_add_note(g5, 0, 12000, 60, 90, 0);
+dhvani_midi_clip_add_note(g5, 12000, 12000, 60, 70, 0);
+dhvani_midi_clip_add_note(g5, 12000, 0, 38, 100, 9);
+dhvani_midi_clip_add_cc(g5, 12000, 0, 1, 0);
+dhvani_midi_clip_add_cc(g5, 12000, 32, 2, 0);
+dhvani_midi_clip_add_program_change(g5, 12000, 5, 0);
+dhvani_midi_clip_add_pitch_bend(g5, 12000, 8363, 0);
+dhvani_midi_clip_add_poly_aftertouch(g5, 12000, 60, 77, 0);
+dhvani_midi_clip_add_aftertouch(g5, 12500, 30, 0);
+dhvani_midi_clip_add_pitch_bend(g5, 24000, 8192, 15);
+var g5s = dhvani_smf_from_clip(g5, 48000, 96, 500000);
+# the order written at tick 48: the earlier note's off, the bank select, the program and
+# the bend, the note-ons, the poly pressure, the zero-length note's off
+var g5_st = vec_new();
+var g5_i = 0;
+while (g5_i < dhvani_smf_track_len(g5s, 0)) {
+    var g5f = dhvani_smf_event(g5s, 0, g5_i);
+    if (dhvani_smf_event_tick(g5f) == 48) { vec_push(g5_st, dhvani_smf_event_status(g5f)); }
+    g5_i = g5_i + 1;
+}
+assert_eq(vec_len(g5_st), 9, "nine events at tick 48");
+var g5_want = "80 B0 B0 C0 E0 90 99 A0 89";
+var g5_ok = 1;
+g5_i = 0;
+while (g5_i < 9) {
+    var g5_w = hexval(load8(g5_want + g5_i * 3)) * 16 + hexval(load8(g5_want + g5_i * 3 + 1));
+    if (vec_get(g5_st, g5_i) != g5_w) { g5_ok = 0; }
+    g5_i = g5_i + 1;
+}
+assert_eq(g5_ok, 1, "offs, bank select, program, bend, ons, poly pressure, zero-length off");
+assert_eq(dhvani_smf_event_data1(dhvani_smf_event(g5s, 0, 3)), 0, "CC 0 before CC 32: clip order kept");
+var g5b = dhvani_smf_to_clip(dhvani_smf_parse(dhvani_smf_write(g5s)), 48000, "g5");
+var g5m0 = dhvani_midi_clip_messages(g5);
+var g5m1 = dhvani_midi_clip_messages(g5b);
+var g5_same = 1;
+if (vec_len(g5m0) != vec_len(g5m1)) { g5_same = 0; }
+g5_i = 0;
+while (g5_same == 1 && g5_i < vec_len(g5m0)) {
+    var a5 = vec_get(g5m0, g5_i);
+    var b5 = vec_get(g5m1, g5_i);
+    if (dhvani_midi_event_kind(a5) != dhvani_midi_event_kind(b5)) { g5_same = 0; }
+    if (dhvani_midi_event_position(a5) != dhvani_midi_event_position(b5)) { g5_same = 0; }
+    if (dhvani_midi_event_channel(a5) != dhvani_midi_event_channel(b5)) { g5_same = 0; }
+    if (dhvani_midi_event_value(a5) != dhvani_midi_event_value(b5)) { g5_same = 0; }
+    if (dhvani_midi_event_pressure(a5) != dhvani_midi_event_pressure(b5)) { g5_same = 0; }
+    if (dhvani_midi_event_note(a5) != dhvani_midi_event_note(b5)) { g5_same = 0; }
+    if (dhvani_midi_event_program(a5) != dhvani_midi_event_program(b5)) { g5_same = 0; }
+    g5_i = g5_i + 1;
+}
+assert_eq(g5_same, 1, "messages survive clip -> SMF -> bytes -> SMF -> clip, every field");
+assert_eq(vec_len(dhvani_midi_clip_notes(g5b)), 3, "the three notes too");
+assert_eq(vec_len(dhvani_midi_clip_control_changes(g5b)), 2, "and both CCs");
+assert_eq(DhNoteEvent_duration(vec_get(dhvani_midi_clip_notes(g5b), 2)), 0, "the zero-length note stays 0 long");
+# notes come back in the clip's order, simultaneous ones included (2.8.3 ordered them by
+# their note-offs, so the chord at 12000 came back reversed)
+var g5n0 = dhvani_midi_clip_notes(g5);
+var g5n1 = dhvani_midi_clip_notes(g5b);
+var g5_nsame = 1;
+g5_i = 0;
+while (g5_i < 3) {
+    var na5 = vec_get(g5n0, g5_i);
+    var nb5 = vec_get(g5n1, g5_i);
+    if (DhNoteEvent_position(na5) != DhNoteEvent_position(nb5)) { g5_nsame = 0; }
+    if (DhNoteEvent_duration(na5) != DhNoteEvent_duration(nb5)) { g5_nsame = 0; }
+    if (DhNoteEvent_note(na5) != DhNoteEvent_note(nb5)) { g5_nsame = 0; }
+    if (DhNoteEvent_velocity(na5) != DhNoteEvent_velocity(nb5)) { g5_nsame = 0; }
+    if (DhNoteEvent_channel(na5) != DhNoteEvent_channel(nb5)) { g5_nsame = 0; }
+    g5_i = g5_i + 1;
+}
+assert_eq(g5_nsame, 1, "every note, in the clip's order, every field");
+# 16 tracks x 3000 notes, each with a CC: the clip is built by one stable sort per kind
+# (2.8.3 inserted each event into the clip's sorted vecs: about 38 s here)
+var mt5 = dhvani_smf_new(1, 96);
+var mt5_t = 0;
+while (mt5_t < 16) {
+    dhvani_smf_add_track(mt5);
+    var mt5_i = 0;
+    while (mt5_i < 3000) {
+        dhvani_smf_add_channel(mt5, mt5_t, mt5_i * 10, 0x90 | mt5_t, 40 + mt5_t, 100);
+        dhvani_smf_add_channel(mt5, mt5_t, mt5_i * 10 + 5, 0x80 | mt5_t, 40 + mt5_t, 0);
+        dhvani_smf_add_channel(mt5, mt5_t, mt5_i * 10 + 2, 0xB0 | mt5_t, 1, mt5_i & 127);
+        mt5_i = mt5_i + 1;
+    }
+    mt5_t = mt5_t + 1;
+}
+var mt5f = dhvani_smf_parse(dhvani_smf_write(mt5));
+var mt5_us = now_us();
+var mt5c = dhvani_smf_to_clip(mt5f, 48000, "m");
+assert(now_us() - mt5_us < 1000000, "to_clip, 16 tracks x 3000 notes and CCs: under 1 s");
+var mt5n = dhvani_midi_clip_notes(mt5c);
+assert_eq(vec_len(mt5n), 48000, "all 48000 notes");
+assert_eq(vec_len(dhvani_midi_clip_control_changes(mt5c)), 48000, "and 48000 CCs");
+var mt5_bad = 0;
+var mt5_j = 0;
+while (mt5_j < vec_len(mt5n)) {
+    var mt5e = vec_get(mt5n, mt5_j);
+    # note j: tick (j / 16) * 10 from track j % 16, key 40 + j % 16, 5 ticks long
+    if (DhNoteEvent_position(mt5e) != (mt5_j / 16) * 2500) { mt5_bad = mt5_bad + 1; }
+    if (DhNoteEvent_note(mt5e) != 40 + mt5_j % 16) { mt5_bad = mt5_bad + 1; }
+    if (DhNoteEvent_duration(mt5e) != 1250) { mt5_bad = mt5_bad + 1; }
+    mt5_j = mt5_j + 1;
+}
+assert_eq(mt5_bad, 0, "sorted by position, ties in track order, each 5 ticks long");
+var mt5cc = dhvani_midi_clip_control_changes(mt5c);
+assert_eq(DhControlChange_channel(vec_get(mt5cc, 17)) * 1000 + DhControlChange_value(vec_get(mt5cc, 17)), 1001,
+  "CC 17: the second tick's from track 1, value 1");
+# a message past the tick range fails the conversion; the event cap counts messages
+var x5 = dhvani_midi_clip_new("x5", 0, 0);
+dhvani_midi_clip_add_pitch_bend(x5, 48000 * 60, 0, 0);
+assert_eq(dhvani_smf_from_clip(x5, 48000, 32767, 1), 0, "a bend past 2^40 ticks: from_clip fails");
+var cap5 = DH_SMF_MAX_EVENTS;
+DH_SMF_MAX_EVENTS = 6;
+var y5 = dhvani_midi_clip_new("y5", 0, 0);
+dhvani_midi_clip_add_program_change(y5, 0, 1, 0);
+dhvani_midi_clip_add_program_change(y5, 0, 2, 0);
+dhvani_midi_clip_add_program_change(y5, 0, 3, 0);
+assert(dhvani_smf_from_clip(y5, 48000, 96, 500000) != 0, "cap 6: three messages fit (tempo + 3 + 2 ends)");
+dhvani_midi_clip_add_program_change(y5, 0, 4, 0);
+assert_eq(dhvani_smf_from_clip(y5, 48000, 96, 500000), 0, "a fourth does not: refused, not dropped");
+DH_SMF_MAX_EVENTS = cap5;
+
+# ---- track_tempo_2_9_0 ----
+# 2.9.0: a format-2 file's tracks are independent sequences, each timed by its own tempo
+# metas. V2 as format 2: track 0 changes to 240 BPM at 960, track 1 has no tempo meta, so
+# it runs at 120 BPM throughout (2.8.3 merged both tracks' tempos into one map).
+test_group("track_tempo_2_9_0");
+var V2F2 = "4D546864 00000006 0002 0002 01E0
+          4D54726B 00000014
+          00 FF5103 07A120
+          8740 FF5103 03D090
+          8740 FF2F00
+          4D54726B 0000000E
+          8360 92 40 7F
+          8740 82 40 00
+          00 FF2F00";
+var f2 = dhvani_smf_parse(hx(V2F2));
+assert_eq(dhvani_smf_format(f2), 2, "format 2");
+assert_eq(dhvani_smf_track_tick_to_frame(f2, 0, 1440, 48000), 60000, "track 0: 240 BPM after 960, as in V2");
+assert_eq(dhvani_smf_track_tick_to_frame(f2, 1, 1440, 48000), 72000, "track 1: 120 BPM throughout (2.8.3: 60000)");
+assert_eq(dhvani_smf_track_tempo_at(f2, 0, 960), 250000, "track 0's tempo at 960");
+assert_eq(dhvani_smf_track_tempo_at(f2, 1, 960), 500000, "track 1's: the default");
+assert_eq(dhvani_smf_track_frame_to_tick(f2, 1, 72000, 48000), 1440, "track 1: frame 72000 is tick 1440");
+assert_eq(dhvani_smf_track_frame_to_tick(f2, 0, 72000, 48000), 1920, "track 0: frame 72000 is tick 1920");
+assert_eq(dhvani_smf_track_tick_to_seconds(f2, 1, 960), 0x3FF0000000000000, "track 1: tick 960 = 1.0 s");
+assert_eq(dhvani_smf_track_tick_to_seconds(f2, 0, 1440), 0x3FF4000000000000, "track 0: tick 1440 = 1.25 s");
+# the file-wide forms have no map to read in format 2 (metrical division)
+assert_eq(dhvani_smf_tempo_at(f2, 0), DH_SMF_ERR_FORMAT, "tempo_at: no file-wide map");
+assert_eq(dhvani_smf_tick_to_frame(f2, 0, 48000), DH_SMF_ERR_FORMAT, "tick_to_frame refuses");
+assert_eq(dhvani_smf_frame_to_tick(f2, 0, 48000), DH_SMF_ERR_FORMAT, "frame_to_tick refuses");
+assert_eq(dhvani_smf_tick_to_seconds(f2, 96), DH_NAN, "tick_to_seconds is NaN");
+assert_eq(dhvani_smf_tick_to_frame(f2, 96, 0), DH_SMF_ERR_ARG, "a bad rate is still ERR_ARG");
+# to_clip: each track through its own map
+var f2c = dhvani_smf_to_clip(f2, 48000, "f2");
+var f2n = vec_get(dhvani_midi_clip_notes(f2c), 0);
+assert_eq(DhNoteEvent_position(f2n), 24000, "to_clip: the note at tick 480 of track 1 = 24000");
+assert_eq(DhNoteEvent_duration(f2n), 48000, "to 1440 at 120 BPM = 72000 (2.8.3: 36000)");
+assert_eq(dhvani_midi_clip_duration(f2c), 72000, "duration: both tracks end at frame 72000");
+# track_to_clip: one track alone
+var f2t1 = dhvani_smf_track_to_clip(f2, 1, 48000, "t1");
+assert_eq(vec_len(dhvani_midi_clip_notes(f2t1)), 1, "track 1: its note");
+assert_eq(dhvani_midi_clip_duration(f2t1), 72000, "track 1 ends at 1440 = 72000");
+var f2t0 = dhvani_smf_track_to_clip(f2, 0, 48000, "t0");
+assert_eq(vec_len(dhvani_midi_clip_notes(f2t0)), 0, "track 0 has no notes");
+assert_eq(dhvani_midi_clip_duration(f2t0), 72000, "and ends at 1920 = 72000 under its tempos");
+# format 1: the track forms read the file's merged map
+var f1 = dhvani_smf_parse(hx(V2));
+var f1t1 = dhvani_smf_track_to_clip(f1, 1, 48000, "t1");
+var f1n = vec_get(dhvani_midi_clip_notes(f1t1), 0);
+assert_eq(DhNoteEvent_position(f1n) * 10 + DhNoteEvent_channel(f1n), 240002, "V2 track 1: at 24000, channel 2");
+assert_eq(DhNoteEvent_duration(f1n), 36000, "timed by track 0's tempos: 36000");
+assert_eq(dhvani_midi_clip_duration(f1t1), 60000, "the clip ends with track 1, at 1440");
+var f1_bad = 0;
+var f1_k = 0;
+while (f1_k < 2000) {
+    var f1_tk = (f1_k * 37) % 2500;
+    if (dhvani_smf_track_tick_to_frame(f1, 1, f1_tk, 44100) != dhvani_smf_tick_to_frame(f1, f1_tk, 44100)) {
+        f1_bad = f1_bad + 1;
+    }
+    if (dhvani_smf_track_tempo_at(f1, 0, f1_tk) != dhvani_smf_tempo_at(f1, f1_tk)) { f1_bad = f1_bad + 1; }
+    if (dhvani_smf_track_frame_to_tick(f1, 1, f1_k * 41, 44100) != dhvani_smf_frame_to_tick(f1, f1_k * 41, 44100)) {
+        f1_bad = f1_bad + 1;
+    }
+    if (dhvani_smf_track_tick_to_seconds(f1, 0, f1_tk) != dhvani_smf_tick_to_seconds(f1, f1_tk)) { f1_bad = f1_bad + 1; }
+    f1_k = f1_k + 1;
+}
+assert_eq(f1_bad, 0, "format 1: every track form equals the file form, bit for bit");
+# a track out of range
+assert_eq(dhvani_smf_track_tempo_at(f2, 2, 0), DH_SMF_ERR_ARG, "track 2 of 2: ERR_ARG");
+assert_eq(dhvani_smf_track_tempo_at(f2, 0 - 1, 0), DH_SMF_ERR_ARG, "track -1");
+assert_eq(dhvani_smf_track_tick_to_frame(f2, 2, 0, 48000), DH_SMF_ERR_ARG, "tick_to_frame, track 2");
+assert_eq(dhvani_smf_track_tick_to_frame(f2, 0 - 1, 0, 48000), DH_SMF_ERR_ARG, "tick_to_frame, track -1");
+assert_eq(dhvani_smf_track_tick_to_frame(f2, 0, 0, 0), DH_SMF_ERR_ARG, "tick_to_frame, rate 0");
+assert_eq(dhvani_smf_track_frame_to_tick(f2, 2, 0, 48000), DH_SMF_ERR_ARG, "frame_to_tick, track 2");
+assert_eq(dhvani_smf_track_frame_to_tick(f2, 0, 0, 0), DH_SMF_ERR_ARG, "frame_to_tick, rate 0");
+assert_eq(dhvani_smf_track_tick_to_seconds(f2, 2, 0), DH_NAN, "tick_to_seconds, track 2: NaN");
+assert_eq(dhvani_smf_track_tick_to_seconds(f2, 0 - 1, 0), DH_NAN, "tick_to_seconds, track -1: NaN");
+assert_eq(dhvani_smf_track_to_clip(f2, 2, 48000, "x"), 0, "track_to_clip, track 2: 0");
+assert_eq(dhvani_smf_track_to_clip(f2, 0 - 1, 48000, "x"), 0, "track_to_clip, track -1: 0");
+assert_eq(dhvani_smf_track_to_clip(f2, 0, 0, "x"), 0, "track_to_clip, rate 0: 0");
+# SMPTE time is file-wide even in format 2, and a built file with no track does not crash
+var f2s = dhvani_smf_new_smpte(2, 25, 40);
+assert_eq(dhvani_smf_tick_to_frame(f2s, 500, 48000), 24000, "format 2, SMPTE 25 x 40, no track: tick 500 = 0.5 s");
+assert_eq(dhvani_smf_tempo_at(f2s, 0), DH_SMF_DEFAULT_TEMPO, "tempo_at answers (the default) for SMPTE");
+# a track added after a lookup gets its own map at the next one
+var f2b = dhvani_smf_new(2, 96);
+dhvani_smf_add_track(f2b);
+dhvani_smf_add_tempo(f2b, 0, 0, 1000000);
+assert_eq(dhvani_smf_track_tick_to_frame(f2b, 0, 96, 48000), 48000, "built track 0: 60 BPM");
+dhvani_smf_add_track(f2b);
+assert_eq(dhvani_smf_track_tick_to_frame(f2b, 1, 96, 48000), 24000, "track 1 added after: its own map, 120 BPM");
+dhvani_smf_add_tempo(f2b, 1, 0, 250000);
+assert_eq(dhvani_smf_track_tick_to_frame(f2b, 1, 96, 48000), 12000, "then its tempo: 240 BPM");
+assert_eq(dhvani_smf_track_tick_to_frame(f2b, 0, 96, 48000), 48000, "track 0 unchanged");
+
+# ---- lenient_2_9_0 ----
+# 2.9.0: the lenient reader salvages what the strict one refuses, and reports each repair.
+test_group("lenient_2_9_0");
+# 1 iff every track of a is a prefix of the same track of b (a may have fewer tracks)
+fn ev_prefix(a, b) {
+    if (dhvani_smf_num_tracks(a) > dhvani_smf_num_tracks(b)) { return 0; }
+    var t = 0;
+    while (t < dhvani_smf_num_tracks(a)) {
+        if (dhvani_smf_track_len(a, t) > dhvani_smf_track_len(b, t)) { return 0; }
+        var i = 0;
+        while (i < dhvani_smf_track_len(a, t)) {
+            var x = dhvani_smf_event(a, t, i);
+            var y = dhvani_smf_event(b, t, i);
+            if (dhvani_smf_event_tick(x) != dhvani_smf_event_tick(y)) { return 0; }
+            if (dhvani_smf_event_status(x) != dhvani_smf_event_status(y)) { return 0; }
+            if (dhvani_smf_event_data1(x) != dhvani_smf_event_data1(y)) { return 0; }
+            if (dhvani_smf_event_data2(x) != dhvani_smf_event_data2(y)) { return 0; }
+            if (dhvani_smf_event_meta_type(x) != dhvani_smf_event_meta_type(y)) { return 0; }
+            if (dhvani_smf_event_payload_len(x) != dhvani_smf_event_payload_len(y)) { return 0; }
+            i = i + 1;
+        }
+        t = t + 1;
+    }
+    return 1;
+}
+# a lenient parse of the hex file s
+fn lp(s) { return dhvani_smf_parse_lenient(hx(s)); }
+# a lenient parse of a format-0 file around one track body given as hex
+fn lpt(body) { return dhvani_smf_parse_lenient(trk(body)); }
+# a valid file reads exactly as the strict reader reads it, with no repairs
+var lv1 = dhvani_smf_parse_lenient(hx(V1));
+assert_eq(same_events(lv1, dhvani_smf_parse(hx(V1))), 1, "V1: the strict reading");
+assert_eq(dhvani_smf_repairs(lv1) * 1000 + dhvani_smf_repair_count(lv1), 0, "V1: no repairs");
+assert_eq(same_events(lp(V2), dhvani_smf_parse(hx(V2))), 1, "V2: the strict reading");
+assert_eq(dhvani_smf_repairs(lp(V4)), 0, "V4: no repairs");
+assert_eq(dhvani_smf_repairs(dhvani_smf_parse(hx(V1))), 0, "strict parse: repairs 0");
+assert_eq(dhvani_smf_repairs(dhvani_smf_new(1, 96)), 0, "a built file: repairs 0");
+assert_eq(dhvani_smf_check_lenient(hx(V2)), DH_SMF_OK, "check_lenient on a valid file");
+# a strict-valid file keeps the strict rule for bytes after its declared tracks, even an
+# extra MTrk chunk
+var lx = dhvani_smf_parse_lenient(cat(hdr(1, 1, 96), cat(hx(TRK_EOT), hx(TRK_EOT))));
+assert_eq(dhvani_smf_num_tracks(lx) * 10 + dhvani_smf_repairs(lx), 10, "1 declared, 2 present, valid: 1 track");
+# the format: format 0 with two tracks, and a format past 2, read as format 1
+var lf0 = dhvani_smf_parse_lenient(cat(hdr(0, 2, 96), cat(hx(TRK_EOT), hx(TRK_EOT))));
+assert_eq(dhvani_smf_format(lf0) * 1000 + dhvani_smf_num_tracks(lf0), 1002, "format 0 x 2 tracks: format 1");
+assert_eq(dhvani_smf_repairs(lf0), DH_SMF_FIX_FORMAT, "FIX_FORMAT");
+var lf3 = dhvani_smf_parse_lenient(cat(hdr(3, 1, 96), hx(TRK_EOT)));
+assert_eq(dhvani_smf_format(lf3) * 10 + dhvani_smf_repairs(lf3), 10 + DH_SMF_FIX_FORMAT, "format 3: format 1");
+# the track count: every MTrk chunk is read once the file needs salvage
+var lt1 = dhvani_smf_parse_lenient(cat(hdr(1, 2, 96), hx(TRK_EOT)));
+assert_eq(dhvani_smf_num_tracks(lt1) * 10 + dhvani_smf_repairs(lt1), 10 + DH_SMF_FIX_TRACKS, "2 declared, 1 found");
+var lt0 = dhvani_smf_parse_lenient(cat(hdr(1, 0, 96), cat(hx(TRK_EOT), hx(TRK_EOT))));
+assert_eq(dhvani_smf_num_tracks(lt0) * 10 + dhvani_smf_repairs(lt0), 20 + DH_SMF_FIX_TRACKS, "0 declared, 2 found");
+var lt2 = dhvani_smf_parse_lenient(cat(hdr(1, 1, 96), cat(hx("4D54726B 00000003 00903C"), hx(TRK_EOT))));
+assert_eq(dhvani_smf_num_tracks(lt2), 2, "a broken first track: the MTrk after the declared count is read too");
+assert_eq(dhvani_smf_repairs(lt2), DH_SMF_FIX_CUT | DH_SMF_FIX_TRACKS, "the cut and the count");
+# what still refuses
+assert_eq(dhvani_smf_parse_lenient(hx("4D546844 00000006 0000 0001 0060")), 0, "no MThd: nothing to salvage");
+assert_eq(dhvani_smf_check_lenient(hx("4D546844 00000006 0000 0001 0060")), DH_SMF_ERR_HEADER, "the reason: header");
+assert_eq(dhvani_smf_check_lenient(hx("4D546864 00000005 0000 0001 00")), DH_SMF_ERR_HEADER, "header length 5");
+assert_eq(dhvani_smf_check_lenient(cat(hdr(0, 1, 0), hx(TRK_EOT))), DH_SMF_ERR_DIVISION, "division 0");
+assert_eq(dhvani_smf_check_lenient(cat(hdr(0, 1, 0xE928), hx(TRK_EOT))), DH_SMF_ERR_DIVISION, "SMPTE 23 fps");
+assert_eq(dhvani_smf_check_lenient(hdr(0, 1, 96)), DH_SMF_ERR_TRUNCATED, "a header and no track");
+assert_eq(dhvani_smf_check_lenient(hdr(1, 0, 96)), DH_SMF_ERR_FORMAT, "no track declared, none found");
+assert_eq(dhvani_smf_check_lenient(cat(hdr(1, 1, 96), hx("58464948 00000003 010203"))), DH_SMF_ERR_TRUNCATED,
+  "only an alien chunk");
+assert_eq(dhvani_smf_parse_lenient(0), 0, "a null Str");
+assert_eq(dhvani_smf_check_lenient(0), DH_SMF_ERR_TRUNCATED, "check_lenient of a null Str");
+assert_eq(dhvani_smf_check_lenient(trk("00 90 3C C0")), DH_SMF_OK, "check_lenient: salvageable");
+# a chunk length past the end: the rest of the bytes
+var lc = lp("4D546864 00000006 0000 0001 0060 4D54726B 00000040 00903C40 60803C40");
+assert_eq(dhvani_smf_track_len(lc, 0), 2, "both whole events");
+assert_eq(dhvani_smf_repairs(lc), DH_SMF_FIX_CHUNK, "FIX_CHUNK only: no event was cut");
+var lc2 = lp("4D546864 00000006 0000 0001 0060 4D54726B 00000040 00903C40 60803C");
+assert_eq(dhvani_smf_track_len(lc2, 0) * 100 + dhvani_smf_repairs(lc2), 100 + (DH_SMF_FIX_CHUNK | DH_SMF_FIX_CUT),
+  "the cut event is dropped: one event, CHUNK | CUT");
+var lc3 = dhvani_smf_parse_lenient(cat(hdr(0, 1, 96), cat(hx("58464948 00000040 0102"), hx(TRK_EOT))));
+assert_eq(dhvani_smf_check_lenient(cat(hdr(0, 1, 96), cat(hx("58464948 00000040 0102"), hx(TRK_EOT)))),
+  DH_SMF_ERR_TRUNCATED, "an alien chunk past the end swallows the rest: no track");
+assert_eq(lc3, 0, "and parse gives 0");
+var lc4 = dhvani_smf_parse_lenient(cat(hdr(1, 2, 96), cat(hx(TRK_EOT), hx("58464948 00000040 0102"))));
+assert_eq(dhvani_smf_repairs(lc4), DH_SMF_FIX_TRACKS, "an alien chunk past the end costs no track: TRACKS only");
+var lne = lpt("00 90 3C 40 00 F8 00 FF51 02 07A1 00 F0 03 7E 7F");
+assert_eq(DhSmf_nevents(lne), dhvani_smf_track_len(lne, 0), "dropped and cut events are not counted");
+# a track ends at an event it cannot read, keeping the ones before
+var lv = lpt("00 90 3C 40 FFFFFFFF00 80 3C 40");
+assert_eq(dhvani_smf_track_len(lv, 0) * 100 + dhvani_smf_repairs(lv), 100 + DH_SMF_FIX_CUT, "5-byte delta: cut");
+var ls = lpt("00 3C 40 00 90 3C 40");
+assert_eq(dhvani_smf_track_len(ls, 0) * 100 + dhvani_smf_repairs(ls), DH_SMF_FIX_CUT, "data first: cut, empty");
+var lu = lpt("00 90 3C 40 00 F4 00 80 3C 40");
+assert_eq(dhvani_smf_track_len(lu, 0) * 100 + dhvani_smf_repairs(lu), 100 + DH_SMF_FIX_CUT, "undefined F4: cut");
+var lu5 = lpt("00 F5 00 90 3C 40");
+assert_eq(dhvani_smf_track_len(lu5, 0) * 100 + dhvani_smf_repairs(lu5), DH_SMF_FIX_CUT, "undefined F5: cut");
+var lm = lpt("00 90 3C 40 00 FF03 7F 41");
+assert_eq(dhvani_smf_track_len(lm, 0) * 100 + dhvani_smf_repairs(lm), 100 + DH_SMF_FIX_CUT, "meta past the chunk");
+var lm2 = lpt("00 90 3C 40 00 FF");
+assert_eq(dhvani_smf_track_len(lm2, 0) * 100 + dhvani_smf_repairs(lm2), 100 + DH_SMF_FIX_CUT, "cut after FF");
+var lm3 = lpt("00 90 3C 40 00 FF03 FFFFFFFF01 41");
+assert_eq(dhvani_smf_repairs(lm3), DH_SMF_FIX_CUT, "a meta length of 5 bytes: cut");
+var ly = lpt("00 90 3C 40 00 F0 05 7E7F");
+assert_eq(dhvani_smf_track_len(ly, 0) * 100 + dhvani_smf_repairs(ly), 100 + DH_SMF_FIX_CUT, "sysex past the chunk");
+var ly2 = lpt("00 90 3C 40 00 F0 FFFFFFFF01 7E");
+assert_eq(dhvani_smf_repairs(ly2), DH_SMF_FIX_CUT, "a sysex length of 5 bytes: cut");
+var ld = lpt("00 90 3C 40 00");
+assert_eq(dhvani_smf_track_len(ld, 0) * 100 + dhvani_smf_repairs(ld), 100 + DH_SMF_FIX_CUT, "a delta, no event: cut");
+var lk = lpt("00 90 3C");
+assert_eq(dhvani_smf_track_len(lk, 0) * 100 + dhvani_smf_repairs(lk), DH_SMF_FIX_CUT, "a message cut short");
+var lfs = lpt("00 90 3C 40 00 F2 01");
+assert_eq(dhvani_smf_track_len(lfs, 0) * 100 + dhvani_smf_repairs(lfs), 100 + DH_SMF_FIX_CUT,
+  "song position missing a data byte: cut");
+# running status carried past a meta or sysex
+var lr = lpt("00 90 3C 40 00 FF0100 60 3C 00");
+assert_eq(dhvani_smf_track_len(lr, 0), 3, "note-on, text, note-on at velocity 0");
+assert_eq(dhvani_smf_event_status(dhvani_smf_event(lr, 0, 2)), 0x90, "the status carried over the meta");
+assert_eq(dhvani_smf_repairs(lr) * 10 + dhvani_smf_repair_count(lr), DH_SMF_FIX_RUNNING * 10 + 1, "FIX_RUNNING, once");
+var lr2 = lpt("00 C5 05 00 F0 01 F7 00 07");
+assert_eq(dhvani_smf_event_data1(dhvani_smf_event(lr2, 0, 2)) * 1000 + dhvani_smf_event_status(dhvani_smf_event(lr2, 0, 2)),
+  7000 + 0xC5, "after a sysex: program 7 on C5");
+# a data byte over 127 reads as 127 (each one a repair)
+var ldb = lpt("00 90 3C C0");
+assert_eq(dhvani_smf_event_data2(dhvani_smf_event(ldb, 0, 0)), 127, "velocity 0xC0 -> 127");
+assert_eq(dhvani_smf_repairs(ldb), DH_SMF_FIX_DATA, "FIX_DATA");
+var ldb2 = lpt("00 90 BC C0 00 C0 80");
+assert_eq(dhvani_smf_event_data1(dhvani_smf_event(ldb2, 0, 0)), 127, "key 0xBC -> 127");
+assert_eq(dhvani_smf_event_data1(dhvani_smf_event(ldb2, 0, 1)), 127, "program 0x80 -> 127");
+assert_eq(dhvani_smf_repair_count(ldb2), 3, "three bytes, three repairs");
+# system messages in a track are dropped with their data bytes; system common cancels
+# running status (so using it after is a repair too), real time does not
+var lsy = lpt("00 90 3C 40 00 F8 60 3C 00");
+assert_eq(dhvani_smf_track_len(lsy, 0), 2, "real time F8 dropped: two notes");
+assert_eq(dhvani_smf_repairs(lsy) * 10 + dhvani_smf_repair_count(lsy), DH_SMF_FIX_SYSTEM * 10 + 1,
+  "only FIX_SYSTEM: running status survives real time");
+var lsc = lpt("00 90 3C 40 00 F1 05 60 3C 00");
+assert_eq(dhvani_smf_track_len(lsc, 0), 2, "F1 and its data byte dropped");
+assert_eq(dhvani_smf_repairs(lsc), DH_SMF_FIX_SYSTEM | DH_SMF_FIX_RUNNING, "SYSTEM, and RUNNING after it");
+var lsp = lpt("00 F2 01 02 00 90 3C 40");
+assert_eq(dhvani_smf_track_len(lsp, 0) * 100 + dhvani_smf_event_data1(dhvani_smf_event(lsp, 0, 0)), 100 + 0x3C,
+  "F2 and its two data bytes dropped");
+var lsr = lpt("00 F3 01 00 F6 00 FE 00 90 3C 40");
+assert_eq(dhvani_smf_track_len(lsr, 0) * 10 + dhvani_smf_repair_count(lsr), 13, "F3 (1 byte), F6, FE: 3 dropped");
+assert_eq(dhvani_smf_event_tick(dhvani_smf_event(lsr, 0, 0)), 0, "the note keeps its tick");
+var lst = lpt("10 F8 10 90 3C 40");
+assert_eq(dhvani_smf_event_tick(dhvani_smf_event(lst, 0, 0)), 32, "a dropped event's delta still counts: tick 32");
+# a meta the reader refuses is dropped and the track goes on
+var lmt = lpt("00 FF51 02 07A1 00 90 3C 40");
+assert_eq(dhvani_smf_track_len(lmt, 0) * 100 + dhvani_smf_repairs(lmt), 100 + DH_SMF_FIX_META, "short tempo dropped");
+assert_eq(dhvani_smf_tempo_at(lmt, 0), DH_SMF_DEFAULT_TEMPO, "the tempo map does not see it");
+var lm0 = lpt("00 FF51 03 000000 00 FF80 00 00 90 3C 40");
+assert_eq(dhvani_smf_track_len(lm0, 0) * 10 + dhvani_smf_repair_count(lm0), 12, "tempo 0 and type 0x80 dropped");
+assert_eq(dhvani_smf_repairs(lm0), DH_SMF_FIX_META, "FIX_META");
+# a known meta longer than defined is read in both modes, the bytes past it ignored; the
+# builder still writes the defined length (writers "must not add anything")
+var llong = trk("00 FF51 04 0F424099 00 FF58 05 0402180899");
+assert_eq(dhvani_smf_check(llong), DH_SMF_OK, "tempo of 4 bytes, time signature of 5: strict reads them");
+assert_eq(dhvani_smf_tempo_at(dhvani_smf_parse(llong), 0), 1000000, "the tempo is the first three bytes");
+assert_eq(dhvani_smf_repairs(dhvani_smf_parse_lenient(llong)), 0, "no repair");
+var lw = dhvani_smf_parse(llong);
+assert_eq(same_bytes(dhvani_smf_write(dhvani_smf_parse(dhvani_smf_write(lw))), dhvani_smf_write(lw)), 1,
+  "written back as read: a fixed point");
+var lb = dhvani_smf_new(0, 96);
+dhvani_smf_add_track(lb);
+var lbp = alloc(4);
+store8(lbp, 0x0F); store8(lbp + 1, 0x42); store8(lbp + 2, 0x40); store8(lbp + 3, 0x99);
+assert_eq(dhvani_smf_add_meta(lb, 0, 0, 0x51, lbp, 4), DH_SMF_ERR_META, "the builder refuses a 4-byte tempo");
+assert_eq(dhvani_smf_add_meta(lb, 0, 0, 0x51, lbp, 3), DH_SMF_OK, "and takes 3");
+assert_eq(dhvani_smf_check(trk("00 FF00 01 05")), DH_SMF_ERR_META, "sequence number of 1 byte: still refused");
+assert_eq(dhvani_smf_check(trk("00 FF00 03 000102")), DH_SMF_OK, "of 3: read");
+# every prefix of V1 and V2: once the header and a chunk header are in, lenient keeps
+# exactly the whole events before the cut (a prefix of the full file's), reports a repair,
+# and writes a file the strict reader accepts
+# how many prefixes of hex file s break those rules
+fn prefix_salvage(s) {
+    var b = hx(s);
+    var full = dhvani_smf_parse(b);
+    var bad = 0;
+    var last = 0;
+    var n = 0;
+    while (n < str_len(b)) {
+        var q = dhvani_smf_parse_lenient_bytes(str_data(b), n);
+        if (n < 22) {
+            if (q != 0) { bad = bad + 1; }
+        } elif (q == 0) {
+            bad = bad + 1;
+        } else {
+            if (ev_prefix(q, full) == 0) { bad = bad + 1; }
+            if (dhvani_smf_repairs(q) == 0) { bad = bad + 1; }
+            var tot = 0;
+            var t = 0;
+            while (t < dhvani_smf_num_tracks(q)) { tot = tot + dhvani_smf_track_len(q, t); t = t + 1; }
+            if (tot < last) { bad = bad + 1; }
+            if (DhSmf_nevents(q) != tot) { bad = bad + 1; }   # the builder's caps count on it
+            last = tot;
+            if (dhvani_smf_check(dhvani_smf_write(q)) != DH_SMF_OK) { bad = bad + 1; }
+        }
+        n = n + 1;
+    }
+    return bad;
+}
+assert_eq(prefix_salvage(V1), 0, "V1: every prefix salvages the events before its cut");
+assert_eq(prefix_salvage(V2), 0, "V2: every prefix too (two tracks)");
+var lp1 = dhvani_smf_parse_lenient_bytes(str_data(hx(V1)), str_len(hx(V1)) - 1);
+assert_eq(dhvani_smf_track_len(lp1, 0), 5, "V1 minus its last byte: all 5 events but the end of track");
+assert_eq(dhvani_smf_repairs(lp1), DH_SMF_FIX_CHUNK | DH_SMF_FIX_CUT, "CHUNK and CUT");
+var lp2 = dhvani_smf_parse_lenient_bytes(str_data(hx(V1)), 22 + 7);
+assert_eq(dhvani_smf_track_len(lp2, 0), 1, "V1 to just after the tempo meta: the tempo");
+# a salvaged file is an ordinary file object: it converts to a clip
+var lcl = dhvani_smf_to_clip(lpt("00 90 3C C0 60 80 3C 40 00 F8 00 90 3E"), 48000, "s");
+assert_eq(vec_len(dhvani_midi_clip_notes(lcl)), 1, "the whole note (the cut one is gone)");
+assert_eq(DhNoteEvent_velocity(vec_get(dhvani_midi_clip_notes(lcl), 0)), 127, "at velocity 127");
+# a tick past 2^40 ends the track: event k sits at k x (2^28 - 1), so events 0 .. 4096
+# are under 2^40 and event 4097 is not (the strict reader refuses the file)
+var lli = dhvani_smf_parse_lenient(trk(lim_hex));
+assert_eq(dhvani_smf_track_len(lli, 0), 4097, "ticks past 2^40: the 4097 events below kept");
+assert_eq(dhvani_smf_repairs(lli), DH_SMF_FIX_CUT, "FIX_CUT");
+# the names
+assert_streq(dhvani_smf_repair_name(DH_SMF_FIX_DATA), "data byte over 127 read as 127", "repair_name");
+var ln_ok = 1;
+var ln_b = 1;
+while (ln_b <= 128) {
+    if (streq(dhvani_smf_repair_name(ln_b), "unknown repair") == 1) { ln_ok = 0; }
+    ln_b = ln_b * 2;
+}
+assert_eq(ln_ok, 1, "every repair bit has a name");
+assert_streq(dhvani_smf_repair_name(256), "unknown repair", "and 256 is unknown");
+# the 3000 mutants again, read leniently: nothing crashes; check_lenient and parse_lenient
+# agree; a mutant the strict reader takes reads the same with no repairs; whatever is
+# salvaged writes a file the strict reader takes, which reads back the same events
+var le_disagree = 0;
+var le_strict = 0;
+var le_bad = 0;
+var le_saved = 0;
+var le_more = 0;
+_seed = 4321;
+var le_i = 0;
+while (le_i < 3000) {
+    var le_src = hx(V2);
+    if ((le_i & 1) == 1) { le_src = hx(V4); }
+    var le_m = mutate(le_src);
+    var le_q = dhvani_smf_parse_lenient(le_m);
+    if ((dhvani_smf_check_lenient(le_m) == DH_SMF_OK) != (le_q != 0)) { le_disagree = le_disagree + 1; }
+    var le_s = dhvani_smf_parse(le_m);
+    if (le_s != 0) {
+        if (le_q == 0) { le_strict = le_strict + 1; }
+        elif (same_events(le_q, le_s) == 0) { le_strict = le_strict + 1; }
+        elif (dhvani_smf_repairs(le_q) != 0) { le_strict = le_strict + 1; }
+    } elif (le_q != 0) {
+        le_more = le_more + 1;
+    }
+    if (le_q != 0) {
+        le_saved = le_saved + 1;
+        var le_w = dhvani_smf_write(le_q);
+        if (le_w != 0) {
+            if (dhvani_smf_check(le_w) != DH_SMF_OK) { le_bad = le_bad + 1; }
+            elif (same_events(dhvani_smf_parse(le_w), dhvani_smf_parse_lenient(le_w)) == 0) { le_bad = le_bad + 1; }
+        }
+    }
+    le_i = le_i + 1;
+}
+assert_eq(le_disagree, 0, "check_lenient and parse_lenient agree on 3000 mutants");
+assert_eq(le_strict, 0, "every mutant the strict reader takes reads the same, with no repairs");
+assert_eq(le_bad, 0, "every salvaged mutant writes a file the strict reader takes");
+assert_gt(le_more, 500, "and many mutants the strict reader refuses are salvaged");
 
 var rc = assert_summary();
 syscall(60, rc);

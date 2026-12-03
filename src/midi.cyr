@@ -216,6 +216,30 @@ fn dhvani_midi_event_position(e) { return DhMidiEvent_position(e); }
 #inline
 #must_use
 fn dhvani_midi_event_channel(e) { return DhMidiEvent_channel(e); }
+# event_note(e) -- the key of a NOTE_ON, NOTE_OFF or POLY_AFTERTOUCH, else 0.
+#inline
+#must_use
+fn dhvani_midi_event_note(e) { return DhMidiEvent_note(e); }
+# event_velocity(e) -- the velocity of a NOTE_ON or NOTE_OFF, else 0.
+#inline
+#must_use
+fn dhvani_midi_event_velocity(e) { return DhMidiEvent_velocity(e); }
+# event_controller(e) -- the controller number of a CONTROL_CHANGE, else 0.
+#inline
+#must_use
+fn dhvani_midi_event_controller(e) { return DhMidiEvent_controller(e); }
+# event_value(e) -- a CONTROL_CHANGE's value (0..127) or a PITCH_BEND's (0..16383), else 0.
+#inline
+#must_use
+fn dhvani_midi_event_value(e) { return DhMidiEvent_value(e); }
+# event_pressure(e) -- the pressure of an AFTERTOUCH or POLY_AFTERTOUCH, else 0.
+#inline
+#must_use
+fn dhvani_midi_event_pressure(e) { return DhMidiEvent_pressure(e); }
+# event_program(e) -- the program of a PROGRAM_CHANGE, else 0.
+#inline
+#must_use
+fn dhvani_midi_event_program(e) { return DhMidiEvent_program(e); }
 
 # ---- MidiClip ----
 # Invariants the queries rely on (kept by every dhvani_midi_clip_* mutator; the
@@ -227,8 +251,13 @@ fn dhvani_midi_event_channel(e) { return DhMidiEvent_channel(e); }
 #     no mutator shortens a duration). It bounds how far before a window a note
 #     can start and still reach into it, which makes the lower-bound binary
 #     search in the queries sound for any mix of durations.
+#   * messages (2.9.0) holds the clip's other channel messages, the ones a note or
+#     a control change cannot: pitch bend, channel pressure, poly pressure and
+#     program change, as DhMidiEvent handles sorted by position (after any at an
+#     equal position, like the notes and CCs). rust-old's clip held notes and CCs
+#     only, so a Standard MIDI File lost the rest on import.
 #derive(accessors)
-struct DhMidiClip { name; notes; control_changes; timeline_pos; duration; max_note_duration; }
+struct DhMidiClip { name; notes; control_changes; timeline_pos; duration; max_note_duration; messages; }
 # clip_new(name, timeline_pos, duration) -- a new empty DhMidiClip. name is a
 # string handle; timeline_pos and duration are in frames.
 #must_use
@@ -240,6 +269,7 @@ fn dhvani_midi_clip_new(name, timeline_pos, duration) {
     DhMidiClip_set_timeline_pos(c, timeline_pos);
     DhMidiClip_set_duration(c, duration);
     DhMidiClip_set_max_note_duration(c, 0);
+    DhMidiClip_set_messages(c, vec_new());
     return c;
 }
 # clip_name(c) -- the clip's name (string handle).
@@ -256,6 +286,11 @@ fn dhvani_midi_clip_notes(c) { return DhMidiClip_notes(c); }
 #inline
 #must_use
 fn dhvani_midi_clip_control_changes(c) { return DhMidiClip_control_changes(c); }
+# clip_messages(c) -- the clip's pitch bend, pressure and program change messages, a
+# DhMidiEvent vec sorted by position (2.9.0). A read-only view, like clip_notes.
+#inline
+#must_use
+fn dhvani_midi_clip_messages(c) { return DhMidiClip_messages(c); }
 # clip_timeline_pos(c) -- the clip's position on the timeline in frames.
 #inline
 #must_use
@@ -267,9 +302,11 @@ fn dhvani_midi_clip_duration(c) { return DhMidiClip_duration(c); }
 # clip_end_pos(c) -- the clip's end on the timeline, timeline_pos + duration.
 #must_use
 fn dhvani_midi_clip_end_pos(c) { return DhMidiClip_timeline_pos(c) + DhMidiClip_duration(c); }
-# clip_event_count(c) -- the total number of events, notes + CCs.
+# clip_event_count(c) -- the total number of events: notes, CCs and messages.
 #must_use
-fn dhvani_midi_clip_event_count(c) { return vec_len(DhMidiClip_notes(c)) + vec_len(DhMidiClip_control_changes(c)); }
+fn dhvani_midi_clip_event_count(c) {
+    return vec_len(DhMidiClip_notes(c)) + vec_len(DhMidiClip_control_changes(c)) + vec_len(DhMidiClip_messages(c));
+}
 
 # insert a note handle keeping notes sorted by position (partition_point <=:
 # new note goes AFTER equal-position notes).
@@ -321,6 +358,115 @@ fn dhvani_midi_clip_add_cc(self, position, controller, value, channel) {
         }
     }
     return 0;
+}
+
+# insert a message handle into the clip, kept sorted by position (after any at an
+# equal position).
+fn dh_midi_clip_insert_msg(self, e) {
+    var msgs = DhMidiClip_messages(self);
+    var pos = DhMidiEvent_position(e);
+    vec_push(msgs, e);
+    var i = vec_len(msgs) - 1;
+    while (i > 0) {
+        var left = vec_get(msgs, i - 1);
+        if (DhMidiEvent_position(left) <= pos) { break; }
+        vec_set(msgs, i, left);
+        vec_set(msgs, i - 1, e);
+        i = i - 1;
+    }
+    return 0;
+}
+
+# 1 iff x is a 7-bit MIDI data value, 0 .. 127
+#must_use
+fn dh_midi_is7(x) {
+    if (x < 0) { return 0; }
+    if (x > 127) { return 0; }
+    return 1;
+}
+
+# 1 iff x is a MIDI channel, 0 .. 15
+#must_use
+fn dh_midi_is_ch(x) {
+    if (x < 0) { return 0; }
+    if (x > 15) { return 0; }
+    return 1;
+}
+
+# clip_add_pitch_bend(self, position, value, channel) -- add a pitch bend (14-bit value
+# 0 .. 16383, 8192 = centre), kept sorted by position. 0, or
+# DHVANI_ERR_INVALID_PARAMETER for a value or channel out of range (nothing added).
+fn dhvani_midi_clip_add_pitch_bend(self, position, value, channel) {
+    if (value < 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (value > 16383) { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (dh_midi_is_ch(channel) == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    dh_midi_clip_insert_msg(self, dhvani_midi_pitch_bend(position, value, channel));
+    return 0;
+}
+
+# clip_add_aftertouch(self, position, pressure, channel) -- add a channel pressure
+# (0 .. 127), kept sorted by position. 0, or DHVANI_ERR_INVALID_PARAMETER.
+fn dhvani_midi_clip_add_aftertouch(self, position, pressure, channel) {
+    if (dh_midi_is7(pressure) == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (dh_midi_is_ch(channel) == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    dh_midi_clip_insert_msg(self, dhvani_midi_aftertouch(position, pressure, channel));
+    return 0;
+}
+
+# clip_add_poly_aftertouch(self, position, note, pressure, channel) -- add a poly
+# (per-key) pressure, kept sorted by position. 0, or DHVANI_ERR_INVALID_PARAMETER.
+fn dhvani_midi_clip_add_poly_aftertouch(self, position, note, pressure, channel) {
+    if (dh_midi_is7(note) == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (dh_midi_is7(pressure) == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (dh_midi_is_ch(channel) == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    dh_midi_clip_insert_msg(self, dhvani_midi_poly_aftertouch(position, note, pressure, channel));
+    return 0;
+}
+
+# clip_add_program_change(self, position, program, channel) -- add a program change
+# (0 .. 127), kept sorted by position. 0, or DHVANI_ERR_INVALID_PARAMETER.
+fn dhvani_midi_clip_add_program_change(self, position, program, channel) {
+    if (dh_midi_is7(program) == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (dh_midi_is_ch(channel) == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    dh_midi_clip_insert_msg(self, dhvani_midi_program_change(position, program, channel));
+    return 0;
+}
+
+# first index whose message position is >= x (binary search over the sorted messages)
+#must_use
+fn dh_midi_msg_lower_bound(msgs, x) {
+    var lo = 0;
+    var hi = vec_len(msgs);
+    while (lo < hi) {
+        var mid = lo + (hi - lo) / 2;
+        if (DhMidiEvent_position(vec_get(msgs, mid)) < x) { lo = mid + 1; } else { hi = mid; }
+    }
+    return lo;
+}
+
+# clip_messages_in_range_into(self, start, end, out) -- the messages with start <=
+# position < end -> `out` (truncated first), in clip order. Returns the match count.
+# Zero-alloc once `out` has room.
+fn dhvani_midi_clip_messages_in_range_into(self, start, end, out) {
+    vec_truncate(out, 0);
+    var msgs = DhMidiClip_messages(self);
+    var n = vec_len(msgs);
+    var i = dh_midi_msg_lower_bound(msgs, start);
+    while (i < n) {
+        var e = vec_get(msgs, i);
+        if (DhMidiEvent_position(e) >= end) { break; }
+        vec_push(out, e);
+        i = i + 1;
+    }
+    return vec_len(out);
+}
+# clip_messages_in_range(self, start, end) -- a NEW vec of the clip's messages with
+# start <= position < end. Allocates per call; see messages_in_range_into.
+#must_use
+fn dhvani_midi_clip_messages_in_range(self, start, end) {
+    var out = vec_new();
+    dhvani_midi_clip_messages_in_range_into(self, start, end, out);
+    return out;
 }
 
 # first index whose note position is >= x (binary search; sound because the
@@ -446,7 +592,21 @@ fn dhvani_midi_clip_events_in_range(self, start, end) {
     return out;
 }
 
-# merge another clip's notes+CCs (kept sorted); extend duration if needed.
+# a new DhMidiEvent with every field of e
+#must_use
+fn dh_midi_event_copy(e) {
+    var c = alloc(sizeof(DhMidiEvent));
+    dh_midi_event_reset(c, DhMidiEvent_kind(e), DhMidiEvent_position(e), DhMidiEvent_channel(e));
+    DhMidiEvent_set_note(c, DhMidiEvent_note(e));
+    DhMidiEvent_set_velocity(c, DhMidiEvent_velocity(e));
+    DhMidiEvent_set_controller(c, DhMidiEvent_controller(e));
+    DhMidiEvent_set_value(c, DhMidiEvent_value(e));
+    DhMidiEvent_set_pressure(c, DhMidiEvent_pressure(e));
+    DhMidiEvent_set_program(c, DhMidiEvent_program(e));
+    return c;
+}
+
+# merge another clip's notes, CCs and messages (kept sorted); extend duration if needed.
 # merge(c, c) is legal here (Rust's borrow checker forbids it): when `other` IS
 # `self`, iterate a snapshot of the handles so the inserts don't shift the
 # source under the loop.
@@ -456,6 +616,7 @@ fn dhvani_midi_clip_events_in_range(self, start, end) {
 fn dhvani_midi_clip_merge(self, other) {
     var onotes = DhMidiClip_notes(other);
     var occs = DhMidiClip_control_changes(other);
+    var omsgs = DhMidiClip_messages(other);
     if (other == self) {
         var snap_n = vec_new();
         var si = 0;
@@ -463,8 +624,12 @@ fn dhvani_midi_clip_merge(self, other) {
         var snap_c = vec_new();
         var sj = 0;
         while (sj < vec_len(occs)) { vec_push(snap_c, vec_get(occs, sj)); sj = sj + 1; }
+        var snap_m = vec_new();
+        var sk = 0;
+        while (sk < vec_len(omsgs)) { vec_push(snap_m, vec_get(omsgs, sk)); sk = sk + 1; }
         onotes = snap_n;
         occs = snap_c;
+        omsgs = snap_m;
     }
     var nn = vec_len(onotes);
     var other_end = 0;
@@ -496,13 +661,19 @@ fn dhvani_midi_clip_merge(self, other) {
           DhControlChange_channel(c));
         j = j + 1;
     }
+    var k = 0;
+    while (k < vec_len(omsgs)) {
+        dh_midi_clip_insert_msg(self, dh_midi_event_copy(vec_get(omsgs, k)));
+        k = k + 1;
+    }
     if (have_end == 1) {
         if (other_end > DhMidiClip_duration(self)) { DhMidiClip_set_duration(self, other_end); }
     }
     return 0;
 }
 
-# transpose all notes by `semitones` (clamped to 0..127).
+# transpose all notes by `semitones` (clamped to 0..127). A poly pressure message moves
+# with them (2.9.0), so it still addresses the key it was played on.
 fn dhvani_midi_clip_transpose(self, semitones) {
     var notes = DhMidiClip_notes(self);
     var n = vec_len(notes);
@@ -515,10 +686,22 @@ fn dhvani_midi_clip_transpose(self, semitones) {
         DhNoteEvent_set_note(e, nn);
         i = i + 1;
     }
+    var msgs = DhMidiClip_messages(self);
+    var k = 0;
+    while (k < vec_len(msgs)) {
+        var m = vec_get(msgs, k);
+        if (DhMidiEvent_kind(m) == DH_MIDI_POLY_AFTERTOUCH) {
+            var mn = DhMidiEvent_note(m) + semitones;
+            if (mn < 0) { mn = 0; }
+            if (mn > 127) { mn = 127; }
+            DhMidiEvent_set_note(m, mn);
+        }
+        k = k + 1;
+    }
     return 0;
 }
 
-# quantize note+CC positions to the nearest grid boundary. No-op for grid 0.
+# quantize note, CC and message positions to the nearest grid boundary. No-op for grid 0.
 fn dhvani_midi_clip_quantize(self, grid_frames) {
     if (grid_frames == 0) { return 0; }
     var half = grid_frames / 2;
@@ -537,6 +720,13 @@ fn dhvani_midi_clip_quantize(self, grid_frames) {
         var c = vec_get(ccs, j);
         DhControlChange_set_position(c, ((DhControlChange_position(c) + half) / grid_frames) * grid_frames);
         j = j + 1;
+    }
+    var msgs = DhMidiClip_messages(self);
+    var k = 0;
+    while (k < vec_len(msgs)) {
+        var m = vec_get(msgs, k);
+        DhMidiEvent_set_position(m, ((DhMidiEvent_position(m) + half) / grid_frames) * grid_frames);
+        k = k + 1;
     }
     return 0;
 }

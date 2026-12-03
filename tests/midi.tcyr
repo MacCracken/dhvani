@@ -334,5 +334,137 @@ assert_eq(dhvani_note_event_velocity(ne2), 127, "ne init vel");
 assert_eq(dhvani_cc_controller(ce2), 7, "cc init ctrl");
 assert_eq(dhvani_cc_value(ce2), 100, "cc init val");
 
+# ---- clip_messages_2_9_0 ----
+# 2.9.0: a clip also holds pitch bend, channel pressure, poly pressure and program change
+# (rust-old's clip held notes and CCs only).
+test_group("clip_messages_2_9_0");
+var m1 = dhvani_midi_clip_new("m", 0, 10000);
+assert_eq(dhvani_midi_clip_add_pitch_bend(m1, 500, 8363, 2), 0, "bend added");
+assert_eq(dhvani_midi_clip_add_program_change(m1, 100, 41, 2), 0, "program added");
+assert_eq(dhvani_midi_clip_add_aftertouch(m1, 500, 90, 3), 0, "channel pressure added");
+assert_eq(dhvani_midi_clip_add_poly_aftertouch(m1, 300, 61, 70, 4), 0, "poly pressure added");
+var mm = dhvani_midi_clip_messages(m1);
+assert_eq(vec_len(mm), 4, "four messages");
+assert_eq(dhvani_midi_event_position(vec_get(mm, 0)) * 10 + dhvani_midi_event_kind(vec_get(mm, 0)), 1000 + 6,
+  "sorted: the program at 100 first");
+assert_eq(dhvani_midi_event_kind(vec_get(mm, 1)), DH_MIDI_POLY_AFTERTOUCH, "then the poly pressure at 300");
+assert_eq(dhvani_midi_event_kind(vec_get(mm, 2)), DH_MIDI_PITCH_BEND, "at 500: the bend, added first");
+assert_eq(dhvani_midi_event_kind(vec_get(mm, 3)), DH_MIDI_AFTERTOUCH, "then the pressure, added after it");
+assert_eq(dhvani_midi_event_value(vec_get(mm, 2)), 8363, "bend value 8363 (0x2B 0x41: unequal halves)");
+assert_eq(dhvani_midi_event_channel(vec_get(mm, 2)), 2, "bend channel");
+assert_eq(dhvani_midi_event_program(vec_get(mm, 0)), 41, "program 41");
+assert_eq(dhvani_midi_event_pressure(vec_get(mm, 3)), 90, "pressure 90");
+assert_eq(dhvani_midi_event_note(vec_get(mm, 1)) * 1000 + dhvani_midi_event_pressure(vec_get(mm, 1)), 61070,
+  "poly: key 61 at 70");
+var mn = dhvani_midi_note_on(1, 60, 99, 0);
+assert_eq(dhvani_midi_event_velocity(mn) * 1000 + dhvani_midi_event_note(mn), 99060, "note-on getters");
+assert_eq(dhvani_midi_event_controller(dhvani_midi_control_change(1, 7, 3, 0)), 7, "controller getter");
+dhvani_midi_clip_add_note(m1, 0, 100, 60, 100, 0);
+dhvani_midi_clip_add_cc(m1, 0, 7, 100, 0);
+assert_eq(dhvani_midi_clip_event_count(m1), 6, "event_count: 1 note + 1 CC + 4 messages");
+# ranges are refused, nothing added; the edges are kept
+var mv = dhvani_midi_clip_new("v", 0, 0);
+assert_eq(dhvani_midi_clip_add_pitch_bend(mv, 0, 0 - 1, 0), DHVANI_ERR_INVALID_PARAMETER, "bend -1");
+assert_eq(dhvani_midi_clip_add_pitch_bend(mv, 0, 16384, 0), DHVANI_ERR_INVALID_PARAMETER, "bend 16384");
+assert_eq(dhvani_midi_clip_add_pitch_bend(mv, 0, 0, 16), DHVANI_ERR_INVALID_PARAMETER, "channel 16");
+assert_eq(dhvani_midi_clip_add_pitch_bend(mv, 0, 0, 0 - 1), DHVANI_ERR_INVALID_PARAMETER, "channel -1");
+assert_eq(dhvani_midi_clip_add_aftertouch(mv, 0, 128, 0), DHVANI_ERR_INVALID_PARAMETER, "pressure 128");
+assert_eq(dhvani_midi_clip_add_aftertouch(mv, 0, 0 - 1, 0), DHVANI_ERR_INVALID_PARAMETER, "pressure -1");
+assert_eq(dhvani_midi_clip_add_aftertouch(mv, 0, 0, 16), DHVANI_ERR_INVALID_PARAMETER, "pressure channel 16");
+assert_eq(dhvani_midi_clip_add_poly_aftertouch(mv, 0, 128, 0, 0), DHVANI_ERR_INVALID_PARAMETER, "poly key 128");
+assert_eq(dhvani_midi_clip_add_poly_aftertouch(mv, 0, 0 - 1, 0, 0), DHVANI_ERR_INVALID_PARAMETER, "poly key -1");
+assert_eq(dhvani_midi_clip_add_poly_aftertouch(mv, 0, 0, 128, 0), DHVANI_ERR_INVALID_PARAMETER, "poly pressure 128");
+assert_eq(dhvani_midi_clip_add_poly_aftertouch(mv, 0, 0, 0 - 1, 0), DHVANI_ERR_INVALID_PARAMETER, "poly pressure -1");
+assert_eq(dhvani_midi_clip_add_poly_aftertouch(mv, 0, 0, 0, 16), DHVANI_ERR_INVALID_PARAMETER, "poly channel 16");
+assert_eq(dhvani_midi_clip_add_program_change(mv, 0, 128, 0), DHVANI_ERR_INVALID_PARAMETER, "program 128");
+assert_eq(dhvani_midi_clip_add_program_change(mv, 0, 0 - 1, 0), DHVANI_ERR_INVALID_PARAMETER, "program -1");
+assert_eq(dhvani_midi_clip_add_program_change(mv, 0, 0, 16), DHVANI_ERR_INVALID_PARAMETER, "program channel 16");
+assert_eq(vec_len(dhvani_midi_clip_messages(mv)), 0, "nothing was added");
+assert_eq(dhvani_midi_clip_add_pitch_bend(mv, 0, 16383, 15), 0, "bend 16383 on channel 15");
+assert_eq(dhvani_midi_clip_add_pitch_bend(mv, 0, 0, 0), 0, "bend 0 on channel 0");
+assert_eq(dhvani_midi_clip_add_aftertouch(mv, 0, 127, 15), 0, "pressure 127");
+assert_eq(dhvani_midi_clip_add_poly_aftertouch(mv, 0, 127, 127, 15), 0, "poly 127 / 127");
+assert_eq(dhvani_midi_clip_add_program_change(mv, 0, 127, 15), 0, "program 127");
+assert_eq(vec_len(dhvani_midi_clip_messages(mv)), 5, "the five edge values are kept");
+# range query: start <= position < end, in clip order
+var mr = dhvani_midi_clip_messages_in_range(m1, 300, 500);
+assert_eq(vec_len(mr), 1, "[300, 500): only the poly pressure");
+assert_eq(vec_len(dhvani_midi_clip_messages_in_range(m1, 300, 501)), 3, "[300, 501): and both at 500");
+assert_eq(vec_len(dhvani_midi_clip_messages_in_range(m1, 101, 300)), 0, "[101, 300): none");
+assert_eq(vec_len(dhvani_midi_clip_messages_in_range(m1, 0, 101)), 1, "[0, 101): the program");
+var mq = dhvani_midi_clip_new("q", 0, 0);
+var mq_i = 0;
+while (mq_i < 300) {
+    seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF;
+    dhvani_midi_clip_add_pitch_bend(mq, seed % 997, mq_i, mq_i % 16);
+    mq_i = mq_i + 1;
+}
+var mq_out = vec_new();
+var mq_bad = 0;
+var mq_s = 0 - 20;
+while (mq_s < 1000) {
+    var mq_e = mq_s + (mq_s * 7 + 40) % 61;
+    var got = dhvani_midi_clip_messages_in_range_into(mq, mq_s, mq_e, mq_out);
+    var want = 0;
+    var mq_j = 0;
+    var mq_prev = 0 - 1;
+    var mmsg = dhvani_midi_clip_messages(mq);
+    while (mq_j < vec_len(mmsg)) {
+        var p = dhvani_midi_event_position(vec_get(mmsg, mq_j));
+        if (p < mq_prev) { mq_bad = mq_bad + 1; }
+        mq_prev = p;
+        if (p >= mq_s && p < mq_e) {
+            if (want >= got) { mq_bad = mq_bad + 1; }
+            elif (vec_get(mq_out, want) != vec_get(mmsg, mq_j)) { mq_bad = mq_bad + 1; }
+            want = want + 1;
+        }
+        mq_j = mq_j + 1;
+    }
+    if (want != got) { mq_bad = mq_bad + 1; }
+    mq_s = mq_s + 7;
+}
+assert_eq(mq_bad, 0, "300 random bends: sorted, and every window equals a brute-force filter");
+dhvani_midi_clip_messages_in_range_into(mq, 0, 1000, mq_out);   # grows out to every message
+var mq_used = alloc_used();
+dhvani_midi_clip_messages_in_range_into(mq, 0, 1000, mq_out);
+dhvani_midi_clip_messages_in_range_into(mq, 500, 600, mq_out);
+assert_eq(alloc_used() - mq_used, 0, "messages_in_range_into allocates nothing once out has room");
+# merge copies the messages (new handles), merge(self) doubles them
+var mg = dhvani_midi_clip_new("g", 0, 0);
+dhvani_midi_clip_add_program_change(mg, 50, 5, 1);
+dhvani_midi_clip_merge(mg, m1);
+assert_eq(vec_len(dhvani_midi_clip_messages(mg)), 5, "merge: 1 + 4 messages");
+assert_eq(dhvani_midi_event_position(vec_get(dhvani_midi_clip_messages(mg), 1)), 100, "merged in order");
+assert(vec_get(dhvani_midi_clip_messages(mg), 1) != vec_get(mm, 0), "a copy, not the source's handle");
+assert_eq(dhvani_midi_event_program(vec_get(dhvani_midi_clip_messages(mg), 1)), 41, "with its fields");
+dhvani_midi_clip_merge(mg, mg);
+assert_eq(vec_len(dhvani_midi_clip_messages(mg)), 10, "merge(self): doubled");
+# transpose moves poly pressure with the notes (clamped as they are); other kinds untouched
+var mt = dhvani_midi_clip_new("t", 0, 0);
+dhvani_midi_clip_add_poly_aftertouch(mt, 0, 60, 10, 0);
+dhvani_midi_clip_add_poly_aftertouch(mt, 1, 125, 10, 0);
+dhvani_midi_clip_add_pitch_bend(mt, 2, 100, 0);
+dhvani_midi_clip_add_program_change(mt, 3, 7, 0);
+dhvani_midi_clip_transpose(mt, 5);
+var mtm = dhvani_midi_clip_messages(mt);
+assert_eq(dhvani_midi_event_note(vec_get(mtm, 0)), 65, "poly key 60 + 5");
+assert_eq(dhvani_midi_event_note(vec_get(mtm, 1)), 127, "poly key 125 + 5 clamped");
+assert_eq(dhvani_midi_event_note(vec_get(mtm, 2)) * 1000 + dhvani_midi_event_value(vec_get(mtm, 2)), 100,
+  "the bend keeps note 0 and its value");
+assert_eq(dhvani_midi_event_program(vec_get(mtm, 3)), 7, "the program is unchanged");
+dhvani_midi_clip_transpose(mt, 0 - 70);
+assert_eq(dhvani_midi_event_note(vec_get(mtm, 0)), 0, "65 - 70 clamped at 0");
+assert_eq(dhvani_midi_event_note(vec_get(mtm, 2)), 0, "the bend still has note 0");
+# quantize moves the messages too
+var mz = dhvani_midi_clip_new("z", 0, 0);
+dhvani_midi_clip_add_pitch_bend(mz, 90, 1, 0);
+dhvani_midi_clip_add_aftertouch(mz, 110, 1, 0);
+dhvani_midi_clip_add_program_change(mz, 400, 1, 0);
+dhvani_midi_clip_quantize(mz, 200);
+var mzm = dhvani_midi_clip_messages(mz);
+assert_eq(dhvani_midi_event_position(vec_get(mzm, 0)), 0, "90 -> 0");
+assert_eq(dhvani_midi_event_position(vec_get(mzm, 1)), 200, "110 -> 200");
+assert_eq(dhvani_midi_event_position(vec_get(mzm, 2)), 400, "400 -> 400");
+
 var rc = assert_summary();
 syscall(60, rc);

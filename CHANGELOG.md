@@ -7,6 +7,113 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.9.0] — SMF extras: lenient reading, per-track tempo maps, a clip that keeps bend, pressure and program
+
+The first release of the 2.9.x MIDI line (ADR 012 amended). It finishes what a DAW meets
+first when it imports and exports Standard MIDI Files:
+- broken files are salvaged instead of refused;
+- a format-2 file's sequences each keep their own tempo;
+- a clip keeps pitch bend, pressure and program changes.
+
+Building them also fixed two things in 2.5.0's design: the strict reader refused known
+metas longer than defined, and simultaneous notes came back from a round trip reordered.
+
+No dependency or toolchain change (cyrius 6.7.18).
+
+**80 suites, @TOTAL@ assertions, all green headless** (2.8.3: 80 / 4,839).
+
+### Added — a lenient reader (ADR 012)
+
+- **`dhvani_smf_parse_lenient(str)`** / `_parse_lenient_bytes(p, n)` salvage what a broken
+  file holds, and `dhvani_smf_check_lenient(str)` / `_check_lenient_bytes(p, n)` give the
+  reason when nothing can be salvaged.
+- **A file the strict reader accepts reads exactly as strict reads it,** with no repairs.
+- **A file it refuses is repaired.** The repair unit is midly's: a track ends at the
+  first event it cannot read, and keeps the events before it. The smaller faults are
+  repaired in place:
+  - A format past 2, or format 0 with several tracks, reads as format 1.
+  - Every MTrk chunk is read, however many the header declares.
+  - A chunk whose length runs past the end is the rest of the bytes.
+  - Running status carries over a meta, sysex or system-common event.
+  - A data byte ≥ 0x80 reads as 127, as mido's `clip` does.
+  - A system message in a track is dropped with its data bytes.
+  - A meta the reader refuses is dropped: shorter than defined, a tempo of 0, or a type
+    of 0x80 or more.
+- **What still refuses:** no `MThd`, a header cut short or under 6 bytes, a bad division,
+  no MTrk chunk, and the event cap.
+- **Each kind of repair is a bit.**
+  - `dhvani_smf_repairs(s)` returns the `DH_SMF_FIX_*` bits and `dhvani_smf_repair_count(s)`
+    the count; `dhvani_smf_repair_name(bit)` names a bit.
+  - A file read strictly, or built, reports 0.
+- **A salvaged file is an ordinary file object.** It converts to a clip, and `write()` of
+  it reads back strictly with the same events.
+- **Tested against midly and mido.** The two readers were read from source, not run.
+  - Every prefix of a valid file salvages exactly the whole events before its cut.
+  - Of the 3,000 random mutants the strict reader is tested on, 1,217 it refuses are
+    salvaged, and every salvage writes a strictly valid file.
+
+### Added — per-track tempo maps (ADR 012)
+
+- **A format-2 file's tracks each have their own tempo map.** They are independent
+  sequences. 2.5.0 merged every track's tempo metas into one map, so one pattern's tempo
+  moved another's notes. In a format-2 file whose second track has no tempo meta, a note
+  on it lasted 36,000 frames, timed by the first track's tempos, instead of 48,000.
+- **`track_*` forms work for any format:** `track_tempo_at`, `track_tick_to_seconds`,
+  `track_tick_to_frame` and `track_frame_to_tick`. Formats 0 and 1 read the file's map
+  through them, bit for bit.
+- **`dhvani_smf_track_to_clip(s, t, sample_rate, name)`** converts one track: one lane per
+  track for a format-1 import, or one pattern of a format-2 file.
+- `to_clip` times each track through its own map.
+
+### Added — a clip that keeps pitch bend, pressure and program changes (ADR 012)
+
+- **`DhMidiClip` gains `messages`:** pitch bend, channel pressure, poly pressure and
+  program change as `DhMidiEvent`s, sorted by position. rust-old's clip held only notes
+  and CCs, so an imported file lost the rest.
+  - Adders: `dhvani_midi_clip_add_pitch_bend`, `_add_aftertouch`, `_add_poly_aftertouch`
+    and `_add_program_change`. Each refuses a value or channel out of range with
+    `DHVANI_ERR_INVALID_PARAMETER`.
+  - `dhvani_midi_clip_messages(c)` and `messages_in_range[_into](start, end)`, which
+    allocates nothing once `out` has room.
+  - `DhMidiEvent` getters: `note`, `velocity`, `controller`, `value`, `pressure`,
+    `program`.
+  - `merge`, `quantize` and `event_count` cover the messages. `transpose` moves a poly
+    pressure's key with the notes.
+- **`to_clip` keeps them, and `from_clip` writes them.**
+
+### Changed
+
+- **A known meta longer than defined is read,** strict mode included. The spec tells a
+  reader to "ignore everything past what they know about". 2.5.0 refused it, against
+  ADR 012's own rule of tolerating what the spec says to ignore. A tempo of 4 bytes is its
+  first 3; a shorter meta still refuses. The builder still writes only the defined
+  length.
+- **`from_clip` writes control changes before the note-ons at a shared tick.** The order is:
+  1. earlier notes' offs;
+  2. CCs;
+  3. program change, channel pressure and pitch bend;
+  4. note-ons;
+  5. poly pressure;
+  6. zero-length notes' offs.
+
+  A bank select now precedes its program change, which precedes the note it is for.
+- **The file-wide time functions refuse a format-2 file with a ppq division:** `tempo_at`,
+  `tick_to_frame` and `frame_to_tick` return `DH_SMF_ERR_FORMAT`, and `tick_to_seconds`
+  returns NaN. Such a file has no file-wide map, so any answer would be a guess. An SMPTE
+  division is still answered.
+- **`to_clip` orders simultaneous notes by their note-ons.** It inserted each note as it
+  closed, so a chord came back from clip → SMF → clip in close order. A grid clip now
+  round-trips exactly.
+
+### Fixed
+
+- **`to_clip` was quadratic on files with several tracks.** It inserted each event into
+  the clip's sorted vecs, and interleaved tracks insert mid-vec. 16 tracks × 3,000 notes
+  and CCs took 38 s; one stable merge sort per kind now takes 0.14 s.
+### Tests
+
+- @TESTS@
+
 ## [2.8.3] — the 2.8.x close-out: a P(-1) sweep; a pitch raise glides in, a bypass restarts cleanly
 
 The last release of the 2.8.x live-path line. It is a P(-1) sweep of everything the line

@@ -5,6 +5,29 @@
 
 ## Version
 
+**2.9.0** — **SMF extras** (ADR 012 amended), the first release of the 2.9.x MIDI line.
+- **A lenient reader** (`dhvani_smf_parse_lenient`) salvages broken files.
+  - A file the strict reader accepts reads the same, with no repairs.
+  - Otherwise a track ends at its first unreadable event and keeps the events before it,
+    as midly does. Smaller faults are repaired in place: data bytes over 127 read as 127,
+    as mido's `clip` does; running status carries over metas; system messages and bad
+    metas are dropped; tracks past the declared count are read.
+  - Each kind of repair is a `DH_SMF_FIX_*` bit (`dhvani_smf_repairs`).
+- **Per-track tempo maps for format 2.**
+  - The `track_*` time functions work for any format; `track_to_clip` converts one track.
+  - The file-wide functions refuse a format-2 file with a ppq division
+    (`DH_SMF_ERR_FORMAT` / NaN).
+- **The clip keeps pitch bend, pressure and program changes** as `messages`
+  (`DhMidiEvent`s), with adders that check their ranges, a range query, and the
+  `DhMidiEvent` payload getters. `to_clip` keeps them and `from_clip` writes them.
+- **Changed:**
+  - a known meta longer than defined is read, as the spec says;
+  - `from_clip` writes CCs before the note-ons at a shared tick, so a bank select precedes
+    its program change;
+  - `to_clip` orders simultaneous notes by their note-ons and builds the clip by stable
+    sort: 16 tracks × 3,000 notes took 38 s, and take 0.14 s.
+- @STATE_TESTS@
+
 **2.8.3** — **The 2.8.x close-out: a P(-1) sweep** (ADRs 003, 005, 009, 010, 011, 017,
 018, 019 amended), the last release of the 2.8.x live-path line.
 - **Four parallel audits** of the 8 files the line changed. Every finding was proven with a
@@ -587,8 +610,9 @@ window-sized scratch), 2.7.1 (the untaken refactors and the docs debt) and 2.7.2
 hardening gaps the docs pass found), and `cyrius audit` passes whole. 2.8.0, the streaming
 resampler, opened the 2.8.x live path, 2.8.1 added the low-latency options (the
 resampler's, the oversampler's and the crossover's), and 2.8.2 the graph-node forms, on
-nodes that report their latency live. 2.8.3 closed the line with its sweep. Next is
-**2.9.0, SMF extras** (the 2.9.x MIDI line).
+nodes that report their latency live. 2.8.3 closed the line with its sweep. 2.9.0, SMF
+extras, opened the 2.9.x MIDI line. Next is **2.9.1, the MIDI 1.0 gaps** (Modes 3 / 4,
+data increment / decrement, reverse-play MTC).
 
 Waiting on something outside dhvani (2.x.x):
 - `voice_synth/bhava_bridge`, until bhava ports;

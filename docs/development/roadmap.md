@@ -2,7 +2,8 @@
 
 > Open work only, in release order. What shipped is in [`CHANGELOG.md`](../../CHANGELOG.md):
 > the 2.4.x, 2.5.x, 2.6.x, 2.7.x and 2.8.x lines are done (2.7.0 – 2.7.2 paid the debt;
-> 2.8.3 closed the live path with its sweep). Live state is in [`state.md`](state.md), per-module parity in
+> 2.8.3 closed the live path with its sweep), and 2.9.0, SMF extras, opened the MIDI
+> line. Live state is in [`state.md`](state.md), per-module parity in
 > [`port-audit.md`](port-audit.md), and each module's decisions in
 > [`docs/decisions/`](../decisions/).
 >
@@ -42,11 +43,6 @@
 
 ## 2.9.x — MIDI completeness (ADRs 012–015)
 
-- **2.9.0 — SMF extras** (ADR 012). This is what a DAW meets first when it imports and
-  exports files:
-  - a lenient reading mode that salvages broken files;
-  - per-track tempo maps for format 2;
-  - pitch bend, pressure and program changes kept in a clip, on a richer clip model.
 - **2.9.1 — MIDI 1.0 gaps:**
   - Modes 3 / 4 (CC126 / 127 on the basic channel, ADR 015);
   - data increment / decrement (CC96 / 97) for RPNs (ADR 015);

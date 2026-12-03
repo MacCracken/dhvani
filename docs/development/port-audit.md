@@ -211,7 +211,7 @@ confirm the link.
 | `dsp/automation` | 349 | B | 10 | Automation curves; closures → loops. |
 | `analysis/waveform` | 155 | D | 5 | Peak/RMS envelope; out-slice. |
 | `analysis/zcr` | 121 | D | 4 | Zero-crossing rate. |
-| `midi/mod` | 642 | E | 16 | Message/status enums → codes; parser; 5 alloc scratch to preallocate (2.3.3: the clip queries' `_into` forms). |
+| `midi/mod` | 642 | E | 16 | Message/status enums → codes; parser; 5 alloc scratch to preallocate (2.3.3: the clip queries' `_into` forms). 2.9.0 extends the clip past rust-old: pitch bend, pressure and program change kept as `messages` (ADR 012). |
 | `midi/voice` | 413 | E | 11 | Voice alloc/steal; **3 abaco const gaps → define locally**. |
 | `capture/mod` | 162 | E | 4 | Config + capture trait; portable (no FFI). |
 | `capture/record` | 319 | E | 12 | WAV/ring recorder; portable (no PipeWire). |
@@ -265,7 +265,7 @@ confirm the link.
 | `mpe` (new) | — | 2.5.3 | — | voice, midi, error | **Not a port**: ADR 015 (reference: MMA RP-053). Zones from the MCM with the spec's overlap / reset rules; RPN 0 zone-wide on members; per-channel bend / pressure / CC74 written into the voices held on each channel, manager bend added per note; a §3.2 member-channel allocator and byte writers; 349 assertions incl. an independent allocator model. |
 | `sysex` (new) | — | 2.5.2 | — | midi_v2, error | **Not a port**: ADR 014. MIDI 1.0 SysEx receiver / writer / manufacturer IDs; UMP SysEx7 / SysEx8 encoders and a fixed-slot assembler keyed by (kind, group, stream); 96 assertions. |
 | `midi_sync` (new) | — | 2.5.1 | — | clock, error | **Not a port**: ADR 013. MIDI clock / SPP generated from an AudioClock, a byte-level clock follower, MTC timecodes (drop-frame), quarter-frame and full-frame generation and decoding; 94 assertions. |
-| `smf` (new) | — | 2.5.0 | — | midi, error, stdlib str | **Not a port**: ADR 012. Standard MIDI File reader (strict, bounded, per-fault codes), canonical writer, merged tempo map, clip conversion; 137 assertions incl. every-prefix truncation and 3,000 mutants. |
+| `smf` (new) | — | 2.5.0 | — | midi, error, stdlib str | **Not a port**: ADR 012. Standard MIDI File reader (strict, bounded, per-fault codes), canonical writer, merged tempo map, clip conversion; 137 assertions incl. every-prefix truncation and 3,000 mutants. 2.9.0: a lenient reader with repair flags, per-track tempo maps for format 2, `track_to_clip`, clips with bend / pressure / program. |
 | `denoise` (new) | — | 2.4.2 | — | buffer, analysis/fft | **Not a port**: ADR 010. Streaming suppressor (minimum-statistics floor, decision-directed Wiener gain, sine-window STFT at hop N/2, latency N − 1); the 2.0 `noise_reduction` port stays for whole-buffer cleanup; 56 assertions. 2.8.3: leaving the own bypass empties the stream, keeping the noise estimate. |
 | `stretch_rt` (new) | — | 2.4.1 | — | stretch, analysis/fft, buffer | **Not a port**: ADR 009. The 2.4.0 vocoder streamed (push / pull, two FIFOs, alloc-free after `new()`); equals the offline vocoder bit for bit at fixed settings; 76 assertions. 2.8.3: a pitch raise the input in hand cannot cover glides in instead of leaving silence; `latency_frames()` counts the read-back taps at pitch 1 (1,041 at window 1024); `output_delay()`. |
 | `stretch` (new) | — | 2.4.0 | — | buffer, analysis/fft, buffer/resample | **Not a port**: rust-old has no time stretch or pitch shift, so ADR 008 is the reference. Phase vocoder with identity phase locking; pitch = stretch + windowed-sinc read-back; offline (buffer → buffer); 66 assertions against analytic references. |
@@ -430,7 +430,9 @@ independently reviewed (hex constants, dry/wet blend, reduction formula) — par
 - ✅ `midi/mod` → `src/midi.cyr` — NoteEvent/CC/MidiEvent(kind-code + fat struct)/
   MidiClip; bubble-insert sorted add; range query by scan (the oracle's
   `partition_point` over note ends is unsound with varying durations; since 2.3.3 the scan
-  starts from a sound lower bound and stops early). **51 green** (hand-ported).
+  starts from a sound lower bound and stops early). **51 green** (hand-ported). 2.9.0: the
+  clip also holds pitch bend, channel / poly pressure and program change (`messages`), a
+  dhvani extension for SMF import (ADR 012).
 - ✅ `midi/voice`(25), `midi/routing`(28→`midi_routing.cyr`), `midi/v2`(4→`midi_v2.cyr`),
   `midi/translate`(273 — full 0..127 roundtrips→`translate.cyr`), `meter`(53,
   atomics→plain fields), `capture/mod`(26→`capture.cyr`), `capture/record`(21→

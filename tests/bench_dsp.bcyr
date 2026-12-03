@@ -14,8 +14,9 @@
 # in 2.6.2 (1x, 2x, 4x), the clock-follower, MPE Reset All Controllers and G.711 i16 rows
 # added in 2.7.1, the three streaming-resampler rows added in 2.8.0 and the two
 # minimum-phase oversampler, two low-latency resampler and one low-delay crossover rows
-# added in 2.8.1, and the two graph-node rows added in 2.8.2: drop those to run the file
-# on an older tree. Inputs
+# added in 2.8.1, the two graph-node rows added in 2.8.2, and the two lenient-SMF rows
+# added in 2.9.0 (the to_clip row, also 2.9.0, runs on any tree since 2.5.0): drop those
+# to run the file on an older tree. Inputs
 # are in-band sines so the in-place, repeated processing stays bounded. Links abaco +
 # the assembled bundle, as a consumer does.
 
@@ -52,6 +53,7 @@ var _mbld = 0;     # the same crossovers, low-delay FIR at delay 255 (2.8.1)
 var _mbsc = 0;
 var _smfb = 0;
 var _smfp = 0;
+var _smfx = 0;     # _smfb with one velocity byte past 127 (2.9.0)
 var _syc = 0;
 var _syo = 0;
 var _cf = 0;        # MIDI clock follower, its window full (2.7.1)
@@ -143,6 +145,15 @@ fn b_mbsc() { return dhvani_mbcomp_process_sidechain(_mbsc, _st512, _st512); }
 fn b_smfp() { return dhvani_smf_parse(_smfb); }
 # row: write it back
 fn b_smfw() { return dhvani_smf_write(_smfp); }
+# row: the parsed file as a clip at 48 kHz (5,000 notes; added in 2.9.0, when to_clip
+# moved to a stable sort)
+fn b_smfc() { return dhvani_smf_to_clip(_smfp, 48000, "b"); }
+# row: the same file read leniently: valid, so a strict check, then the strict parse
+# (2.9.0)
+fn b_smfl() { return dhvani_smf_parse_lenient(_smfb); }
+# row: a broken copy read leniently: its first note-on's velocity byte is 0xE4, so the
+# strict check stops there and the salvage reads it all (2.9.0)
+fn b_smfs() { return dhvani_smf_parse_lenient(_smfx); }
 # row: the clock follower: one clock byte, then the tempo read (about a block's worth at
 # 120 bpm, where a clock arrives every ~20 ms; added in 2.7.1)
 fn b_cfol() {
@@ -339,6 +350,13 @@ fn main() {
     }
     _smfb = dhvani_smf_write(smf);
     _smfp = dhvani_smf_parse(_smfb);
+    # header 14, MTrk header 8, tempo meta 7, then delta 00, 90, key, velocity: byte 32
+    var sxn = str_len(_smfb);
+    var sxp = alloc(sxn + 1);
+    var sxi = 0;
+    while (sxi < sxn) { store8(sxp + sxi, load8(str_data(_smfb) + sxi)); sxi = sxi + 1; }
+    store8(sxp + 32, 0xE4);
+    _smfx = str_new(sxp, sxn);
     _syc = dhvani_clock_with_tempo(48000, 133.0);
     dhvani_clock_start(_syc);
     _syo = vec_new();
@@ -454,6 +472,9 @@ fn main() {
     bench_block("mbcomp keyed st 512 ", &b_mbsc, 5000);
     bench_block("smf parse 10k events", &b_smfp, 50);
     bench_block("smf write 10k events", &b_smfw, 50);
+    bench_block("smf to_clip 10k ev  ", &b_smfc, 50);
+    bench_block("smf lenient 10k ev  ", &b_smfl, 50);
+    bench_block("smf salvage 10k ev  ", &b_smfs, 50);
     bench_block("midi clock ticks 512", &b_syck, 20000);
     bench_block("clock follow F8 + bpm", &b_cfol, 20000);
     bench_block("mtc qf 512 (29.97df)", &b_syqf, 20000);
