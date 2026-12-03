@@ -271,8 +271,18 @@ fn dhvani_svf_set_sample_rate(self, sample_rate) {
     dhvani_svf_update_coeffs(self);
     return 0;
 }
-# set_bypass(bypassed) -- 1 makes process() a no-op, 0 re-enables it.
-fn dhvani_svf_set_bypass(self, bypassed) { DhSvfFilter_set_bypassed(self, bypassed); return 0; }
+# set_bypass(bypassed) -- 1 makes process() a no-op, 0 re-enables it. Leaving the bypass
+# (1 -> any other value) restarts the filter as a fresh stream (2.8.3, ADR 005): every
+# channel's integrators are zeroed, as reset() does, so it does not ring out the state
+# frozen at the bypass. The parameters and mix are kept, setting the state it already has
+# changes nothing, and nothing is allocated.
+fn dhvani_svf_set_bypass(self, bypassed) {
+    if (DhSvfFilter_bypassed(self) == 1) {
+        if (bypassed != 1) { dhvani_svf_reset(self); }
+    }
+    DhSvfFilter_set_bypassed(self, bypassed);
+    return 0;
+}
 # set_mix(mix) -- dry/wet mix, clamped to 0..1 (0 = dry, 1 = wet). A NaN is refused: the
 # mix is kept and DHVANI_ERR_INVALID_PARAMETER returned (the oracle's clamp keeps it, and
 # every later output is NaN).

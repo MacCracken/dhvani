@@ -535,5 +535,47 @@ assert_eq(ih_meets(120.0, 0.05), 1, "GOOD outer: 120 dB");
 assert_eq(ih_meets(150.0, 0.025), 1, "BEST outer: 150 dB");
 assert_eq(ih_meets(120.0, 0.275), 1, "GOOD inner: 120 dB");
 
+# ---- sweep_2_8_3 ----
+# The halfband design near t = 1/2 (2.8.3). There 1 - kk, about k^2 / 4, lost its digits to
+# cancellation: the low-latency plan's stages between a high rate and one under about
+# 300 Hz got a NaN coefficient (768000 -> 1 Hz GOOD came out silent) or one far from the
+# design (an alias 47 dB above BEST's spec at 768000 -> 80 Hz). Every design from
+# t = 0.444 to 0.5 - 3e-8 (past any plan's, 0.5 - 1e-6) is now finite, its coefficients in
+# (0, 1), and a dB down over its stopband with a flat passband, at all three attenuations.
+test_group("sweep_2_8_3");
+# 1 iff every coefficient of cs is finite and in (0, 1) (a NaN fails the bit test; ih_meets
+# alone would pass it, every compare with NaN being false)
+fn sw3_coefs_ok(cs) {
+    var i = 0;
+    while (i < vec_len(cs)) {
+        var c = vec_get(cs, i);
+        if ((c & 0x7FF0000000000000) == 0x7FF0000000000000) { return 0; }
+        if (f64_gt(c, 0) == 0) { return 0; }
+        if (f64_lt(c, 1.0) == 0) { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+# 1 iff the design for (a, t) has good coefficients and meets its response (ih_meets)
+fn sw3_design_ok(a, t) {
+    if (sw3_coefs_ok(dh_rsm_iir_halfband(a, t)) == 0) { return 0; }
+    return ih_meets(a, t);
+}
+# 768000 -> 1 Hz GOOD, its 12 -> 6 kHz halving: a NaN coefficient before
+assert_eq(sw3_design_ok(120.0, f64_div(f64_sub(6000.0, 0.9), 12000.0)), 1, "t = 0.499925 at 120 dB: was NaN");
+# 768000 -> 80 Hz BEST, its first halving: coefficient 0.57 before, 83 dB
+assert_eq(sw3_design_ok(150.0, f64_div(f64_sub(384000.0, 76.0), 768000.0)), 1, "t = 0.49990 at 150 dB: was 83 dB");
+# t = 0.5 - 10^-x, x from 1.25 to 7.5 by 0.25, at 80 / 120 / 150 dB
+var sw3_bad = 0;
+var sw3_x = 5;
+while (sw3_x <= 30) {
+    var sw3_t = f64_sub(0.5, f64_pow(10.0, f64_neg(f64_div(f64_from(sw3_x), 4.0))));
+    if (sw3_design_ok(80.0, sw3_t) == 0) { sw3_bad = sw3_bad + 1; }
+    if (sw3_design_ok(120.0, sw3_t) == 0) { sw3_bad = sw3_bad + 1; }
+    if (sw3_design_ok(150.0, sw3_t) == 0) { sw3_bad = sw3_bad + 1; }
+    sw3_x = sw3_x + 1;
+}
+assert_eq(sw3_bad, 0, "t from 0.444 to 0.5 - 3e-8, 78 designs: each finite, in (0, 1), a dB down");
+
 var rc = assert_summary();
 syscall(60, rc);

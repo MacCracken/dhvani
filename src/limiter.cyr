@@ -152,8 +152,18 @@ fn dhvani_lim_gain_reduction_db(self) { return dhvani_lim_compute_gain(self, DhE
 #inline
 #must_use
 fn dhvani_lim_envelope_db(self) { return DhEnvelopeLimiter_envelope_db(self); }
-# set_bypass(bypassed) -- 1 makes process() a no-op, 0 re-enables it.
-fn dhvani_lim_set_bypass(self, bypassed) { DhEnvelopeLimiter_set_bypassed(self, bypassed); return 0; }
+# set_bypass(bypassed) -- 1 makes process() a no-op, 0 re-enables it. Leaving the bypass
+# (1 -> any other value) restarts the detector as a fresh stream (2.8.3, ADR 005): the
+# envelope goes back to the -120 dB floor, as reset() does, so the envelope frozen at the
+# bypass does not pull down the audio that follows. The params are kept, setting the state
+# it already has changes nothing, and nothing is allocated.
+fn dhvani_lim_set_bypass(self, bypassed) {
+    if (DhEnvelopeLimiter_bypassed(self) == 1) {
+        if (bypassed != 1) { dhvani_lim_reset(self); }
+    }
+    DhEnvelopeLimiter_set_bypassed(self, bypassed);
+    return 0;
+}
 # is_bypassed() -- 1 if bypassed, else 0.
 #must_use
 fn dhvani_lim_is_bypassed(self) { if (DhEnvelopeLimiter_bypassed(self) == 1) { return 1; } return 0; }

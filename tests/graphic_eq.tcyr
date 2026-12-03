@@ -303,5 +303,174 @@ dhvani_geq_settings_set_band(gqn, 3, 6.0);
 assert_eq(dhvani_geq_settings_set_band(gqn, 3, DH_NAN), DHVANI_ERR_INVALID_PARAMETER, "NaN refused");
 assert_eq(dhvani_geq_settings_band(gqn, 3), 6.0, "gain kept");
 
+# ---- sweep_2_8_3 ----
+test_group("sweep_2_8_3");
+# Leaving the bypass restarts the processor as a fresh stream, as reset() does (ADR 005,
+# 2.8.3, a user decision): 2.8.2 kept rust-old's flag-only bypass and resumed the state
+# frozen at the bypass. Setting the state it already has changes nothing; 0 bytes.
+# n frames of amp * sin(2 pi hz t / 48000) on each of ch channels, at 48 kHz
+fn sw83_tone(n, ch, hz, amp) {
+    var v = dh_vec_zeros(n * ch);
+    var i = 0;
+    while (i < n * ch) {
+        var ph = f64_div(f64_mul(F64_TAU, f64_mul(hz, f64_from(i / ch))), 48000.0);
+        vec_set(v, i, f64_mul(amp, f64_sin(ph)));
+        i = i + 1;
+    }
+    return dhvani_buffer_from_interleaved(v, ch, 48000);
+}
+# a deep copy of buffer b
+fn sw83_copy(b) {
+    var v = dh_vec_copy(DhAudioBuffer_samples(b));
+    return dhvani_buffer_from_interleaved(v, DhAudioBuffer_channels(b), DhAudioBuffer_sample_rate(b));
+}
+# 1 iff buffers a and b hold the same sample bits
+fn sw83_same(a, b) {
+    var x = DhAudioBuffer_samples(a);
+    var y = DhAudioBuffer_samples(b);
+    if (vec_len(x) != vec_len(y)) { return 0; }
+    var i = 0;
+    while (i < vec_len(x)) { if (vec_get(x, i) != vec_get(y, i)) { return 0; } i = i + 1; }
+    return 1;
+}
+# 1 iff every sample of b is zero (either sign)
+fn sw83_silent(b) {
+    var x = DhAudioBuffer_samples(b);
+    var i = 0;
+    while (i < vec_len(x)) { if (f64_eq(vec_get(x, i), 0) == 0) { return 0; } i = i + 1; }
+    return 1;
+}
+# history h through p, then the bypass over 3 blocks of other audio, then the bypass left
+fn sw83_cycle(p, fproc, fbyp, h) {
+    fncall2(fproc, p, sw83_copy(h));
+    fncall2(fbyp, p, 1);
+    var ch = DhAudioBuffer_channels(h);
+    var k = 0;
+    while (k < 3) { fncall2(fproc, p, sw83_tone(1000, ch, 3000.0, 0.7)); k = k + 1; }
+    fncall2(fbyp, p, 0);
+    return 0;
+}
+# 1 iff silence after sw83_cycle comes out as exact zeros
+fn sw83_zero_after(p, fproc, fbyp, h) {
+    sw83_cycle(p, fproc, fbyp, h);
+    var z = sw83_tone(48000, DhAudioBuffer_channels(h), 0, 0);
+    fncall2(fproc, p, z);
+    return sw83_silent(z);
+}
+# 1 iff t after sw83_cycle on p equals t through a twin q that had the same history h and
+# then reset(), bit for bit (t in two blocks of n1 frames and the rest)
+fn sw83_twin(p, q, fproc, fbyp, freset, h, t, n1) {
+    sw83_cycle(p, fproc, fbyp, h);
+    fncall2(fproc, q, sw83_copy(h));
+    fncall1(freset, q);
+    var ch = DhAudioBuffer_channels(t);
+    var n = DhAudioBuffer_frames(t);
+    var ok = 1;
+    var r = 0;
+    while (r < 2) {
+        var from = r * n1;
+        var to = n1;
+        if (r == 1) { to = n; }
+        var v = dh_vec_zeros((to - from) * ch);
+        var i = 0;
+        while (i < (to - from) * ch) { vec_set(v, i, vec_get(DhAudioBuffer_samples(t), from * ch + i)); i = i + 1; }
+        var a = dhvani_buffer_from_interleaved(v, ch, 48000);
+        var b = sw83_copy(a);
+        fncall2(fproc, p, a);
+        fncall2(fproc, q, b);
+        if (sw83_same(a, b) == 0) { ok = 0; }
+        r = r + 1;
+    }
+    return ok;
+}
+# 1 iff set_bypass(0) while not bypassed leaves the stream whole: s1 then s2 through p,
+# with the call between, against the same through its twin q without it
+fn sw83_zero_zero(p, q, fproc, fbyp, s1, s2) {
+    var a1 = sw83_copy(s1);
+    var a2 = sw83_copy(s2);
+    var b1 = sw83_copy(s1);
+    var b2 = sw83_copy(s2);
+    fncall2(fproc, p, a1);
+    fncall2(fbyp, p, 0);
+    fncall2(fproc, p, a2);
+    fncall2(fproc, q, b1);
+    fncall2(fproc, q, b2);
+    if (sw83_same(a1, b1) == 0) { return 0; }
+    return sw83_same(a2, b2);
+}
+# after history h, set_bypass(1) twice, then left: 1 when the second call kept the state
+# and leaving cleared it; -1 when the state was lost to the second call, -2 when leaving
+# kept it (fstate(p): 1 iff p holds any non-zero state)
+fn sw83_one_one(p, fproc, fbyp, fstate, h) {
+    fncall2(fproc, p, sw83_copy(h));
+    fncall2(fbyp, p, 1);
+    fncall2(fbyp, p, 1);
+    if (fncall1(fstate, p) != 1) { return 0 - 1; }
+    fncall2(fbyp, p, 0);
+    if (fncall1(fstate, p) != 0) { return 0 - 2; }
+    return 1;
+}
+# bytes allocated over 20 bypass round trips with a block b processed on each side
+fn sw83_bytes(p, fproc, fbyp, b) {
+    fncall2(fproc, p, b);
+    var u = alloc_used();
+    var k = 0;
+    while (k < 20) {
+        fncall2(fbyp, p, 1);
+        fncall2(fproc, p, b);
+        fncall2(fbyp, p, 0);
+        fncall2(fproc, p, b);
+        k = k + 1;
+    }
+    return alloc_used() - u;
+}
+# a stereo graphic EQ on the "rock" preset (enabled)
+fn sw83_geq() {
+    var g = dhvani_geq_new(48000, 2);
+    dhvani_geq_load_preset(g, "rock");
+    return g;
+}
+# the bypass as the graphic EQ has it: set_enabled(1 - b)
+fn sw83_geq_byp(g, b) { return dhvani_geq_set_enabled(g, 1 - b); }
+# the same through the live settings handle, as jalwa does it
+fn sw83_geq_byp_live(g, b) {
+    DhGraphicEqSettings_set_enabled(dhvani_geq_settings(g), 1 - b);
+    return 0;
+}
+var s83_fp = &dhvani_geq_process;
+var s83_fr = &dhvani_geq_reset;
+var s83_h = sw83_tone(4800, 2, 440.0, 0.8);
+assert_eq(sw83_zero_after(sw83_geq(), s83_fp, &sw83_geq_byp, s83_h), 1,
+  "enabled again by set_enabled: silence comes out as exact zeros (2.8.2: the bands rang out)");
+assert_eq(sw83_zero_after(sw83_geq(), s83_fp, &sw83_geq_byp_live, s83_h), 1,
+  "enabled again through the live settings: exact zeros");
+assert_eq(sw83_twin(sw83_geq(), sw83_geq(), s83_fp, &sw83_geq_byp, s83_fr, s83_h, sw83_tone(3000, 2, 1000.0, 0.5),
+    1000), 1, "enabled again: the reset twin's output, bit for bit");
+assert_eq(sw83_twin(sw83_geq(), sw83_geq(), s83_fp, &sw83_geq_byp_live, s83_fr, s83_h,
+    sw83_tone(3000, 2, 1000.0, 0.5), 1000), 1, "enabled again through the live settings: the reset twin's");
+assert_eq(sw83_zero_zero(sw83_geq(), sw83_geq(), s83_fp, &sw83_geq_byp, sw83_tone(1000, 2, 440.0, 0.8),
+    sw83_tone(1000, 2, 300.0, 0.5)), 1, "set_enabled(1) while enabled changes nothing");
+assert_eq(sw83_bytes(sw83_geq(), s83_fp, &sw83_geq_byp_live, sw83_tone(256, 2, 440.0, 0.5)), 0,
+  "20 off / on round trips: 0 bytes");
+# a band skipped while flat that turns non-flat starts from zero state: the gain edit
+# rebuilds, which zeroes every band, so the stream after is a new EQ's at those settings
+# a stereo graphic EQ, enabled, band 5 at +6 dB, every other band flat
+fn sw83_geq_b5() {
+    var g = dhvani_geq_new(48000, 2);
+    dhvani_geq_set_enabled(g, 1);
+    dhvani_geq_set_band(g, 5, 6.0);
+    return g;
+}
+var s83_fa = sw83_geq_b5();
+dhvani_geq_process(s83_fa, sw83_copy(s83_h));
+dhvani_geq_settings_set_band(dhvani_geq_settings(s83_fa), 2, 6.0);
+var s83_fb2 = sw83_geq_b5();
+dhvani_geq_set_band(s83_fb2, 2, 6.0);
+var s83_t1 = sw83_tone(3000, 2, 125.0, 0.5);
+var s83_t2 = sw83_copy(s83_t1);
+dhvani_geq_process(s83_fa, s83_t1);
+dhvani_geq_process(s83_fb2, s83_t2);
+assert_eq(sw83_same(s83_t1, s83_t2), 1, "a flat band made active: a new EQ's output at those settings");
+
 var rc = assert_summary();
 syscall(60, rc);

@@ -17,8 +17,12 @@
 #     the output is silence (the graph processor zeroed it), and processing silence lets
 #     a latency tail drain;
 #   - passes input 0 through unprocessed when its processor refuses the block (wrong
-#     channel count), since a processor leaves a refused buffer untouched;
-#   - supports bypass, which copies input 0 through and reports latency 0 (graph.cyr);
+#     channel count), since a processor leaves a refused buffer untouched. The latency it
+#     reports is still the processor's, so the graph's channel count must be the
+#     processor's, as each constructor says;
+#   - supports bypass, which copies input 0 through and reports latency 0 (graph.cyr). Its
+#     processor is not run while bypassed, so leaving the bypass restarts it (2.8.3,
+#     graph.cyr's node reset): a stale delay tail, filter state or envelope is not replayed;
 #   - relies on the graph processor zeroing its output before each call, as it does.
 #   - allocates nothing per cycle. The convolution node makes the channel state its
 #     processor would otherwise make on the first block.
@@ -69,7 +73,9 @@ fn dh_gn_sat_process(state, inputs, output) {
 #must_use
 fn dhvani_comp_graph_node(comp) {
     if (comp == 0) { return 0; }
-    return dhvani_graph_node_new(&dh_gn_comp_process, comp, 1, 1, 0, 0, 1, 0, "compressor");
+    var node = dhvani_graph_node_new(&dh_gn_comp_process, comp, 1, 1, 0, 0, 1, 0, "compressor");
+    dhvani_graph_node_set_reset(node, &dhvani_comp_reset);
+    return node;
 }
 
 # comp_graph_node_keyed(comp) -- a compressor node with a sidechain: input 0 is the signal
@@ -79,7 +85,9 @@ fn dhvani_comp_graph_node(comp) {
 #must_use
 fn dhvani_comp_graph_node_keyed(comp) {
     if (comp == 0) { return 0; }
-    return dhvani_graph_node_new(&dh_gn_comp_keyed_process, comp, 2, 1, 0, 0, 1, 0, "keyed compressor");
+    var node = dhvani_graph_node_new(&dh_gn_comp_keyed_process, comp, 2, 1, 0, 0, 1, 0, "keyed compressor");
+    dhvani_graph_node_set_reset(node, &dhvani_comp_reset);
+    return node;
 }
 
 # lim_graph_node(lim) -- a node around an envelope limiter: one input, latency 0. 0 for a
@@ -87,7 +95,9 @@ fn dhvani_comp_graph_node_keyed(comp) {
 #must_use
 fn dhvani_lim_graph_node(lim) {
     if (lim == 0) { return 0; }
-    return dhvani_graph_node_new(&dh_gn_lim_process, lim, 1, 1, 0, 0, 1, 0, "limiter");
+    var node = dhvani_graph_node_new(&dh_gn_lim_process, lim, 1, 1, 0, 0, 1, 0, "limiter");
+    dhvani_graph_node_set_reset(node, &dhvani_lim_reset);
+    return node;
 }
 
 # saturator_graph_node(sat) -- a node around a saturator: one input, latency 0. Run at the
@@ -113,7 +123,8 @@ fn dh_gn_conv_process(state, inputs, output) {
 # with an IR loaded, 0 with an empty one, so dhvani_conv_set_ir() can make a plan stale.
 # The constructor makes the per-channel state process() would make on the first block, so
 # no cycle allocates; a channel count different from the reverb's last restarts it from
-# silence, as process() would. 0 for a null reverb, or channels < 1 or too many to
+# silence, as process() would. `channels` must be the graph's: given more, the first block
+# makes the state for them, allocating once. 0 for a null reverb, or channels < 1 or too many to
 # allocate.
 #must_use
 fn dhvani_conv_graph_node(conv, channels) {
@@ -124,6 +135,7 @@ fn dhvani_conv_graph_node(conv, channels) {
     var node = dhvani_graph_node_new(&dh_gn_conv_process, conv, 1, 1, 0, 0, 1, dhvani_conv_latency_frames(conv),
       "convolution");
     dhvani_graph_node_set_latency_query(node, &dhvani_conv_latency_frames);
+    dhvani_graph_node_set_reset(node, &dhvani_conv_reset);
     return node;
 }
 
@@ -150,13 +162,16 @@ fn dhvani_denoiser_graph_node(dn) {
     if (dn == 0) { return 0; }
     var node = dhvani_graph_node_new(&dh_gn_dn_process, dn, 1, 1, 0, 0, 1, dh_gn_dn_latency(dn), "denoiser");
     dhvani_graph_node_set_latency_query(node, &dh_gn_dn_latency);
+    # leaving the graph's bypass empties the stream and keeps the noise estimate, as
+    # leaving the denoiser's own bypass does
+    dhvani_graph_node_set_reset(node, &dh_dn_clear_stream);
     return node;
 }
 
 # ---- oversampler with its stage ----
 
 #derive(accessors)
-struct DhOsNode { os; fp; st; }
+struct DhOsNode { os; fp; st; rfp; }
 
 # the oversampler node's process: input 0 through up, the stage and down, in place
 fn dh_gn_os_process(state, inputs, output) {
@@ -167,13 +182,23 @@ fn dh_gn_os_process(state, inputs, output) {
 # the oversampler node's latency: the chain's latency_frames()
 fn dh_gn_os_latency(state) { return dhvani_oversampler_latency_frames(DhOsNode_os(state)); }
 
+# the oversampler node's reset: the chain's history, and the stage's through its reset fn
+# when one was given (dhvani_oversampler_graph_node_set_stage_reset)
+fn dh_gn_os_reset(state) {
+    dhvani_oversampler_reset(DhOsNode_os(state));
+    var r = DhOsNode_rfp(state);
+    if (r != 0) { fncall1(r, DhOsNode_st(state)); }
+    return 0;
+}
+
 # oversampler_graph_node(os, fp, state) -- a node that runs each block through the
 # oversampler with fp(state, top) in the middle, as dhvani_oversampler_process() does:
 # linear or minimum phase, 2x or 4x, any graph block size. fp has the signature of
 # dhvani_lim_process(self, buf) and runs at factor x the rate; 0 runs the filters alone.
 # Its latency is the oversampler's latency_frames() (for the minimum-phase chain, its DC
-# delay rounded). The graph's channel count must be the oversampler's. 0 for a null
-# oversampler.
+# delay rounded): the chain's, not the stage's, so fp must add none of its own (the
+# saturator and the limiter add none). The graph's channel count must be the
+# oversampler's. 0 for a null oversampler.
 #must_use
 fn dhvani_oversampler_graph_node(os, fp, state) {
     if (os == 0) { return 0; }
@@ -182,46 +207,66 @@ fn dhvani_oversampler_graph_node(os, fp, state) {
     DhOsNode_set_os(s, os);
     DhOsNode_set_fp(s, fp);
     DhOsNode_set_st(s, state);
+    DhOsNode_set_rfp(s, 0);
     var node = dhvani_graph_node_new(&dh_gn_os_process, s, 1, 1, 0, 0, 1, dh_gn_os_latency(s), "oversampler");
     dhvani_graph_node_set_latency_query(node, &dh_gn_os_latency);
+    dhvani_graph_node_set_reset(node, &dh_gn_os_reset);
     return node;
+}
+
+# oversampler_graph_node_set_stage_reset(node, rfp) -- rfp(state) restarts the stage the
+# node runs (dhvani_lim_reset for a limiter), so that leaving the graph's bypass restarts it
+# along with the chain (2.8.3). The saturator has no state and needs none. 0 removes it.
+# DHVANI_ERR_INVALID_PARAMETER for a node that is not an oversampler node.
+fn dhvani_oversampler_graph_node_set_stage_reset(node, rfp) {
+    if (node == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (DhGraphNode_process_fp(node) != &dh_gn_os_process) { return DHVANI_ERR_INVALID_PARAMETER; }
+    DhOsNode_set_rfp(DhGraphNode_state(node), rfp);
+    return DHVANI_ERR_NONE;
 }
 
 # ---- real-time pitch shift ----
 
 # Running: prime a fresh stretcher (so the output starts aligned, not with gaps), then
 # process(). After finish(): ignore the input and pull the tail into the output the graph
-# processor zeroed, so silence follows it.
+# processor zeroed, so silence follows it. 2.8.3: at a stretch other than 1, or with a
+# graph of another channel count, process() would refuse, so input 0 passes through and the
+# stretcher is not primed.
 fn dh_gn_pitch_process(st, inputs, output) {
     if (dhvani_stretcher_is_finished(st) == 1) { return dhvani_stretcher_pull(st, output); }
     dh_gn_input(inputs, output);
+    if (f64_eq(dhvani_stretcher_stretch(st), 1.0) == 0) { return 0; }
+    if (DhAudioBuffer_channels(output) != dhvani_stretcher_channels(st)) { return 0; }
     if (dhvani_stretcher_frames_in(st) == 0) { dhvani_stretcher_prime(st); }
     return dhvani_stretcher_process(st, output);
 }
 
-# the delay the node has built up: frames in - frames out (prime's silence included).
-# Before the first block, the delay priming will give.
+# the delay the node's output has: the stretcher's output_delay() (2.8.3: 2.8.2 left out
+# how far a pitch change moves the timeline). Before the first block, the delay priming will
+# give. At a stretch other than 1, 0: input 0 passes through.
 fn dh_gn_pitch_latency(st) {
-    var fin = dhvani_stretcher_frames_in(st);
-    if (fin == 0) { return dhvani_stretcher_latency_frames(st); }
-    return fin - dhvani_stretcher_frames_out(st);
+    if (f64_eq(dhvani_stretcher_stretch(st), 1.0) == 0) { return 0; }
+    if (dhvani_stretcher_frames_in(st) == 0) { return dhvani_stretcher_latency_frames(st); }
+    return dhvani_stretcher_output_delay(st);
 }
 
 # stretcher_graph_node(st) -- a real-time pitch-shift node around a stretcher at stretch 1
 # (the pitch moves with dhvani_stretcher_set_pitch / set_pitch_semitones).
 # - A fresh or reset stretcher is primed on its first block, so the output is the input
 #   pitch-shifted and delayed by latency_frames() of that moment.
-# - The node's latency, asked live, is that delay as it stands: frames in minus frames out,
-#   which at stretch 1 is exactly how late the output is. Pitch changes keep it, since
-#   latency_frames() is an upper bound and the lookahead priming gave was enough in every
-#   case measured (+24 to -24 semitones). Were a change ever to need more, the next block
-#   would come up short, the gap would be silence, and the lag would grow by it, as the
-#   reported latency would show. A reset re-primes at the latency of that moment.
+# - The node's latency, asked live, is that delay as it stands, the stretcher's
+#   output_delay(). A pitch change moves it (2.8.3; 2.8.2 reported frames in minus frames
+#   out, which a change does not move), so a plan compiled before it reads stale:
+#   a lowering adds delay; a raise gives back what the input in hand allows, gliding in
+#   rather than leaving a gap. A reset re-primes at the latency of that moment.
 # - After dhvani_stretcher_finish() the node ignores its input, pulls the tail and then
-#   silence, and is finished once the tail is drained (dhvani_stretcher_is_drained).
-# - A stretch other than 1, set later, makes process() refuse, so input 0 passes through.
+#   silence, and is finished once the tail is drained (dhvani_stretcher_is_drained). Its
+#   latency stays what it was at finish(), since the tail is that late.
+# - A stretch other than 1, set later, makes process() refuse, so input 0 passes through,
+#   undelayed: the latency is 0 then.
 # 0 for a null stretcher, one not at stretch 1, or one already finished. The graph's
-# channel count must be the stretcher's.
+# channel count must be the stretcher's: with another, input 0 passes through unprocessed,
+# while the latency still reads the stretcher's.
 #must_use
 fn dhvani_stretcher_graph_node(st) {
     if (st == 0) { return 0; }
@@ -231,5 +276,7 @@ fn dhvani_stretcher_graph_node(st) {
       "pitch shift");
     dhvani_graph_node_set_latency_query(node, &dh_gn_pitch_latency);
     dhvani_graph_node_set_finished_query(node, &dhvani_stretcher_is_drained);
+    # leaving the graph's bypass restarts the stream; the next block primes it again
+    dhvani_graph_node_set_reset(node, &dhvani_stretcher_reset);
     return node;
 }

@@ -57,27 +57,36 @@ fn dh_dn_fill0(v, n) {
     return 0;
 }
 
-# back to the stream start: empty history, a queue of hop - 1 zeros (the latency), no noise
-# estimate. The settings are kept. Allocation-free.
-fn dh_dn_clear(self) {
+# back to an empty stream (2.8.3): the input history, the overlap-add, a queue of hop - 1
+# zeros (the latency) and the decision-directed memory (a2, the last frame's clean power)
+# cleared. The noise estimate, its minimum search and the settings are kept.
+# Allocation-free.
+fn dh_dn_clear_stream(self) {
     var ch = DhDenoiser_channels(self);
     var nw = DhDenoiser_nw(self);
-    var nb = DhDenoiser_nb(self);
     dh_dn_fill0(DhDenoiser_ring(self), ch * nw);
     dh_dn_fill0(DhDenoiser_acc(self), ch * nw);
     dh_dn_fill0(DhDenoiser_outq(self), ch * nw);
-    dh_dn_fill0(DhDenoiser_psm(self), nb);
-    dh_dn_fill0(DhDenoiser_cur(self), nb);
-    dh_dn_fill0(DhDenoiser_subs(self), DH_DN_SUBS * nb);
-    dh_dn_fill0(DhDenoiser_noise(self), nb);
-    dh_dn_fill0(DhDenoiser_a2(self), nb);
-    var gp = dh_vec_data(DhDenoiser_gain(self));
-    var k = 0;
-    while (k < nb) { store64(gp + k * 8, 1.0); k = k + 1; }
+    dh_dn_fill0(DhDenoiser_a2(self), DhDenoiser_nb(self));
     DhDenoiser_set_rpos(self, 0);
     DhDenoiser_set_fill(self, 0);
     DhDenoiser_set_oq_head(self, 0);
     DhDenoiser_set_oq_len(self, DhDenoiser_hop(self) - 1);
+    return 0;
+}
+
+# back to the stream start: the empty stream of dh_dn_clear_stream, and no noise estimate.
+# The settings are kept. Allocation-free.
+fn dh_dn_clear(self) {
+    var nb = DhDenoiser_nb(self);
+    dh_dn_clear_stream(self);
+    dh_dn_fill0(DhDenoiser_psm(self), nb);
+    dh_dn_fill0(DhDenoiser_cur(self), nb);
+    dh_dn_fill0(DhDenoiser_subs(self), DH_DN_SUBS * nb);
+    dh_dn_fill0(DhDenoiser_noise(self), nb);
+    var gp = dh_vec_data(DhDenoiser_gain(self));
+    var k = 0;
+    while (k < nb) { store64(gp + k * 8, 1.0); k = k + 1; }
     DhDenoiser_set_sub_n(self, 0);
     DhDenoiser_set_sub_i(self, 0);
     DhDenoiser_set_subs_filled(self, 0);
@@ -448,8 +457,18 @@ fn dhvani_denoiser_gain_db(self, bin) {
 # reset() -- back to the stream start (empty history, no noise estimate); settings kept.
 fn dhvani_denoiser_reset(self) { return dh_dn_clear(self); }
 
-# set_bypass(bypassed) -- 1: process() leaves buffers untouched; 0: process.
-fn dhvani_denoiser_set_bypass(self, bypassed) { DhDenoiser_set_bypassed(self, bypassed); return 0; }
+# set_bypass(bypassed) -- 1: process() leaves buffers untouched and the state does not move;
+# 0: process. Leaving the bypass (1 -> 0) empties the stream history (2.8.3), so the output
+# starts as a fresh stream's, from silence, instead of replaying the window buffered before
+# the bypass; the learned noise estimate and the settings are kept. Allocation-free.
+# Setting the state it already has changes nothing.
+fn dhvani_denoiser_set_bypass(self, bypassed) {
+    if (DhDenoiser_bypassed(self) == 1) {
+        if (bypassed != 1) { dh_dn_clear_stream(self); }
+    }
+    DhDenoiser_set_bypassed(self, bypassed);
+    return 0;
+}
 
 # is_bypassed() -- 1 / 0.
 #must_use

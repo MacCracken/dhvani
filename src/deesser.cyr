@@ -96,8 +96,18 @@ fn dhvani_deesser_new(params, sample_rate, channels) {
 }
 
 # set_bypass(bypassed) -- 1 bypasses the de-esser (process() leaves the buffer as is), 0
-# re-enables it; any other value counts as not bypassed. Returns 0.
-fn dhvani_deesser_set_bypass(self, bypassed) { DhDeEsser_set_bypassed(self, bypassed); return 0; }
+# re-enables it; any other value counts as not bypassed. Returns 0. Leaving the bypass
+# (1 -> any other value) restarts the detector as a fresh stream (2.8.3, ADR 005): its
+# band-pass state is zeroed, as reset() does, so the state frozen at the bypass does not
+# ring into the sidechain and duck the audio that follows. The params are kept, setting
+# the state it already has changes nothing, and nothing is allocated.
+fn dhvani_deesser_set_bypass(self, bypassed) {
+    if (DhDeEsser_bypassed(self) == 1) {
+        if (bypassed != 1) { dhvani_deesser_reset(self); }
+    }
+    DhDeEsser_set_bypassed(self, bypassed);
+    return 0;
+}
 # is_bypassed() -- 1 when bypassed, else 0.
 #must_use
 fn dhvani_deesser_is_bypassed(self) { if (DhDeEsser_bypassed(self) == 1) { return 1; } return 0; }

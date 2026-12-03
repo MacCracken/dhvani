@@ -170,3 +170,41 @@ predicates), all caught.
   undelayed.
 - `tests/graph_nodes.tcyr` runs it in the 2.8.1 low-delay mode (delay 127: latency 383)
   against the compressor itself, bit for bit.
+
+## Amended in 2.8.3 (the 2.8.x close-out sweep)
+
+- **The node's latency is asked live.** The 2.8.2 text above says the fixed field is
+  right. It was not under the compressor's own bypass (`dhvani_mbcomp_set_bypass`), which
+  leaves buffers undelayed: the node kept reporting 256 + delay, and a plan never went
+  stale. The node now reports `latency_frames()`, or 0 while that bypass is on, as the
+  denoiser's node does (ADR 019).
+- **Leaving the bypass restarts the compressor** (ADR 005, the 2.8.3 bypass rule).
+  - The bypass froze the FIR delay line and convolvers, or the IIR filters, and the band
+    envelopes. Un-bypassed, the compressor replayed them: 383 frames of a 0.8 tone at
+    full level, 2 s after the tone ended (low delay, delay 127). Its bands applied the
+    gain reduction from before the bypass.
+  - On 1 → 0, `set_bypass` now runs `reset()`: the main and key splitters and every band
+    envelope. Solo / mute and every setting are kept, as `reset()` keeps them. The output
+    starts as a fresh stream's.
+  - A band's own `set_band_bypass` 1 → 0 resets that band's compressor envelope, through
+    the compressor's rule.
+  - The node registers `reset()` as its graph reset, so leaving the graph's bypass
+    restarts it too (ADR 019).
+  - Setting the state the compressor already has changes nothing. It allocates nothing.
+- **Docs:**
+  - `latency_frames()` is DH_MBC_FIR_BLOCK plus the lowpasses' centre: (taps − 1) / 2,
+    or `delay`.
+  - The low-delay example gives the latency: 383 frames (8 ms) at delay 127.
+- **Tests:** `tests/multiband.tcyr` +21:
+  - the node under the own bypass: latency 0, an impulse at frame 0, a stale plan;
+  - exact zeros after un-bypass on silence, for low delay, linear phase, IIR and keyed;
+  - after un-bypass the envelopes are at rest, and the output equals a reset twin's, keyed
+    too;
+  - 0 → 0 and 1 → 1 changing nothing;
+  - 0 bytes.
+- **Checked clean by the sweep:**
+  - 27 bad-argument cases;
+  - the low-delay design bit for bit against 2.8.0's at the half-length;
+  - the bands' sum, exact at 256 + d;
+  - NaN input, as 0;
+  - the isolation figures above.

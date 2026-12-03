@@ -198,3 +198,44 @@ ADR 019 has the detail.
 - Both are checked against the processors run directly, bit for bit: 2× and 4×, linear
   and minimum phase, with a saturator inside. Through the 2× linear chain an impulse comes
   out 79 frames late, the latency the node reports.
+
+## Amended in 2.8.3 (the 2.8.x close-out sweep)
+
+- **A buffer rate above 768 kHz is refused.** `up()` returns 0 and `process()` −1, with
+  the buffer and the state untouched. factor × rate used to wrap: a 2^62 Hz buffer handed
+  the stage a top rate of 0 at 4× and INT64_MIN at 2× (ADR 005). Since 2.6.2.
+- **A negative frames field** is refused the same way, as it has been since 2.6.2. The
+  docs now say so. The multiband compressor reads one as 0 frames instead (2.6.3).
+- **The minimum-phase latency is the DC delay rounded,** as item 7 says. An impulse peaks
+  one frame after it at every factor and quality (2 / 4 / 5 frames reported at 2× DRAFT /
+  GOOD / BEST, peaks at 3 / 5 / 6), because the chain's group delay rises above DC. The
+  node's compensation is right for low frequencies.
+- **The oversampler node counts the chain's latency, not the stage's** (ADR 019). The
+  saturator and the limiter add none.
+- **Checked clean by the sweep:**
+  - the minimum-phase chain's NaN handling, reset, refusals, odd blocks and 0 bytes;
+  - the linear chain, bit for bit against the 2.8.0 module over 12 configurations.
+- **Tests:** `tests/oversample.tcyr` +11. The new refusals fail on the 2.8.2 sources;
+  the negative-frames asserts pin the existing behaviour.
+- **The minimum-phase chain reads a bad sample as 0** (replacing item 4 of the 2.8.1
+  amendment, which cleared non-finite state at the end of a block).
+  - Through 2.8.2 one NaN at frame 0 made all 512 frames of a block non-finite, and a
+    finite burst near ±1e308 overflowed the sections.
+  - Now, as in the low-latency resampler (ADR 017, 2.8.3), every IIR halfband stage reads
+    a sample as 0 when it is not finite or its magnitude is at least 2^512 (1.3e154): one
+    integer test on the exponent field at the stage's entry. That covers the up stages
+    and the down stages, including what the stage in the middle leaves at the top rate.
+  - ADR 017 gives the bound. The state and the output are always finite, and a NaN, an
+    Inf or a burst gives exactly the output of a 0 there.
+  - The end-of-block scrub is gone, and every real sample keeps its bits: 18 hashed
+    configurations match 2.8.2.
+  - **Cost** (`BENCHMARKS.md`, 2.8.3): +2.6% at 2× and +4.4% at 4×, for the screens on the
+    input and on the top-rate block. A first per-branch scheme cost up to 12.5%.
+  - Tests: `tests/oversample.tcyr` +5 this round:
+    - NaN and ±Inf at the start, middle and end of a block, at 2× and 4× and every
+      quality, at the input and at the top rate;
+    - bursts at ±1e308 and ±DBL_MAX;
+    - the threshold.
+
+    Each equals a 0 there, bit for bit. All 7 oversampler mutants are caught.
+

@@ -460,5 +460,249 @@ while (rmr_g > 0) { rr_append(rmr_out, rmr_pb, rmr_g, 2); rmr_g = dhvani_resampl
 assert_eq(rr_is_delayed(rmr_out, rmr_ref, 0, 2), 1, "reset (after a NaN): the offline output again, bit for bit");
 rr_mp = 0;
 
+# ---- sweep_2_8_3 ----
+# The 2.8.3 sweep: process() takes all of in or none of it; a refused new() allocates
+# nothing past the plan; a stage FIFO holds no lookahead; past the instance's frame
+# limit, push() and process() refuse instead of overflowing a position.
+test_group("sweep_2_8_3");
+
+# fill every sample of buf with x
+fn sw_fill(buf, x) {
+    var s = DhAudioBuffer_samples(buf);
+    var i = 0;
+    while (i < vec_len(s)) { vec_set(s, i, x); i = i + 1; }
+    return 0;
+}
+
+# 1 iff every sample of buf is x
+fn sw_all(buf, x) {
+    var s = DhAudioBuffer_samples(buf);
+    var i = 0;
+    while (i < vec_len(s)) {
+        if (vec_get(s, i) != x) { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+
+# pull r dry into pb, appending what comes to acc (ch channels); returns the frames pulled
+fn sw_drain(r, pb, acc, ch) {
+    var n = 0;
+    var g = dhvani_resampler_pull(r, pb);
+    while (g > 0) {
+        rr_append(acc, pb, g, ch);
+        n = n + g;
+        g = dhvani_resampler_pull(r, pb);
+    }
+    return n;
+}
+
+# process() after push() left the output unpulled: refused with nothing changed, then,
+# once the output is pulled, the same block goes in and the stream is the offline one
+var sw_sig = rr_signal(4000, 1, 0);
+var sw_r = dhvani_resampler_new(48000, 44100, 1, DH_RESAMPLE_GOOD, 64);
+var sw_pos = 0;
+var sw_t = 64;
+while (sw_t == 64) {
+    sw_t = dhvani_resampler_push(sw_r, rr_slice(sw_sig, sw_pos, 64, 1, 48000));
+    sw_pos = sw_pos + sw_t;
+}
+var sw_blk = rr_slice(sw_sig, sw_pos, 64, 1, 48000);
+var sw_ob = dhvani_buffer_silence(1, 100, 44100);
+sw_fill(sw_ob, 0x4045000000000000);
+var sw_in0 = dhvani_resampler_frames_in(sw_r);
+var sw_out0 = dhvani_resampler_frames_out(sw_r);
+var sw_used = alloc_used();
+var sw_g = dhvani_resampler_process(sw_r, sw_blk, sw_ob);
+var sw_same = 1;
+if (alloc_used() != sw_used) { sw_same = 0; }
+if (dhvani_resampler_frames_in(sw_r) != sw_in0) { sw_same = 0; }
+if (dhvani_resampler_frames_out(sw_r) != sw_out0) { sw_same = 0; }
+if (sw_all(sw_ob, 0x4045000000000000) == 0) { sw_same = 0; }
+assert_eq(sw_g, DHVANI_ERR_LENGTH_MISMATCH, "process() with the output backed up: refused");
+assert_eq(sw_same, 1, "and nothing taken, nothing written, 0 bytes");
+var sw_acc = vec_new();
+var sw_pb = dhvani_buffer_silence(1, 100, 44100);
+sw_drain(sw_r, sw_pb, sw_acc, 1);
+var sw_g2 = dhvani_resampler_process(sw_r, sw_blk, sw_ob);
+rr_append(sw_acc, sw_ob, sw_g2, 1);
+sw_pos = sw_pos + 64;
+while (sw_pos < 4000) {
+    var sw_k = dh_imin(64, 4000 - sw_pos);
+    sw_g2 = dhvani_resampler_process(sw_r, rr_slice(sw_sig, sw_pos, sw_k, 1, 48000), sw_ob);
+    rr_append(sw_acc, sw_ob, sw_g2, 1);
+    sw_pos = sw_pos + sw_k;
+}
+dhvani_resampler_finish(sw_r);
+sw_drain(sw_r, sw_pb, sw_acc, 1);
+var sw_ref = dhvani_resample_multistage(dhvani_buffer_from_interleaved(sw_sig, 1, 48000), 44100, DH_RESAMPLE_GOOD);
+assert_eq(rr_is_delayed(sw_acc, sw_ref, 0, 1), 1, "pulled, then the block again: the offline output, bit for bit");
+
+# random mixes of prime / push / pull / process: each process() takes all of in or
+# refuses having changed nothing, and the stream is the offline output of what went in
+var sw_bad = 0;
+var sw_refused = 0;
+# one stream of `steps` random calls from src to dst (ch channels, quality q, max_block
+# mb); counts process()'s refusals and partial results in sw_refused and sw_bad, and
+# returns 1 iff the output is the offline output (after prime()'s silence) bit for bit
+fn sw_mix(src, dst, ch, q, mb, steps) {
+    var r = dhvani_resampler_new(src, dst, ch, q, mb);
+    var cap = 2 * steps * mb + 10;
+    var v = rr_signal(cap, ch, 0);
+    var pos = 0;
+    var d = 0;
+    var acc = vec_new();
+    var pb = dhvani_buffer_silence(ch, 3 * mb * dst / src + 4, dst);
+    var ob = dhvani_buffer_silence(ch, (3 * mb + 8) * dst / src + 64, dst);
+    var i = 0;
+    while (i < steps) {
+        var op = rr_rand(10);
+        if (op == 0) {
+            var pr = dhvani_resampler_prime(r);
+            if (pr >= 0) { d = pr; }
+        } elif (op < 4) {
+            var k = dh_imin(rr_rand(3 * mb + 1), cap - pos);
+            var t = dhvani_resampler_push(r, rr_slice(v, pos, k, ch, src));
+            if (t > 0) { pos = pos + t; }
+        } elif (op < 6) {
+            DhAudioBuffer_set_frames(pb, 1 + rr_rand(3 * mb * dst / src + 3));
+            var g = dhvani_resampler_pull(r, pb);
+            if (g > 0) { rr_append(acc, pb, g, ch); }
+        } else {
+            var k2 = dh_imin(1 + rr_rand(3 * mb), cap - pos);
+            DhAudioBuffer_set_frames(ob, dhvani_resampler_output_frames(r, k2) + rr_rand(4));
+            sw_fill(ob, 0x4045000000000000);
+            var fi = dhvani_resampler_frames_in(r);
+            var fo = dhvani_resampler_frames_out(r);
+            var g2 = dhvani_resampler_process(r, rr_slice(v, pos, k2, ch, src), ob);
+            if (g2 < 0) {
+                sw_refused = sw_refused + 1;
+                if (dhvani_resampler_frames_in(r) != fi) { sw_bad = sw_bad + 1; }
+                if (dhvani_resampler_frames_out(r) != fo) { sw_bad = sw_bad + 1; }
+                if (sw_all(ob, 0x4045000000000000) == 0) { sw_bad = sw_bad + 1; }
+            } else {
+                if (dhvani_resampler_frames_in(r) - fi != k2) { sw_bad = sw_bad + 1; }
+                rr_append(acc, ob, g2, ch);
+                pos = pos + k2;
+            }
+        }
+        i = i + 1;
+    }
+    dhvani_resampler_finish(r);
+    DhAudioBuffer_set_frames(pb, 3 * mb * dst / src + 4);
+    sw_drain(r, pb, acc, ch);
+    var vin = vec_new();
+    var m = 0;
+    while (m < pos * ch) { vec_push(vin, vec_get(v, m)); m = m + 1; }
+    var ref = dhvani_resample_multistage(dhvani_buffer_from_interleaved(vin, ch, src), dst, q);
+    if (pos == 0) { ref = dhvani_buffer_silence(ch, 0, dst); }
+    return rr_is_delayed(acc, ref, d, ch);
+}
+var sw_mix_ok = 1;
+var sw_mi = 0;
+while (sw_mi < 24) {
+    var sw_s = 44100;
+    var sw_d = 48000;
+    var sw_w = sw_mi % 4;
+    if (sw_w == 1) { sw_s = 48000; sw_d = 44100; }
+    if (sw_w == 2) { sw_s = 768000; sw_d = 8000; }
+    if (sw_w == 3) { sw_s = 8000; sw_d = 96000; }
+    if (sw_mix(sw_s, sw_d, 1 + sw_mi % 2, sw_mi % 3, 1 + rr_rand(150), 60) == 0) { sw_mix_ok = 0; }
+    sw_mi = sw_mi + 1;
+}
+assert_eq(sw_bad, 0, "random push / pull / process / prime: process() takes all of in or nothing");
+assert(sw_refused > 0, "and some process() calls met unpulled output and were refused");
+assert_eq(sw_mix_ok, 1, "each mixed stream is the offline output of what went in, bit for bit");
+
+# a new() refused for its size allocates nothing past the plan (2.8.2 allocated 3.2 GB of
+# stage FIFOs before the output FIFO's size refused it)
+var sw_u2 = alloc_used();
+var sw_big = dhvani_resampler_new(8000, 768000, 2, DH_RESAMPLE_DRAFT, DH_RSR_MAX_BLOCK);
+var sw_big_b = alloc_used() - sw_u2;
+var sw_big_ok = 0;
+if (sw_big == 0) { if (sw_big_b < 65536) { sw_big_ok = 1; } }
+assert_eq(sw_big_ok, 1, "8 -> 768 kHz, 2 channels, max_block 2^20: refused, under 64 KB allocated (the plan)");
+# the same when a later stage is the one too large: the low-latency 48 -> 44.1 kHz plan's
+# fractional stage runs at 96 kHz, so at max_block 1 and 5 million channels its FIFO
+# passes a vec's capacity (76 frames a channel) while the output FIFO (36) and the first
+# stage's (26) fit. new() refuses before the first stage's 1 GB is allocated.
+var sw_u5 = alloc_used();
+var sw_wide = dhvani_resampler_new_min_phase(48000, 44100, 5000000, DH_RESAMPLE_BEST, 1);
+var sw_wide_b = alloc_used() - sw_u5;
+var sw_wide_ok = 0;
+if (sw_wide == 0) { if (sw_wide_b < 65536) { sw_wide_ok = 1; } }
+assert_eq(sw_wide_ok, 1, "min-phase 48 -> 44.1 kHz, 5M channels: its second stage too large, refused under 64 KB");
+
+# a stage FIFO holds its span and one block, not the lookahead: 768 kHz -> 1 Hz at
+# max_block 1 took 784 MB through 2.8.2, its first halving's FIFO 49 million frames
+var sw_u3 = alloc_used();
+var sw_low = dhvani_resampler_new(768000, 1, 1, DH_RESAMPLE_DRAFT, 1);
+var sw_low_b = alloc_used() - sw_u3;
+var sw_low_ok = 0;
+if (sw_low != 0) { if (sw_low_b < 1048576) { sw_low_ok = 1; } }
+assert_eq(sw_low_ok, 1, "768 kHz -> 1 Hz at max_block 1: built in under 1 MB");
+var sw_u4 = alloc_used();
+var sw_r8 = dhvani_resampler_new(768000, 8000, 1, DH_RESAMPLE_BEST, 1);
+var sw_r8_ok = 1;
+if (alloc_used() - sw_u4 > 131072) { sw_r8_ok = 0; }
+if (DhRsrFifo_cap(DhRsrStage_fifo(vec_get(DhResampler_stages(sw_r8), 0))) > 200) { sw_r8_ok = 0; }
+if (rr_matches(30001, 1, 768000, 8000, DH_RESAMPLE_BEST, 1, 2, 1) == 0) { sw_r8_ok = 0; }
+assert_eq(sw_r8_ok, 1, "768 -> 8 kHz BEST, max_block 1: small FIFOs, still the offline output bit for bit");
+
+# the frame limit: about 2^63 / target input frames (1.2e13 at 768 kHz, 181 days), set
+# here through the counters as after that long a stream
+var sw_l = dhvani_resampler_new(768000, 768000, 1, DH_RESAMPLE_GOOD, 512);
+var sw_lb = dhvani_buffer_silence(1, 512, 768000);
+var sw_lo = dhvani_buffer_silence(1, 512, 768000);
+DhResampler_set_in_total(sw_l, 12000000000000);
+DhResampler_set_out_total(sw_l, 12000000000000);
+DhRsrFifo_set_base(DhResampler_out(sw_l), 12000000000000);
+var sw_lim_ok = 1;
+if (dhvani_resampler_process(sw_l, sw_lb, sw_lo) != 512) { sw_lim_ok = 0; }
+if (dhvani_resampler_push(sw_l, sw_lb) != 512) { sw_lim_ok = 0; }
+sw_g = dhvani_resampler_pull(sw_l, sw_lo);
+DhResampler_set_in_total(sw_l, 12009599006300);
+DhResampler_set_out_total(sw_l, 12009599006300);
+DhRsrFifo_set_base(DhResampler_out(sw_l), 12009599006300);
+sw_fill(sw_lo, 0x4045000000000000);
+if (dhvani_resampler_push(sw_l, sw_lb) != DHVANI_ERR_DSP) { sw_lim_ok = 0; }
+if (dhvani_resampler_process(sw_l, sw_lb, sw_lo) != DHVANI_ERR_DSP) { sw_lim_ok = 0; }
+if (dhvani_resampler_frames_in(sw_l) != 12009599006300) { sw_lim_ok = 0; }
+if (sw_all(sw_lo, 0x4045000000000000) == 0) { sw_lim_ok = 0; }
+dhvani_resampler_reset(sw_l);
+if (dhvani_resampler_push(sw_l, sw_lb) != 512) { sw_lim_ok = 0; }
+assert_eq(sw_lim_ok, 1, "768 kHz: 1.2e13 frames in still run; 1.201e13 refused with nothing taken; reset() clears");
+# the limit is the instance's: a fractional stage between doubled rates (the low-latency
+# plan at 767.999 -> 768 kHz) halves it, to 90 days
+var sw_m = dhvani_resampler_new_min_phase(767999, 768000, 1, DH_RESAMPLE_GOOD, 512);
+var sw_mb = dhvani_buffer_silence(1, 512, 767999);
+var sw_m_ok = 1;
+DhResampler_set_in_total(sw_m, 6000000000000);
+if (dhvani_resampler_push(sw_m, sw_mb) != 512) { sw_m_ok = 0; }
+DhResampler_set_in_total(sw_m, 6005000000000);
+if (dhvani_resampler_push(sw_m, sw_mb) != DHVANI_ERR_DSP) { sw_m_ok = 0; }
+var sw_n = dhvani_resampler_new(768000, 767999, 1, DH_RESAMPLE_GOOD, 512);
+DhResampler_set_in_total(sw_n, 12009599006300);
+if (dhvani_resampler_push(sw_n, sw_lb) != DHVANI_ERR_DSP) { sw_m_ok = 0; }
+assert_eq(sw_m_ok, 1, "min-phase 767.999 -> 768 kHz: 6.0e12 runs, 6.005e12 refused; 768 -> 767.999 kHz refused too");
+# output_frames(in_frames) refuses what process() would, where its product could overflow
+# (2.8.3): a negative count is DHVANI_ERR_INVALID_PARAMETER, and one that would take the
+# input past the instance's limit DHVANI_ERR_DSP. At 768 kHz the limit is (2^63 - 2^44) /
+# 768000 = 12,009,576,099,829 frames.
+var of3_r = dhvani_resampler_new(48000, 44100, 1, DH_RESAMPLE_GOOD, 512);
+var of3_neg = dhvani_resampler_output_frames(of3_r, 0 - 1);
+assert_eq(of3_neg, DHVANI_ERR_INVALID_PARAMETER, "output_frames(-1) refused (2.8.2: 0)");
+var of3_huge = dhvani_resampler_output_frames(of3_r, 0x4000000000000000);
+assert_eq(of3_huge, DHVANI_ERR_DSP, "output_frames(2^62) refused, no overflow");
+var of3_s = dhvani_resampler_new(768000, 768000, 1, DH_RESAMPLE_GOOD, 512);
+DhResampler_set_in_total(of3_s, 12009576099829 - 100);
+var of3_ok = 1;
+if (dhvani_resampler_output_frames(of3_s, 100) != 100) { of3_ok = 0; }
+if (dhvani_resampler_output_frames(of3_s, 101) != DHVANI_ERR_DSP) { of3_ok = 0; }
+var of3_m = dhvani_resampler_new_min_phase(767999, 768000, 1, DH_RESAMPLE_GOOD, 512);
+DhResampler_set_in_total(of3_m, 6005000000000);
+if (dhvani_resampler_output_frames(of3_m, 512) != DHVANI_ERR_DSP) { of3_ok = 0; }
+assert_eq(of3_ok, 1, "768 kHz: up to the limit the count, one frame past it refused; min-phase at its half limit too");
+
 var rc = assert_summary();
 syscall(60, rc);

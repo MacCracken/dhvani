@@ -12,6 +12,7 @@ include "src/fft.cyr"
 include "src/resample.cyr"
 include "src/resample_hq.cyr"
 include "src/resample_mp.cyr"
+include "src/resample_rt.cyr"
 
 alloc_init();
 
@@ -234,6 +235,284 @@ assert_eq(DhAudioBuffer_frames(sl_up), 6966, "44.1 -> 768 kHz: ceil(400 x 768000
 assert_eq(vec_len(DhAudioBuffer_samples(sl_up)), DhAudioBuffer_frames(sl_up), "and the vec holds exactly that");
 var sl_same = dhvani_resample_multistage_min_phase(tone(48000, 10, 440.0, 0.5), 48000, 1);
 assert_eq(DhAudioBuffer_frames(sl_same), 10, "the same rate: a clone");
+
+# ---- sweep_2_8_3 ----
+# Extreme ratios and overflowing samples (2.8.3).
+# - The halfband design near t = 1/2 (resample_hq.tcyr, sweep_2_8_3) gave 416 of the 456
+#   plans between 768 kHz and 1 .. 76 Hz a coefficient that was NaN (136 plans: the output
+#   silent or half NaN, dc_delay() NaN) or outside (0, 1), and nearby plans a wrong one (an
+#   alias at 84 dB, BEST's spec 130). Every such plan is finite now, DC passes, and the
+#   aliases meet the spec.
+# - A finite sample near the f64 limit overflowed an allpass section, and the NaN stayed in
+#   the recursion to the end. An IIR stage reads a sample of magnitude 2^512 or more as 0
+#   now, so a burst there is the same as 0s, bit for bit, offline and streamed; below
+#   2^512 no section can overflow (the bound at dh_rsm_mp_in).
+test_group("sweep_2_8_3");
+# 1 iff the plan src -> dst at q is built and every halfband in it has finite coefficients in
+# (0, 1) and a finite DC delay (what dc_delay() sums)
+fn sm3_plan_ok(src, dst, q) {
+    var pl3 = dh_rsm_plan_mp(src, dst, q);
+    if (pl3 == 0) { return 0; }
+    var i = 0;
+    while (i < vec_len(pl3)) {
+        var sp = vec_get(pl3, i);
+        var kd = DhRsmSpec_kind(sp);
+        if (kd == DH_RSM_DEC_MP || kd == DH_RSM_INT_MP) {
+            var co = DhRsmSpec_taps(sp);
+            var j = 0;
+            while (j < vec_len(co)) {
+                var c = vec_get(co, j);
+                if (dhvani_is_finite(c) == 0) { return 0; }
+                if (f64_gt(c, 0) == 0) { return 0; }
+                if (f64_lt(c, 1.0) == 0) { return 0; }
+                j = j + 1;
+            }
+            if (dhvani_is_finite(dh_rsm_iir_tau0(co)) == 0) { return 0; }
+        }
+        i = i + 1;
+    }
+    return 1;
+}
+var sm3_bad = 0;
+var sm3_q = 0;
+while (sm3_q < 3) {
+    var sm3_t = 1;
+    while (sm3_t <= 76) {
+        if (sm3_plan_ok(768000, sm3_t, sm3_q) == 0) { sm3_bad = sm3_bad + 1; }
+        if (sm3_plan_ok(sm3_t, 768000, sm3_q) == 0) { sm3_bad = sm3_bad + 1; }
+        sm3_t = sm3_t + 1;
+    }
+    sm3_q = sm3_q + 1;
+}
+assert_eq(sm3_bad, 0, "768000 <-> 1 .. 76 Hz, every quality (456 plans): every halfband finite, in (0, 1)");
+# the plan's guard: a design with a non-finite coefficient builds no stage
+var sm3_nan = vec_new();
+vec_push(sm3_nan, 0.25);
+vec_push(sm3_nan, DH_NAN);
+assert_eq(dh_rsm_iir_finite(sm3_nan), 0, "the guard refuses a NaN coefficient");
+var sm3_inf = vec_new();
+vec_push(sm3_inf, DH_POS_INF);
+assert_eq(dh_rsm_iir_finite(sm3_inf), 0, "and an Inf");
+assert_eq(dh_rsm_iir_finite(dh_rsm_iir_halfband(120.0, 0.05)), 1, "and passes a design");
+# dc_delay(), from the streaming builder
+var sm3_dd1 = dhvani_resampler_dc_delay(dhvani_resampler_new_min_phase(768000, 1, 1, DH_RESAMPLE_GOOD, 64));
+assert_eq(dhvani_is_finite(sm3_dd1) + f64_gt(sm3_dd1, 0), 2, "768000 -> 1 Hz GOOD: dc_delay() finite (was NaN)");
+var sm3_dd2 = dhvani_resampler_dc_delay(dhvani_resampler_new_min_phase(50, 768000, 1, DH_RESAMPLE_GOOD, 8));
+assert_eq(dhvani_is_finite(sm3_dd2) + f64_gt(sm3_dd2, 0), 2, "50 -> 768000 Hz GOOD: dc_delay() finite (was NaN)");
+
+# a mono buffer of n frames of DC 0.5 at sr
+fn sm3_dc(sr, n) {
+    var v = dh_vec_zeros(n);
+    var p = dh_vec_data(v);
+    var i = 0;
+    while (i < n) { store64(p + i * 8, 0.5); i = i + 1; }
+    return dhvani_buffer_from_interleaved(v, 1, sr);
+}
+# 1 iff v[a .. a + n) are each finite and within 1e-3 of 0.5 (DC 0.5 passed)
+fn sm3_dc_ok(v, a, n) {
+    if (a + n > vec_len(v)) { return 0; }
+    var i = a;
+    while (i < a + n) {
+        var x = vec_get(v, i);
+        if (dhvani_is_finite(x) == 0) { return 0; }
+        if (f64_gt(f64_abs(f64_sub(f64_div(x, 0.5), 1.0)), 0.001) == 1) { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+var sm3_o1 = dhvani_resample_multistage_min_phase(sm3_dc(768000, 768000 * 4), 50, DH_RESAMPLE_GOOD);
+assert_eq(sm3_dc_ok(DhAudioBuffer_samples(sm3_o1), 150, 50), 1, "768000 -> 50 Hz GOOD: DC passes (was silent)");
+var sm3_o2 = dhvani_resample_multistage_min_phase(sm3_dc(768000, 768000), 76, DH_RESAMPLE_DRAFT);
+assert_eq(sm3_dc_ok(DhAudioBuffer_samples(sm3_o2), 56, 20), 1, "768000 -> 76 Hz DRAFT: DC passes");
+var sm3_o3 = dhvani_resample_multistage_min_phase(sm3_dc(768000, 768000 * 6), 64, DH_RESAMPLE_BEST);
+assert_eq(sm3_dc_ok(DhAudioBuffer_samples(sm3_o3), 300, 84), 1, "768000 -> 64 Hz BEST: DC passes");
+var sm3_o4 = dhvani_resample_multistage_min_phase(sm3_dc(50, 200), 768000, DH_RESAMPLE_GOOD);
+assert_eq(sm3_dc_ok(DhAudioBuffer_samples(sm3_o4), 2764800, 512), 1, "50 -> 768000 Hz GOOD: DC passes (was half NaN)");
+
+# amp * sin(2 pi hz i / sr) for integer hz and sr, n frames, the phase reduced exactly
+fn sm3_itone(sr, n, hz, amp) {
+    var v = dh_vec_zeros(n);
+    var p = dh_vec_data(v);
+    var i = 0;
+    while (i < n) {
+        var ph = (hz * i) % sr;
+        store64(p + i * 8, f64_mul(amp, f64_sin(f64_div(f64_mul(F64_TAU, f64_from(ph)), f64_from(sr)))));
+        i = i + 1;
+    }
+    return dhvani_buffer_from_interleaved(v, 1, sr);
+}
+# the amplitude of v's hz component over frames [a, b) at rate sr (least squares), in dB of 0.5
+fn sm3_fit_db(v, sr, hz, a, b) {
+    var w = f64_div(f64_mul(F64_TAU, f64_from(hz)), f64_from(sr));
+    var ss = 0; var sc = 0; var cc = 0; var ys = 0; var yc = 0;
+    var i = a;
+    while (i < b) {
+        var si = f64_sin(f64_mul(w, f64_from(i)));
+        var ci = f64_cos(f64_mul(w, f64_from(i)));
+        var y = vec_get(v, i);
+        ss = f64_add(ss, f64_mul(si, si)); sc = f64_add(sc, f64_mul(si, ci)); cc = f64_add(cc, f64_mul(ci, ci));
+        ys = f64_add(ys, f64_mul(y, si)); yc = f64_add(yc, f64_mul(y, ci));
+        i = i + 1;
+    }
+    var det = f64_sub(f64_mul(ss, cc), f64_mul(sc, sc));
+    var fa = f64_div(f64_sub(f64_mul(ys, cc), f64_mul(yc, sc)), det);
+    var fb = f64_div(f64_sub(f64_mul(yc, ss), f64_mul(ys, sc)), det);
+    return db(f64_div(f64_sqrt(f64_add(f64_mul(fa, fa), f64_mul(fb, fb))), 0.5));
+}
+# a tone just under 384 kHz folds at the first halving into the passband, where every later
+# stage passes it: what is left is that halving's stopband
+var sm3_a1 = dhvani_resample_multistage_min_phase(sm3_itone(768000, 768000 * 6, 383965, 0.5), 80, DH_RESAMPLE_BEST);
+var sm3_a1db = sm3_fit_db(DhAudioBuffer_samples(sm3_a1), 80, 35, 200, 460);
+assert(down_by(sm3_a1db, 130.0), "768000 -> 80 Hz BEST: 383,965 Hz folds to 35 Hz 130 dB down (was 84)");
+var sm3_a2 = dhvani_resample_multistage_min_phase(sm3_itone(768000, 768000 * 6, 383958, 0.5), 100, DH_RESAMPLE_GOOD);
+var sm3_a2db = sm3_fit_db(DhAudioBuffer_samples(sm3_a2), 100, 42, 200, 580);
+assert(down_by(sm3_a2db, 100.0), "768000 -> 100 Hz GOOD: 383,958 Hz folds to 42 Hz 100 dB down (was 93)");
+
+# a 1 kHz tone of n frames at sr with a burst of +-m over [a, a + len), the sign flipping
+# every per / 2 frames
+fn sm3_burst(sr, n, a, len, per, m) {
+    var b = tone(sr, n, 1000.0, 0.5);
+    var k = a;
+    while (k < a + len) {
+        var x = m;
+        if ((((k - a) / (per / 2)) & 1) == 1) { x = f64_neg(m); }
+        vec_set(DhAudioBuffer_samples(b), k, x);
+        k = k + 1;
+    }
+    return b;
+}
+# xb through new_min_phase(its rate -> dst, GOOD) by process() in blocks of 1 .. 61 frames,
+# then finish() and the rest pulled: the whole output, as a vec
+fn sm3_stream(xb, dst) {
+    var src = DhAudioBuffer_sample_rate(xb);
+    var n = DhAudioBuffer_frames(xb);
+    var xs = DhAudioBuffer_samples(xb);
+    var r = dhvani_resampler_new_min_phase(src, dst, 1, DH_RESAMPLE_GOOD, 64);
+    var acc = vec_new();
+    var off = 0;
+    var bi = 0;
+    while (off < n) {
+        var k = 1 + (bi * 37) % 61;
+        if (k > n - off) { k = n - off; }
+        var iv = dh_vec_zeros(k);
+        var j = 0;
+        while (j < k) { vec_set(iv, j, vec_get(xs, off + j)); j = j + 1; }
+        var ob = dhvani_buffer_silence(1, dhvani_resampler_output_frames(r, k) + 8, dst);
+        var got = dhvani_resampler_process(r, dhvani_buffer_from_interleaved(iv, 1, src), ob);
+        j = 0;
+        while (j < got) { vec_push(acc, vec_get(DhAudioBuffer_samples(ob), j)); j = j + 1; }
+        off = off + k;
+        bi = bi + 1;
+    }
+    dhvani_resampler_finish(r);
+    var tail = dhvani_buffer_silence(1, 256, dst);
+    var g = dhvani_resampler_pull(r, tail);
+    while (g > 0) {
+        var jt = 0;
+        while (jt < g) { vec_push(acc, vec_get(DhAudioBuffer_samples(tail), jt)); jt = jt + 1; }
+        g = dhvani_resampler_pull(r, tail);
+    }
+    return acc;
+}
+# 1 iff vecs a and b hold the same bits
+fn sm3_same(a, b) {
+    if (vec_len(a) != vec_len(b)) { return 0; }
+    var i = 0;
+    while (i < vec_len(a)) {
+        if (vec_get(a, i) != vec_get(b, i)) { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+# 1 iff the burst buffer xb (a 1 kHz tone, amplitude 0.5, with a burst over frames
+# [a, a + len)) gives, offline and streamed (GOOD, to dst), the output of the same tone with
+# 0s there, bit for bit
+fn sm3_as_zero(xb, dst, a, len) {
+    var z = tone(DhAudioBuffer_sample_rate(xb), DhAudioBuffer_frames(xb), 1000.0, 0.5);
+    var k = a;
+    while (k < a + len) { vec_set(DhAudioBuffer_samples(z), k, 0); k = k + 1; }
+    var zo = DhAudioBuffer_samples(dhvani_resample_multistage_min_phase(z, dst, DH_RESAMPLE_GOOD));
+    var fo = DhAudioBuffer_samples(dhvani_resample_multistage_min_phase(xb, dst, DH_RESAMPLE_GOOD));
+    if (sm3_same(fo, zo) == 0) { return 0; }
+    return sm3_same(sm3_stream(xb, dst), zo);
+}
+var sm3_b1 = sm3_burst(48000, 20000, 500, 16, 2, 0x7FE1CCF385EBC8A0);
+assert_eq(sm3_as_zero(sm3_b1, 44100, 500, 16), 1, "48 -> 44.1 kHz, +-1e308 burst: 0s' output, offline and streamed");
+var sm3_b2 = sm3_burst(96000, 20000, 500, 32, 8, 0x7FEFFFFFFFFFFFFF);
+assert_eq(sm3_as_zero(sm3_b2, 48000, 500, 32), 1, "96 -> 48 kHz, +-DBL_MAX burst: the same");
+var sm3_b3 = sm3_burst(96000, 20000, 500, 32, 8, 0x7FE1CCF385EBC8A0);
+assert_eq(sm3_as_zero(sm3_b3, 48000, 500, 32), 1, "96 -> 48 kHz, +-1e308 burst: the same");
+# The threshold is 2^512 exactly: below it a sample passes unchanged, from it on (either
+# sign) it reads as 0.
+var sm3_lo = 0x5FEFFFFFFFFFFFFF;   # the largest f64 below 2^512
+var sm3_th = 0x5FF0000000000000;   # 2^512
+var sm3_v9 = 0x5FEDDB680117AB12;   # 2^511.9 = 2^511 x 2^0.9
+var sm3_in = 1;
+if (dh_rsm_mp_in(sm3_lo) != sm3_lo) { sm3_in = 0; }
+if (dh_rsm_mp_in(f64_neg(sm3_lo)) != f64_neg(sm3_lo)) { sm3_in = 0; }
+if (dh_rsm_mp_in(sm3_v9) != sm3_v9) { sm3_in = 0; }
+if (dh_rsm_mp_in(sm3_th) != 0) { sm3_in = 0; }
+if (dh_rsm_mp_in(f64_neg(sm3_th)) != 0) { sm3_in = 0; }
+assert_eq(sm3_in, 1, "the entry: 2^511.9 and the largest f64 below 2^512 pass, +-2^512 reads as 0");
+# End to end, 96 -> 48 kHz (one halving, so the stage reads the input itself): an impulse
+# of 2^511.9 gives 2^511 x the output of an impulse of 2^0.9, bit for bit (a power-of-two
+# scale is exact through every operation), and an impulse of 2^512 gives silence.
+# the 96 -> 48 kHz GOOD output of 4000 silent frames with x at frame 1000
+fn sm3_imp(x) {
+    var b = dhvani_buffer_silence(1, 4000, 96000);
+    vec_set(DhAudioBuffer_samples(b), 1000, x);
+    return DhAudioBuffer_samples(dhvani_resample_multistage_min_phase(b, 48000, DH_RESAMPLE_GOOD));
+}
+var sm3_iv = sm3_imp(sm3_v9);
+var sm3_iu = sm3_imp(0x3FFDDB680117AB12);   # 2^0.9
+var sm3_it = sm3_imp(sm3_th);
+var sm3_io = 1;
+var sm3_ii = 0;
+while (sm3_ii < vec_len(sm3_iv)) {
+    if (vec_get(sm3_iv, sm3_ii) != f64_mul(0x5FE0000000000000, vec_get(sm3_iu, sm3_ii))) { sm3_io = 0; }
+    if (vec_get(sm3_it, sm3_ii) != 0) { sm3_io = 0; }
+    sm3_ii = sm3_ii + 1;
+}
+assert_eq(sm3_io, 1, "an impulse of 2^511.9 passes, scaled exactly; one of 2^512 gives silence");
+# The plan's guard, white-box: a halfband for a NaN rate has a NaN coefficient, and
+# dh_rsm_mp_push refuses it, leaving the plan as it was.
+var sm3_pl = vec_new();
+var sm3_pr = dh_rsm_mp_push(sm3_pl, DH_RSM_DEC_MP, 120.0, 0.45, DH_NAN, DH_NAN);
+assert_eq(sm3_pr, 0, "dh_rsm_mp_push refuses a design with a NaN coefficient");
+assert_eq(vec_len(sm3_pl), 0, "and appends nothing");
+# Every real sample keeps its bits: noise through three plans hashes to the 2.8.2 output's
+# (computed from the 2.8.2 sources), so this assert holds there by design.
+# n frames of noise in [-0.5, 0.5) at rate sr, from seed
+fn sm3_noise(n, sr, seed) {
+    var v = dh_vec_zeros(n);
+    var s = seed;
+    var i = 0;
+    while (i < n) {
+        s = s * 6364136223846793005 + 1442695040888963407;
+        vec_set(v, i, f64_sub(f64_div(f64_from((s >> 11) & 0xFFFFFFFFF), 68719476736.0), 0.5));
+        i = i + 1;
+    }
+    return dhvani_buffer_from_interleaved(v, 1, sr);
+}
+# an order-dependent hash (FNV-1a over 64-bit words) of a vec's bits
+fn sm3_hash(v) {
+    var h = 1469598103934665603;
+    var i = 0;
+    while (i < vec_len(v)) { h = (h ^ vec_get(v, i)) * 1099511628211; i = i + 1; }
+    return h;
+}
+# the hash of noise (n frames at rate src, seed) through the low-latency plan to dst at q
+fn sm3_out_hash(n, src, seed, dst, q) {
+    return sm3_hash(DhAudioBuffer_samples(dhvani_resample_multistage_min_phase(sm3_noise(n, src, seed), dst, q)));
+}
+var sm3_h1 = sm3_out_hash(4001, 96000, 7, 48000, DH_RESAMPLE_BEST);
+var sm3_h2 = sm3_out_hash(4001, 48000, 8, 44100, DH_RESAMPLE_GOOD);
+var sm3_h3 = sm3_out_hash(4001, 768000, 9, 44100, DH_RESAMPLE_DRAFT);
+var sm3_hok = 1;
+if (sm3_h1 != 0x2512e24b101d02b4) { sm3_hok = 0; }
+if (sm3_h2 != 0x2e5aba7e12f2275f) { sm3_hok = 0; }
+if (sm3_h3 != 0x1245c983b2f15488) { sm3_hok = 0; }
+assert_eq(sm3_hok, 1, "finite input: 96 -> 48 BEST, 48 -> 44.1 GOOD, 768 -> 44.1 DRAFT: 2.8.2's bits");
 
 var rc = assert_summary();
 syscall(60, rc);

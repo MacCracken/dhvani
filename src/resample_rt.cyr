@@ -19,7 +19,14 @@
 #     N frames pushed, ceil(N * target / source) frames can always be pulled in all, so
 #     process() returns exactly that schedule: a pure delay of the offline output.
 #   - Every FIFO and scratch row is allocated in new(): push, pull, process, prime, finish
-#     and reset allocate nothing.
+#     and reset allocate nothing. new() sizes them all before it allocates any, so a
+#     refused new() keeps only the plan (2.8.3).
+#   - Positions are absolute frame counts in i64. An instance takes a limited number of
+#     input frames from new() or reset(), fixed in new() (dh_rsr_limit, 2.8.3): about
+#     2^63 / target, 1.2e13 at 768 kHz (181 days) or 1.9e14 at 48 kHz (138 years); half
+#     that where the low-latency plan's fractional stage runs at doubled rates (90 days
+#     at 767.999 -> 768 kHz). Past it push(), process() and the output_frames() query
+#     refuse with DHVANI_ERR_DSP, so no position product can overflow.
 #   - Same rate: no stages; the input passes through (latency 0, delay 0).
 #   - new_min_phase() (2.8.1) streams the low-latency plan (src/resample_mp.cyr): IIR
 #     halfbands and a short fractional stage between oversampled rates, so its lookahead
@@ -41,7 +48,7 @@ struct DhRsrStage { kind; taps; nt; reach; p; q; tab; res; hlp; wrow; fifo; fin;
 #derive(accessors)
 struct DhResampler {
     src; target; ch; quality; max_block; stages; ns; out;
-    in_total; out_total; finished; lat; delay; zeros; primed; mp; dcd;
+    in_total; out_total; finished; lat; delay; zeros; primed; mp; dcd; lim;
 }
 
 # ---- FIFOs ----
@@ -305,7 +312,8 @@ fn dh_rsr_frac_frame(st, j, n, op, ch) {
 }
 
 # IIR halving: output frame j = (A0(x[2j + 1]) + A1(x[2j])) / 2 per channel, as
-# dh_rsm_decimate_mp computes it (x[2j + 1] past the input length n is silence)
+# dh_rsm_decimate_mp computes it (x[2j + 1] past the input length n is silence; each input
+# through dh_rsm_mp_in, so nothing in it overflows)
 fn dh_rsr_decmp_frame(st, j, n, op, ch) {
     var f = DhRsrStage_fifo(st);
     var coefs = DhRsrStage_taps(st);
@@ -459,9 +467,14 @@ fn dh_rsr_iir_stage(st, sp, cap, ch) {
 # resampler_new(src_rate, target_rate, channels, quality, max_block) -- a streaming
 # resampler from src_rate to target_rate (each 1 .. DH_MAX_SAMPLE_RATE) for channels >= 1,
 # at a DH_RESAMPLE_* quality (an unknown code is GOOD, as in dhvani_resample_multistage),
-# for blocks of up to max_block frames (1 .. DH_RSR_MAX_BLOCK; larger pushes are taken in
-# part, and process() takes them in chunks). 0 on bad arguments, or when its storage
-# cannot be allocated. Everything it will use is allocated here.
+# for blocks of up to max_block frames (1 .. DH_RSR_MAX_BLOCK). A push of max_block frames
+# is taken whole once the output has been pulled. A larger one is taken as far as the
+# FIFOs hold it (the output's holds about two blocks' output plus the lookahead's), the
+# rest left for the next push; process() takes one in chunks. 0 on bad arguments, or when
+# its storage would not fit a vec or cannot be allocated: every size is checked before
+# anything but the plan is allocated (2.8.3). Everything it will use is allocated here.
+# It takes up to dh_rsr_limit input frames, about 2^63 / target, before push() and
+# process() refuse (the header).
 #must_use
 fn dhvani_resampler_new(src_rate, target_rate, channels, quality, max_block) {
     return dh_rsr_build(src_rate, target_rate, channels, quality, max_block, 0);
@@ -529,43 +542,25 @@ fn dh_rsr_build(src_rate, target_rate, channels, quality, max_block, mp) {
     # frames in, ceil(N * target / src) frames are always out (0 with no stages)
     var delay = ((lat + 1) * target_rate + src_rate - 1) / src_rate;
     if (ns == 0) { delay = 0; }
-    # FIFO sizes: a stage holds its taps' span plus one block's worth at its rate, with room
-    # to spare; the output holds two blocks' worth
+    # every FIFO's size (dh_rsr_stage_cap, dh_rsr_out_cap), checked against a vec's
+    # capacity before any is allocated: a refused new() keeps only the plan (2.8.3)
     var ch = channels;
+    var ocap = dh_rsr_out_cap(max_block, lat, src_rate, target_rate);
+    if (ocap > VEC_CAP_MAX / ch) { return 0; }
+    if (dh_rsr_plan_fits(plan, src_rate, ch, max_block) == 0) { return 0; }
     var stages = vec_new();
     var rate = f64_from(src_rate);   # the current stage's input rate
     var srcf = f64_from(src_rate);
     s = 0;
     while (s < ns) {
         var sp2 = vec_get(plan, s);
-        var kind2 = DhRsmSpec_kind(sp2);
-        var span = 0;
-        var next = rate;
-        if (kind2 == DH_RSM_DEC) {
-            span = 4 * vec_len(DhRsmSpec_taps(sp2)) + 2;
-            next = f64_mul(rate, 0.5);
-        } elif (kind2 == DH_RSM_INT) {
-            span = 2 * vec_len(DhRsmSpec_taps(sp2)) + 2;
-            next = f64_mul(rate, 2.0);
-        } elif (kind2 == DH_RSM_DEC_MP) {
-            span = 4;
-            next = f64_mul(rate, 0.5);
-        } elif (kind2 == DH_RSM_INT_MP) {
-            span = 2;
-            next = f64_mul(rate, 2.0);
-        } else {
-            span = 2 * (dh_rsm_frac_hlp(DhRsmSpec_p(sp2), DhRsmSpec_hl(sp2)) / DhRsmSpec_p(sp2)) + 4;
-            next = f64_div(f64_mul(rate, f64_from(DhRsmSpec_p(sp2))), f64_from(DhRsmSpec_q(sp2)));
-        }
-        var blk = f64_to(f64_ceil(f64_mul(f64_from(max_block + lat + 2), f64_div(rate, srcf))));
-        var st = dh_rsr_stage_new(sp2, 2 * (span + blk) + 16, ch);
+        var st = dh_rsr_stage_new(sp2, dh_rsr_stage_cap(sp2, rate, srcf, max_block), ch);
         if (st == 0) { return 0; }
         vec_push(stages, st);
-        rate = next;
+        rate = dh_rsr_next_rate(sp2, rate);
         s = s + 1;
     }
-    var oblk = (max_block + lat + 2) * target_rate / src_rate + 1;
-    var out = dh_rsr_fifo_new(2 * oblk + 16, ch);
+    var out = dh_rsr_fifo_new(ocap, ch);
     if (out == 0) { return 0; }
     var self = alloc(sizeof(DhResampler));
     DhResampler_set_src(self, src_rate);
@@ -581,8 +576,103 @@ fn dh_rsr_build(src_rate, target_rate, channels, quality, max_block, mp) {
     DhResampler_set_mp(self, mp);
     DhResampler_set_dcd(self, 0);
     if (mp == 1) { DhResampler_set_dcd(self, dh_rsr_dc_delay(plan, src_rate, target_rate)); }
+    DhResampler_set_lim(self, dh_rsr_limit(plan, src_rate, target_rate));
     dh_rsr_clear(self);
     return self;
+}
+
+# The frames of stage sp's input that one of its output frames can read, with room for
+# rounding: 4 nt + 2 for a halving, 2 nt + 2 for a doubling, 4 and 2 for the IIR ones,
+# and 2 floor(hl p) / p + 4 for the fractional stage.
+#must_use
+fn dh_rsr_span(sp) {
+    var kind = DhRsmSpec_kind(sp);
+    if (kind == DH_RSM_DEC) { return 4 * vec_len(DhRsmSpec_taps(sp)) + 2; }
+    if (kind == DH_RSM_INT) { return 2 * vec_len(DhRsmSpec_taps(sp)) + 2; }
+    if (kind == DH_RSM_DEC_MP) { return 4; }
+    if (kind == DH_RSM_INT_MP) { return 2; }
+    var p = DhRsmSpec_p(sp);
+    return 2 * (dh_rsm_frac_hlp(p, DhRsmSpec_hl(sp)) / p) + 4;
+}
+
+# stage sp's output rate (f64 Hz) for an input rate `rate`
+#must_use
+fn dh_rsr_next_rate(sp, rate) {
+    var kind = DhRsmSpec_kind(sp);
+    if (kind == DH_RSM_DEC) { return f64_mul(rate, 0.5); }
+    if (kind == DH_RSM_DEC_MP) { return f64_mul(rate, 0.5); }
+    if (kind == DH_RSM_INT) { return f64_mul(rate, 2.0); }
+    if (kind == DH_RSM_INT_MP) { return f64_mul(rate, 2.0); }
+    return f64_div(f64_mul(rate, f64_from(DhRsmSpec_p(sp))), f64_from(DhRsmSpec_q(sp)));
+}
+
+# The input FIFO size (frames) of stage sp, whose input runs at `rate` (f64 Hz) against
+# a source at srcf: twice its span plus one block (max_block + 2 source frames) at its
+# rate, plus 16. A stage takes each frame as soon as its own taps have arrived, so between
+# blocks it holds no more than its span; the lookahead's frames wait in the output FIFO
+# instead (2.8.3: through 2.8.2 every stage also held the lookahead, 784 MB at 768 kHz
+# -> 1 Hz for max_block 1).
+#must_use
+fn dh_rsr_stage_cap(sp, rate, srcf, max_block) {
+    var blk = f64_to(f64_ceil(f64_mul(f64_from(max_block + 2), f64_div(rate, srcf))));
+    return 2 * (dh_rsr_span(sp) + blk) + 16;
+}
+
+# The output FIFO size (frames): twice the output of one block plus the lookahead's
+# (lat source frames), plus 16. prime()'s delay and an unprimed stream's catch-up wait
+# here, so this one keeps the lookahead.
+#must_use
+fn dh_rsr_out_cap(max_block, lat, src, target) {
+    return 2 * ((max_block + lat + 2) * target / src + 1) + 16;
+}
+
+# 1 iff every stage's storage fits a vec for ch channels: its FIFO, and for an IIR stage
+# its state (2 nc + 2 slots a channel; its stash of ch + 2 slots is below the FIFO's
+# cap * ch). new() checks this before it allocates any stage.
+#must_use
+fn dh_rsr_plan_fits(plan, src, ch, max_block) {
+    var srcf = f64_from(src);
+    var rate = srcf;
+    var s = 0;
+    while (s < vec_len(plan)) {
+        var sp = vec_get(plan, s);
+        if (dh_rsr_stage_cap(sp, rate, srcf, max_block) > VEC_CAP_MAX / ch) { return 0; }
+        var kind = DhRsmSpec_kind(sp);
+        var iir = 0;
+        if (kind == DH_RSM_DEC_MP) { iir = 1; }
+        if (kind == DH_RSM_INT_MP) { iir = 1; }
+        if (iir == 1) {
+            if (ch > VEC_CAP_MAX / (2 * vec_len(DhRsmSpec_taps(sp)) + 2)) { return 0; }
+        }
+        rate = dh_rsr_next_rate(sp, rate);
+        s = s + 1;
+    }
+    return 1;
+}
+
+# The input frames an instance takes before a position product could pass 2^63 - 1. The
+# products grow with N frames in as N * target (the schedule, finish()'s length) and, for
+# a fractional stage, as N * (its input rate / src) * p (its j * q and fin * p, since its
+# input length is about N * rate / src). The limit is (2^63 - 2^44) / the largest of these
+# factors: the 2^44 covers the rounding terms (q, p, hlp, a few frames). 1.2e13 frames at
+# 768 kHz -> 768 kHz, 181 days of input (2.8.3).
+#must_use
+fn dh_rsr_limit(plan, src, target) {
+    var srcf = f64_from(src);
+    var rate = srcf;
+    var m = f64_from(target);
+    var s = 0;
+    while (s < vec_len(plan)) {
+        var sp = vec_get(plan, s);
+        if (DhRsmSpec_kind(sp) == DH_RSM_FRAC) {
+            var c = f64_mul(f64_div(rate, srcf), f64_from(DhRsmSpec_p(sp)));
+            if (f64_gt(c, m) == 1) { m = c; }
+        }
+        rate = dh_rsr_next_rate(sp, rate);
+        s = s + 1;
+    }
+    # (2^63 - 2^44) / m, rounded down
+    return f64_to(f64_floor(f64_div(f64_sub(0x43E0000000000000, 0x42B0000000000000), m)));
 }
 
 # The low-latency plan's delay at 0 Hz, in output frames: each IIR stage's DC group delay
@@ -676,9 +766,12 @@ fn dh_rsr_feed(self, sp, frames) {
 
 # push(buf) -- append buf's frames (min(frames, storage / channels)) to the input, running
 # the stages as far as the input allows. Returns the frames taken: all of them unless the
-# output, waiting for a pull, backs the stages up (pull, then push the rest). The buffer's
-# rate field is not read. DHVANI_ERR_INVALID_CHANNELS (nothing taken) when the channel
-# count differs; DHVANI_ERR_INVALID_PARAMETER after finish().
+# output, waiting for a pull, fills its FIFO and backs the stages up (pull, then push the
+# rest). The buffer's rate field is not read. Nothing is taken, and an error returned:
+#   - DHVANI_ERR_INVALID_CHANNELS when the channel count differs;
+#   - DHVANI_ERR_INVALID_PARAMETER after finish();
+#   - DHVANI_ERR_DSP when the frames would take the input past the instance's limit
+#     (dh_rsr_limit, about 2^63 / target frames since new() or reset(); 2.8.3).
 fn dhvani_resampler_push(self, buf) {
     var ch = DhResampler_ch(self);
     if (DhAudioBuffer_channels(buf) != ch) { return DHVANI_ERR_INVALID_CHANNELS; }
@@ -686,6 +779,7 @@ fn dhvani_resampler_push(self, buf) {
     var samples = DhAudioBuffer_samples(buf);
     var frames = dh_imin(DhAudioBuffer_frames(buf), vec_len(samples) / ch);
     if (frames < 1) { return 0; }
+    if (frames > DhResampler_lim(self) - DhResampler_in_total(self)) { return DHVANI_ERR_DSP; }
     return dh_rsr_feed(self, dh_vec_data(samples), frames);
 }
 
@@ -743,21 +837,61 @@ fn dhvani_resampler_pull(self, buf) {
 # output_frames(in_frames) -- the frames process() returns for an in_frames block next:
 # ceil((N + in_frames) * target / src) - ceil(N * target / src), N the frames pushed so
 # far. After prime() it is exactly what process() writes; before, the output lags by the
-# latency, and process() writes what is ready.
+# latency, and process() writes what is ready. A query that process() would refuse is
+# refused, rather than its product overflowing (2.8.3):
+#   - DHVANI_ERR_INVALID_PARAMETER for a negative in_frames;
+#   - DHVANI_ERR_DSP when in_frames would take the input past the instance's limit
+#     (dh_rsr_limit, as push() and process()).
 #must_use
 fn dhvani_resampler_output_frames(self, in_frames) {
+    if (in_frames < 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (in_frames > DhResampler_lim(self) - DhResampler_in_total(self)) { return DHVANI_ERR_DSP; }
     var src = DhResampler_src(self);
     var t = DhResampler_target(self);
     var n = DhResampler_in_total(self);
     return ((n + in_frames) * t + src - 1) / src - (n * t + src - 1) / src;
 }
 
+# 1 when process() might not take all of an in_frames block into an out of cap frames,
+# because the output FIFO could fill before process() pulls from it. Before finish() at
+# most ceil(N * target / src) frames are made after N in, so with e frames pulled from
+# the FIFO so far (prime()'s silence apart) the FIFO holds at most that minus e. Before
+# the first pull that bound is for the first chunk's N; once cap frames are out, the
+# pulls have emptied the FIFO of cap of them less the z frames of silence still to come.
+# Between those, the FIFO holds at most the delay plus one block's output, or, after a
+# pull that emptied it, one block's output plus the lookahead's: below its size by
+# construction (dh_rsr_out_cap). So process() alone never refuses here; only output left
+# unpulled after push() can reach it (2.8.3).
+#must_use
+fn dh_rsr_backed_up(self, in_frames, cap) {
+    var src = DhResampler_src(self);
+    var t = DhResampler_target(self);
+    var n = DhResampler_in_total(self);
+    var f = DhResampler_out(self);
+    var e = DhRsrFifo_base(f);
+    var ocap = DhRsrFifo_cap(f);
+    var k = dh_imin(in_frames, DhResampler_max_block(self));
+    if (((n + k) * t + src - 1) / src - e >= ocap) { return 1; }
+    if (in_frames > k) {
+        var all = ((n + in_frames) * t + src - 1) / src;
+        if (all - e - cap + DhResampler_zeros(self) >= ocap) { return 1; }
+    }
+    return 0;
+}
+
 # process(in, out) -- push all of in, pulling into out between chunks of max_block, up to
 # ceil(N * target / src) frames out in all after N in (the schedule output_frames() gives
 # block by block). Returns the frames written into out (from its start): the schedule
-# after prime(), what is ready before it. DHVANI_ERR_INVALID_PARAMETER (nothing taken)
-# when out holds fewer than output_frames(in frames) frames, or after finish();
-# DHVANI_ERR_INVALID_CHANNELS when either buffer's channel count differs.
+# after prime(), what is ready before it. It takes all of in or none of it: an error
+# leaves the resampler and out as they were.
+#   - DHVANI_ERR_INVALID_CHANNELS when either buffer's channel count differs;
+#   - DHVANI_ERR_INVALID_PARAMETER when out holds fewer than output_frames(in frames)
+#     frames, or after finish();
+#   - DHVANI_ERR_DSP when in would take the input past the instance's limit (as push());
+#   - DHVANI_ERR_LENGTH_MISMATCH when output left unpulled after push() could fill the
+#     output FIFO before process() pulls it, so not all of in could go in (2.8.3: through
+#     2.8.2 it took part or none of in and returned the frames written, hiding the short
+#     take). pull() that output, then call again.
 fn dhvani_resampler_process(self, in_buf, out_buf) {
     var ch = DhResampler_ch(self);
     if (DhAudioBuffer_channels(in_buf) != ch) { return DHVANI_ERR_INVALID_CHANNELS; }
@@ -766,9 +900,13 @@ fn dhvani_resampler_process(self, in_buf, out_buf) {
     var is = DhAudioBuffer_samples(in_buf);
     var frames = dh_imin(DhAudioBuffer_frames(in_buf), vec_len(is) / ch);
     if (frames < 0) { frames = 0; }
+    if (frames > DhResampler_lim(self) - DhResampler_in_total(self)) { return DHVANI_ERR_DSP; }
     var os = DhAudioBuffer_samples(out_buf);
     var cap = dh_imin(DhAudioBuffer_frames(out_buf), vec_len(os) / ch);
     if (cap < dhvani_resampler_output_frames(self, frames)) { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (frames > 0) {
+        if (dh_rsr_backed_up(self, frames, cap) == 1) { return DHVANI_ERR_LENGTH_MISMATCH; }
+    }
     var src = DhResampler_src(self);
     var t = DhResampler_target(self);
     var ip = dh_vec_data(is);
@@ -785,6 +923,7 @@ fn dhvani_resampler_process(self, in_buf, out_buf) {
         var sched = (DhResampler_in_total(self) * t + src - 1) / src - DhResampler_out_total(self);
         if (sched > cap - got) { sched = cap - got; }
         if (sched > 0) { got = got + dh_rsr_pull_raw(self, op + got * ch * 8, sched); }
+        # a guard only: dh_rsr_backed_up refused every block that could stall here
         if (took == 0) { break; }
     }
     return got;

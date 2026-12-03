@@ -148,3 +148,89 @@ The node wraps a stretcher at stretch 1 (`dhvani_stretcher_process` refuses any 
   - a node form of the resampler: the graph runs at one rate;
   - the pitch shift at a stretch other than 1: its output length differs from its
     input's, which a fixed-block graph cannot carry.
+
+## Amended in 2.8.3 (the 2.8.x close-out sweep)
+
+The sweep found five places where this ADR or the nodes were wrong. Each fix has a
+regression test that fails on the 2.8.2 sources.
+- **The pitch shift's latency** (Decision §3 above was wrong).
+  - Frames in minus frames out does not move when the pitch does, but the delay does: a
+    change moves the output timeline. After 1 → 0.5 the output was 640 frames later than
+    the node reported, and the plan did not go stale.
+  - The node now reports the stretcher's `output_delay()` (ADR 009, 2.8.3): frames in minus
+    frames out, plus how far the changes moved the timeline.
+  - A pitch change now makes a plan stale. A lowering adds delay; a raise gives back what
+    the input in hand allows, and glides in rather than leaving silence (ADR 009).
+  - A host automating the pitch sees the plan go stale at the changes. Recompiling
+    allocates, so following each change of an automation lane costs memory. Realign at
+    control rate, or compensate the pitch path at the largest delay the automation reaches.
+- **The pitch node's refusals.**
+  - At a stretch other than 1 the node passes input 0 through undelayed. It now reports
+    latency 0 then, and no longer primes the stretcher first.
+  - With a graph of another channel count it passes input 0 through without priming.
+  - After `finish()`, its latency keeps the value `finish()` saw while the tail drains. 2.8.2
+    derived it from counters only the output side still moved, so it fell to 0. A plan read
+    stale on every drain cycle, though the tail stays that late.
+- **The multiband compressor's node.** The 2.8.2 text says its fixed latency "is right".
+  It was not under the compressor's own bypass, which leaves buffers undelayed. The node
+  now asks `latency_frames()` live, 0 while that bypass is on, as the denoiser's does. The
+  table row reads: `dhvani_mbcomp_graph_node(mb)`, `latency_frames()` or 0 under its own
+  bypass.
+- **A node's latency reads as 0 .. `VEC_CAP_MAX`.** Two queries answering 2^62 in series
+  wrapped the plan's total.
+- **Compensation is reported, not applied.** As in rust-old, the processor delays no path.
+  `compensation_delay()` gives the delay each path needs, for the host to apply. The
+  Consequences above say a host "realigns its parallel paths by recompiling". Recompiling
+  only brings the reported delays up to date, and the host still applies them.
+- **Preconditions now stated.**
+  - A node's latency is its processor's even when a wrong channel count makes the node
+    pass input 0 through.
+  - The convolution node's `channels` must be the graph's: given more, its first block
+    allocates the extra channels' state, once.
+  - The oversampler node counts the chain's latency, not the stage's. The saturator and
+    the limiter add none.
+- **Tests:**
+  - `tests/graph_nodes.tcyr`, `sweep_2_8_3`:
+    - the plan goes stale after a lowering;
+    - an impulse after 1 → 0.5 → 1 comes out the reported latency late, to a frame;
+    - stretch 1.25 gives latency 0, a pass-through impulse and no priming, and so does a
+      channel mismatch;
+    - a drain holds the latency and the plan stays current.
+  - The 2.8.2 test that pinned "the lag holds, the plan stays current" across +24 → −24
+    now asserts the delay grew and the plan reads stale.
+  - `tests/graph.tcyr`: the clamp, with two 2^62 nodes in series and a compensated dry
+    path.
+  - `tests/multiband.tcyr`: the node under the compressor's own bypass.
+
+### Leaving the graph's bypass restarts the node (a user decision, 2026-12-02)
+
+- **The defect.** The graph does not run a bypassed node's processor, so its state froze.
+  When the node left the bypass it replayed that state:
+  - the convolution's tail;
+  - the oversampler's and the denoiser's filter history;
+  - the pitch shift's buffered frames;
+  - the compressor's and the limiter's gain reduction from before the bypass.
+
+  This is rust-old's graph behaviour too.
+- **Now** `dhvani_graph_node_set_reset(node, fp)` (`src/graph.cyr`) gives a node a reset
+  fn(state), and leaving the bypass (1 → 0, through the node or the plan) calls it. Setting
+  the state a node already has calls nothing.
+- **The node forms register:**
+  - the compressor (plain and keyed) and limiter: their `reset()`;
+  - the convolution: `reset()`;
+  - the denoiser: its stream clear, keeping the noise estimate, as its own bypass does;
+  - the multiband compressor: `reset()`;
+  - the pitch shift: `dhvani_stretcher_reset()`, so the next block primes it again;
+  - the oversampler: its chain. The stage runs the caller's processor, so
+    `dhvani_oversampler_graph_node_set_stage_reset(node, rfp)` (new) names the stage's
+    reset, for example `dhvani_lim_reset`. The saturator has no state and needs none.
+- **Tests:**
+  - `tests/graph.tcyr`: the reset is called on 1 → 0 only, through the node and the plan;
+    never for a node without bypass support; and not after it is removed.
+  - `tests/graph_nodes.tcyr`: silence after un-bypass is exact zeros for the convolution,
+    denoiser, oversampler and pitch nodes. The compressor, limiter and oversampled limiter
+    then give a fresh processor's output, bit for bit, where 2.8.2 applied the stale gain.
+    `set_bypass(0)` while running restarts nothing.
+  - Each fails on the 2.8.2 sources. A mutation check of 13 mutants (the hook, its
+    guards, each registration and the stage setter's type check) caught all 13.
+

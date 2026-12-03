@@ -353,9 +353,9 @@ var p1n = dhvani_stretcher_graph_node(p1);
 var p1l = dhvani_graph_node_latency(p1n);
 var p1p = chain_proc(p1n, impulse(64), 1, 64);
 assert_eq(peak_frame(p1p, 40, 64), p1l, "pitch 1: the impulse peaks at the reported latency");
-# the lag is set when the node primes the stretcher. A pitch change keeps it (the stretcher
-# needs no more lookahead than priming gave, measured to -24 semitones); a reset re-primes
-# at the latency of that moment, which makes the plan stale.
+# the lag is set when the node primes the stretcher. A pitch change keeps frames in - out
+# but moves the timeline, so the delay the node reports moves (2.8.3: a lowering adds to
+# it); a reset re-primes at the latency of that moment. Either makes the plan stale.
 var pc = dhvani_stretcher_new(2, SR, 1024, 256);
 dhvani_stretcher_set_pitch_semitones(pc, 24.0);
 var pcn = dhvani_stretcher_graph_node(pc);
@@ -375,12 +375,14 @@ var pcq = 0;
 var pcok = 1;
 while (pcq < 8) {
     var pco = dhvani_buffer_samples(dhvani_graph_proc_process(pcproc));
-    if (dhvani_graph_node_latency(pcn) != pc_l0) { pcok = 0; }
     if (dhvani_stretcher_frames_in(pc) - dhvani_stretcher_frames_out(pc) != pc_l0) { pcok = 0; }
     pcq = pcq + 1;
 }
-assert_eq(pcok, 1, "but the lag, frames in - out, holds: no block came up short");
-assert_eq(dhvani_plan_is_stale(pcp), 0, "so the plan stays current");
+assert_eq(pcok, 1, "frames in - out holds: no block came up short");
+# 2.8.3: but the lowering moved the timeline, so the delay (the node's latency) grew
+assert(dhvani_graph_node_latency(pcn) >= dhvani_stretcher_latency_frames(pc), "the delay covers -24's lookahead");
+assert(dhvani_graph_node_latency(pcn) > pc_l0, "it grew with the lowering");
+assert_eq(dhvani_plan_is_stale(pcp), 1, "so the plan reads stale (2.8.2 said current)");
 dhvani_stretcher_reset(pc);
 assert_eq(dhvani_graph_node_latency(pcn), dhvani_stretcher_latency_frames(pc), "reset: the latency re-priming gives");
 dhvani_graph_proc_process(pcproc);
@@ -497,6 +499,191 @@ assert_eq(dhvani_plan_is_stale(xp), 0, "nothing moved: current");
 dhvani_plan_set_bypass(xp, 5, 1);
 assert_eq(dhvani_plan_is_stale(xp), 1, "bypassing the convolution node makes it stale");
 assert_eq(dhvani_plan_total_latency(dhvani_graph_compile(xg)), x_sum - 128, "and a recompile drops its 128");
+
+# ---- sweep_2_8_3 ----
+# The pitch node reported frames in minus frames out, which a pitch change does not move,
+# though the delay does; at a stretch other than 1 it passed input through undelayed but
+# reported its lag; while draining its report fell to 0 although the tail stays late.
+test_group("sweep_2_8_3");
+var s3_plan = 0;
+# a mono graph, a source over sig into node, swapped into a processor of bf-frame blocks;
+# the plan is left in s3_plan
+fn s3_proc(node, sig, bf) {
+    var g = dhvani_graph_new();
+    dhvani_graph_add_node(g, 1, src_node(sig));
+    dhvani_graph_add_node(g, 2, node);
+    dhvani_graph_connect(g, 1, 2);
+    s3_plan = dhvani_graph_compile(g);
+    var proc = dhvani_graph_proc_new(1, SR, bf);
+    dhvani_swap_handle_swap(dhvani_graph_proc_swap_handle(proc), s3_plan);
+    return proc;
+}
+# |a - b| for integers
+fn s3_idist(a, b) { if (a > b) { return a - b; } return b - a; }
+# pitch 1 -> 0.5 from cycle 20 -> 1 from cycle 60; an impulse at frame 9600
+var s3_st = dhvani_stretcher_new(1, SR, 1024, 64);
+var s3_node = dhvani_stretcher_graph_node(s3_st);
+var s3_sig = dh_vec_zeros(260 * 64);
+vec_set(s3_sig, 9600, 1.0);
+var s3_pr = s3_proc(s3_node, s3_sig, 64);
+var s3_c = 0;
+while (s3_c < 20) { dhvani_graph_proc_process(s3_pr); s3_c = s3_c + 1; }
+assert_eq(dhvani_plan_is_stale(s3_plan), 0, "primed at pitch 1: the plan holds");
+dhvani_stretcher_set_pitch(s3_st, 0.5);
+while (s3_c < 60) { dhvani_graph_proc_process(s3_pr); s3_c = s3_c + 1; }
+assert_eq(dhvani_plan_is_stale(s3_plan), 1, "a lowering moves the delay: the plan reads stale (2.8.2: 0)");
+dhvani_stretcher_set_pitch(s3_st, 1.0);
+var s3_pk = peak_frame(s3_pr, 200, 64) + 60 * 64;
+assert(s3_idist(s3_pk - 9600, dhvani_graph_node_latency(s3_node)) <= 1,
+  "after 1 -> 0.5 -> 1 the impulse is the reported latency late, to a frame");
+# a stretch other than 1 before the first block: passed through, unprimed, latency 0
+var s3_sx = dhvani_stretcher_new(1, SR, 1024, 64);
+var s3_nx = dhvani_stretcher_graph_node(s3_sx);
+dhvani_stretcher_set_stretch(s3_sx, 1.25);
+assert_eq(dhvani_graph_node_latency(s3_nx), 0, "stretch 1.25: latency 0");
+var s3_px = s3_proc(s3_nx, impulse(64 * 4), 64);
+assert_eq(peak_frame(s3_px, 4, 64), 0, "and the impulse passes through at frame 0");
+assert_eq(dhvani_stretcher_frames_in(s3_sx), 0, "the stretcher was not primed");
+# a 2-channel stretcher in a mono graph: passed through, unprimed
+var s3_s2 = dhvani_stretcher_new(2, SR, 1024, 64);
+var s3_p2 = s3_proc(dhvani_stretcher_graph_node(s3_s2), impulse(64 * 4), 64);
+assert_eq(peak_frame(s3_p2, 4, 64), 0, "channel mismatch: the impulse passes through");
+assert_eq(dhvani_stretcher_frames_in(s3_s2), 0, "and the stretcher was not primed");
+# finish(), then the drain: the latency holds and the plan stays current
+var s3_sd = dhvani_stretcher_new(1, SR, 1024, 64);
+var s3_nd = dhvani_stretcher_graph_node(s3_sd);
+var s3_pd = s3_proc(s3_nd, mksig(64 * 300), 64);
+s3_c = 0;
+while (s3_c < 30) { dhvani_graph_proc_process(s3_pd); s3_c = s3_c + 1; }
+var s3_ld = dhvani_graph_node_latency(s3_nd);
+dhvani_stretcher_finish(s3_sd);
+var s3_moved = 0;
+var s3_stale = 0;
+s3_c = 0;
+while (s3_c < 40) {
+    dhvani_graph_proc_process(s3_pd);
+    if (dhvani_graph_node_latency(s3_nd) != s3_ld) { s3_moved = s3_moved + 1; }
+    if (dhvani_plan_is_stale(s3_plan) != 0) { s3_stale = s3_stale + 1; }
+    s3_c = s3_c + 1;
+}
+assert_eq(s3_moved, 0, "draining: the latency keeps the value at finish() (2.8.2 fell to 0)");
+assert_eq(s3_stale, 0, "and the plan stays current through the drain");
+assert_eq(dhvani_graph_node_is_finished(s3_nd), 1, "drained: finished");
+
+# Leaving the graph's bypass restarts the node's processor (2.8.3, node_set_reset). A
+# bypassed node's processor is not run, so 2.8.2 replayed what it held: a reverb's tail, a
+# chain's filter history, a stale envelope.
+# a mono tone of c cycles of 64 frames, then silence to n cycles
+fn s3_tone_then(c, n) {
+    var v = dh_vec_zeros(n * 64);
+    var i = 0;
+    while (i < c * 64) {
+        vec_set(v, i, f64_mul(0.8, f64_sin(f64_div(f64_mul(F64_TAU, f64_mul(997.0, f64_from(i))), 48000.0))));
+        i = i + 1;
+    }
+    return v;
+}
+# a graph source(sig) -> node run c1 cycles, the node bypassed in the graph for c2, then
+# un-bypassed; returns the processor (the next cycles are the caller's)
+fn s3_byp(node, sig, c1, c2) {
+    var pr = s3_proc(node, sig, 64);
+    var c = 0;
+    while (c < c1) { dhvani_graph_proc_process(pr); c = c + 1; }
+    dhvani_plan_set_bypass(s3_plan, 2, 1);
+    c = 0;
+    while (c < c2) { dhvani_graph_proc_process(pr); c = c + 1; }
+    dhvani_plan_set_bypass(s3_plan, 2, 0);
+    return pr;
+}
+# 1 if the processor's next n cycles are exact zeros
+fn s3_silent(pr, n) {
+    var ok = 1;
+    var c = 0;
+    while (c < n) {
+        var os = dhvani_buffer_samples(dhvani_graph_proc_process(pr));
+        var i = 0;
+        while (i < vec_len(os)) { if (vec_get(os, i) != 0) { ok = 0; } i = i + 1; }
+        c = c + 1;
+    }
+    return ok;
+}
+# 1 if the processor's next n cycles equal twin_fp(twin, block) on the same blocks of sig,
+# from frame `from`, bit for bit
+fn s3_vs_twin(pr, twin_fp, twin, sig, from, n) {
+    var blk = dhvani_buffer_silence(1, 64, SR);
+    var ok = 1;
+    var k = 0;
+    while (k < n) {
+        var out = dhvani_graph_proc_process(pr);
+        fill_blk(blk, sig, from + k * 64);
+        fncall2(twin_fp, twin, blk);
+        if (same_bits(out, blk) == 0) { ok = 0; }
+        k = k + 1;
+    }
+    return ok;
+}
+var s3_sil = s3_tone_then(30, 80);
+var s3_cv = dhvani_conv_with_block_size(mkir(2000), 64, 1.0, SR);
+assert_eq(s3_silent(s3_byp(dhvani_conv_graph_node(s3_cv, 1), s3_sil, 30, 20), 30), 1,
+  "convolution: silence after the graph's un-bypass is exact zeros (2.8.2: the tail replayed)");
+var s3_dn = dhvani_denoiser_new(1, SR, 1024);
+assert_eq(s3_silent(s3_byp(dhvani_denoiser_graph_node(s3_dn), s3_sil, 30, 20), 30), 1,
+  "denoiser: exact zeros after the graph's un-bypass");
+var s3_os = dhvani_oversampler_new_min_phase(2, 1, 64, DH_RESAMPLE_GOOD);
+var s3_sat = dhvani_saturator_new(2.0);
+var s3_on = dhvani_oversampler_graph_node(s3_os, &dhvani_saturator_process, s3_sat);
+assert_eq(s3_silent(s3_byp(s3_on, s3_sil, 30, 20), 30), 1, "oversampler: exact zeros after the graph's un-bypass");
+var s3_ps = dhvani_stretcher_new(1, SR, 1024, 64);
+dhvani_stretcher_set_pitch(s3_ps, 0.75);
+assert_eq(s3_silent(s3_byp(dhvani_stretcher_graph_node(s3_ps), s3_sil, 30, 20), 30), 1,
+  "pitch shift: exact zeros after the graph's un-bypass (re-primed)");
+# a stale envelope: loud while running, bypassed, then a quiet tone. The node must act as a
+# fresh compressor / limiter would (2.8.2 applied the loud passage's gain reduction).
+var s3_lq = s3_tone_then(80, 80);
+var s3_k = 50 * 64;
+while (s3_k < 80 * 64) { vec_set(s3_lq, s3_k, f64_mul(0.05, vec_get(s3_lq, s3_k))); s3_k = s3_k + 1; }
+var s3_cp = dhvani_comp_new(dhvani_compparams_new(f64_neg(30.0), 8.0, 1.0, 400.0, 0, 0, 1.0), SR);
+var s3_ct = dhvani_comp_new(dhvani_compparams_new(f64_neg(30.0), 8.0, 1.0, 400.0, 0, 0, 1.0), SR);
+assert_eq(s3_vs_twin(s3_byp(dhvani_comp_graph_node(s3_cp), s3_lq, 30, 20), &dhvani_comp_process, s3_ct, s3_lq,
+    50 * 64, 20), 1, "compressor: after the graph's un-bypass, a fresh compressor's output, bit for bit");
+var s3_lm = dhvani_lim_new(dhvani_limparams_new(f64_neg(20.0), 400.0, 0, 1.0), SR);
+var s3_lt = dhvani_lim_new(dhvani_limparams_new(f64_neg(20.0), 400.0, 0, 1.0), SR);
+assert_eq(s3_vs_twin(s3_byp(dhvani_lim_graph_node(s3_lm), s3_lq, 30, 20), &dhvani_lim_process, s3_lt, s3_lq,
+    50 * 64, 20), 1, "limiter: a fresh limiter's output, bit for bit");
+# a limiter inside the oversampler: the stage reset restarts it with the chain
+var s3_ol = dhvani_oversampler_new(2, 1, 64, DH_RESAMPLE_GOOD);
+var s3_ll = dhvani_lim_new(dhvani_limparams_new(f64_neg(20.0), 400.0, 0, 1.0), SR);
+var s3_oln = dhvani_oversampler_graph_node(s3_ol, &dhvani_lim_process, s3_ll);
+assert_eq(dhvani_oversampler_graph_node_set_stage_reset(s3_oln, &dhvani_lim_reset), DHVANI_ERR_NONE, "stage reset set");
+assert_eq(dhvani_oversampler_graph_node_set_stage_reset(s3_on, 0), DHVANI_ERR_NONE, "and cleared on another");
+assert_eq(dhvani_oversampler_graph_node_set_stage_reset(dhvani_comp_graph_node(s3_ct), &dhvani_lim_reset),
+  DHVANI_ERR_INVALID_PARAMETER, "refused on a node that is not an oversampler node");
+var s3_olt = dhvani_oversampler_new(2, 1, 64, DH_RESAMPLE_GOOD);
+var s3_llt = dhvani_lim_new(dhvani_limparams_new(f64_neg(20.0), 400.0, 0, 1.0), SR);
+assert_eq(s3_vs_twin(s3_byp(s3_oln, s3_lq, 30, 20), &os_twin, os_state(s3_olt, &dhvani_lim_process, s3_llt), s3_lq,
+    50 * 64, 20), 1, "oversampled limiter: a fresh chain and limiter's output, bit for bit");
+# setting the state a node already has restarts nothing: 0 -> 0 mid-stream
+var s3_ir = mkir(2000);
+var s3_c2 = dhvani_conv_with_block_size(s3_ir, 64, 1.0, SR);
+var s3_c2t = dhvani_conv_with_block_size(s3_ir, 64, 1.0, SR);
+var s3_c2n = dhvani_conv_graph_node(s3_c2, 1);
+var s3_c2p = s3_proc(s3_c2n, s3_sil, 64);
+dhvani_conv_ensure_channels(s3_c2t, 1);
+s3_c = 0;
+var s3_same = 1;
+var s3_tb = dhvani_buffer_silence(1, 64, SR);
+while (s3_c < 40) {
+    if (s3_c == 20) { dhvani_plan_set_bypass(s3_plan, 2, 0); }
+    var s3_o = dhvani_graph_proc_process(s3_c2p);
+    fill_blk(s3_tb, s3_sil, s3_c * 64);
+    dhvani_conv_process(s3_c2t, s3_tb);
+    if (same_bits(s3_o, s3_tb) == 0) { s3_same = 0; }
+    s3_c = s3_c + 1;
+}
+assert_eq(s3_same, 1, "set_bypass(0) while running: nothing restarted, the reverb's own output throughout");
+# white box: the keyed compressor registers the compressor's reset too
+assert(DhGraphNode_rst_fp(dhvani_comp_graph_node_keyed(s3_ct)) == &dhvani_comp_reset,
+  "keyed compressor node: its reset is the compressor's");
 
 var rc = assert_summary();
 syscall(60, rc);

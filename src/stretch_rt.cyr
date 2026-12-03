@@ -37,7 +37,7 @@ struct DhStretcher {
     in_buf; in_cap; in_head; in_len; in_base; in_total; finished;
     frame; seg_m0; seg_p0; a_prev;
     st_buf; st_cap; st_head; st_len; st_base; st_limit;
-    q_seg0; j_seg0; o_seg0; x_seg0; out_total; out_limit;
+    q_seg0; j_seg0; o_seg0; x_seg0; out_total; out_limit; glide; gfs; greach; out_fin;
 }
 
 # ---- positions ----
@@ -59,22 +59,50 @@ fn dh_str_pos(self, m) {
 #must_use
 fn dh_str_apos(self, m) { return f64_to(f64_floor(f64_add(dh_str_pos(self, m), F64_HALF))); }
 
-# stretched-stream position of output frame j: q_seg0 + (j - j_seg0) * pitch
+# stretched-stream position of output frame j: q_seg0 + (j - j_seg0) * pitch. During a
+# glide (2.8.3, dh_str_reseg_glide) the span before the break o_seg0 reads at the glide
+# rate instead, and from the break on, the new settings' first frame m * hs is read at
+# pitch.
 #must_use
 fn dh_str_q(self, j) {
+    var g = DhStretcher_glide(self);
+    if (g != 0) {
+        var jf = f64_from(j);
+        var o = DhStretcher_o_seg0(self);
+        if (f64_lt(jf, o) == 0) {
+            var sm = f64_from(DhStretcher_seg_m0(self) * (DhStretcher_nw(self) / 4));
+            return f64_add(sm, f64_mul(f64_sub(jf, o), DhStretcher_pitch(self)));
+        }
+        return f64_add(DhStretcher_q_seg0(self), f64_mul(f64_from(j - DhStretcher_j_seg0(self)), g));
+    }
     var d = f64_mul(f64_from(j - DhStretcher_j_seg0(self)), DhStretcher_pitch(self));
     return f64_add(DhStretcher_q_seg0(self), d);
 }
 
+# the read-back rate of output frame j: stretched samples per output frame (the glide rate
+# before a glide's break, else pitch)
+#must_use
+fn dh_str_read_rate(self, j) {
+    var g = DhStretcher_glide(self);
+    if (g != 0) {
+        if (f64_lt(f64_from(j), DhStretcher_o_seg0(self)) == 1) { return g; }
+    }
+    return DhStretcher_pitch(self);
+}
+
 # start new position segments at the current point, before a setting changes: the next
 # vocoder frame and the next output frame keep the positions the old settings gave them.
+# A glide in progress ends here; the caller's dh_str_reseg_glide starts a new one if needed.
+# The output position is read before seg_m0 moves: a glide's read past its break uses it.
 fn dh_str_resegment(self) {
     var m = DhStretcher_frame(self);
+    var j = DhStretcher_out_total(self);
+    var q = dh_str_q(self, j);
     DhStretcher_set_seg_p0(self, dh_str_pos(self, m));
     DhStretcher_set_seg_m0(self, m);
-    var j = DhStretcher_out_total(self);
-    DhStretcher_set_q_seg0(self, dh_str_q(self, j));
+    DhStretcher_set_q_seg0(self, q);
     DhStretcher_set_j_seg0(self, j);
+    DhStretcher_set_glide(self, 0);
     return 0;
 }
 
@@ -90,6 +118,108 @@ fn dh_str_reseg_out(self) {
     var dq = f64_div(f64_sub(sm, DhStretcher_q_seg0(self)), DhStretcher_pitch(self));
     var jf = f64_add(f64_from(DhStretcher_j_seg0(self)), dq);
     DhStretcher_set_o_seg0(self, jf);
+    DhStretcher_set_x_seg0(self, DhStretcher_seg_p0(self));
+    return 0;
+}
+
+# input lookahead for a read-back reach of `reach` taps at the current settings:
+# ceil((reach + N/2) / (stretch * pitch) + 0.5) + N/2 (latency_frames' bound)
+#must_use
+fn dh_str_lookahead(self, reach) {
+    var half = DhStretcher_nw(self) / 2;
+    var x = f64_add(f64_div(f64_from(reach + half), dh_str_pv(self)), F64_HALF);
+    return f64_to(f64_ceil(x)) + half;
+}
+
+# 1 when reading the sq stretched samples ahead of the read point at rate r, with a
+# read-back of kr taps, keeps the input in hand (base = in_total - seg_p0) ahead of what the
+# stream needs, counted in input frames (dh_str_reseg_glide):
+# - after the break, the new settings' lookahead with a read-back of lr taps:
+#   base + sq / (r * stretch) >= ceil((lr + N/2) / (stretch * pitch) + 0.5) + N/2;
+# - before it, the first new frame's window, which the read needs once it comes within kr
+#   of the stretched samples that frame finalizes (from m * hs - N/2, the first N/2 being
+#   dropped): base + (sq - N/2 - kr) / (r * stretch) >= N/2 + 1.
+#must_use
+fn dh_str_glide_fits(self, r, kr, lr, sq, base) {
+    var half = DhStretcher_nw(self) / 2;
+    var rs = f64_mul(r, DhStretcher_stretch(self));
+    var d = f64_add(base, f64_div(sq, rs));
+    if (f64_lt(d, f64_from(dh_str_lookahead(self, lr))) == 1) { return 0; }
+    var d2 = f64_add(base, f64_div(f64_sub(sq, f64_from(half + kr)), rs));
+    if (f64_lt(d2, f64_from(half + 1)) == 1) { return 0; }
+    return 1;
+}
+
+# 2.8.3: the output timeline's break after a setting changed, as dh_str_reseg_out, but
+# with the stretched samples already made (sq = m * hs - q_seg0 of them, made for the old
+# settings) read at a rate r of its choosing. r_old, fs_old and reach_old are the read
+# rate and kernel the next output frame had before the change.
+# - A raise read at the new pitch at once runs the output ahead of its input: the read
+#   reaches the first new frame sooner than the input pushed so far supplies it, and
+#   process() filled the shortfall with silence (up to 0.85 x latency_frames() measured).
+# - So when the new pitch is above r_old and the input in hand does not cover it
+#   (dh_str_glide_fits), the span plays at the largest rate below pitch that fits, with
+#   that rate's read-back kernel: a glide from r_old towards pitch. When none above r_old
+#   fits, it plays on at r_old with the old kernel, and the new pitch starts at the break.
+# - The new pitch takes over at the break o_seg0 = j_seg0 + sq / r, input position seg_p0.
+# - Every lowering (it adds delay) and every change the input in hand covers is
+#   dh_str_reseg_out, bit for bit.
+fn dh_str_reseg_glide(self, r_old, fs_old, reach_old) {
+    var p = DhStretcher_pitch(self);
+    if (f64_lt(r_old, p) == 0) { return dh_str_reseg_out(self); }
+    var sm = f64_from(DhStretcher_seg_m0(self) * (DhStretcher_nw(self) / 4));
+    var sq = f64_sub(sm, DhStretcher_q_seg0(self));
+    # nothing made ahead of the read (a change before the stream starts): nothing to glide
+    if (f64_gt(sq, 0) == 0) { return dh_str_reseg_out(self); }
+    var base = f64_sub(f64_from(DhStretcher_in_total(self)), DhStretcher_seg_p0(self));
+    var reach = DhStretcher_reach(self);
+    # at once, pitch 1 on whole positions reads with no taps
+    var kp = reach;
+    if (f64_eq(p, 1.0) == 1) {
+        var q0 = DhStretcher_q_seg0(self);
+        if (f64_eq(f64_floor(q0), q0) == 1) { kp = 0; }
+    }
+    if (dh_str_glide_fits(self, p, kp, kp, sq, base) == 1) { return dh_str_reseg_out(self); }
+    # the largest rate below pitch that fits. The first new frame's window bounds it: read
+    # at a rate under pitch, that check implies the lookahead after the break, to within
+    # half a frame (fits checks both). Bound it with this rate's kernel, then check it with
+    # its own (no wider, at a lower rate). A glide's break need not fall on a whole
+    # position, so after it the full reach counts.
+    var s = DhStretcher_stretch(self);
+    var half = DhStretcher_nw(self) / 2;
+    var r = p;
+    var found = 0;
+    var it = 0;
+    while (it < 8) {
+        var kr = dh_pv_read_reach(dh_pv_read_fs(r));
+        var rn = r;
+        var need2 = f64_sub(f64_from(half + 1), base);
+        if (f64_gt(need2, 0) == 1) {
+            rn = f64_min(rn, f64_div(f64_sub(sq, f64_from(half + kr)), f64_mul(s, need2)));
+        }
+        if (f64_lt(rn, r) == 0) { rn = f64_mul(r, 0.999); }
+        if (f64_gt(rn, r_old) == 0) { break; }
+        var kn = dh_pv_read_reach(dh_pv_read_fs(rn));
+        if (dh_str_glide_fits(self, rn, kn, reach, sq, base) == 1) {
+            r = rn;
+            found = 1;
+            break;
+        }
+        r = rn;
+        it = it + 1;
+    }
+    var gfs = fs_old;
+    var gk = reach_old;
+    if (found == 1) {
+        gfs = dh_pv_read_fs(r);
+        gk = dh_pv_read_reach(gfs);
+    } else {
+        r = r_old;
+    }
+    DhStretcher_set_glide(self, r);
+    DhStretcher_set_gfs(self, gfs);
+    DhStretcher_set_greach(self, gk);
+    DhStretcher_set_o_seg0(self, f64_add(f64_from(DhStretcher_j_seg0(self)), f64_div(sq, r)));
     DhStretcher_set_x_seg0(self, DhStretcher_seg_p0(self));
     return 0;
 }
@@ -131,6 +261,10 @@ fn dh_str_clear(self) {
     DhStretcher_set_j_seg0(self, 0);
     DhStretcher_set_o_seg0(self, 0);
     DhStretcher_set_x_seg0(self, 0);
+    DhStretcher_set_glide(self, 0);
+    DhStretcher_set_gfs(self, 0);
+    DhStretcher_set_greach(self, 0);
+    DhStretcher_set_out_fin(self, 0);
     DhStretcher_set_out_total(self, 0);
     DhStretcher_set_out_limit(self, 0 - 1);
     return 0;
@@ -435,12 +569,22 @@ fn dh_str_out_one(self, op) {
     var j = DhStretcher_out_total(self);
     var q = dh_str_q(self, j);
     var centre = f64_to(f64_floor(q));
+    # the read rate and kernel: a glide's (2.8.3) before its break, else the pitch's
     var p = DhStretcher_pitch(self);
+    var fs = DhStretcher_fs(self);
+    var reach = DhStretcher_reach(self);
+    var g = DhStretcher_glide(self);
+    if (g != 0) {
+        if (f64_lt(f64_from(j), DhStretcher_o_seg0(self)) == 1) {
+            p = g;
+            fs = DhStretcher_gfs(self);
+            reach = DhStretcher_greach(self);
+        }
+    }
     var exact = 0;
     if (f64_eq(p, 1.0) == 1) {
         if (f64_eq(f64_from(centre), q) == 1) { exact = 1; }
     }
-    var reach = DhStretcher_reach(self);
     if (exact == 1) { reach = 0; }
     var need = centre + reach;
     var fin = DhStretcher_finished(self);
@@ -469,7 +613,7 @@ fn dh_str_out_one(self, op) {
         var lo = 0;
         if (lo < base) { lo = base; }
         var wp = dh_vec_data(DhStretcher_wrow(self));
-        dh_pv_read_one(sp, base, lo, hi, q, DhStretcher_fs(self), reach, wp, op, ch);
+        dh_pv_read_one(sp, base, lo, hi, q, fs, reach, wp, op, ch);
     }
     DhStretcher_set_out_total(self, j + 1);
     return 1;
@@ -540,7 +684,8 @@ fn dhvani_stretcher_process(self, buf) {
 }
 
 # prime() -- push latency_frames() of silence, so that from now on process() (and a pull
-# after each push, at stretch 1) returns full blocks. The output starts with that much
+# after each push, at stretch 1) returns full blocks, pitch changes included (2.8.3: a
+# raise the input in hand cannot cover glides in). The output starts with that much
 # silence. Returns the frames pushed.
 fn dhvani_stretcher_prime(self) {
     if (DhStretcher_finished(self) == 1) { return DHVANI_ERR_INVALID_PARAMETER; }
@@ -565,6 +710,7 @@ fn dhvani_stretcher_finish(self) {
     var lim = f64_to(f64_floor(f64_add(o, F64_HALF)));
     if (lim < DhStretcher_out_total(self)) { lim = DhStretcher_out_total(self); }
     DhStretcher_set_out_limit(self, lim);
+    DhStretcher_set_out_fin(self, DhStretcher_out_total(self));
     DhStretcher_set_finished(self, 1);
     return 0;
 }
@@ -585,9 +731,16 @@ fn dhvani_stretcher_set_stretch(self, ratio) {
     if (DhStretcher_finished(self) == 1) { return DHVANI_ERR_INVALID_PARAMETER; }
     if (dh_pv_factor_ok(ratio) == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
     if (dh_pv_factor_ok(f64_mul(ratio, DhStretcher_pitch(self))) == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    var r_old = dh_str_read_rate(self, DhStretcher_out_total(self));
+    var fs_old = DhStretcher_fs(self);
+    var reach_old = DhStretcher_reach(self);
+    if (f64_eq(r_old, DhStretcher_pitch(self)) == 0) {
+        fs_old = DhStretcher_gfs(self);
+        reach_old = DhStretcher_greach(self);
+    }
     dh_str_resegment(self);
     DhStretcher_set_stretch(self, ratio);
-    dh_str_reseg_out(self);
+    dh_str_reseg_glide(self, r_old, fs_old, reach_old);
     return DHVANI_ERR_NONE;
 }
 
@@ -597,12 +750,19 @@ fn dhvani_stretcher_set_pitch(self, factor) {
     if (DhStretcher_finished(self) == 1) { return DHVANI_ERR_INVALID_PARAMETER; }
     if (dh_pv_factor_ok(factor) == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
     if (dh_pv_factor_ok(f64_mul(factor, DhStretcher_stretch(self))) == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    var r_old = dh_str_read_rate(self, DhStretcher_out_total(self));
+    var fs_old = DhStretcher_fs(self);
+    var reach_old = DhStretcher_reach(self);
+    if (f64_eq(r_old, DhStretcher_pitch(self)) == 0) {
+        fs_old = DhStretcher_gfs(self);
+        reach_old = DhStretcher_greach(self);
+    }
     dh_str_resegment(self);
     DhStretcher_set_pitch(self, factor);
     var fs = dh_pv_read_fs(factor);
     DhStretcher_set_fs(self, fs);
     DhStretcher_set_reach(self, dh_pv_read_reach(fs));
-    dh_str_reseg_out(self);
+    dh_str_reseg_glide(self, r_old, fs_old, reach_old);
     return DHVANI_ERR_NONE;
 }
 
@@ -614,21 +774,27 @@ fn dhvani_stretcher_set_pitch_semitones(self, semitones) {
 }
 
 # latency_frames() -- input lookahead, in input frames, at the current settings: output
-# frame j needs input up to about j / stretch + this many frames. At most
-# ceil((reach + N/2) / (stretch * pitch) + 0.5) + N/2, where reach is the read-back's taps
-# (0 at pitch 1 on whole positions, which copies). A live input reaches the output this many
-# frames late. Settings changes move it.
+# frame j needs input up to about j / stretch + this many frames. It is
+# ceil((reach + N/2) / (stretch * pitch) + 0.5) + N/2, where reach is the read-back's taps.
+# 2.8.3: at pitch 1 too, although whole positions there copy with no taps, so that a primed
+# stream has the lookahead a later pitch change reads with (16 frames more than 2.8.2's).
+# A live input reaches the output this many frames late. Settings changes move it.
 #must_use
-fn dhvani_stretcher_latency_frames(self) {
-    var half = DhStretcher_nw(self) / 2;
-    var reach = DhStretcher_reach(self);
-    # pitch 1 on whole positions reads one stretched sample, no taps
-    if (f64_eq(DhStretcher_pitch(self), 1.0) == 1) {
-        var q0 = DhStretcher_q_seg0(self);
-        if (f64_eq(f64_floor(q0), q0) == 1) { reach = 0; }
-    }
-    var x = f64_add(f64_div(f64_from(reach + half), dh_str_pv(self)), F64_HALF);
-    return f64_to(f64_ceil(x)) + half;
+fn dhvani_stretcher_latency_frames(self) { return dh_str_lookahead(self, DhStretcher_reach(self)); }
+
+# output_delay() -- at stretch 1 (the pitch shift process() runs), how many frames late
+# the output is: frames in minus frames out (prime()'s silence and any short pull included),
+# plus how far settings changes moved the output timeline, o_seg0 - x_seg0, rounded (2.8.3).
+# A pitch change moves it: a lowering adds delay, and a raise gives back what the input in
+# hand allows (the glide keeps it at or above latency_frames()). After finish() it keeps
+# the value finish() saw, since the tail stays that late while it drains. Before any input,
+# 0. For a stream run through process(); at other stretches the delay is not one number.
+#must_use
+fn dhvani_stretcher_output_delay(self) {
+    var fout = DhStretcher_out_total(self);
+    if (DhStretcher_finished(self) == 1) { fout = DhStretcher_out_fin(self); }
+    var d = f64_sub(DhStretcher_o_seg0(self), DhStretcher_x_seg0(self));
+    return DhStretcher_in_total(self) - fout + f64_to(f64_floor(f64_add(d, F64_HALF)));
 }
 
 # ---- accessors ----

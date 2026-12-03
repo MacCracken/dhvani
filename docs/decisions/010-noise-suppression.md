@@ -103,3 +103,24 @@ suppressor that:
 `latency_frames()` (window − 1), or 0 while `dhvani_denoiser_set_bypass()` has it bypassed,
 since that leaves buffers untouched. A compiled plan goes stale when the bypass is toggled.
 The node's output is the denoiser's, bit for bit.
+
+## Amended in 2.8.3 (the 2.8.x close-out sweep)
+
+- **Leaving the bypass empties the stream.**
+  - The bypass froze the STFT history. Un-bypassed on silence, the denoiser replayed it:
+    1,024 non-zero frames at window 1024.
+  - On 1 → 0, `set_bypass` now clears the input ring, the overlap-add accumulator, the
+    output queue (back to hop − 1 zeros) and the decision-directed memory of the last
+    frame's clean power (`dh_dn_clear_stream`).
+  - The minimum-statistics tracker is kept: the smoothed power, the sub-window minima,
+    the noise estimate and the frame count. The settings are kept too. The estimate
+    takes up to about 1 s to learn again, and the noise does not change because the host
+    bypassed.
+  - `reset()` still clears everything. Setting the state the denoiser already has
+    changes nothing, and the clear allocates nothing.
+- **Tests:** `tests/denoise.tcyr` +8:
+  - exact zeros after un-bypass on silence, mono and stereo;
+  - the output equals a twin whose stream was emptied by hand;
+  - the estimate kept;
+  - 0 → 0 and 1 → 1 changing nothing;
+  - 0 bytes.

@@ -5,6 +5,43 @@
 
 ## Version
 
+**2.8.3** — **The 2.8.x close-out: a P(-1) sweep** (ADRs 003, 005, 009, 010, 011, 017,
+018, 019 amended), the last release of the 2.8.x live-path line.
+- **Four parallel audits** of the 8 files the line changed. Every finding was proven with a
+  probe, and every fix has a `sweep_2_8_3` test that fails on the 2.8.2 sources.
+- **A pitch raise glides in** (a user decision, 2026-12-02). A raise the input in hand could not
+  cover left silence in the real-time pitch shift (since 2.4.1): up to 0.85×
+  `latency_frames()`. The span already made now plays at a rate between the old and the
+  new pitch, or at the old one. Lowerings and covered raises take 2.8.2's path.
+  - `latency_frames()` at pitch 1 counts the read-back's 16 taps (1,041 at window 1024).
+  - `dhvani_stretcher_output_delay()` is new.
+- **The pitch node reports its real delay** (`output_delay()`): a pitch change makes the
+  plan stale. It reports 0 at stretch ≠ 1, and holds through the drain. The multiband
+  node asks its latency live. Node latencies are clamped to `VEC_CAP_MAX`.
+- **Leaving a bypass restarts the processor** (a user decision; an ADR 005 divergence for
+  the rust-old ports).
+  - Every processor with its own bypass now starts from fresh-stream state instead of
+    replaying what froze. That is the biquad, SVF, compressor, limiter, de-esser, delay,
+    modulated delay, reverb, parametric and graphic EQ, and multiband compressor. The
+    denoiser keeps its noise estimate.
+  - A graph node leaving the graph's bypass restarts its processor through a new reset
+    hook.
+  - Steady-state output is unchanged, bit for bit.
+- **The residuals are closed.** Every IIR halfband stage reads a non-finite sample, or
+  one at or above 2^512, as 0, so no section can overflow. That ends the halving's
+  overflow and the min-phase oversampler's NaN spread. `output_frames` no longer
+  overflows either.
+- **The low-latency plan:** the halfband design without cancellation near half the rate,
+  where it gave NaN; an overflowed allpass section cleared at that sample.
+- **The streaming resampler:**
+  - `process()` takes a block whole or refuses it;
+  - a refused `new()` keeps only its plan;
+  - the stage FIFOs are sized without the lookahead;
+  - a frame limit replaces i64 overflow.
+- **The oversampler** refuses a buffer rate above 768 kHz.
+- +205 assertions. 106 mutants: 105 caught (9 of them after tests were added), and 1
+  equivalent line deleted.
+
 **2.8.2** — **Graph-node forms** (ADR 019; ADRs 003, 005, 009, 010, 011, 018 amended), the
 third release of the 2.8.x line.
 - **Live node state.** A node may answer latency and finished through query functions,
@@ -398,6 +435,14 @@ externalized from the dist like the Wave F siblings; stdlib gained only `hashmap
 (the dictionary `map_*`) — not `mmap`/`bayan` (unreachable, DCE-prune). Parity `tests/g2p.tcyr` (14 one-for-one) +
 `tests/bundle_g2p.tcyr`. **Full CI suite: 1692 assertions across 64 top-level
 suites, all green on 6.4.12** (+ `tests/hw/device.tcyr`, HW-gated, excluded from CI).
+**As of 2.8.3: 80 suites green on 6.7.18**: 4,839 assertions headless (the CI shape).
+- New since 2.8.2, in `sweep_2_8_3` groups, +205:
+  - stretch_rt +26 (114), graph_nodes +25 (98), multiband +21 (206), resample_mp +20
+    (65), oversample +16 (153), resample_rt +15 (108), graph +14 (167);
+  - eq +11 (44), delay +10 (76), denoise +8 (65), biquad +7 (52), graphic_eq +7 (42),
+    svf +5 (41), reverb +5 (34);
+  - compressor, limiter and deesser +4 each, resample_hq +3 (107).
+
 **As of 2.8.2: 80 suites green on 6.7.18**: 4,634 assertions headless (the CI shape).
 - New since 2.8.1: `tests/graph_nodes.tcyr` (73), +31 `tests/graph.tcyr` (122 -> 153), +5
   `tests/stretch_rt.tcyr`, +2 bundle.
@@ -542,7 +587,8 @@ window-sized scratch), 2.7.1 (the untaken refactors and the docs debt) and 2.7.2
 hardening gaps the docs pass found), and `cyrius audit` passes whole. 2.8.0, the streaming
 resampler, opened the 2.8.x live path, 2.8.1 added the low-latency options (the
 resampler's, the oversampler's and the crossover's), and 2.8.2 the graph-node forms, on
-nodes that report their latency live. Next is **2.8.3, the 2.8.x close-out sweep**.
+nodes that report their latency live. 2.8.3 closed the line with its sweep. Next is
+**2.9.0, SMF extras** (the 2.9.x MIDI line).
 
 Waiting on something outside dhvani (2.x.x):
 - `voice_synth/bhava_bridge`, until bhava ports;

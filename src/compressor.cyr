@@ -194,8 +194,18 @@ fn dhvani_comp_gain_reduction_db(self) { return DhCompressor_gain_reduction_db(s
 #inline
 #must_use
 fn dhvani_comp_envelope_db(self) { return DhCompressor_envelope_db(self); }
-# set_bypass(bypassed) -- 1: process() leaves buffers untouched; 0: process.
-fn dhvani_comp_set_bypass(self, bypassed) { DhCompressor_set_bypassed(self, bypassed); return 0; }
+# set_bypass(bypassed) -- 1: process() leaves buffers untouched; 0: process. Leaving the
+# bypass (1 -> any other value) restarts the detector as a fresh stream (2.8.3, ADR 005):
+# the envelope goes back to -120 dB and the gain reduction to 0, as reset() does, so the
+# envelope frozen at the bypass does not pull down the audio that follows. The params are
+# kept, setting the state it already has changes nothing, and nothing is allocated.
+fn dhvani_comp_set_bypass(self, bypassed) {
+    if (DhCompressor_bypassed(self) == 1) {
+        if (bypassed != 1) { dhvani_comp_reset(self); }
+    }
+    DhCompressor_set_bypassed(self, bypassed);
+    return 0;
+}
 # is_bypassed() -- 1 / 0.
 #must_use
 fn dhvani_comp_is_bypassed(self) { if (DhCompressor_bypassed(self) == 1) { return 1; } return 0; }

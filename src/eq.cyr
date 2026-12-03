@@ -97,9 +97,17 @@ fn dhvani_eq_band_config_enabled(cfg) { return DhEqBandConfig_enabled(cfg); }
 # ---- ParametricEq ----
 # configs + filts are parallel vecs (was Vec<(EqBandConfig, BiquadFilter)>).
 # dry_scratch is a struct-owned f64 vec reused every process() call so the
-# dry/wet path never allocates per call.
+# dry/wet path never allocates per call. band_on (parallel too, 2.8.3) holds each
+# band's `enabled` as the last process() saw it, so a band switched back on is caught.
 #derive(accessors)
-struct DhParametricEq { configs; filts; sample_rate; channels; bypassed; mix; dry_scratch; }
+struct DhParametricEq { configs; filts; sample_rate; channels; bypassed; mix; dry_scratch; band_on; }
+
+# 1 iff config cfg's band runs (its `enabled` flag is 1).
+#must_use
+fn dh_eq_cfg_on(cfg) {
+    if (DhEqBandConfig_enabled(cfg) == 1) { return 1; }
+    return 0;
+}
 
 # build a biquad filter for a band config.
 #must_use
@@ -120,16 +128,19 @@ fn dhvani_eq_new(bands, sample_rate, channels) {
     var self = alloc(sizeof(DhParametricEq));
     var configs = vec_new();
     var filts = vec_new();
+    var band_on = vec_new();
     var n = vec_len(bands);
     var i = 0;
     while (i < n) {
         var cfg = dh_eq_band_config_copy(vec_get(bands, i));
         vec_push(configs, cfg);
         vec_push(filts, dhvani_eq_build_filter(cfg, sample_rate, channels));
+        vec_push(band_on, dh_eq_cfg_on(cfg));
         i = i + 1;
     }
     DhParametricEq_set_configs(self, configs);
     DhParametricEq_set_filts(self, filts);
+    DhParametricEq_set_band_on(self, band_on);
     DhParametricEq_set_sample_rate(self, sample_rate);
     DhParametricEq_set_channels(self, channels);
     DhParametricEq_set_bypassed(self, 0);
@@ -138,10 +149,32 @@ fn dhvani_eq_new(bands, sample_rate, channels) {
     return self;
 }
 
-# set_bypass(bypassed) -- 1 makes process() a no-op, 0 re-enables it.
+# set_bypass(bypassed) -- 1 makes process() a no-op, 0 re-enables it. Leaving the bypass
+# (1 -> any other value) restarts every band as a fresh stream (2.8.3, ADR 005): each
+# band's filter state is zeroed, as reset() does, so no band rings out the state frozen at
+# the bypass. The bands and mix are kept, setting the state it already has changes
+# nothing, and nothing is allocated.
 fn dhvani_eq_set_bypass(self, bypassed) {
+    if (DhParametricEq_bypassed(self) == 1) {
+        if (bypassed != 1) { dhvani_eq_reset(self); }
+    }
     DhParametricEq_set_bypassed(self, bypassed);
     return 0;
+}
+
+# 1 iff band i runs this block: its config's `enabled` is 1. A band that was off at the
+# last block (or at new / add_band) and is on now starts from zero filter state (2.8.3,
+# ADR 005), not the state frozen when it was switched off; band_on records what this
+# block saw. Allocation-free.
+fn dh_eq_band_live(self, i) {
+    var on = dh_eq_cfg_on(vec_get(DhParametricEq_configs(self), i));
+    var mem = DhParametricEq_band_on(self);
+    if (i >= vec_len(mem)) { return on; }
+    if (on == 1) {
+        if (vec_get(mem, i) != 1) { dhvani_biquad_reset(vec_get(DhParametricEq_filts(self), i)); }
+    }
+    vec_set(mem, i, on);
+    return on;
 }
 
 # is_bypassed() -- 1 if bypassed, else 0.
@@ -151,7 +184,8 @@ fn dhvani_eq_is_bypassed(self) {
     return 0;
 }
 
-# process(buf) -- run each enabled band's filter in series, in place. When
+# process(buf) -- run each enabled band's filter in series, in place. A band switched
+# on since the last block starts from zero filter state (2.8.3, dh_eq_band_live). When
 # mix < 1.0, snapshot dry into the struct-owned scratch (grow-only: allocates only
 # past the largest buffer seen) then blend dry*(1-mix) + wet*mix, walking the
 # storage. No per-call allocation.
@@ -177,7 +211,7 @@ fn dhvani_eq_process(self, buf) {
         while (sp < send) { store64(q, load64(sp)); sp = sp + 8; q = q + 8; }
         var i = 0;
         while (i < n) {
-            if (DhEqBandConfig_enabled(vec_get(configs, i)) == 1) {
+            if (dh_eq_band_live(self, i) == 1) {
                 dhvani_biquad_process(vec_get(filts, i), buf);
             }
             i = i + 1;
@@ -195,7 +229,7 @@ fn dhvani_eq_process(self, buf) {
     } else {
         var i2 = 0;
         while (i2 < n) {
-            if (DhEqBandConfig_enabled(vec_get(configs, i2)) == 1) {
+            if (dh_eq_band_live(self, i2) == 1) {
                 dhvani_biquad_process(vec_get(filts, i2), buf);
             }
             i2 = i2 + 1;
@@ -238,6 +272,7 @@ fn dhvani_eq_add_band(self, config) {
       dhvani_eq_build_filter(cfg,
         DhParametricEq_sample_rate(self),
         DhParametricEq_channels(self)));
+    vec_push(DhParametricEq_band_on(self), dh_eq_cfg_on(cfg));
     return 0;
 }
 
@@ -247,6 +282,7 @@ fn dhvani_eq_remove_band(self, index) {
     if (dh_eq_index_ok(self, index) == 1) {
         vec_remove(configs, index);
         vec_remove(DhParametricEq_filts(self), index);
+        vec_remove(DhParametricEq_band_on(self), index);
     }
     return 0;
 }
@@ -275,6 +311,7 @@ fn dhvani_eq_band(self, index) {
 fn dhvani_eq_set_params(self, bands) {
     var configs = vec_new();
     var filts = vec_new();
+    var band_on = vec_new();
     var sr = DhParametricEq_sample_rate(self);
     var ch = DhParametricEq_channels(self);
     var n = vec_len(bands);
@@ -283,10 +320,12 @@ fn dhvani_eq_set_params(self, bands) {
         var cfg = dh_eq_band_config_copy(vec_get(bands, i));
         vec_push(configs, cfg);
         vec_push(filts, dhvani_eq_build_filter(cfg, sr, ch));
+        vec_push(band_on, dh_eq_cfg_on(cfg));
         i = i + 1;
     }
     DhParametricEq_set_configs(self, configs);
     DhParametricEq_set_filts(self, filts);
+    DhParametricEq_set_band_on(self, band_on);
     return 0;
 }
 

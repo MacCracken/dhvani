@@ -152,3 +152,96 @@ ADR 019 has the detail.
 - **`dhvani_stretcher_is_drained()`** (new) is 1 after `finish()` once every output frame
   has been pulled. The node drains the tail after `finish()` and reports itself finished
   then.
+
+## Amended in 2.8.3 (the 2.8.x close-out sweep)
+
+### A pitch raise glides in (user decision, 2026-12-02)
+
+- **The defect, since 2.4.1.** A pitch raise mid-stream left a stretch of silence in
+  `process()`'s output.
+  - A change starts a new read-back segment at the next output frame. The S stretched
+    samples already made ahead of it were made for the old settings, and were read at the
+    new pitch at once.
+  - At a higher pitch they run out sooner, and the read reaches the first frame at the
+    new settings before the input pushed so far has supplied it. The pull comes up short,
+    and `process()` fills the rest of the block with silence.
+  - Measured on 2.8.2 (window 1024, 64-frame blocks, the worst of the change's phase):
+
+    | change | silence |
+    |---|---:|
+    | +1 semitone | 14 frames |
+    | pitch 1 → 2 | 80 |
+    | 1 → 4 | 144 |
+    | 0.5 → 1 | 192 |
+    | 0.25 → 4 | 848 |
+
+  - The worst case is about 0.85× `latency_frames()` at every window from 256 to 2048.
+    Lowering never left silence, except for a step off pitch 1 (1 → 0.999: 14 frames),
+    for the reason below. The 2.4.1 check of full blocks after `prime()` held only at a
+    fixed pitch.
+- **The decision: the span already made plays at a rate of its choosing**
+  (`dh_str_reseg_glide`).
+  - When the new pitch is above the current read rate, and the input in hand does not
+    cover reading the span at the new pitch, the span is read at the largest rate below
+    the new pitch that does cover it, with that rate's read-back kernel.
+  - "Covers" means two checks. Counted in input frames from the first new frame's
+    position, the input in hand plus the span's length at that rate must reach the new
+    settings' lookahead. And the first new frame's window must be in by the time the
+    read comes within its kernel's reach of the samples that frame finalizes: from
+    m · hs − N/2, since the first N/2 stretched samples are dropped.
+  - If no rate above the old one fits, the span plays on at the old rate and kernel, and
+    the new pitch starts at the break.
+  - So a raise lands when the span has played: its S stretched samples, up to about
+    three quarters of a window, take S / r output frames. Measured at window 1024 and
+    48 kHz: 16 ms from pitch 1, 32 ms from 0.5, 53 ms from 0.25. The span plays at a pitch
+    from the old one up to the new.
+  - From a steady stream primed at the old pitch, the input in hand rarely covers more
+    than the old rate, so the span usually plays on at the old pitch and the new one
+    starts at the break. A real glide takes slack, as after a lowering: 1 → 0.5 → 2 read
+    its span at 0.93.
+  - Every lowering, and every change the input in hand covers, takes the 2.8.2 path: from
+    the same state, the same output bit for bit. A lowering adds delay, and so never runs short in a primed stream.
+- **Rejected:**
+  - Priming with headroom for the worst raise. It keeps the pitch response immediate,
+    but costs about 0.85× the latency on top, for every primed stretcher.
+  - Leaving the silence, with a fix scheduled in 2.10.x.
+- **Pitch 1 counts the read-back's taps.**
+  - At pitch 1 on whole positions the read-back copies a stretched sample, so 2.8.2's
+    `latency_frames()` left out the kernel's 16 taps. A primed stream at pitch 1 then had
+    no room for the kernel every other pitch reads with. No change off pitch 1, in either
+    direction, fitted without silence or a dip below the old pitch.
+  - `latency_frames()` now counts the taps at pitch 1 too, and `prime()` pushes it: 1,041
+    frames at window 1024 and 2,065 at the default 2048 (2.8.2: 1,025 and 2,049; Decision
+    item 4 above gave 2,049). It is still a bound of the lookahead seen, within one hop.
+- **`dhvani_stretcher_output_delay()`** (new) is how late `process()`'s output is at
+  stretch 1:
+  - frames in minus frames out (`prime()`'s silence and any short pull included), plus how
+    far settings changes moved the output timeline, rounded;
+  - a lowering adds to it, and a raise gives back what the input in hand allows;
+  - after `finish()` it keeps the value `finish()` saw, while the tail drains.
+- **The 2.8.2 amendment was wrong.** It said pitch changes keep the delay. That was
+  measured on frames in minus frames out, which a change does not move, but the output
+  timeline does move: 1 → 0.5 made the output 640 frames later than reported. The node
+  now reports `output_delay()` (ADR 019).
+- **Verification** (`tests/stretch_rt.tcyr`, `sweep_2_8_3`):
+  - no block comes up short at windows 256, 1024 and 2048, for 9 changes at 4 phases each:
+    raises from 0.25, 0.5, 0.71, 1 and 2, the step back from 0.5 to 1, and steps of
+    0.001 either side of pitch 1;
+  - none either in 300 blocks of random changes every 1 to 4 blocks, over the whole range
+    and as a ±1 semitone vibrato, and the delay stays at or above the lookahead;
+  - an impulse after 1 → 0.5 → 1 and after 1 → 2 → 1 comes out `output_delay()` late, to a
+    frame;
+  - the delay holds through a drain;
+  - 200 blocks of changes and glides allocate 0 bytes;
+  - white-box tests of the two fit checks, each failing alone;
+  - a raise the input in hand covers takes the 2.8.2 path;
+  - a 16 kHz tone made at pitch 0.5 comes through a glide's span (rate 0.93), which the
+    new pitch's kernel would cut;
+  - `set_stretch` in the middle of a glide keeps it.
+
+  **Mutation:** 15 mutants of the glide and the delay. 14 are caught, 5 of them by the
+  white-box, kernel and `set_stretch` tests added for them. The last, the glide loop's
+  lookahead bound, was equivalent: the first-frame check implies it, to within half a
+  frame, at any rate under the new pitch. Its line is gone.
+
+  On the 2.8.2 sources, the changes leave 161 short blocks and the random runs 379.

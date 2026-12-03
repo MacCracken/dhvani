@@ -355,8 +355,18 @@ fn dhvani_reverb_process(self, buf) {
     return 0;
 }
 
-# set_bypass(bypassed) -- 1 makes process() a no-op, 0 re-enables it.
-fn dhvani_reverb_set_bypass(self, bypassed) { DhReverb_set_bypassed(self, bypassed); return 0; }
+# set_bypass(bypassed) -- 1 makes process() a no-op, 0 re-enables it. Leaving the bypass
+# (1 -> any other value) restarts the reverb as a fresh stream (2.8.3, ADR 005): every comb
+# and allpass is silenced, as reset() does, so the tail buffered before the bypass is not
+# replayed. The params are kept, setting the state it already has changes nothing, and
+# nothing is allocated.
+fn dhvani_reverb_set_bypass(self, bypassed) {
+    if (DhReverb_bypassed(self) == 1) {
+        if (bypassed != 1) { dhvani_reverb_reset(self); }
+    }
+    DhReverb_set_bypassed(self, bypassed);
+    return 0;
+}
 # is_bypassed() -- 1 if bypassed, else 0.
 #must_use
 fn dhvani_reverb_is_bypassed(self) { if (DhReverb_bypassed(self) == 1) { return 1; } return 0; }

@@ -1,10 +1,8 @@
 # dhvani — Roadmap
 
 > Open work only, in release order. What shipped is in [`CHANGELOG.md`](../../CHANGELOG.md):
-> the 2.4.x, 2.5.x, 2.6.x and 2.7.x lines are done (2.7.0 – 2.7.2 paid the debt), and 2.8.0
-> (the streaming resampler), 2.8.1 (the low-latency filter options) and 2.8.2 (the
-> graph-node forms) have shipped. Live
-> state is in [`state.md`](state.md), per-module parity in
+> the 2.4.x, 2.5.x, 2.6.x, 2.7.x and 2.8.x lines are done (2.7.0 – 2.7.2 paid the debt;
+> 2.8.3 closed the live path with its sweep). Live state is in [`state.md`](state.md), per-module parity in
 > [`port-audit.md`](port-audit.md), and each module's decisions in
 > [`docs/decisions/`](../decisions/).
 >
@@ -41,10 +39,6 @@
    - new formats, which no consumer has asked for.
 2. **Within a line, foundations before what builds on them.** Each line says which item
    waits on which.
-
-## 2.8.x — The live path
-
-- **2.8.3 — Close-out sweep.**
 
 ## 2.9.x — MIDI completeness (ADRs 012–015)
 

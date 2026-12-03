@@ -28,7 +28,7 @@ dhvani is the **audio processing core** — it owns the audio math so nobody els
 | **Acoustics** | Room IR generation, convolution/FDN reverb, ambisonics decode, room presets (via [goonj](https://github.com/MacCracken/goonj)) |
 | **MIDI** | MIDI 1.0/2.0, voice management, clip operations, routing, translation |
 | **Transport clock** | Sample-accurate position, tempo/beats, PTS timestamps for A/V sync |
-| **Audio graph** | RT-safe graph with topological execution, latency compensation, double-buffered plan swap; nodes report latency live and a plan says when it is stale; node forms of the compressor, limiter, saturator, convolution, denoiser, oversampler, pitch shift and multiband compressor |
+| **Audio graph** | RT-safe graph with topological execution, per-path latency compensation delays (reported for the host to apply), double-buffered plan swap; nodes report latency live and a plan says when it is stale; node forms of the compressor, limiter, saturator, convolution, denoiser, oversampler, pitch shift and multiband compressor |
 | **Metering** | Lock-free peak/RMS/LUFS metering via atomics, peak hold with decay |
 | **Device I/O** | ALSA PCM via [vani](https://github.com/MacCracken/vani) (raw `/dev/snd` ioctls, no FFI) — device enumeration, blocking play/record, lock-free RT ring player/recorder |
 

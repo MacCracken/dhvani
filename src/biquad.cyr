@@ -297,8 +297,18 @@ fn dhvani_biquad_set_sample_rate(self, sample_rate) {
       sample_rate);
     return 0;
 }
-# set_bypass(bypassed) -- 1 makes process() a no-op, 0 re-enables it.
-fn dhvani_biquad_set_bypass(self, bypassed) { DhBiquadFilter_set_bypassed(self, bypassed); return 0; }
+# set_bypass(bypassed) -- 1 makes process() a no-op, 0 re-enables it. Leaving the bypass
+# (1 -> any other value) restarts the filter as a fresh stream (2.8.3, ADR 005): every
+# channel's state is zeroed, as reset() does, so it does not ring out the state frozen at
+# the bypass into the new audio. The coefficients and mix are kept, setting the state it
+# already has changes nothing, and nothing is allocated.
+fn dhvani_biquad_set_bypass(self, bypassed) {
+    if (DhBiquadFilter_bypassed(self) == 1) {
+        if (bypassed != 1) { dhvani_biquad_reset(self); }
+    }
+    DhBiquadFilter_set_bypassed(self, bypassed);
+    return 0;
+}
 # set_mix(mix) -- dry/wet mix, clamped to 0..1 (0 = fully dry, 1 = fully wet). A NaN is
 # refused: the mix is kept and DHVANI_ERR_INVALID_PARAMETER returned (the oracle's clamp
 # keeps it, and every later output is NaN).

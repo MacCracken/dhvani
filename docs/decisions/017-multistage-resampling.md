@@ -375,3 +375,117 @@ The roadmap's 2.8.1 asked for "a minimum-phase design for 2.8.0's resampler".
   - doubling-heavy lengths.
 
   The odd-frame wait above is the equivalent one.
+
+## Amended in 2.8.3 (the 2.8.x close-out sweep)
+
+Each fix has a regression test that fails on the 2.8.2 sources.
+
+### The spec's wording (item 3)
+
+"Nothing above [the lower Nyquist] aliases (down) or images (up) by more than the spec"
+overstates it.
+- A tone in the transition band, or one that lands in it, can fold through a halfband's
+  own transition:
+  - a 27 kHz tone aliases to 21 kHz at −63 dB (192 → 44.1 kHz GOOD);
+  - a 21.5 kHz tone images to 26.5 kHz at −70 dB (44.1 → 96 kHz GOOD).
+- What holds: a tone above the lower Nyquist reaches the passband at least A dB down,
+  and a passband tone's images are A dB down wherever they land. Measured: −174 dB and
+  −151 dB at those two conversions.
+
+`resample_hq.cyr`'s header says this now.
+
+### The low-latency plan (2.8.1)
+
+- **The halfband design gave NaN near half the rate.**
+  - The nome took 1 − kk, where kk = (1 − k²)^¼, and that lost its digits as k → 0, at a
+    transition approaching half the rate.
+  - From about k = 1e−8 the coefficient was NaN. Nearer 1e−6 it was 0 or wrong.
+  - It is reachable between a high rate and one under about 300 Hz:
+    - 768 kHz → 1 Hz came out silent;
+    - 50 Hz → 768 kHz came out half NaN, with `dc_delay()` NaN;
+    - 768 kHz → 80 Hz BEST aliased at −84 dB.
+  - Below k = 1e−3, 1 − kk is now k² / ((1 + kk)(1 + kk²)), which has no cancellation.
+  - At or above 1e−3 the operations are unchanged, so those coefficients keep their bits.
+    That covers every oversampler design (k ≥ 0.1) and 635 of the 675 plans between the
+    15 standard rates. The other 40 change in the last bits.
+  - Every transition to within 3e−8 of half the rate now meets its depth. No plan comes
+    nearer than 1e−6.
+  - A plan with a non-finite coefficient is refused (`new_min_phase()` returns 0), rather
+    than built.
+- **An overflowed section kept its NaN.** A finite sample near ±1e308 could drive an
+  allpass section to Inf, and the NaN then stayed in the recursion for the rest of the
+  stream (item 4 of the 2.8.1 amendment said it could not). A halving's sum could
+  overflow too.
+  - Now every IIR halfband stage reads a sample as 0 when it is not finite or its
+    magnitude is at least 2^512 (1.3e154): one integer test on the exponent field at the
+    stage's entry.
+  - 2^512 is far beyond any real signal, so every real sample keeps its bits.
+  - Below it no section can overflow. A first-order allpass section's l1 gain is 1 + 2|c|,
+    at most (1 + |c|)/(1 − |c|). The largest |c| any design reaches is 0.979 (BEST,
+    t = 0.025), and the deepest branch has 7 sections. So a branch's gain is under
+    94.2^7, about 2^46 (2^7.3 exactly), and every value a section forms, and a halving's
+    sum, stays under 2^560.
+  - So the state and the output are always finite with no test inside the recursion. A
+    NaN, an Inf or a burst near 1e308 gives exactly the output of 0s there (ADR 005).
+  - The rule is one test a sample, shared by the offline and streaming paths. A first
+    2.8.3 scheme tested every branch output and cleared the state per sample. It was
+    correct, but it cost up to 12% on the oversampler bench; the bound makes it
+    unnecessary.
+- **Refusals.** The low-latency path refuses, beyond the linear plan's refusals, any stage
+  longer than a vec holds. Its stages run at up to twice the higher rate, so 48 → 44.1 kHz
+  takes up to 2^27 / channels frames, against the linear plan's 2^28.
+- **Figures corrected in `resample_mp.cyr`:**
+  - the lookahead: for the linear plan, 85 frames at 48 → 44.1 kHz, 79 at 44.1 → 48 and
+    1,827 at 768 → 44.1; for the low-latency one, 5 at 48 ↔ 44.1 kHz GOOD, 7 at 48 → 44.1
+    BEST and 78 at 768 → 44.1;
+  - the halfband's passband error: about half the square of its stopband level, 5e−9 at
+    DRAFT, 5e−13 at GOOD and the f64 floor at BEST.
+
+### The streaming resampler (2.8.0)
+
+- **`process()` takes all of its input or none of it.**
+  - With output left unpulled after `push()`, the output FIFO could fill before
+    `process()` pulled. It then took part of its input, or none, and returned the frames
+    written, so the caller could not tell input was lost.
+  - Now it checks up front. Before `finish()` at most ceil(N · target / src) frames exist
+    after N in, so the FIFO cannot hold more than that less what was pulled.
+  - A block that could not be taken whole is refused with `DHVANI_ERR_LENGTH_MISMATCH`,
+    and the resampler and `out` are left untouched. Pull the pending output, then call
+    again. `process()` alone never meets this.
+- **The stage FIFOs no longer hold the lookahead.**
+  - Each holds twice its taps' span plus one max_block's worth at its rate, as item 4 of
+    the 2.8.0 amendment said. They held the lookahead's worth too.
+  - Only the output FIFO needs that, since `prime()`'s delay waits there.
+  - 768 kHz → 1 Hz at max_block 1 takes 95 KB, not 784 MB. The output, the schedule and
+    "a max_block push after a full pull is taken whole" are unchanged.
+- **A refused `new()` keeps only its plan.** Every FIFO is sized and checked against a
+  vec's capacity before any is allocated. 8 kHz → 768 kHz, stereo, max_block 2^20 used to
+  leave 3.2 GB behind; it now uses 2 KB.
+- **A frame limit replaces overflow.** Positions are absolute frame counts, and products
+  such as N · target overflowed i64 after about 1.2e13 frames at 768 kHz.
+  - `new()` now fixes a limit of (2^63 − 2^44) / m input frames, where m is the largest of
+    the target rate and each fractional stage's (rate / src) · p. The 2^44 covers the
+    rounding terms.
+  - That is 181 days at 768 kHz, 138 years at 48 kHz, and 90 days for the low-latency
+    767.999 → 768 kHz plan, whose fractional stage runs at doubled rates.
+  - Past the limit, `push()` and `process()` refuse with `DHVANI_ERR_DSP` until `reset()`.
+- **Tests:**
+  - `tests/resample_rt.tcyr` +15:
+    - all-or-nothing, including 60 random mixes of prime, push, pull and process,
+      checked bit for bit against offline;
+    - the refused build's memory, including a build whose only oversized FIFO is a later
+      stage (low-latency 48 → 44.1 kHz at 5 million channels);
+    - the FIFO sizes;
+    - the frame limit, set up through the counters, and `output_frames()` refusing a
+      negative count and one past the limit.
+  - `tests/resample_mp.tcyr` +20:
+    - the extreme pairs and the plan sweep;
+    - bursts at ±1e308 and ±DBL_MAX, offline and streamed, each equal bit for bit to 0s
+      there;
+    - the threshold: 2^511.9 passes and scales exactly, 2^512 reads as 0;
+    - the guard, white-box;
+    - a bit pin of noise through three plans, which matches 2.8.2.
+- **`output_frames()` refuses what `process()` would:** a negative count
+  (`DHVANI_ERR_INVALID_PARAMETER`) or one past the frame limit (`DHVANI_ERR_DSP`). It no
+  longer overflows on an absurd count.
+  - `tests/resample_hq.tcyr` +3: the design near half the rate.

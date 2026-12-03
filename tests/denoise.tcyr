@@ -406,5 +406,124 @@ while (sp_w < 8) {
 }
 assert_flt(sp_worst, 0.5, "after the spike, every 0.25 s window within 0.5 dB of the clean stream");
 
+# ---- sweep_2_8_3 ----
+test_group("sweep_2_8_3");
+# Leaving the bypass empties the stream history and keeps the learned noise estimate, so the
+# output starts as a fresh stream's, from silence. 2.8.2 replayed the window buffered before
+# the bypass: 1024 non-zero frames out of silence at window 1024.
+# The oracle, by hand: the stream state of d zeroed, the noise tracker left as it is
+fn empty_stream_by_hand(d) {
+    var ch = DhDenoiser_channels(d);
+    var nw = DhDenoiser_nw(d);
+    dh_dn_fill0(DhDenoiser_ring(d), ch * nw);
+    dh_dn_fill0(DhDenoiser_acc(d), ch * nw);
+    dh_dn_fill0(DhDenoiser_outq(d), ch * nw);
+    dh_dn_fill0(DhDenoiser_a2(d), DhDenoiser_nb(d));
+    DhDenoiser_set_rpos(d, 0);
+    DhDenoiser_set_fill(d, 0);
+    DhDenoiser_set_oq_head(d, 0);
+    DhDenoiser_set_oq_len(d, DhDenoiser_hop(d) - 1);
+    return 0;
+}
+# 1 iff every slot of v is zero (either sign)
+fn all_zero_vec(v) {
+    var i = 0;
+    while (i < vec_len(v)) { if (f64_eq(vec_get(v, i), 0) == 0) { return 0; } i = i + 1; }
+    return 1;
+}
+# noise plus a 1 kHz tone, n frames on ch channels
+fn tone_noise(n, ch) {
+    var v = noise_vec(n, ch, 0.05);
+    var i = 0;
+    while (i < n * ch) {
+        var ph = f64_div(f64_mul(F64_TAU, f64_mul(1000.0, f64_from(i / ch))), 48000.0);
+        vec_set(v, i, f64_add(vec_get(v, i), f64_mul(0.4, f64_sin(ph))));
+        i = i + 1;
+    }
+    return v;
+}
+# d after a stream of tone_noise, the bypass over 3 blocks of other audio, then the bypass left
+fn dn_bypass_cycle(d, ch) {
+    run_blocks(d, tone_noise(20000, ch), ch, 500);
+    dhvani_denoiser_set_bypass(d, 1);
+    run_blocks(d, noise_vec(3000, ch, 0.3), ch, 1000);
+    dhvani_denoiser_set_bypass(d, 0);
+    return d;
+}
+assert_eq(all_zero_vec(run_blocks(dn_bypass_cycle(mk(1024, 20.0), 1), dh_vec_zeros(4096), 1, 512)), 1,
+  "mono 1024: silence after un-bypass is exact zeros (2.8.2: 1024 frames replayed)");
+assert_eq(all_zero_vec(run_blocks(dn_bypass_cycle(dhvani_denoiser_new(2, SR, 512), 2), dh_vec_zeros(4096), 2, 300)), 1,
+  "stereo 512: exact zeros");
+# the history-emptied twin: the same stream, emptied by hand without a bypass
+var s83_d1 = mk(1024, 20.0);
+var s83_d2 = mk(1024, 20.0);
+var s83_src = tone_noise(20000, 1);
+run_blocks(s83_d1, s83_src, 1, 500);
+run_blocks(s83_d2, s83_src, 1, 500);
+var s83_nz = vec_new();
+var s83_k = 0;
+while (s83_k < dhvani_denoiser_num_bins(s83_d1)) {
+    vec_push(s83_nz, dhvani_denoiser_noise_db(s83_d1, s83_k));
+    s83_k = s83_k + 1;
+}
+dhvani_denoiser_set_bypass(s83_d1, 1);
+run_blocks(s83_d1, noise_vec(3000, 1, 0.3), 1, 1000);
+dhvani_denoiser_set_bypass(s83_d1, 0);
+empty_stream_by_hand(s83_d2);
+var s83_kept = 1;
+s83_k = 0;
+while (s83_k < dhvani_denoiser_num_bins(s83_d1)) {
+    if (dhvani_denoiser_noise_db(s83_d1, s83_k) != vec_get(s83_nz, s83_k)) { s83_kept = 0; }
+    s83_k = s83_k + 1;
+}
+assert_eq(s83_kept, 1, "un-bypass keeps the noise estimate, every bin");
+var s83_t = tone_noise(9000, 1);
+assert_eq(same_vec(run_blocks(s83_d1, s83_t, 1, 333), run_blocks(s83_d2, s83_t, 1, 333)), 1,
+  "after un-bypass: the history-emptied twin's output, bit for bit");
+# setting the state it already has changes nothing
+var s83_w = tone_noise(6000, 1);
+var s83_whole = run_blocks(mk(512, 15.0), s83_w, 1, 6000);
+var s83_s = mk(512, 15.0);
+var s83_p1 = dh_vec_zeros(3000);
+var s83_p2 = dh_vec_zeros(3000);
+s83_k = 0;
+while (s83_k < 3000) {
+    vec_set(s83_p1, s83_k, vec_get(s83_w, s83_k));
+    vec_set(s83_p2, s83_k, vec_get(s83_w, 3000 + s83_k));
+    s83_k = s83_k + 1;
+}
+dhvani_denoiser_process(s83_s, buf_of(s83_p1, 1));
+dhvani_denoiser_set_bypass(s83_s, 0);
+dhvani_denoiser_process(s83_s, buf_of(s83_p2, 1));
+var s83_same = 1;
+s83_k = 0;
+while (s83_k < 3000) {
+    if (vec_get(s83_p1, s83_k) != vec_get(s83_whole, s83_k)) { s83_same = 0; }
+    if (vec_get(s83_p2, s83_k) != vec_get(s83_whole, 3000 + s83_k)) { s83_same = 0; }
+    s83_k = s83_k + 1;
+}
+assert_eq(s83_same, 1, "set_bypass(0) while not bypassed: the stream unchanged");
+var s83_b = mk(512, 15.0);
+run_blocks(s83_b, tone_noise(3000, 1), 1, 500);
+dhvani_denoiser_set_bypass(s83_b, 1);
+dhvani_denoiser_set_bypass(s83_b, 1);
+assert_eq(all_zero_vec(DhDenoiser_ring(s83_b)), 0, "set_bypass(1) while bypassed: the history kept");
+dhvani_denoiser_set_bypass(s83_b, 0);
+assert_eq(all_zero_vec(DhDenoiser_ring(s83_b)), 1, "leaving the bypass: the history emptied");
+# the clear allocates nothing
+var s83_al = dhvani_denoiser_new(2, SR, 1024);
+var s83_ab = buf_of(noise_vec(700, 2, 0.2), 2);
+dhvani_denoiser_process(s83_al, s83_ab);
+var s83_used = alloc_used();
+s83_k = 0;
+while (s83_k < 20) {
+    dhvani_denoiser_set_bypass(s83_al, 1);
+    dhvani_denoiser_process(s83_al, s83_ab);
+    dhvani_denoiser_set_bypass(s83_al, 0);
+    dhvani_denoiser_process(s83_al, s83_ab);
+    s83_k = s83_k + 1;
+}
+assert_eq(alloc_used() - s83_used, 0, "20 bypass round trips: 0 bytes");
+
 var rc = assert_summary();
 syscall(60, rc);

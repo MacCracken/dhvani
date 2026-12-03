@@ -144,7 +144,9 @@ the CHANGELOG `[2.3.3]` section.
     through when an edge to a missing node and an edge from one appeared together.
   - Total latency is fixed at compile time. Since 2.8.2 (ADR 019) the compensation
     delays are computed from each node's latency as compile read it, and
-    `dhvani_plan_is_stale()` says when a node's latency has moved since.
+    `dhvani_plan_is_stale()` says when a node's latency has moved since. As in the
+    oracle, the plan reports compensation delays for the host to apply. The processor
+    delays no path.
   - A bypassed node reports latency 0 (2.8.2). The oracle reports its latency while the
     processor copies input 0 through it undelayed, so it compensated the other paths for
     a delay that was not there.
@@ -270,6 +272,72 @@ the ones reported. Each fix has a regression test that fails without it.
     `(phase >> 52) >= 0x3FF`, covers ≥ 1, negative, NaN and ±Inf. It replaces the
     oracle's float compare. A two-compare form cost the triangle oscillator and the LFO
     2 ns a sample (`BENCHMARKS.md`, 2.7.2).
+
+### Added in 2.8.3 (the 2.8.x close-out sweep)
+
+Most of these extend this ADR's rules to the 2.8.x code, which has no rust-old oracle.
+The bypass rule also covers the rust-old ports, and is a divergence for them. Each has a
+regression test that fails on the 2.8.2 sources.
+- **Bad samples in the IIR halfbands** (the low-latency resampler, ADR 017, and the
+  minimum-phase oversampler, ADR 018).
+  - A finite sample near ±1e308 could overflow an allpass section, and the resampler's
+    recursion then kept the NaN for the rest of the stream. The oversampler let one NaN
+    make the rest of its block non-finite.
+  - Now every IIR halfband stage reads a sample as 0 when it is not finite or its
+    magnitude is at least 2^512 (1.3e154): one integer test on the exponent field at the
+    stage's entry. Below 2^512 no section can overflow (ADR 017 gives the bound), so the
+    state and the output are always finite.
+  - A bad sample gives exactly the output of a 0 there, and every real sample keeps its
+    bits.
+- **Leaving a bypass restarts the processor** (a user decision, 2026-12-02: "have them
+  work correctly, not just trying to keep rust work"). This one **is** a divergence for the
+  rust-old ports.
+  - **The defect.** A bypass leaves buffers untouched and does not run the processor, so
+    its state froze. rust-old's `set_bypass` only sets a flag, so un-bypassing replayed
+    the frozen state, however long ago it was. Measured on 2.8.2, in 48,000 frames of
+    silence after un-bypass:
+    - a 300 ms delay gave 14,376 non-zero frames;
+    - the reverb gave 30,501;
+    - a peaking biquad at Q 20 rang out at 2.27, louder than the 0.8 tone that left it;
+    - the low-delay multiband compressor replayed 383 frames of a tone at full level;
+    - the denoiser replayed 1,024 frames.
+
+    Frozen compressor, limiter and de-esser envelopes ducked quiet audio after un-bypass
+    with gain reduction from before it.
+  - **The rule.** A processor leaving its own bypass (1 → any other value) restarts as a
+    fresh stream, to the state its `reset()` leaves: delay buffers, filter memory and
+    detector envelopes cleared, settings kept. Setting the state it already has changes
+    nothing. Nothing allocates.
+  - **Members:**
+    - the biquad, SVF, compressor, limiter and de-esser;
+    - the delay line, and the modulated delay, whose LFO restarts at phase 0 as in
+      `reset()`;
+    - the reverb, the parametric EQ and the multiband compressor (band envelopes
+      included).
+  - **Related:**
+    - A parametric-EQ band whose `enabled` goes 0 → 1, through `set_band` or the live
+      config handle, starts from zero filter state.
+    - The graphic EQ's first block after skipped ones (disabled, or flat) restarts every
+      band.
+    - A graph node leaving the graph's bypass restarts its processor through the node's
+      reset hook (ADRs 003, 019). The graph does not run a bypassed node either.
+  - **The one exception is the denoiser.** It clears its stream (input ring, overlap-add,
+    output queue, decision-directed memory) but keeps its learned noise estimate, which
+    models the environment rather than the signal, and takes about 1 s to learn again.
+  - **Unchanged:** with no bypass toggled, every processor touched gives 2.8.2's output
+    bit for bit. The oracle's own bypass tests, which check the bypassed passthrough
+    (`biquad_bypass`, `compressor_bypass`, `limiter_bypass`, the SVF's
+    `bypass_no_change`, the graphic EQ's `disabled_is_passthrough`), all still pass.
+- **Size and position limits:**
+  - The oversampler refuses a buffer rate above 768 kHz. factor × rate wrapped, giving the
+    stage a rate of 0 or below.
+  - A streaming resampler takes input up to a frame limit fixed in `new()`, past which a
+    position product would overflow i64: 181 days at 768 kHz. Past it, `push()` and
+    `process()` refuse until `reset()`.
+  - A graph node's latency reads as at most `VEC_CAP_MAX`. Two answers of 2^62 in series
+    wrapped the plan's total.
+  - A refused resampler build allocates nothing past its plan. It used to keep the FIFOs
+    built before the size check, up to 3.2 GB.
 
 ### Convolution streams with one block of latency (user decision, 2026-11-18)
 

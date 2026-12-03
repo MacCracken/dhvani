@@ -87,6 +87,7 @@ struct DhGraphNode {
     name;
     lat_fp;
     fin_fp;
+    rst_fp;
 }
 
 # Construct a node: process fn-ptr, opaque state, port counts, and the flags the
@@ -105,6 +106,7 @@ fn dhvani_graph_node_new(process_fp, state, ninputs, noutputs, finished, bypasse
     DhGraphNode_set_name(self, name);
     DhGraphNode_set_lat_fp(self, 0);
     DhGraphNode_set_fin_fp(self, 0);
+    DhGraphNode_set_rst_fp(self, 0);
     return self;
 }
 
@@ -128,6 +130,17 @@ fn dhvani_graph_node_set_finished_query(node, fp) {
     return DHVANI_ERR_NONE;
 }
 
+# set_reset(node, fp) -- fp(state) restarts the node's processor as a fresh stream (2.8.3).
+# The graph calls it when the node leaves its bypass: a bypassed node's processor is not
+# run, so what it buffered before is stale, and replaying it (a delay's echoes, a filter's
+# ringing, a compressor's old gain) is wrong. rust-old resumed the stale state (ADR 005).
+# fp 0 removes it. Returns DHVANI_ERR_NONE, or DHVANI_ERR_INVALID_PARAMETER for a null node.
+fn dhvani_graph_node_set_reset(node, fp) {
+    if (node == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    DhGraphNode_set_rst_fp(node, fp);
+    return DHVANI_ERR_NONE;
+}
+
 # node_name(node) -- the node's name / type identifier (as given to node_new).
 fn dhvani_graph_node_name(node) { return DhGraphNode_name(node); }
 # node_num_inputs(node) -- number of input ports.
@@ -145,15 +158,19 @@ fn dhvani_graph_node_is_finished(node) {
 # node_is_bypassed(node) -- 1 if bypassed (the processor then copies the first input to
 # the output instead of calling process), else 0.
 fn dhvani_graph_node_is_bypassed(node) { return DhGraphNode_bypassed(node); }
-# node_latency(node) -- the node's latency in frames now (used for latency compensation):
-# its latency query's answer when it has one, else the latency given to node_new, and 0
-# while the node is bypassed, since the processor then copies input 0 through undelayed.
+# node_latency(node) -- the node's latency in frames now, which compile sums into the
+# plan's total latency and compensation delays (reported for the host to apply; the
+# processor delays no path, as in rust-old): its latency query's answer when it has one,
+# else the latency given to node_new, and 0 while the node is bypassed, since the
+# processor then copies input 0 through undelayed. Read as 0 .. VEC_CAP_MAX (2.8.3: no
+# buffer holds more, and a path's sum of larger answers could wrap).
 fn dhvani_graph_node_latency(node) {
     if (DhGraphNode_bypassed(node) == 1) { return 0; }
+    var l = DhGraphNode_latency(node);
     var fp = DhGraphNode_lat_fp(node);
-    if (fp == 0) { return DhGraphNode_latency(node); }
-    var l = fncall1(fp, DhGraphNode_state(node));
+    if (fp != 0) { l = fncall1(fp, DhGraphNode_state(node)); }
     if (l < 0) { return 0; }
+    if (l > VEC_CAP_MAX) { return VEC_CAP_MAX; }
     return l;
 }
 
@@ -165,9 +182,17 @@ fn dhvani_graph_node_process(node, inputs, output) {
 }
 
 # set_bypass(): only nodes that support it change state; returns 1 on success, 0
-# if unsupported (matches the trait default returning false).
+# if unsupported (matches the trait default returning false). Leaving the bypass (1 -> 0)
+# restarts the node's processor through its reset fn, when it has one (2.8.3,
+# node_set_reset); setting the state it already has changes nothing.
 fn dhvani_graph_node_set_bypass(node, bypassed) {
     if (DhGraphNode_supports_byp(node) == 1) {
+        if (DhGraphNode_bypassed(node) == 1) {
+            if (bypassed != 1) {
+                var fp = DhGraphNode_rst_fp(node);
+                if (fp != 0) { fncall1(fp, DhGraphNode_state(node)); }
+            }
+        }
         DhGraphNode_set_bypassed(node, bypassed);
         return 1;
     }

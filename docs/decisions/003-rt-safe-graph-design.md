@@ -40,6 +40,21 @@ ADR 019 has the detail.
 
 ---
 
+## Amended in 2.8.3 (leaving a node's bypass)
+
+ADR 019 and ADR 005 have the detail.
+- **A node leaving its bypass restarts its processor.** While bypassed, the processor is
+  not run, so what it buffered (a reverb's tail, a filter's state, an envelope's gain) is
+  stale. rust-old resumed it, and the stale audio played.
+  - `dhvani_graph_node_set_reset(node, fp)` gives a node a reset fn(state).
+  - `dhvani_graph_node_set_bypass` and `dhvani_plan_set_bypass` call it on 1 → 0, and only
+    then.
+  - Every node form registers its processor's reset.
+- **Thread model.** The reset runs in the setter, as the processors' own setters do: call
+  it between cycles, on the render thread. Every reset is allocation-free.
+
+---
+
 ## Historical (Rust 1.x)
 
 ### Context

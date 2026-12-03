@@ -813,5 +813,68 @@ while (lsi < 100) { lsv = lsv + dhvani_plan_is_stale(lqp); lsi = lsi + 1; }
 assert_eq(alloc_used() - ls0, 0, "100 is_stale calls allocate 0 bytes");
 assert_eq(lsv, 100, "and each says stale");
 
+# ---- sweep_2_8_3 ----
+# A latency query's answer had no upper bound: two nodes answering 2^62 in series summed
+# past i64 and wrapped. A node's latency now reads as 0 .. VEC_CAP_MAX.
+test_group("sweep_2_8_3");
+var gs3_s = alloc(16);
+store64(gs3_s, 0x4000000000000000);
+store64(gs3_s + 8, 0);
+var gs3_a = dhvani_graph_node_new(&passthrough_process, gs3_s, 1, 1, 0, 0, 1, 0, "huge a");
+var gs3_b = dhvani_graph_node_new(&passthrough_process, gs3_s, 1, 1, 0, 0, 1, 0, "huge b");
+dhvani_graph_node_set_latency_query(gs3_a, &q_lat);
+dhvani_graph_node_set_latency_query(gs3_b, &q_lat);
+assert_eq(dhvani_graph_node_latency(gs3_a), VEC_CAP_MAX, "a 2^62 answer reads as VEC_CAP_MAX");
+var gs3_f = dhvani_graph_node_new(&passthrough_process, 0, 1, 1, 0, 0, 1, 0x4000000000000000, "huge fixed");
+assert_eq(dhvani_graph_node_latency(gs3_f), VEC_CAP_MAX, "so does a 2^62 fixed latency");
+var gs3_g = dhvani_graph_new();
+dhvani_graph_add_node(gs3_g, 1, gnode(0.5));
+dhvani_graph_add_node(gs3_g, 2, gs3_a);
+dhvani_graph_add_node(gs3_g, 3, gs3_b);
+dhvani_graph_add_node(gs3_g, 4, dhvani_graph_node_new(&passthrough_process, 0, 1, 1, 0, 0, 0, 0, "dry"));
+dhvani_graph_add_node(gs3_g, 5, dhvani_graph_node_new(&passthrough_process, 0, 2, 1, 0, 0, 0, 0, "sum"));
+dhvani_graph_connect(gs3_g, 1, 2);
+dhvani_graph_connect(gs3_g, 2, 3);
+dhvani_graph_connect(gs3_g, 1, 4);
+dhvani_graph_connect(gs3_g, 3, 5);
+dhvani_graph_connect(gs3_g, 4, 5);
+var gs3_p = dhvani_graph_compile(gs3_g);
+assert_eq(dhvani_plan_total_latency(gs3_p), 2 * VEC_CAP_MAX, "two in series: 2 x VEC_CAP_MAX, no wrap");
+assert_eq(dhvani_plan_compensation_delay(gs3_p, 4), 2 * VEC_CAP_MAX, "and the dry path's compensation matches");
+
+# The node reset (2.8.3): the graph calls it when a node leaves its bypass, and only then.
+var gs3_cnt = alloc(8);
+store64(gs3_cnt, 0);
+# a reset fn that counts its calls in the word at state
+fn gs3_rst(state) { store64(state, load64(state) + 1); return 0; }
+var gs3_rn = dhvani_graph_node_new(&passthrough_process, gs3_cnt, 1, 1, 0, 0, 1, 0, "resettable");
+assert_eq(dhvani_graph_node_set_reset(gs3_rn, &gs3_rst), DHVANI_ERR_NONE, "set reset");
+assert_eq(dhvani_graph_node_set_reset(0, &gs3_rst), DHVANI_ERR_INVALID_PARAMETER, "null node refused (reset)");
+dhvani_graph_node_set_bypass(gs3_rn, 0);
+assert_eq(load64(gs3_cnt), 0, "0 -> 0: no reset");
+dhvani_graph_node_set_bypass(gs3_rn, 1);
+assert_eq(load64(gs3_cnt), 0, "0 -> 1: no reset");
+dhvani_graph_node_set_bypass(gs3_rn, 1);
+assert_eq(load64(gs3_cnt), 0, "1 -> 1: no reset");
+dhvani_graph_node_set_bypass(gs3_rn, 0);
+assert_eq(load64(gs3_cnt), 1, "1 -> 0: one reset");
+var gs3_rg = dhvani_graph_new();
+dhvani_graph_add_node(gs3_rg, 1, gnode(0.5));
+dhvani_graph_add_node(gs3_rg, 7, gs3_rn);
+dhvani_graph_connect(gs3_rg, 1, 7);
+var gs3_rp = dhvani_graph_compile(gs3_rg);
+dhvani_plan_set_bypass(gs3_rp, 7, 1);
+dhvani_plan_set_bypass(gs3_rp, 7, 0);
+assert_eq(load64(gs3_cnt), 2, "through the plan: a reset on leaving the bypass");
+var gs3_nb = dhvani_graph_node_new(&passthrough_process, gs3_cnt, 1, 1, 0, 0, 0, 0, "no bypass");
+dhvani_graph_node_set_reset(gs3_nb, &gs3_rst);
+assert_eq(dhvani_graph_node_set_bypass(gs3_nb, 1), 0, "a node without bypass support refuses it");
+dhvani_graph_node_set_bypass(gs3_nb, 0);
+assert_eq(load64(gs3_cnt), 2, "and is never reset");
+dhvani_graph_node_set_reset(gs3_rn, 0);
+dhvani_graph_node_set_bypass(gs3_rn, 1);
+dhvani_graph_node_set_bypass(gs3_rn, 0);
+assert_eq(load64(gs3_cnt), 2, "reset fn removed: leaving the bypass calls nothing");
+
 var rc = assert_summary();
 syscall(60, rc);

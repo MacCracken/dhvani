@@ -299,7 +299,8 @@ while (lt_i < vec_len(lt_p)) {
 }
 assert_eq(lt_bad, 0, "seen lookahead never exceeds latency_frames() (pitch 1, 0.5, 2, 0.25)");
 assert_eq(lt_loose, 0, "latency_frames() within one analysis hop of what is seen");
-assert_eq(latency_at(1.0), W / 2 + W / 2 + 1, "pitch 1: N/2 + ceil(N/2 + 0.5)");
+# 2.8.3: pitch 1 counts the read-back's 16 taps too (a later pitch change reads with them)
+assert_eq(latency_at(1.0), W / 2 + W / 2 + 16 + 1, "pitch 1: N/2 + ceil(16 + N/2 + 0.5)");
 
 # ---- settings_change_mid_stream ----
 # A 440 Hz sine: stretch 1 -> 1.5 a third of the way in, then pitch +12 two thirds in. Every
@@ -542,6 +543,254 @@ var hx_oc = stream_run(hx_rc, hx_clean, sizes3(512, 512, 512), 512);
 var hx_od = stream_run(hx_rd, hx_dirty, sizes3(512, 512, 512), 512);
 assert(f64_gt(rms_c(hx_od, 0, 30000, 40000), 0.3), "real time: the stream after the overflow is not silent (2.6.2: 0)");
 assert_eq(all_finite(hx_od), 1, "and every sample is finite");
+
+# ---- sweep_2_8_3 ----
+# A pitch raise mid-stream read the stretched samples already made at the new pitch at
+# once, so the output ran ahead of its input and process() filled the shortfall with
+# silence (2.8.2: 14 frames for +1 semitone, up to 848 at 0.25 -> 4, window 1024). It now
+# glides in (ADR 009, 2.8.3). Leaving pitch 1 needed the read-back's 16 taps, which
+# 2.8.2's prime left out. output_delay() (new) is how late process()'s output is.
+test_group("sweep_2_8_3");
+var g3_blk = dhvani_buffer_silence(1, 64, 48000);
+var g3_t = 0;
+var g3_st = 0;
+# the next 64 frames of a running 441 Hz sine into g3_blk
+fn g3_fill() {
+    var s = dhvani_buffer_samples(g3_blk);
+    var i = 0;
+    while (i < 64) {
+        var ph = f64_div(f64_mul(F64_TAU, f64_mul(441.0, f64_from(g3_t))), 48000.0);
+        vec_set(s, i, f64_mul(0.5, f64_sin(ph)));
+        g3_t = g3_t + 1;
+        i = i + 1;
+    }
+    return 0;
+}
+# a primed stretcher (window w) over the sine in 64-frame blocks, pitch p0, then p1 from
+# block cb: how many blocks process() returned short. The stretcher is left in g3_st.
+fn g3_shorts(w, p0, p1, cb, nb) {
+    g3_st = dhvani_stretcher_new(1, 48000, w, 64);
+    dhvani_stretcher_set_pitch(g3_st, p0);
+    dhvani_stretcher_prime(g3_st);
+    g3_t = 0;
+    var short = 0;
+    var b = 0;
+    while (b < nb) {
+        if (b == cb) { dhvani_stretcher_set_pitch(g3_st, p1); }
+        g3_fill();
+        if (dhvani_stretcher_process(g3_st, g3_blk) < 64) { short = short + 1; }
+        b = b + 1;
+    }
+    return short;
+}
+var g3_pairs = vec_new();
+vec_push(g3_pairs, 1.0); vec_push(g3_pairs, 2.0);
+vec_push(g3_pairs, 1.0); vec_push(g3_pairs, 4.0);
+vec_push(g3_pairs, 0.25); vec_push(g3_pairs, 4.0);
+vec_push(g3_pairs, 0.5); vec_push(g3_pairs, 1.0);
+vec_push(g3_pairs, 1.0); vec_push(g3_pairs, 1.0594630943592953);
+vec_push(g3_pairs, 1.0); vec_push(g3_pairs, 0.999);
+vec_push(g3_pairs, 1.0); vec_push(g3_pairs, 1.001);
+vec_push(g3_pairs, 0.7071067811865476); vec_push(g3_pairs, 1.4142135623730951);
+vec_push(g3_pairs, 2.0); vec_push(g3_pairs, 4.0);
+var g3_short = 0;
+var g3_w = 256;
+while (g3_w <= 2048) {
+    var g3_k = 0;
+    while (g3_k < vec_len(g3_pairs)) {
+        var g3_ph = 0;
+        while (g3_ph < 4) {
+            var g3_cb = 2 * g3_w / 64 + g3_ph;
+            g3_short = g3_short + g3_shorts(g3_w, vec_get(g3_pairs, g3_k), vec_get(g3_pairs, g3_k + 1), g3_cb,
+              g3_cb + 2 * g3_w / 64 + 40);
+            g3_ph = g3_ph + 1;
+        }
+        g3_k = g3_k + 2;
+    }
+    g3_w = g3_w * 4;
+}
+assert_eq(g3_short, 0, "raises (and leaving pitch 1) at windows 256 / 1024 / 2048: no block comes up short");
+# random pitch changes every 1-4 blocks, over the whole range and as a +-1 semitone vibrato
+var g3_seed = 977;
+# a uniform f64 in [lo, hi), log-spaced
+fn g3_pitch(lo, hi) {
+    g3_seed = g3_seed * 6364136223846793005 + 1442695040888963407;
+    var u = f64_div(f64_from((g3_seed >> 11) & 0xFFFFFFFFFFFF), 281474976710656.0);
+    return f64_exp(f64_add(f64_ln(lo), f64_mul(u, f64_sub(f64_ln(hi), f64_ln(lo)))));
+}
+var g3_rshort = 0;
+var g3_r = 0;
+while (g3_r < 6) {
+    var g3_rw = 256;
+    if (g3_r % 3 == 1) { g3_rw = 1024; }
+    if (g3_r % 3 == 2) { g3_rw = 2048; }
+    var g3_lo = 0.25;
+    var g3_hi = 4.0;
+    if (g3_r >= 3) { g3_lo = 0.94387431268169353; g3_hi = 1.0594630943592953; }
+    g3_st = dhvani_stretcher_new(1, 48000, g3_rw, 64);
+    dhvani_stretcher_prime(g3_st);
+    g3_t = 0;
+    var g3_b = 0;
+    while (g3_b < 300) {
+        if (g3_b % (1 + g3_r % 4) == 0) { dhvani_stretcher_set_pitch(g3_st, g3_pitch(g3_lo, g3_hi)); }
+        g3_fill();
+        if (dhvani_stretcher_process(g3_st, g3_blk) < 64) { g3_rshort = g3_rshort + 1; }
+        g3_b = g3_b + 1;
+    }
+    assert(dhvani_stretcher_output_delay(g3_st) >= dhvani_stretcher_latency_frames(g3_st),
+      "random changes: the delay stays at or above the lookahead");
+    g3_r = g3_r + 1;
+}
+assert_eq(g3_rshort, 0, "random pitch changes, whole range and vibrato: no block comes up short");
+# output_delay(): an impulse after pitch 1 -> p -> 1 comes out that late
+# |a - b| for integers
+fn g3_idist(a, b) { if (a > b) { return a - b; } return b - a; }
+# an impulse at input frame 9600 through pitch 1, p from block 20, 1 again from block 60:
+# the output frame of its peak minus 9600
+fn g3_peak_delay(p) {
+    g3_st = dhvani_stretcher_new(1, 48000, 1024, 64);
+    dhvani_stretcher_prime(g3_st);
+    var s = dhvani_buffer_samples(g3_blk);
+    var best = 0;
+    var at = 0;
+    var b = 0;
+    while (b < 260) {
+        if (b == 20) { dhvani_stretcher_set_pitch(g3_st, p); }
+        if (b == 60) { dhvani_stretcher_set_pitch(g3_st, 1.0); }
+        var i = 0;
+        while (i < 64) { vec_set(s, i, 0); if (b * 64 + i == 9600) { vec_set(s, i, 1.0); } i = i + 1; }
+        dhvani_stretcher_process(g3_st, g3_blk);
+        i = 0;
+        while (i < 64) {
+            var a = f64_abs(vec_get(s, i));
+            if (f64_gt(a, best) == 1) { best = a; at = b * 64 + i; }
+            i = i + 1;
+        }
+        b = b + 1;
+    }
+    return at - 9600;
+}
+var g3_d0 = g3_peak_delay(1.0);
+assert_eq(g3_d0, dhvani_stretcher_output_delay(g3_st), "pitch 1 throughout: the impulse is output_delay() late");
+assert_eq(g3_d0, dhvani_stretcher_latency_frames(g3_st), "and that is latency_frames(): what prime() pushed");
+var g3_dl = g3_peak_delay(0.5);
+var g3_dlr = dhvani_stretcher_output_delay(g3_st);
+assert(g3_idist(g3_dl, g3_dlr) <= 1, "after 1 -> 0.5 -> 1: the impulse is output_delay() late, to a frame");
+assert(g3_dlr >= g3_d0, "and never earlier than priming left it: the raise back gives back only the excess");
+var g3_dr = g3_peak_delay(2.0);
+var g3_drr = dhvani_stretcher_output_delay(g3_st);
+assert(g3_idist(g3_dr, g3_drr) <= 1, "after 1 -> 2 -> 1: the impulse is output_delay() late, to a frame");
+# after finish() the delay holds while the tail drains
+g3_st = dhvani_stretcher_new(1, 48000, 1024, 64);
+dhvani_stretcher_prime(g3_st);
+dhvani_stretcher_set_pitch(g3_st, 0.5);
+g3_t = 0;
+var g3_fb = 0;
+while (g3_fb < 40) { g3_fill(); dhvani_stretcher_process(g3_st, g3_blk); g3_fb = g3_fb + 1; }
+var g3_before = dhvani_stretcher_output_delay(g3_st);
+dhvani_stretcher_finish(g3_st);
+var g3_moved = 0;
+while (dhvani_stretcher_pull(g3_st, g3_blk) > 0) {
+    if (dhvani_stretcher_output_delay(g3_st) != g3_before) { g3_moved = 1; }
+}
+assert_eq(g3_moved, 0, "draining after finish(): output_delay() keeps the value finish() saw");
+assert_eq(dhvani_stretcher_output_delay(dhvani_stretcher_new(1, 48000, 1024, 64)), 0, "before any input: 0");
+# a glide, the settings changes and process() allocate nothing
+g3_st = dhvani_stretcher_new(1, 48000, 1024, 64);
+dhvani_stretcher_prime(g3_st);
+g3_fb = 0;
+while (g3_fb < 40) { g3_fill(); dhvani_stretcher_process(g3_st, g3_blk); g3_fb = g3_fb + 1; }
+var g3_a0 = alloc_used();
+g3_fb = 0;
+while (g3_fb < 200) {
+    if (g3_fb % 3 == 0) { dhvani_stretcher_set_pitch(g3_st, g3_pitch(0.25, 4.0)); }
+    g3_fill();
+    dhvani_stretcher_process(g3_st, g3_blk);
+    g3_fb = g3_fb + 1;
+}
+assert_eq(alloc_used() - g3_a0, 0, "200 blocks with pitch changes and glides: 0 bytes");
+# white box: the two checks of a glide's fit, each failing alone. At window 1024 and
+# pitch 2 (32 taps) the lookahead is 785 and the first new frame needs N/2 + 1 = 513.
+var g3_wb = dhvani_stretcher_new(1, 48000, 1024, 64);
+dhvani_stretcher_set_pitch(g3_wb, 2.0);
+assert_eq(dhvani_stretcher_latency_frames(g3_wb), 785, "pitch 2 at window 1024: a lookahead of 785");
+assert_eq(dh_str_glide_fits(g3_wb, 2.0, 0, 32, f64_from(1200), f64_from(240)), 1, "fits: both checks pass");
+assert_eq(dh_str_glide_fits(g3_wb, 2.0, 0, 32, f64_from(1100), f64_from(230)), 0,
+  "fits: short of the lookahead after the break alone (780 < 785; the window 524 >= 513)");
+assert_eq(dh_str_glide_fits(g3_wb, 1.0, 16, 32, f64_from(600), f64_from(300)), 0,
+  "fits: the first new frame's window late alone (372 < 513; the lookahead 900 >= 785)");
+# a raise the input in hand covers takes the 2.8.2 path: the new pitch from the next frame
+g3_st = dhvani_stretcher_new(1, 48000, 1024, 64);
+dhvani_stretcher_prime(g3_st);
+g3_t = 0;
+g3_fb = 0;
+while (g3_fb < 30) { g3_fill(); dhvani_stretcher_process(g3_st, g3_blk); g3_fb = g3_fb + 1; }
+var g3_more = sine_buf(441.0, 0.5, 2048, 1, 48000);
+assert_eq(dhvani_stretcher_push(g3_st, g3_more), 2048, "2048 more frames in hand");
+dhvani_stretcher_set_pitch(g3_st, 2.0);
+assert_eq(f64_eq(dh_str_read_rate(g3_st, dhvani_stretcher_frames_out(g3_st)), 2.0), 1,
+  "a raise the input in hand covers: pitch 2 from the next frame, no glide");
+# a raise soon after a lowering glides: the span reads at a rate between, with that rate's
+# kernel. A 16 kHz tone made at pitch 0.5 passes a kernel for a rate under 1 (pitch 2's
+# would cut the stretched stream above 12 kHz).
+g3_st = dhvani_stretcher_new(1, 48000, 1024, 64);
+dhvani_stretcher_prime(g3_st);
+var g3_hf = 0;
+# the next 64 frames of a 16 kHz tone into g3_blk
+fn g3_fill_hf() {
+    var s = dhvani_buffer_samples(g3_blk);
+    var i = 0;
+    while (i < 64) {
+        var ph = f64_div(f64_mul(F64_TAU, f64_mul(16000.0, f64_from(g3_hf))), 48000.0);
+        vec_set(s, i, f64_mul(0.5, f64_sin(ph)));
+        g3_hf = g3_hf + 1;
+        i = i + 1;
+    }
+    return 0;
+}
+g3_fb = 0;
+while (g3_fb < 40) { g3_fill_hf(); dhvani_stretcher_process(g3_st, g3_blk); g3_fb = g3_fb + 1; }
+dhvani_stretcher_set_pitch(g3_st, 0.5);
+g3_fb = 0;
+while (g3_fb < 8) { g3_fill_hf(); dhvani_stretcher_process(g3_st, g3_blk); g3_fb = g3_fb + 1; }
+dhvani_stretcher_set_pitch(g3_st, 2.0);
+var g3_gr = dh_str_read_rate(g3_st, dhvani_stretcher_frames_out(g3_st));
+assert(f64_gt(g3_gr, 0.5) == 1, "1 -> 0.5 -> 2: the span reads faster than 0.5 ...");
+assert(f64_lt(g3_gr, 1.0) == 1, "... and slower than 1 here: a glide");
+var g3_e = 0;
+g3_fb = 0;
+while (g3_fb < 4) {
+    g3_fill_hf();
+    dhvani_stretcher_process(g3_st, g3_blk);
+    var g3_i = 0;
+    while (g3_i < 64) {
+        var g3_x = vec_get(dhvani_buffer_samples(g3_blk), g3_i);
+        g3_e = f64_add(g3_e, f64_mul(g3_x, g3_x));
+        g3_i = g3_i + 1;
+    }
+    g3_fb = g3_fb + 1;
+}
+assert(f64_gt(f64_sqrt(f64_div(g3_e, 256.0)), 0.25) == 1,
+  "the glide's kernel is its rate's: the 16 kHz tone comes through the span (pitch 2's: 0)");
+# a set_stretch(1) in the middle of a glide keeps gliding: no block comes up short
+var g3_sshort = 0;
+var g3_sk = 0;
+while (g3_sk < 6) {
+    g3_st = dhvani_stretcher_new(1, 48000, 1024, 64);
+    dhvani_stretcher_prime(g3_st);
+    g3_t = 0;
+    g3_fb = 0;
+    while (g3_fb < 140) {
+        if (g3_fb == 40) { dhvani_stretcher_set_pitch(g3_st, 0.5); }
+        if (g3_fb == 42 + g3_sk) { dhvani_stretcher_set_pitch(g3_st, 4.0); }
+        if (g3_fb == 44 + g3_sk) { dhvani_stretcher_set_stretch(g3_st, 1.0); }
+        g3_fill();
+        if (dhvani_stretcher_process(g3_st, g3_blk) < 64) { g3_sshort = g3_sshort + 1; }
+        g3_fb = g3_fb + 1;
+    }
+    g3_sk = g3_sk + 1;
+}
+assert_eq(g3_sshort, 0, "set_stretch during a glide: it keeps gliding, no block comes up short");
 
 var rc = assert_summary();
 syscall(60, rc);

@@ -221,9 +221,10 @@ fn dh_geq_settings_copy_into(dst, src) {
 fn dhvani_geq_settings_enabled(self) { return DhGraphicEqSettings_enabled(self); }
 
 # ---- GraphicEq ----
-# applied = the 10 gains the inner eq was last rebuilt with (see header).
+# applied = the 10 gains the inner eq was last rebuilt with (see header). active = 1
+# iff the last process() ran the EQ (it skips while the settings are flat or disabled).
 #derive(accessors)
-struct DhGraphicEq { inner; settings; sample_rate; channels; applied; }
+struct DhGraphicEq { inner; settings; sample_rate; channels; applied; active; }
 
 # build_eq(settings, sample_rate, channels) -- a fresh ParametricEq with 10
 # peaking bands at the ISO frequencies, Q=1.4, each enabled iff |gain| >= 0.01.
@@ -252,6 +253,7 @@ fn dhvani_geq_new(sample_rate, channels) {
     DhGraphicEq_set_sample_rate(self, sample_rate);
     DhGraphicEq_set_channels(self, channels);
     DhGraphicEq_set_applied(self, dh_vec_zeros(10));
+    DhGraphicEq_set_active(self, 0);
     return self;
 }
 
@@ -298,9 +300,17 @@ fn dh_geq_settings_changed(self) {
 
 # process(buf) -- run the 10-band EQ in place. Bypass entirely if flat/disabled.
 # Adapts to a changed sample rate (or to settings edited through the live
-# dhvani_geq_settings handle) with a rebuild before processing.
+# dhvani_geq_settings handle) with a rebuild before processing. The first block that
+# runs after skipped ones (enabled 0 -> 1, by set_enabled() or the live settings
+# handle) restarts every band from zero filter state, as reset() does (2.8.3, ADR 005),
+# instead of resuming the state frozen when the EQ stopped running. A band skipped
+# while flat that turns non-flat goes through the rebuild, which zeroes every band.
+# Allocation-free.
 fn dhvani_geq_process(self, buf) {
-    if (dhvani_geq_settings_is_flat(DhGraphicEq_settings(self)) == 1) { return 0; }
+    if (dhvani_geq_settings_is_flat(DhGraphicEq_settings(self)) == 1) {
+        DhGraphicEq_set_active(self, 0);
+        return 0;
+    }
     var bsr = DhAudioBuffer_sample_rate(buf);
     if (bsr != DhGraphicEq_sample_rate(self)) {
         DhGraphicEq_set_sample_rate(self, bsr);
@@ -314,6 +324,10 @@ fn dhvani_geq_process(self, buf) {
         dhvani_geq_rebuild(self);
     } elif (dh_geq_settings_changed(self) == 1) {
         dhvani_geq_rebuild(self);
+    }
+    if (DhGraphicEq_active(self) != 1) {
+        dhvani_eq_reset(DhGraphicEq_inner(self));
+        DhGraphicEq_set_active(self, 1);
     }
     dhvani_eq_process(DhGraphicEq_inner(self), buf);
     return 0;
@@ -352,7 +366,8 @@ fn dhvani_geq_set_settings(self, settings) {
 #must_use
 fn dhvani_geq_settings(self) { return DhGraphicEq_settings(self); }
 
-# set_enabled(enabled) -- toggle the EQ without rebuilding.
+# set_enabled(enabled) -- toggle the EQ without rebuilding. Switched back on, the next
+# process() restarts every band from zero state (see process).
 fn dhvani_geq_set_enabled(self, enabled) {
     DhGraphicEqSettings_set_enabled(DhGraphicEq_settings(self), enabled);
     return 0;

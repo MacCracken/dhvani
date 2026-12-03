@@ -132,6 +132,73 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.8.3 — the 2.8.x close-out sweep (A/B, no new rows)
+
+The sweep put code on two hot paths:
+- the stretcher's read-back checks for a glide on every output frame;
+- the low-latency resampler's allpass branches tested their outputs for overflow, two
+  tests a sample. That first scheme has since been replaced by one entry test; see the
+  second round below.
+
+The resampler's `process()` also gained an up-front check, once a call. The table below is
+an interleaved A/B of the 2.8.2 and 2.8.3 bundles over the rows that run these paths:
+three rounds, alternating which goes first, at a load average of 5–6. Each cell is the
+best of the three rounds' minimums.
+
+| row | 2.8.2 | 2.8.3 | 2.8.3 / 2.8.2 |
+|-----|------:|------:|------:|
+| `stretch 1s st 1.25x` | 149.4 ms | 145.3 ms | 0.97 |
+| `pitch 1s st +3 st` | 185.5 ms | 182.5 ms | 0.98 |
+| `rt pitch +3 st 512` | 1.876 ms | 1.854 ms | 0.99 |
+| `rt stretch 1.25 512` | 1.374 ms | 1.343 ms | 0.98 |
+| `rs rt 512 st 48k` | 909.7 µs | 909.9 µs | 1.00 |
+| `rs rt 1s st 48k` | 79.6 ms | 79.5 ms | 1.00 |
+| `rs rt 768k->44.1k 4096` | 621.1 µs | 623.8 µs | 1.00 |
+| `rs mp 512 st 48k` | 488.7 µs | 490.6 µs | 1.00 |
+| `rs mp 768k->44.1k 4096` | 439.9 µs | 448.2 µs | 1.02 |
+
+- **No cost shows above the noise.** Each row's own three rounds spread 3–5%.
+- The stretcher rows coming out 1–3% faster is layout, not the change, which only adds a
+  branch (2.7.1 measured ±5% layout shifts on untouched rows).
+- The stage FIFOs' smaller sizes cut memory, not time, at these rates.
+
+**Second round: the bypass rule and the IIR entry screen.** Two later A/Bs of the final
+bundle against 2.8.2, at a load average of 0.6–0.9, three rounds each:
+- the rows the bypass work touches;
+- the rows the IIR screen touches.
+
+The table gives each row's ratio of best minimums. Its absolute times moved between the
+two sessions with the machine, but each A/B was interleaved within itself.
+
+| row | 2.8.3 / 2.8.2 | spread, 2.8.2's own rounds |
+|-----|------:|------:|
+| `svf lp stereo 512` | 1.000 | 1.011 |
+| `delay stereo 512` | 1.002 | 1.011 |
+| `moddelay stereo 512` | 0.987 | 1.006 |
+| `reverb stereo 512` | 1.011 | 1.005 |
+| `eq 3-band stereo 512` | 1.000 | 1.011 |
+| `comp stereo 512` | 0.991 | 1.010 |
+| `mbcomp 3b st 512` | 0.992 | 1.005 |
+| `mbcomp ld4095 st 512` | 0.980 | 1.005 |
+| `biquad per-sample` / `svf per-sample` (hotpath) | 1.000 / 1.000 | 1.125 / 1.036 |
+| `biquad stereo 256f` (hotpath) | 1.003 | 1.008 |
+| `rs rt 512 st 48k` | 1.005 | 1.012 |
+| `rs mp 512 st 48k` | 1.002 | 1.005 |
+| `rs mp 768k->44.1k 4096` | 1.010 | 1.003 |
+| `sat 2x os stereo 512` (linear) | 1.000 | 1.002 |
+| `sat 2x mp stereo 512` | **1.026** | 1.002 |
+| `sat 4x mp stereo 512` | **1.044** | 1.002 |
+
+- **The bypass rule costs nothing a block.** The parametric EQ checks each band's
+  remembered flag and the graphic EQ one flag; neither shows.
+- **The minimum-phase oversampler pays 2.6% at 2× and 4.4% at 4×** for its IIR entry
+  screens: one integer test per input sample, and one per top-rate sample the stage hands
+  back.
+  - The IIR itself is cheap, so those tests show.
+  - The first 2.8.3 scheme, which tested every branch output and cleared the state per
+    sample, cost 8.7% and 12.5% on the same rows (and 1.8–1.9% on the `rs mp` rows),
+    before the bound on the entry made it unnecessary.
+
 ## 2.8.2 — graph-node forms (new rows)
 
 Two new `bench_dsp.bcyr` rows. They do the same work, through the graph and directly, each

@@ -14,10 +14,16 @@
 #   DRAFT 60 dB stopband, flat to 0.80 of the lower Nyquist
 #   GOOD  100 dB, flat to 0.90
 #   BEST  130 dB, flat to 0.95
-# The stopband starts at the lower Nyquist, so nothing above it aliases or images by
-# more than the spec, and a passband tone comes out within the same margin of exact. Each
-# stage is designed 20 dB beyond the spec: passband ripple adds across stages (up to 6 at
-# 768 kHz <-> 22.05 kHz), and the Kaiser length estimate is approximate.
+# The stopband starts at the lower Nyquist: a tone above it aliases into the passband at
+# least A dB down, a passband tone's images (up) are A dB down wherever they land, and a
+# passband tone comes out within the same margin of exact. The transition band, from P to
+# the lower Nyquist, is not covered, and neither is what folds into it or out of it
+# through a halfband stage's own transition (fp to its lower rate - fp): down, a tone a
+# little above the Nyquist can alias into it (27 kHz to 21 kHz, -63 dB, at 192 -> 44.1 kHz
+# GOOD); up, a tone in it can image above the Nyquist (21.5 kHz to 26.5 kHz, -70 dB, at
+# 44.1 -> 96 kHz GOOD). Each stage is designed 20 dB beyond the spec: passband ripple adds
+# across stages (up to 6 at 768 kHz <-> 22.05 kHz), and the Kaiser length estimate is
+# approximate.
 #
 # The fractional stage is a polyphase sinc interpolator over a kernel table. Positions
 # are tracked as exact integer fractions: the rate ratio is reduced to p / q, and output
@@ -156,17 +162,31 @@ fn dh_rsm_halfband(a, dc) {
 # edge minus the passband edge, as a fraction of the higher rate, which places them at
 # 1/4 -+ t/2) and attenuation a dB, the order and the coefficients come from the Jacobi
 # theta series below. Coefficient i belongs to A0 for even i and to A1 for odd i. The
-# magnitude is flat in the passband to about 1e-13 at these attenuations, and the phase is
-# not linear: the low-frequency delay is a few samples, where the linear-phase halfband's
-# is its half-length.
+# halfband is power-complementary, so its passband error is about half the square of its
+# stopband level: about 5e-9 at 80 dB (DRAFT's design), 5e-13 at 120 (GOOD), and the f64
+# floor, about 1e-15, at 150 (BEST). The phase is not linear: the low-frequency delay is
+# a few samples, where the linear-phase halfband's is its half-length.
+
+# Below this k, 1 - kk is computed without cancellation (2.8.3; see dh_rsm_iir_kq).
+var DH_RSM_IIR_SMALL_K = 0x3F50624DD2F1A9FC;   # 1e-3
 
 # The elliptic modulus parameters for transition t: k (the selectivity, squared) and the
-# nome q, from its series.
+# nome q, from its series. 1 - kk, kk = (1 - k^2)^(1/4), is about k^2 / 4, and computed as
+# 1 - kk it loses about 1e-16 / (k^2 / 4) of its value: 4e-10 at k = 1e-3, so the design
+# drifts as k falls, misses its a dB below k = 2e-6 (t = 0.4991), and is NaN near k = 1e-8
+# (t = 0.49993). Below k = 1e-3 it is k^2 / ((1 + kk)(1 + kk^2)), the same quantity without
+# the cancellation (2.8.3). The threshold leaves every design at k >= 1e-3 its bits: the
+# oversampler's (k >= 0.1), and every resampler stage with t below 0.4799, where the old
+# form's coefficients are within 2e-10 of the new and its stopband within 0.1 dB.
 fn dh_rsm_iir_kq(t, out) {
     var k = dhvani_tan(f64_mul(f64_sub(1.0, f64_mul(2.0, t)), f64_div(DH_PI, 4.0)));
     k = f64_mul(k, k);
     var kk = f64_sqrt(f64_sqrt(f64_sub(1.0, f64_mul(k, k))));
-    var e = f64_mul(0.5, f64_div(f64_sub(1.0, kk), f64_add(1.0, kk)));
+    var omk = f64_sub(1.0, kk);
+    if (f64_lt(k, DH_RSM_IIR_SMALL_K) == 1) {
+        omk = f64_div(f64_mul(k, k), f64_mul(f64_add(1.0, kk), f64_add(1.0, f64_mul(kk, kk))));
+    }
+    var e = f64_mul(0.5, f64_div(omk, f64_add(1.0, kk)));
     var e2 = f64_mul(e, e);
     var e4 = f64_mul(e2, e2);
     var q = f64_mul(e, f64_add(1.0, f64_mul(e4, f64_add(2.0, f64_mul(e4, f64_add(15.0, f64_mul(150.0, e4)))))));
@@ -250,6 +270,18 @@ fn dh_rsm_iir_halfband(a, t) {
         c = c + 1;
     }
     return coefs;
+}
+
+# 1 iff every coefficient in coefs is finite (the exponent bit test): the low-latency plan
+# builds no stage from a design that is not (2.8.3).
+#must_use
+fn dh_rsm_iir_finite(coefs) {
+    var i = 0;
+    while (i < vec_len(coefs)) {
+        if ((vec_get(coefs, i) & 0x7FF0000000000000) == 0x7FF0000000000000) { return 0; }
+        i = i + 1;
+    }
+    return 1;
 }
 
 # The low-frequency delay of A0, in lower-rate samples: the sum of (1 - c) / (1 + c) over

@@ -24,8 +24,8 @@ Cyrius runs a **free-less bump allocator**: an allocation is never reclaimed, so
 | `Denoiser` | `denoise` (2.4.2) | `process()`, `set_reduction_db()` and `reset()`: 0 bytes per call (history, queue, spectra and per-bin state are made in `new()`). In place at any block size; latency `dhvani_denoiser_latency_frames()` = N − 1 |
 | `Resampler`, low-latency | `resample_rt` (2.8.1) | `dhvani_resampler_new_min_phase()`: the same calls and the same 0 bytes per call, over IIR halfbands and a short fractional stage. Lookahead of a few frames (5 at 48 → 44.1 kHz GOOD, against 85); the signal comes out `dhvani_resampler_dc_delay()` output frames late at low frequencies |
 | `Oversampler`, minimum phase | `oversample` (2.8.1) | `dhvani_oversampler_new_min_phase()`: `up()` / `down()` / `process()` as `new()`'s, 0 bytes per block. Delay a few base frames (4 at 2× GOOD, against 79), `dhvani_oversampler_dc_delay()` exactly at 0 Hz |
-| `Resampler` | `resample_rt` (2.8.0) | `push()` / `pull()` / `process()` / `prime()` / `finish()` / `reset()`: 0 bytes per call (every stage's FIFO and the fractional stage's table are made in `new()`). Input lookahead `dhvani_resampler_latency_frames()`; after `prime()`, `process()` returns exactly ceil(N · target / source) frames in all after N in, the offline output delayed by `dhvani_resampler_delay_frames()` |
-| `Stretcher` | `stretch_rt` (2.4.1) | `push()` / `pull()` / `process()` and the setters: 0 bytes per call (FIFOs, phase rows and the kernel table are made in `new()`). Input lookahead `dhvani_stretcher_latency_frames()`; `prime()` then `process()` returns full blocks |
+| `Resampler` | `resample_rt` (2.8.0) | `push()` / `pull()` / `process()` / `prime()` / `finish()` / `reset()`: 0 bytes per call (every stage's FIFO and the fractional stage's table are made in `new()`). Input lookahead `dhvani_resampler_latency_frames()`; after `prime()`, `process()` returns exactly ceil(N · target / source) frames in all after N in, the offline output delayed by `dhvani_resampler_delay_frames()`. `process()` takes a block whole or refuses it (2.8.3: `DHVANI_ERR_LENGTH_MISMATCH` when output left unpulled after `push()` would back it up); input past a per-instance frame limit (181 days at 768 kHz) is refused until `reset()` |
+| `Stretcher` | `stretch_rt` (2.4.1) | `push()` / `pull()` / `process()` and the setters: 0 bytes per call (FIFOs, phase rows and the kernel table are made in `new()`). Input lookahead `dhvani_stretcher_latency_frames()`; `prime()` then `process()` returns full blocks, pitch changes included (2.8.3: a raise glides in). `dhvani_stretcher_output_delay()` is how late the output is; a pitch change moves it |
 | `Envelope` | `dsp::envelope` | `tick()` — pure arithmetic |
 | `Lfo` | `dsp::lfo` | `tick()` — pure arithmetic |
 | `Oscillator` | `dsp::oscillator` | `sample()` — pure arithmetic |
@@ -81,16 +81,19 @@ and hand it over with the non-blocking swap handle; the RT `process()` is
 allocation-free and returns a reference to the processor's internal buffer.
 
 A compiled plan's total latency and compensation delays hold until a node's latency
-moves: an IR loaded or emptied, the denoiser's bypass, a re-primed pitch shift, or a node
-bypassed in the graph (which then reports 0). Poll `dhvani_plan_is_stale(plan)` at control
-rate (it allocates nothing), and when it says 1, compile again off the RT path and swap
-(2.8.2, ADR 019).
+moves: an IR loaded or emptied, the denoiser's or the multiband compressor's own bypass, a
+pitch change or a re-primed pitch shift, or a node bypassed in the graph (which then
+reports 0). Poll `dhvani_plan_is_stale(plan)` at control rate (it allocates nothing), and
+when it says 1, compile again off the RT path and swap (2.8.2, ADR 019). The plan reports
+`dhvani_plan_compensation_delay()` per path; applying it is the host's, as in rust-old.
+Recompiling allocates, so do not follow every step of a pitch automation lane with one
+(2.8.3).
 
 ## Guidelines
 
 1. **Pre-allocate everything** before entering the RT loop
 2. **Never call** `dhvani_buffer_from_interleaved()`, `dhvani_buffer_silence()`, `mix()` or `resample_*()` from the RT thread: they allocate, and the free-less allocator never reclaims it. For live rate conversion, build a `DhResampler` off the RT thread and `process()` on it
 3. **`AutomationLane::render_fast()`** is RT-safe if the lane is pre-built
-4. **Parameter changes** (`set_frequency()`, `set_params()`, `set_band()`, etc.) are RT-safe: they update coefficients in place. Through 2.3.2 the biquad family (biquad, EQ bands, de-esser, graphic EQ) allocated a new coefficient set per change
+4. **Parameter changes** (`set_frequency()`, `set_params()`, `set_band()`, etc.) are RT-safe: they update coefficients in place. Through 2.3.2 the biquad family (biquad, EQ bands, de-esser, graphic EQ) allocated a new coefficient set per change. **Bypass toggles** are too: leaving a bypass restarts the processor's stream in place, allocation-free (2.8.3, ADR 005), so call `set_bypass` between blocks on the render thread, as any setter
 5. **Graph plan swaps** happen between cycles on the render thread; there is no lock (the oracle's `try_lock` became a plain pending cell)
 6. **`SvfFilter`** is preferred over `BiquadFilter` for modulated parameters (no coefficient discontinuities)

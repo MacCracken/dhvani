@@ -7,6 +7,265 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.8.3] — the 2.8.x close-out: a P(-1) sweep; a pitch raise glides in, a bypass restarts cleanly
+
+The last release of the 2.8.x live-path line. It is a P(-1) sweep of everything the line
+added: the 8 source files changed since 2.7.2, about 2,100 new lines (the streaming
+resampler, the low-latency plan, the minimum-phase oversampler, the low-delay crossover,
+live node state and the graph-node forms).
+
+The method is the 2.6.3 one. Four parallel audits, one per area, proved each claim with a
+probe before it was fixed, and every fix has a regression test (`sweep_2_8_3` groups) that
+fails on the 2.8.2 sources. They found four P-1s:
+- a pitch raise left silence in the real-time pitch shift's output (since 2.4.1);
+- the pitch node's latency was wrong after a pitch change (a 2.8.2 claim);
+- the low-latency halfband design gave NaN near half the rate;
+- an overflowed allpass section kept its NaN.
+
+They also found P-2s, mostly refusals, limits and docs. Two fixes needed a decision (user
+decisions, 2026-12-02):
+- a pitch raise now glides in;
+- every processor now restarts cleanly when it leaves a bypass. The rust-old ports
+  replayed state frozen at the bypass, and the user asked that they work correctly rather
+  than keep rust-old's behaviour (ADR 005).
+
+No dependency or toolchain change (cyrius 6.7.18).
+
+**80 suites, 4,839 assertions, all green headless** (2.8.2: 80 / 4,634).
+
+### Fixed — the real-time pitch shift (ADR 009)
+
+- **A pitch raise no longer leaves silence.**
+  - A raise read the stretched samples already made at the new pitch at once. The output
+    ran ahead of its input, and `process()` filled the shortfall with silence. On 2.8.2
+    at window 1024: 14 frames for +1 semitone, 80 for 1 → 2, 848 (18 ms) for 0.25 → 4,
+    about 0.85× `latency_frames()` at worst.
+  - Now, when the input in hand does not cover the raise, that span plays at the largest
+    rate below the new pitch that it covers, with that rate's read-back kernel. If none
+    above the old rate fits, it plays on at the old one. The raise lands once that span
+    has played: 16 ms from pitch 1 at window 1024 and 48 kHz, 32 ms from 0.5, 53 ms from
+    0.25. From a steady stream the span usually plays on at the old pitch; a real glide
+    takes slack, as after a lowering.
+  - Every lowering, and every change the input in hand covers, takes 2.8.2's path: from
+    the same state, the same output bit for bit.
+  - Measured: no short block after any single change between 0.25 and 4 at windows 256,
+    1024 and 2048, nor under random changes over the whole range or as a vibrato.
+- **Stepping off pitch 1 left silence too** (1 → 0.999: 14 frames). Pitch 1 reads with no
+  taps, so 2.8.2's prime gave no room for the 16 that every other pitch reads with.
+  `latency_frames()` now counts them at pitch 1 as well (see Changed).
+
+### Fixed — graph nodes (ADR 019)
+
+- **The pitch node reports its real delay.** 2.8.2 reported frames in minus frames out,
+  which a pitch change does not move. After 1 → 0.5 the output was 640 frames later than
+  reported, and the plan stayed current. The node now reports the new
+  `dhvani_stretcher_output_delay()`, and a pitch change makes the plan stale.
+- **At a stretch other than 1** the pitch node passes input through undelayed. It now
+  reports latency 0 then, and does not prime the stretcher. With a graph of another
+  channel count it does not prime either.
+- **While the pitch node drains after `finish()`**, its latency keeps the value `finish()`
+  saw. It used to fall to 0, so the plan read stale on every drain cycle.
+- **The multiband compressor's node** asks its latency live: 0 under the compressor's own
+  `set_bypass()`, which leaves buffers undelayed. It kept reporting 256 + delay.
+- **A node's latency reads as at most `VEC_CAP_MAX`.** Two queries answering 2^62 in
+  series wrapped the plan's total.
+- **Leaving the graph's bypass restarts the node's processor** (ADRs 003, 005; a user
+  decision, 2026-12-02).
+  - The graph does not run a bypassed node, so 2.8.2, like rust-old, replayed what its
+    processor held when it came back: a reverb's tail, filter history, a pitch shift's
+    buffered frames, a compressor's or limiter's old gain reduction.
+  - Leaving the bypass now calls the node's reset. Every node form registers one: the
+    processor's `reset()`, or the denoiser's stream clear, which keeps the noise estimate.
+
+### Fixed — leaving a bypass restarts the processor (ADR 005: a rust-old divergence; ADRs 010, 011)
+
+- **A processor leaving its own bypass now restarts as a fresh stream.** It clears what
+  its `reset()` clears: delay buffers, filter state, detector envelopes. It keeps its
+  settings.
+  - The bypass leaves buffers untouched and does not run the processor, so its state
+    froze. rust-old's `set_bypass` only sets a flag, so un-bypassing replayed the frozen
+    state.
+  - Measured on 2.8.2, in 48,000 frames of silence after un-bypass:
+    - a 300 ms delay gave 14,376 non-zero frames;
+    - the reverb gave 30,501;
+    - a peaking biquad at Q 20 rang out at 2.27, louder than the 0.8 tone that left it;
+    - the low-delay multiband compressor replayed 383 frames of a tone at full level;
+    - the denoiser replayed 1,024 frames.
+  - Frozen compressor, limiter and de-esser envelopes ducked quiet audio after un-bypass
+    with gain reduction from before it.
+  - Covered: the biquad, SVF, compressor, limiter, de-esser, delay line, modulated delay
+    (its LFO restarts at phase 0, as in `reset()`), reverb, parametric EQ and multiband
+    compressor (band envelopes included).
+  - The denoiser clears its stream but keeps its learned noise estimate, a model of the
+    environment rather than of the signal.
+  - Setting the state a processor already has changes nothing, and nothing allocates.
+- **A parametric-EQ band switched back on starts from zero state,** whether by `set_band`
+  or through its live config handle. The EQ remembers each band's flag from the last
+  block.
+- **The graphic EQ restarts every band on its first block after skipped ones,** when
+  re-enabled by `dhvani_geq_set_enabled` or the live settings handle. The API is unchanged:
+  jalwa's DSP tests pass against the new bundle, 42 of 42.
+- **Steady-state output is unchanged.** With no bypass toggled, every processor touched
+  here gives 2.8.2's output bit for bit, measured on noise for 19 processors.
+
+### Fixed — the low-latency resampling plan (ADR 017)
+
+- **The halfband design no longer gives NaN near half the rate.** 1 − kk lost its digits
+  to cancellation. Between a high rate and one under about 300 Hz:
+  - 768 kHz → 1 Hz came out silent;
+  - 50 Hz → 768 kHz came out half NaN;
+  - 768 kHz → 80 Hz BEST aliased at −84 dB.
+  The difference is now computed without cancellation below k = 1e−3. Designs above
+  that keep their bits, including every oversampler design. A plan with a non-finite
+  coefficient is refused.
+- **An overflowed allpass section no longer keeps its NaN.**
+  - A finite sample near ±1e308 could overflow a section, and the NaN stayed for the rest
+    of the stream. A halving's sum could also overflow.
+  - Every IIR stage now reads a sample as 0 when it is non-finite or its magnitude is at
+    least 2^512 (1.3e154): one integer test on the exponent at the stage's entry.
+  - Below 2^512 no section can overflow. A first-order allpass section's l1 gain is
+    1 + 2|c|; the largest |c| any design reaches is 0.979, and the deepest branch has 7
+    sections. So every value stays below 2^560, far inside the f64 range, and nothing
+    inside the recursion needs a test.
+  - A NaN, an Inf or a burst near 1e308 now gives exactly the output of 0s there.
+  - Every real sample keeps its bits. Offline and streaming stay identical.
+
+### Fixed — the streaming resampler (ADR 017)
+
+- **`process()` takes all of its input or none of it.** With output left unpulled after
+  `push()`, it took part or none of a block and returned the frames written, so the caller
+  could not tell input was lost. It now refuses up front with `DHVANI_ERR_LENGTH_MISMATCH`
+  and changes nothing. `process()` alone behaves as before.
+- **A refused `new()` keeps only its plan.** 8 kHz → 768 kHz, stereo, max_block 2^20 left
+  3.2 GB of stage FIFOs behind; it now uses 2 KB.
+- **The stage FIFOs no longer hold the lookahead.** At 768 kHz → 1 Hz, max_block 1, they
+  take 95 KB instead of 784 MB. The output and the schedule are unchanged.
+- **A per-instance frame limit replaces overflow.** Position products overflowed i64 after
+  about 181 days at 768 kHz. `push()` and `process()` now refuse with `DHVANI_ERR_DSP`
+  past a limit fixed in `new()`, until `reset()`. `output_frames(n)` refuses what they
+  would: a negative n (`DHVANI_ERR_INVALID_PARAMETER`) or one past the limit.
+
+### Fixed — the oversampler (ADR 018)
+
+- `up()` and `process()` refuse a buffer rate above 768 kHz. factor × rate wrapped to 0
+  or below.
+- **The minimum-phase chain reads a bad sample as 0.**
+  - One NaN or Inf made the rest of its block non-finite: a NaN at frame 0 gave 512
+    non-finite frames of 512. A finite burst near ±1e308 also overflowed its sections.
+    2.8.2 cleared the state only at the end of each block.
+  - Now each IIR stage applies the low-latency resampler's entry rule: a non-finite sample,
+    or one at or above 2^512, reads as 0. That covers the up stages and the down stages,
+    including what the stage in the middle leaves at the top rate.
+  - A NaN, an Inf or a burst now gives exactly the output of a 0 there, and the output is
+    always finite.
+  - The end-of-block scrub is gone. Every real sample keeps its bits.
+
+### Added
+
+- **`dhvani_graph_node_set_reset(node, fp)`**: a node's reset fn(state), which the graph
+  calls when the node leaves its bypass.
+- **`dhvani_oversampler_graph_node_set_stage_reset(node, rfp)`**: the reset of the stage
+  an oversampler node runs, such as `dhvani_lim_reset`, so the stage restarts with the
+  chain.
+- **`dhvani_stretcher_output_delay()`**: how late `process()`'s output is at stretch 1.
+  It is frames in minus frames out, plus how far settings changes moved the output
+  timeline, and it holds through a drain.
+
+### Changed
+
+- **`dhvani_stretcher_latency_frames()` at pitch 1 counts the read-back's 16 taps**, and
+  `prime()` pushes it: 1,041 frames at window 1024, 2,065 at 2048 (2.8.2: 1,025 and
+  2,049). A pitch change after priming has room for the kernel it reads with. At other
+  pitches nothing changes.
+- **40 of the 675 low-latency plans between the 15 standard rates** change in the last
+  bits: every plan with a stage at k < 1e−3. The rest, and the oversampler, are unchanged.
+
+### Docs
+
+- ADR 019 corrected:
+  - the pitch node's latency;
+  - the multiband node's "the fixed field is right";
+  - "realigns by recompiling". The plan reports compensation delays for the host to
+    apply, as rust-old does; the processor delays no path. README and the RT-safety guide
+    say so too.
+- ADR 017: the spec does not cover what folds through a halfband's own transition (−63 dB
+  for 27 → 21 kHz at 192 → 44.1 GOOD). `resample_hq.cyr`'s header corrected; the
+  lookahead figures and the passband error per quality in `resample_mp.cyr`.
+- The multiband `latency_frames()` doc covers the low-delay mode. The oversampler
+  documents its −1 for a negative frames field.
+- The graph-node docs state their preconditions: the graph's channel count, the
+  convolution node's `channels`, and the oversampler node counting only the chain's
+  latency.
+
+### Tests (+205)
+
+- **The stretcher and the graph:**
+  - `tests/stretch_rt.tcyr` +26 (114):
+    - no short block after raises at three windows and four phases, nor under random
+      changes;
+    - impulses come out `output_delay()` late, and the delay holds through a drain;
+    - 0 bytes;
+    - white-box tests of the glide's two fit checks;
+    - a covered raise takes the 2.8.2 path;
+    - a 16 kHz tone through a glide's span;
+    - `set_stretch` during a glide.
+
+    One pin moves: pitch 1's lookahead, 1,025 → 1,041.
+  - `tests/graph_nodes.tcyr` +25 (98):
+    - the stale plan after a lowering;
+    - stretch 1.25 and a channel mismatch;
+    - the drain;
+    - un-bypassing in the graph, for every node with state.
+
+    The 2.8.2 test that pinned "the lag holds" now asserts the opposite.
+  - `tests/graph.tcyr` +14 (167): the latency clamp, and the reset hook on 1 → 0 only.
+- **The resamplers and the oversampler:** `tests/resample_rt.tcyr` +15 (108),
+  `tests/resample_mp.tcyr` +20 (65), `tests/resample_hq.tcyr` +3 (107) and
+  `tests/oversample.tcyr` +16 (153).
+- **The bypass class:**
+  - `tests/multiband.tcyr` +21 (206), `tests/eq.tcyr` +11 (44), `tests/delay.tcyr` +10 (76)
+    and `tests/denoise.tcyr` +8 (65);
+  - `tests/biquad.tcyr` +7 (52), `tests/graphic_eq.tcyr` +7 (42), `tests/svf.tcyr` +5 (41)
+    and `tests/reverb.tcyr` +5 (34);
+  - `tests/compressor.tcyr`, `tests/limiter.tcyr` and `tests/deesser.tcyr` +4 each.
+- **Checked against 2.8.2:** run on the 2.8.2 sources, every behaviour assert fails.
+  - Suites that call a new function compile there with a stub.
+    - `stretch_rt` then fails 14, among them 161 short blocks over the changes and 379
+      under random ones.
+    - `graph` fails 8 and `graph_nodes` 16.
+  - `resample_mp` compiles without its guard asserts, and fails 23.
+  - The rest fail 2 to 15 asserts each.
+  - The asserts that pass there are preconditions, no-op guards, 0-byte pins or the
+    bit-identity pin.
+- **Mutation check: 106 mutants, 105 caught, 1 equivalent and deleted.**
+  - The sweep: 37 mutants over every fix, 27 caught at first.
+    - 9 of the 10 survivors are caught by tests added for them: always gliding, the
+      glide's kernel, each fit check alone, `set_stretch` during a glide, the
+      resampler's plan check, the allpass scrub, the even branch's zeroing and the
+      low-latency plan's guard. The scrub and the branch zeroing were later replaced by the
+      entry screen, along with their code.
+    - The last was equivalent and its line is gone: the glide loop's lookahead bound, which
+      the first-frame check implies to within half a frame.
+  - The bypass and residual rounds, run on scratch copies so no repo file was mutated:
+    - 39 over the processors' bypasses, all caught. One was caught only after the delay
+      test's blocks were made longer than the delay.
+    - 13 over the graph's reset hook and the node registrations, all caught.
+    - 17 over the IIR entry screens: each site, removal, and the threshold moved either
+      way. All caught.
+  - The entry screen replaced a first scheme, which tested every branch output and cleared
+    the state per sample. That scheme was correct, and its 12 mutants were caught, but it
+    cost up to 12.5% on the oversampler bench.
+
+### Bench
+
+Interleaved A/Bs of the 2.8.2 and 2.8.3 bundles over every row the changes touch
+(`BENCHMARKS.md`, 2.8.3):
+- **No cost above the noise** for the stretcher and the pitch shift (offline and real
+  time), the streaming and low-latency resamplers, the filters, delays, reverb, EQ and
+  dynamics, and the multiband compressor. Each is within 0.97–1.02 of 2.8.2.
+- **The minimum-phase oversampler pays 2.6% at 2× and 4.4% at 4×** for its IIR entry
+  screens. A first per-branch scheme cost 8.7% and 12.5% there, and was replaced.
+
 ## [2.8.2] — graph-node forms
 
 The third release of the 2.8.x live-path line. Graph nodes now report their state live, as

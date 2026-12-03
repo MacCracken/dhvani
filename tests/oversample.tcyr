@@ -675,5 +675,207 @@ while (mpz_i < 50) { dhvani_oversampler_process(mpz, mpz_b, &clipper, 0.5); mpz_
 dhvani_oversampler_reset(mpz);
 assert_eq(alloc_used() - mpz_u, 0, "50 blocks + reset: 0 bytes");
 
+# ---- sweep_2_8_3 ----
+test_group("sweep_2_8_3");
+# A rate past DH_MAX_SAMPLE_RATE is refused, buffer untouched and state unmoved: factor x
+# rate wrapped (2.8.2: a 2^62 Hz buffer gave a top rate of 0 at 4x, INT64_MIN at 2x).
+var s83_l4 = dhvani_oversampler_new(4, 1, 64, DH_RESAMPLE_GOOD);
+var s83_m2 = dhvani_oversampler_new_min_phase(2, 1, 64, DH_RESAMPLE_GOOD);
+var s83_hi = tone(48000, 50, 1000.0, 0.5);
+var s83_keep = copy_of(s83_hi);
+DhAudioBuffer_set_sample_rate(s83_hi, 0x4000000000000000);
+assert_eq(dhvani_oversampler_up(s83_l4, s83_hi), 0, "up: a 2^62 Hz buffer refused (2.8.2: top rate 0)");
+assert_eq(dhvani_oversampler_up(s83_m2, s83_hi), 0, "min phase too (2.8.2: top rate INT64_MIN)");
+DhAudioBuffer_set_sample_rate(s83_hi, DH_MAX_SAMPLE_RATE + 1);
+assert_eq(dhvani_oversampler_up(s83_l4, s83_hi), 0, "up: the max + 1 refused");
+assert_eq(dhvani_oversampler_process(s83_m2, s83_hi, 0, 0), 0 - 1, "process: the max + 1 refused (2.8.2: 0)");
+assert_eq(same_bits(s83_hi, s83_keep), 1, "and the buffer untouched");
+DhAudioBuffer_set_sample_rate(s83_hi, DH_MAX_SAMPLE_RATE);
+var s83_top = dhvani_oversampler_up(s83_l4, s83_hi);
+assert(s83_top != 0, "up: the max rate itself accepted");
+assert_eq(DhAudioBuffer_sample_rate(s83_top), 4 * DH_MAX_SAMPLE_RATE, "its top rate 4 x the max");
+# the refusals moved nothing: the stream after them is a new chain's, bit for bit
+var s83_a = tone(48000, 400, 2000.0, 0.6);
+var s83_b = copy_of(s83_a);
+dhvani_oversampler_process(s83_m2, s83_a, &clipper, 0.4);
+dhvani_oversampler_process(dhvani_oversampler_new_min_phase(2, 1, 64, DH_RESAMPLE_GOOD), s83_b, &clipper, 0.4);
+assert_eq(same_bits(s83_a, s83_b), 1, "after the refusals: a new chain's output");
+# a negative frames field: -1 and the buffer untouched (documented in 2.8.3; 2.6.2's behaviour)
+var s83_neg = tone(48000, 40, 500.0, 0.5);
+var s83_negk = copy_of(s83_neg);
+DhAudioBuffer_set_frames(s83_neg, 0 - 3);
+assert_eq(dhvani_oversampler_process(s83_m2, s83_neg, 0, 0), 0 - 1, "process: frames -3 is -1");
+assert_eq(same_bits(s83_neg, s83_negk), 1, "untouched");
+assert_eq(dhvani_oversampler_up(s83_m2, s83_neg), 0, "up: frames -3 is 0");
+# The minimum-phase chain's entry rule (2.8.3): each IIR stage, up and down, reads a sample
+# that is not finite or is 2^512 or more in magnitude as 0, so a bad sample or a burst near
+# the f64 limit is the same as 0s there, bit for bit, at the input and at the top rate.
+# Through 2.8.2 a non-finite section state was cleared only at the end of the block: one
+# NaN at frame 0 of a 512-frame block made all 512 output frames non-finite, at 2x and 4x,
+# and a burst near 1e308 overflowed the sections for the rest of its block.
+# block k of a 1 kHz tone at 48 kHz, amplitude 0.5: 512 frames from frame 512 k on
+fn ob3_blk(k) {
+    var v = dh_vec_zeros(512);
+    var i = 0;
+    while (i < 512) {
+        var ph = (1000 * (k * 512 + i)) % 48000;
+        vec_set(v, i, f64_mul(0.5, f64_sin(f64_div(f64_mul(F64_TAU, f64_from(ph)), 48000.0))));
+        i = i + 1;
+    }
+    return dhvani_buffer_from_interleaved(v, 1, 48000);
+}
+# 1 iff every sample of buffer b is finite
+fn ob3_finite(b) {
+    var sv = DhAudioBuffer_samples(b);
+    var i = 0;
+    while (i < vec_len(sv)) {
+        if (dhvani_is_finite(vec_get(sv, i)) == 0) { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+# 1 iff blocks 1 .. 3 through chains oa and ob come out the same bits, and finite
+fn ob3_next_same(oa, ob) {
+    var k = 1;
+    while (k < 4) {
+        var a = ob3_blk(k);
+        var b = ob3_blk(k);
+        dhvani_oversampler_process(oa, a, 0, 0);
+        dhvani_oversampler_process(ob, b, 0, 0);
+        if (same_bits(a, b) == 0) { return 0; }
+        if (ob3_finite(a) == 0) { return 0; }
+        k = k + 1;
+    }
+    return 1;
+}
+# write +-m over samples [pos, pos + len) of vec v (cut at its end), the sign flipping
+# every per / 2 (per 2 or more); m 0 writes +0s (what the entry rule reads)
+fn ob3_put(v, pos, len, per, m) {
+    var k = 0;
+    while (k < len) {
+        if (pos + k < vec_len(v)) {
+            var x = m;
+            if (((k / (per / 2)) & 1) == 1) { x = f64_neg(m); }
+            if (m == 0) { x = 0; }
+            vec_set(v, pos + k, x);
+        }
+        k = k + 1;
+    }
+    return 0;
+}
+# 1 iff +-m over input frames [pos, pos + len) of block 0, through new_min_phase(f, 1, 512,
+# q), gives the top-rate block and the output of 0s there, bit for bit and finite, and
+# the next blocks match too
+fn ob3_as_zero(f, q, pos, len, per, m) {
+    var oa = dhvani_oversampler_new_min_phase(f, 1, 512, q);
+    var ob = dhvani_oversampler_new_min_phase(f, 1, 512, q);
+    var a = ob3_blk(0);
+    var b = ob3_blk(0);
+    ob3_put(DhAudioBuffer_samples(a), pos, len, per, m);
+    ob3_put(DhAudioBuffer_samples(b), pos, len, per, 0);
+    var ta = dhvani_oversampler_up(oa, a);
+    var tb = dhvani_oversampler_up(ob, b);
+    if (same_bits(ta, tb) == 0) { return 0; }
+    dhvani_oversampler_down(oa, a);
+    dhvani_oversampler_down(ob, b);
+    if (same_bits(a, b) == 0) { return 0; }
+    if (ob3_finite(a) == 0) { return 0; }
+    return ob3_next_same(oa, ob);
+}
+# 1 iff +-m over top-rate frames [pos, pos + len), written between up() and down() (what a
+# stage in the middle might leave), gives the output of 0s there, bit for bit and finite,
+# and the next blocks match too
+fn ob3_top_as_zero(f, q, pos, len, per, m) {
+    var oa = dhvani_oversampler_new_min_phase(f, 1, 512, q);
+    var ob = dhvani_oversampler_new_min_phase(f, 1, 512, q);
+    var a = ob3_blk(0);
+    var b = ob3_blk(0);
+    ob3_put(DhAudioBuffer_samples(dhvani_oversampler_up(oa, a)), pos, len, per, m);
+    dhvani_oversampler_down(oa, a);
+    ob3_put(DhAudioBuffer_samples(dhvani_oversampler_up(ob, b)), pos, len, per, 0);
+    dhvani_oversampler_down(ob, b);
+    if (same_bits(a, b) == 0) { return 0; }
+    if (ob3_finite(a) == 0) { return 0; }
+    return ob3_next_same(oa, ob);
+}
+var s83b_nan = 0;
+var s83b_top = 0;
+var s83b_big = 0;
+var s83b_tb = 0;
+var s83b_f = 2;
+while (s83b_f <= 4) {
+    var s83b_q = 0;
+    while (s83b_q < 3) {
+        var s83b_p = 0;
+        while (s83b_p < 3) {
+            var s83b_pos = 0;
+            if (s83b_p == 1) { s83b_pos = 255; }
+            if (s83b_p == 2) { s83b_pos = 511; }
+            if (ob3_as_zero(s83b_f, s83b_q, s83b_pos, 1, 2, DH_NAN) == 0) { s83b_nan = s83b_nan + 1; }
+            if (ob3_as_zero(s83b_f, s83b_q, s83b_pos, 1, 2, DH_POS_INF) == 0) { s83b_nan = s83b_nan + 1; }
+            if (ob3_as_zero(s83b_f, s83b_q, s83b_pos, 1, 2, DH_NEG_INF) == 0) { s83b_nan = s83b_nan + 1; }
+            # top frames 0, 255 f + 1 (odd: the down chain's A0 branch) and the last, f 512 - 1
+            var s83b_tp = 0;
+            if (s83b_p == 1) { s83b_tp = 255 * s83b_f + 1; }
+            if (s83b_p == 2) { s83b_tp = 512 * s83b_f - 1; }
+            if (ob3_top_as_zero(s83b_f, s83b_q, s83b_tp, 1, 2, DH_NAN) == 0) { s83b_top = s83b_top + 1; }
+            if (ob3_top_as_zero(s83b_f, s83b_q, s83b_tp, 1, 2, DH_NEG_INF) == 0) { s83b_top = s83b_top + 1; }
+            # bursts: 8 input frames from 0, 255, 504; 32 top frames from 0, 400 f + 1, the last 16
+            var s83b_bp = s83b_pos;
+            if (s83b_p == 2) { s83b_bp = 504; }
+            if (ob3_as_zero(s83b_f, s83b_q, s83b_bp, 8, 4, 0x7FE1CCF385EBC8A0) == 0) { s83b_big = s83b_big + 1; }
+            if (ob3_as_zero(s83b_f, s83b_q, s83b_bp, 8, 4, 0x7FEFFFFFFFFFFFFF) == 0) { s83b_big = s83b_big + 1; }
+            var s83b_tq = 0;
+            if (s83b_p == 1) { s83b_tq = 400 * s83b_f + 1; }
+            if (s83b_p == 2) { s83b_tq = 512 * s83b_f - 16; }
+            if (ob3_top_as_zero(s83b_f, s83b_q, s83b_tq, 32, 8, 0x7FE1CCF385EBC8A0) == 0) { s83b_tb = s83b_tb + 1; }
+            if (ob3_top_as_zero(s83b_f, s83b_q, s83b_tq, 32, 8, 0x7FEFFFFFFFFFFFFF) == 0) { s83b_tb = s83b_tb + 1; }
+            s83b_p = s83b_p + 1;
+        }
+        s83b_q = s83b_q + 1;
+    }
+    s83b_f = s83b_f + 2;
+}
+assert_eq(s83b_nan, 0, "NaN / +-Inf at frame 0, 255, 511, 2x / 4x, every quality: 0's top block and output (54)");
+assert_eq(s83b_top, 0, "NaN / -Inf left at the top rate by the stage: a 0's output, finite (36 cases)");
+assert_eq(s83b_big, 0, "+-1e308 / +-DBL_MAX input bursts at frame 0, 255, 504: 0s' top block and output (36)");
+assert_eq(s83b_tb, 0, "+-1e308 / +-DBL_MAX bursts at the top rate: 0s' output, finite (36 cases)");
+# The threshold is 2^512 exactly, at 2x (one stage each way, so each reads the sample, or
+# an allpass response to it no larger, itself): an impulse of 2^511.9 at frame 100 of a
+# silent block, at the input or at the top rate, gives 2^511 x the output for 2^0.9, bit
+# for bit (a power-of-two scale is exact through every operation), and one of 2^512 gives
+# silence.
+# block 0 of silence with x at frame 100 of the input (top 0) or of the top rate (top 1),
+# through new_min_phase(2, 1, 512, q): the output
+fn ob3_imp(q, x, top) {
+    var os = dhvani_oversampler_new_min_phase(2, 1, 512, q);
+    var b = dhvani_buffer_silence(1, 512, 48000);
+    if (top == 0) { vec_set(DhAudioBuffer_samples(b), 100, x); }
+    var t = dhvani_oversampler_up(os, b);
+    if (top == 1) { vec_set(DhAudioBuffer_samples(t), 100, x); }
+    dhvani_oversampler_down(os, b);
+    return DhAudioBuffer_samples(b);
+}
+# 1 iff at quality q both rules hold, at the input (top 0) or at the top rate (top 1)
+fn ob3_thresh(q, top) {
+    var v = ob3_imp(q, 0x5FEDDB680117AB12, top);   # 2^511.9 = 2^511 x 2^0.9
+    var u = ob3_imp(q, 0x3FFDDB680117AB12, top);   # 2^0.9
+    var z = ob3_imp(q, 0x5FF0000000000000, top);   # 2^512
+    var i = 0;
+    while (i < vec_len(v)) {
+        if (vec_get(v, i) != f64_mul(0x5FE0000000000000, vec_get(u, i))) { return 0; }
+        if (vec_get(z, i) != 0) { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+var s83b_th = 0;
+var s83b_hq = 0;
+while (s83b_hq < 3) {
+    s83b_th = s83b_th + ob3_thresh(s83b_hq, 0) + ob3_thresh(s83b_hq, 1);
+    s83b_hq = s83b_hq + 1;
+}
+assert_eq(s83b_th, 6, "2x, every quality, input and top rate: 2^511.9 passes, scaled exactly; 2^512 reads as 0");
+
 var rc = assert_summary();
 syscall(60, rc);

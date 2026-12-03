@@ -949,5 +949,199 @@ var swm_p = dhvani_compparams_default();
 DhCompressorParams_set_release_ms(swm_p, DH_POS_INF);
 assert_eq(dhvani_mbcomp_set_band_params(swm, 0, swm_p), DHVANI_ERR_INVALID_PARAMETER, "a band's Inf release refused");
 
+# ---- sweep_2_8_3 ----
+test_group("sweep_2_8_3");
+# The graph node asks the compressor's latency live: under the compressor's own bypass the
+# node passes input 0 undelayed, so it reports 0 and a plan compiled before reads stale
+# (2.8.2 kept the fixed 256 + delay and never read stale).
+var s83_mb = make_transparent(dhvani_mbcomp_new_low_delay(xs1(1000.0), 48000, 1, 255, 127));
+var s83_node = dhvani_mbcomp_graph_node(s83_mb);
+assert_eq(dhvani_graph_node_latency(s83_node), 383, "node latency 256 + 127");
+var s83_imp = dh_vec_zeros(512);
+vec_set(s83_imp, 0, 1.0);
+var s83_g = dhvani_graph_new();
+var s83_s = dhvani_node_id_next();
+var s83_m = dhvani_node_id_next();
+dhvani_graph_add_node(s83_g, s83_s, dhvani_graph_node_new(&gsrc_process, s83_imp, 0, 1, 0, 0, 0, 0, "src"));
+dhvani_graph_add_node(s83_g, s83_m, s83_node);
+dhvani_graph_connect(s83_g, s83_s, s83_m);
+var s83_plan = dhvani_graph_compile(s83_g);
+var s83_proc = dhvani_graph_proc_new(1, 48000, 512);
+dhvani_swap_handle_swap(dhvani_graph_proc_swap_handle(s83_proc), s83_plan);
+assert_eq(dhvani_plan_is_stale(s83_plan), 0, "compiled: not stale");
+dhvani_mbcomp_set_bypass(s83_mb, 1);
+assert_eq(dhvani_graph_node_latency(s83_node), 0, "own bypass: the node reports 0 (2.8.2: 383)");
+assert_eq(dhvani_plan_is_stale(s83_plan), 1, "and the plan compiled at 383 reads stale (2.8.2: 0)");
+var s83_out = dhvani_buffer_samples(dhvani_graph_proc_process(s83_proc));
+assert_eq(vec_get(s83_out, 0), 1.0, "bypassed: the impulse comes out at frame 0, undelayed");
+dhvani_mbcomp_set_bypass(s83_mb, 0);
+assert_eq(dhvani_graph_node_latency(s83_node), 383, "un-bypassed: 383 again");
+assert_eq(dhvani_plan_is_stale(s83_plan), 0, "and the plan matches again");
+
+# Leaving the bypass clears the crossovers, main and key, so the output starts from silence;
+# 2.8.2 replayed the delay line and convolvers (or the IIR tails) from before the bypass.
+# 1 iff every sample of b is zero (either sign)
+fn all_silent(b) {
+    var s = dhvani_buffer_samples(b);
+    var i = 0;
+    while (i < vec_len(s)) { if (f64_eq(vec_get(s, i), 0) == 0) { return 0; } i = i + 1; }
+    return 1;
+}
+# a loud tone through mb (keyed by itself when keyed is 1), the bypass over 5 silent blocks,
+# then the bypass left; returns mb
+fn bypass_cycle(mb, ch, keyed) {
+    var t = sine_buf(440.0, 0.8, 3000, ch, 48000);
+    if (keyed == 1) { dhvani_mbcomp_process_sidechain(mb, t, copy_buf(t)); }
+    else { dhvani_mbcomp_process(mb, t); }
+    dhvani_mbcomp_set_bypass(mb, 1);
+    var k = 0;
+    while (k < 5) { dhvani_mbcomp_process(mb, dhvani_buffer_silence(ch, 1024, 48000)); k = k + 1; }
+    dhvani_mbcomp_set_bypass(mb, 0);
+    return mb;
+}
+var s83_ld = make_active(dhvani_mbcomp_new_low_delay(xs2(300.0, 3000.0), 48000, 2, 1023, 150));
+var s83_z1 = dhvani_buffer_silence(2, 2048, 48000);
+dhvani_mbcomp_process(bypass_cycle(s83_ld, 2, 0), s83_z1);
+assert_eq(all_silent(s83_z1), 1, "low delay: silence after un-bypass is exact zeros (2.8.2: the tone replayed)");
+var s83_lp = make_active(dhvani_mbcomp_new_linear_phase(xs1(1000.0), 48000, 1, 511));
+var s83_z2 = dhvani_buffer_silence(1, 2048, 48000);
+dhvani_mbcomp_process(bypass_cycle(s83_lp, 1, 0), s83_z2);
+assert_eq(all_silent(s83_z2), 1, "linear phase: exact zeros");
+var s83_iir = make_active(dhvani_mbcomp_new(xs2(200.0, 2000.0), 48000, 2));
+var s83_z3 = dhvani_buffer_silence(2, 2048, 48000);
+dhvani_mbcomp_process(bypass_cycle(s83_iir, 2, 0), s83_z3);
+assert_eq(all_silent(s83_z3), 1, "IIR: exact zeros (2.8.2: the filters' tails)");
+var s83_ks = make_active(dhvani_mbcomp_new_low_delay(xs2(300.0, 3000.0), 48000, 2, 1023, 150));
+dhvani_mbcomp_enable_sidechain(s83_ks);
+bypass_cycle(s83_ks, 2, 1);
+var s83_z4 = dhvani_buffer_silence(2, 2048, 48000);
+dhvani_mbcomp_process_sidechain(s83_ks, s83_z4, dhvani_buffer_silence(2, 2048, 48000));
+assert_eq(all_silent(s83_z4), 1, "keyed: exact zeros");
+# with every band compressor bypassed, the stream after un-bypass is a new instance's, bit for bit
+# a low-delay stereo instance with every band compressor bypassed
+fn bands_off_ld() {
+    var mb = dhvani_mbcomp_new_low_delay(xs3(150.0, 1500.0, 7000.0), 48000, 2, 1023, 200);
+    var k = 0;
+    while (k < dhvani_mbcomp_num_bands(mb)) { dhvani_mbcomp_set_band_bypass(mb, k, 1); k = k + 1; }
+    return mb;
+}
+var s83_f1 = noise_buf(3000, 2, 48000);
+var s83_f2 = copy_buf(s83_f1);
+dhvani_mbcomp_process(bypass_cycle(bands_off_ld(), 2, 0), s83_f1);
+dhvani_mbcomp_process(bands_off_ld(), s83_f2);
+assert_eq(same_bits(s83_f1, s83_f2), 1, "after un-bypass: a new instance's output, bit for bit");
+# active and keyed, bypassed while the bands are compressing hard: leaving the bypass is
+# reset(), envelopes included (ADR 005, 2.8.3: a frozen envelope would duck the quiet audio
+# that follows). The twin has the same history and a reset() with no bypass.
+var s83_a1 = make_active(dhvani_mbcomp_new_low_delay(xs2(300.0, 3000.0), 48000, 2, 1023, 150));
+var s83_a2 = make_active(dhvani_mbcomp_new_low_delay(xs2(300.0, 3000.0), 48000, 2, 1023, 150));
+dhvani_mbcomp_enable_sidechain(s83_a1);
+dhvani_mbcomp_enable_sidechain(s83_a2);
+var s83_hist = sine_buf(220.0, 0.9, 4000, 2, 48000);
+var s83_hkey = copy_buf(s83_hist);
+dhvani_mbcomp_process_sidechain(s83_a1, copy_buf(s83_hist), s83_hkey);
+dhvani_mbcomp_process_sidechain(s83_a2, copy_buf(s83_hist), s83_hkey);
+assert_flt(dhvani_mbcomp_band_gain_reduction_db(s83_a1, 0), f64_neg(3.0), "the history compresses band 0 hard");
+dhvani_mbcomp_set_bypass(s83_a1, 1);
+dhvani_mbcomp_set_bypass(s83_a1, 0);
+dhvani_mbcomp_reset(s83_a2);
+var s83_rest = 1;
+var s83_k = 0;
+while (s83_k < 3) {
+    var s83_c = vec_get(DhMultibandCompressor_comps(s83_a1), s83_k);
+    if (dhvani_comp_envelope_db(s83_c) != f64_neg(120.0)) { s83_rest = 0; }
+    if (dhvani_mbcomp_band_gain_reduction_db(s83_a1, s83_k) != 0) { s83_rest = 0; }
+    s83_k = s83_k + 1;
+}
+assert_eq(s83_rest, 1, "un-bypass: every band's envelope at rest (2.8.2 kept it)");
+var s83_t1 = sine_buf(500.0, 0.05, 3000, 2, 48000);
+var s83_t2 = copy_buf(s83_t1);
+var s83_tk = sine_buf(500.0, 0.05, 3000, 2, 48000);
+dhvani_mbcomp_process_sidechain(s83_a1, s83_t1, s83_tk);
+dhvani_mbcomp_process_sidechain(s83_a2, s83_t2, s83_tk);
+assert_eq(same_bits(s83_t1, s83_t2), 1, "keyed, a quiet signal after: the reset twin, bit for bit");
+# leaving the GRAPH's bypass resets it too (the node's reset hook, 2.8.3)
+var s83_gm = make_active(dhvani_mbcomp_new_low_delay(xs1(1000.0), 48000, 1, 255, 100));
+var s83_gsrc = dhvani_buffer_samples(sine_buf(440.0, 0.9, 512, 1, 48000));
+var s83_gg = dhvani_graph_new();
+var s83_gs = dhvani_node_id_next();
+var s83_gn = dhvani_node_id_next();
+dhvani_graph_add_node(s83_gg, s83_gs, dhvani_graph_node_new(&gsrc_process, s83_gsrc, 0, 1, 0, 0, 0, 0, "src"));
+dhvani_graph_add_node(s83_gg, s83_gn, dhvani_mbcomp_graph_node(s83_gm));
+dhvani_graph_connect(s83_gg, s83_gs, s83_gn);
+var s83_gplan = dhvani_graph_compile(s83_gg);
+var s83_gproc = dhvani_graph_proc_new(1, 48000, 512);
+dhvani_swap_handle_swap(dhvani_graph_proc_swap_handle(s83_gproc), s83_gplan);
+dhvani_graph_proc_process(s83_gproc);
+dhvani_graph_proc_process(s83_gproc);
+var s83_gdly = DhMbSplit_dly(DhMultibandCompressor_split(s83_gm));
+dhvani_plan_set_bypass(s83_gplan, s83_gn, 1);
+dhvani_plan_set_bypass(s83_gplan, s83_gn, 0);
+var s83_genv = dhvani_comp_envelope_db(vec_get(DhMultibandCompressor_comps(s83_gm), 0));
+assert_eq(s83_genv, f64_neg(120.0), "graph bypass left: the envelopes at rest (2.8.2: kept)");
+# setting the state it already has changes nothing: 0 while 0 mid-stream leaves the stream
+# whole, and 1 while 1 leaves the delay line holding the audio until the bypass is left
+# frames [from, to) of src as a new buffer
+fn frames_of(src, from, to) {
+    var ch = DhAudioBuffer_channels(src);
+    var s = dhvani_buffer_samples(src);
+    var v = dh_vec_zeros((to - from) * ch);
+    var i = 0;
+    while (i < (to - from) * ch) { vec_set(v, i, vec_get(s, from * ch + i)); i = i + 1; }
+    return dhvani_buffer_from_interleaved(v, ch, DhAudioBuffer_sample_rate(src));
+}
+# 1 iff the samples of a, then b, are the samples of w, bit for bit
+fn joined_same(w, a, b) {
+    var sw = dhvani_buffer_samples(w);
+    var sa = dhvani_buffer_samples(a);
+    var sb = dhvani_buffer_samples(b);
+    if (vec_len(sa) + vec_len(sb) != vec_len(sw)) { return 0; }
+    var i = 0;
+    while (i < vec_len(sa)) { if (vec_get(sa, i) != vec_get(sw, i)) { return 0; } i = i + 1; }
+    i = 0;
+    while (i < vec_len(sb)) { if (vec_get(sb, i) != vec_get(sw, vec_len(sa) + i)) { return 0; } i = i + 1; }
+    return 1;
+}
+# 1 iff some sample of vec v is not zero
+fn any_nonzero(v) {
+    var i = 0;
+    while (i < vec_len(v)) { if (f64_eq(vec_get(v, i), 0) == 0) { return 1; } i = i + 1; }
+    return 0;
+}
+assert_eq(any_nonzero(s83_gdly), 0, "graph bypass left: the delay line cleared (2.8.2: kept)");
+var s83_w = noise_buf(2000, 2, 48000);
+var s83_h1 = frames_of(s83_w, 0, 1000);
+var s83_h2 = frames_of(s83_w, 1000, 2000);
+dhvani_mbcomp_process(make_active(dhvani_mbcomp_new_low_delay(xs2(300.0, 3000.0), 48000, 2, 1023, 150)), s83_w);
+var s83_u = make_active(dhvani_mbcomp_new_low_delay(xs2(300.0, 3000.0), 48000, 2, 1023, 150));
+dhvani_mbcomp_process(s83_u, s83_h1);
+dhvani_mbcomp_set_bypass(s83_u, 0);
+dhvani_mbcomp_process(s83_u, s83_h2);
+assert_eq(joined_same(s83_w, s83_h1, s83_h2), 1, "set_bypass(0) while not bypassed: the stream unchanged");
+var s83_b = make_active(dhvani_mbcomp_new_low_delay(xs1(1000.0), 48000, 1, 255, 100));
+dhvani_mbcomp_process(s83_b, sine_buf(440.0, 0.8, 1000, 1, 48000));
+dhvani_mbcomp_set_bypass(s83_b, 1);
+dhvani_mbcomp_set_bypass(s83_b, 1);
+var s83_dly = DhMbSplit_dly(DhMultibandCompressor_split(s83_b));
+assert_eq(any_nonzero(s83_dly), 1, "set_bypass(1) while bypassed: the delay line kept");
+dhvani_mbcomp_set_bypass(s83_b, 0);
+assert_eq(any_nonzero(s83_dly), 0, "leaving the bypass: the delay line cleared");
+# the clear allocates nothing
+var s83_al = make_active(dhvani_mbcomp_new_low_delay(xs3(200.0, 2000.0, 8000.0), 48000, 2, 1023, 37));
+dhvani_mbcomp_enable_sidechain(s83_al);
+var s83_ab = noise_buf(300, 2, 48000);
+var s83_ak = noise_buf(300, 2, 48000);
+dhvani_mbcomp_process_sidechain(s83_al, s83_ab, s83_ak);
+var s83_used = alloc_used();
+s83_k = 0;
+while (s83_k < 20) {
+    dhvani_mbcomp_set_bypass(s83_al, 1);
+    dhvani_mbcomp_process(s83_al, s83_ab);
+    dhvani_mbcomp_set_bypass(s83_al, 0);
+    dhvani_mbcomp_process_sidechain(s83_al, s83_ab, s83_ak);
+    s83_k = s83_k + 1;
+}
+assert_eq(alloc_used() - s83_used, 0, "20 bypass round trips with the sidechain: 0 bytes");
+
 var rc = assert_summary();
 syscall(60, rc);
