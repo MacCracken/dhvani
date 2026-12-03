@@ -16,8 +16,9 @@
 # minimum-phase oversampler, two low-latency resampler and one low-delay crossover rows
 # added in 2.8.1, the two graph-node rows added in 2.8.2, and the two lenient-SMF rows
 # added in 2.9.0 (the to_clip row, also 2.9.0, runs on any tree since 2.5.0), and the reverse
-# MTC and two MPE Mode 4 rows added in 2.9.1, the two UMP rows added in 2.9.2, and the Mixed
-# Data Set and identity rows added in 2.9.3: drop those to run the file on an older tree. Inputs
+# MTC and two MPE Mode 4 rows added in 2.9.1, the two UMP rows added in 2.9.2, the Mixed
+# Data Set and identity rows added in 2.9.3, and the two MIDI-CI rows added in 2.9.4: drop
+# those to run the file on an older tree. Inputs
 # are in-band sines so the in-place, repeated processing stays bounded. Links abaco +
 # the assembled bundle, as a consumer does.
 
@@ -73,6 +74,14 @@ var _mdsw = 0;      # its packets
 var _mdsr = 0;      # an assembler for it
 var _idb = 0;       # identity reply payload buffer
 var _idr = 0;       # identity it is read into
+var _cib = 0;       # a Reply to Discovery payload (2.9.4)
+var _cin = 0;
+var _cim = 0;       # the message it is read into
+var _cirx = 0;      # an MPE receiver answering profile messages
+var _ciq = 0;       # a details inquiry payload
+var _ciqn = 0;
+var _cio = 0;       # replies
+var _cil = 0;
 var _mpr = 0;      # MPE receiver: lower zone of 15, a note held on every member
 var _mpr2 = 0;     # MPE receiver for the chord row
 var _mpv2 = 0;
@@ -223,6 +232,10 @@ fn b_idr() {
     dhvani_sysex_identity_reply_write(_idb, 0x10, 0x12109, 300, 1000, 0x01020304);
     return dhvani_sysex_identity_reply_read(_idb, 15, _idr);
 }
+# row: a Reply to Discovery read (2.9.4)
+fn b_cird() { return dhvani_ci_read(_cib, _cin, _cim); }
+# row: an MPE Profile details inquiry answered: read, the reply written (2.9.4)
+fn b_cirs() { return dhvani_ci_mpe_respond(_cirx, 0x0123456, _ciq, _ciqn, _cio, _cil); }
 # row: 64 expression messages (bend, pressure, CC74) over the 15 member channels, each
 # written into the voice held on its channel (a 16-voice pool)
 fn b_mpx() {
@@ -440,6 +453,18 @@ fn main() {
     _mdsr = dhvani_ump_sysex_rx_new(65536, 2);
     _idb = alloc(16);
     _idr = dhvani_sysex_identity_new();
+    var ciid = dhvani_sysex_identity_new();
+    DhSysexIdentity_set_mfr(ciid, 0x43);
+    DhSysexIdentity_set_family(ciid, 300);
+    DhSysexIdentity_set_member(ciid, 1000);
+    _cib = alloc(64);
+    _cin = dhvani_ci_discovery_reply_write(_cib, 0x0123456, 0x0ABCDEF, ciid, 4, 512, 0, 0x7F);
+    _cim = dhvani_ci_msg_new();
+    _cirx = dhvani_mpe_rx_new(0);
+    _ciq = alloc(64);
+    _ciqn = dhvani_ci_details_inquiry_write(_ciq, 0, 0x0ABCDEF, 0x0123456, DH_CI_PROFILE_MPE, 1);
+    _cio = alloc(64);
+    _cil = vec_new();
     var sxi = 0;
     while (sxi < 1024) { store8(_sxm + sxi, sxi & 0x7F); sxi = sxi + 1; }
     var mpv = dhvani_voice_manager_new(16, DH_STEAL_OLDEST);
@@ -566,6 +591,8 @@ fn main() {
     bench_block("ump sysex8 1 KB rt  ", &b_sx8, 2000);
     bench_block("ump mds 64 KB rt    ", &b_mds, 200);
     bench_block("sysex identity rt   ", &b_idr, 20000);
+    bench_block("ci discovery read   ", &b_cird, 20000);
+    bench_block("ci mpe respond      ", &b_cirs, 20000);
     bench_block("mpe rx 64 expr msgs ", &b_mpx, 20000);
     bench_block("mpe 15-note chord rt", &b_mpn, 5000);
     bench_block("mpe rac zone of 15  ", &b_mprac, 20000);

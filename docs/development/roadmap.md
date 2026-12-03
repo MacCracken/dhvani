@@ -3,8 +3,8 @@
 > Open work only, in release order. What shipped is in [`CHANGELOG.md`](../../CHANGELOG.md):
 > the 2.4.x, 2.5.x, 2.6.x, 2.7.x and 2.8.x lines are done (2.7.0 – 2.7.2 paid the debt;
 > 2.8.3 closed the live path with its sweep). In the MIDI line, 2.9.0 (SMF extras), 2.9.1
-> (the MIDI 1.0 gaps), 2.9.2 (UMP system messages) and 2.9.3 (SysEx content) are done.
-> Live state is in [`state.md`](state.md), per-module parity in
+> (the MIDI 1.0 gaps), 2.9.2 (UMP system messages), 2.9.3 (SysEx content) and 2.9.4 (MIDI-CI)
+> are done. Live state is in [`state.md`](state.md), per-module parity in
 > [`port-audit.md`](port-audit.md), and each module's decisions in
 > [`docs/decisions/`](../decisions/).
 >
@@ -44,9 +44,6 @@
 
 ## 2.9.x — MIDI completeness (ADRs 012–015)
 
-- **2.9.4 — MIDI-CI.** Discovery and profile configuration, with the MPE profile and
-  negotiated per-note controllers (ADRs 014, 015). MIDI-CI messages are universal SysEx,
-  which 2.9.3's catalogue reads.
 - **2.9.5 — Close-out sweep.**
 
 ## 2.10.x — Phase-vocoder quality (ADRs 008, 009)

@@ -7,6 +7,94 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.9.4] — MIDI-CI: discovery and profile configuration, and the MPE Profile
+
+The fifth release of the 2.9.x MIDI line (ADR 020, new; ADR 015 amended). Devices can
+find each other and agree on a profile with MIDI Capability Inquiry. An MPE receiver can
+be set up through the MIDI-CI MPE Profile, which replaces MPE 1.x's MCM, and says which
+expression controllers it takes.
+
+No dependency or toolchain change (cyrius 6.7.18). One new module, `src/midi_ci.cyr`, and
+one new suite.
+
+**81 suites, 5,806 assertions, all green headless** (2.9.3: 80 / 5,531).
+
+### Added — a MIDI-CI codec (ADR 020)
+
+- **Writers for every discovery and profile configuration message of MIDI-CI 1.2:**
+  - discovery and its reply, endpoint inquiry and reply, invalidate MUID, ACK and NAK;
+  - profile inquiry and reply, set profile on / off, the enabled / disabled / added /
+    removed reports, details inquiry and reply, and profile specific data.
+
+  They write the SysEx payload, for `sysex_write` or UMP SysEx7. Discovery takes 2.9.3's
+  `DhSysexIdentity`.
+- **`dhvani_ci_read(data, n, msg)`** reads any of them into a `DhCiMsg`.
+  - Version 1 messages read without the fields version 2 added. A later version's extra
+    fields are skipped.
+  - A reserved version bit is `DH_CI_ERR_VERSION`, with the header still read, so the
+    receiver can answer with NAK 0x02.
+  - Property exchange and process inquiry messages read as headers.
+- **Helpers:** MUID checks and `dhvani_ci_muid(x)` (the caller supplies the randomness),
+  and profile IDs as one integer, with `DH_CI_PROFILE_MPE` = 7E 31 00 01 01.
+
+### Added — the MPE Profile (ADRs 015, 020)
+
+- **`dhvani_mpe_rx_profile_on(rx, channels)` / `_off`.** The profile's zone is manager
+  channel 1 and up to 15 members. In it:
+  - pitch-bend sensitivity starts at 48 everywhere and is set on the manager for the whole
+    zone;
+  - the MCM and CC124–127 are ignored;
+  - `dhvani_mpe_rx_set_mono` sets the device's chosen channel response.
+- **`dhvani_ci_mpe_respond(rx, muid, data, n, out, lens)`** answers MIDI-CI for the
+  receiver: profile inquiries, details inquiries (the channel count, and the features),
+  and Set Profile On / Off with their reports, NAKing what it cannot do.
+- **The negotiated controllers:** the features reply says pitch bend, channel pressure and
+  CC74. The 14-bit bipolar alternatives are not taken; MIDI 2.0 per-note controllers are
+  outside the profile. `dhvani_ci_mpe_response_write` sends the Channel Response Type
+  Notification.
+
+### Changed
+
+- **`dhvani_mpe_rx_set_zone` on the lower zone ends the MPE Profile,** as does an upper
+  zone taking its channels. The zone becomes an MPE 1.x zone, with its ranges.
+
+### Tests
+
+- **+275 assertions:**
+  - `tests/midi_ci.tcyr` (225), a new suite:
+    - every message's bytes, worked by hand from the spec's tables;
+    - version 1 and later messages;
+    - the reader's and writers' refusals;
+    - payloads framed for MIDI 1.0 and assembled from UMP SysEx7;
+    - the MPE Profile negotiation of M2-120 appendix A, run through the responder.
+  - `tests/mpe.tcyr` +50 (526), in `mpe_profile_2_9_4`: the profile zone's sensitivity,
+    MCM, mode messages, channel response, an MPE 1.x upper zone beside it, and how it
+    ends.
+- **The new tests need API that 2.9.3 does not have;** 2.9.3's MPE tests pass unchanged.
+- **Mutation check: 96 mutants, all caught.**
+  - The first run left six. Five were test gaps, now closed:
+    - a fifth profile-ID byte out of range;
+    - a 17-byte product ID that was refused for its zero bytes before its length;
+    - an Added report with channels;
+    - and two responder cases each stopped by an earlier check: a reserved responder MUID
+      to which the message is addressed, and a message from the responder's own MUID to
+      it.
+  - **The sixth was a redundant check,** now removed: the responder's range check on the
+    channel count, which `rx_profile_on` makes itself.
+  - Walking the mutant list before the run found two more redundant checks, also removed:
+    a negative-channel guard in the profile zone check, and the responder's copy of it.
+  - One mutant is caught by a crash on the path it broke: a missing null check
+    dereferences the null.
+
+### Bench
+
+- **The changed MPE paths are within noise of 2.9.3** (`BENCHMARKS.md`, 2.9.4). The A/B
+  ran three trees back to back per round: 2.9.3, 2.9.4, and 2.9.4 without `midi_ci.cyr`.
+  A first two-tree A/B read every row, untouched ones included, about 3% slower in 2.9.4.
+  That was drift between batches, gone when the trees run back to back.
+- **New rows:** `ci discovery read`, 190 ns; `ci mpe respond`, 316 ns to answer a details
+  inquiry.
+
 ## [2.9.3] — SysEx content: the Mixed Data Set, the universal SysEx catalogue, device inquiry
 
 The fourth release of the 2.9.x MIDI line (ADR 014 amended). The UMP assembler takes the

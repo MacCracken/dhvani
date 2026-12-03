@@ -78,6 +78,7 @@ modules = [
     "src/midi_routing.cyr",
     "src/midi_v2.cyr",
     "src/sysex.cyr",            # 2.5.2: SysEx framing, UMP SysEx7 / SysEx8 (midi_v2)
+    "src/midi_ci.cyr",          # 2.9.4: MIDI-CI discovery + profile configuration, the MPE Profile (sysex + mpe)
     "src/translate.cyr",
     "src/graph.cyr",
     "src/graph_nodes.cyr",      # 2.8.2: graph-node forms of the streaming processors (graph + each processor)

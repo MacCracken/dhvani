@@ -5,6 +5,22 @@
 
 ## Version
 
+**2.9.4** — **MIDI-CI** (ADR 020, new; ADR 015 amended), the fifth release of the 2.9.x
+MIDI line.
+- **A MIDI-CI 1.2 codec** in `src/midi_ci.cyr`:
+  - writers for every discovery and profile configuration message;
+  - one reader (`ci_read` into `DhCiMsg`), with version 1 / later rules and NAK-able
+    version errors;
+  - MUID and profile ID helpers.
+- **The MPE Profile:**
+  - `mpe_rx_profile_on` / `_off` enable the profile's zone: manager channel 1,
+    sensitivity 48 set on the manager, MCM and CC124–127 ignored, `rx_set_mono`;
+  - `ci_mpe_respond` answers profile inquiries, details (channels and features: pitch
+    bend, channel pressure and CC74, no bipolar alternatives) and Set On / Off.
+- +275 assertions (`tests/midi_ci.tcyr` 225, a new suite; mpe +50). 96 mutants, all
+  caught. The MPE paths are within noise of 2.9.3. Answering a details inquiry takes
+  316 ns.
+
 **2.9.3** — **SysEx content** (ADR 014 amended), the fourth release of the 2.9.x MIDI
 line.
 - **The UMP Mixed Data Set:**
@@ -517,6 +533,9 @@ externalized from the dist like the Wave F siblings; stdlib gained only `hashmap
 (the dictionary `map_*`) — not `mmap`/`bayan` (unreachable, DCE-prune). Parity `tests/g2p.tcyr` (14 one-for-one) +
 `tests/bundle_g2p.tcyr`. **Full CI suite: 1692 assertions across 64 top-level
 suites, all green on 6.4.12** (+ `tests/hw/device.tcyr`, HW-gated, excluded from CI).
+**As of 2.9.4: 81 suites green on 6.7.18**: 5,806 assertions headless (the CI shape).
+- New since 2.9.3, +275: `tests/midi_ci.tcyr` (225, a new suite), mpe +50 (526).
+
 **As of 2.9.3: 80 suites green on 6.7.18**: 5,531 assertions headless (the CI shape).
 - New since 2.9.2, +148: sysex +148 (252).
 
@@ -659,8 +678,8 @@ Per-module parity ledger + conventions: [`port-audit.md`](port-audit.md).
 
 One `tests/<module>.tcyr` per ported module, each Rust `#[test]` ported one-for-one
 (serde round-trip + Display tests dropped), plus the integration / dsp-reference /
-proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **80 suites, 5,531
-assertions headless** (5,383 at 2.9.2, 5,307 at 2.9.1, 5,062 at 2.9.0, 4,839 at 2.8.3, 4,634 at 2.8.2, 4,523 at 2.8.1, 4,372 at 2.8.0, 4,306 at 2.7.2, 4,165 at 2.7.1, 4,153 at 2.7.0, 4,137 at 2.6.3, 4,005 at 2.6.2, 3,911 at 2.6.1, 3,809 at 2.6.0, 3,715 at 2.5.3, 3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
+proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **81 suites, 5,806
+assertions headless** (5,531 at 2.9.3, 5,383 at 2.9.2, 5,307 at 2.9.1, 5,062 at 2.9.0, 4,839 at 2.8.3, 4,634 at 2.8.2, 4,523 at 2.8.1, 4,372 at 2.8.0, 4,306 at 2.7.2, 4,165 at 2.7.1, 4,153 at 2.7.0, 4,137 at 2.6.3, 4,005 at 2.6.2, 3,911 at 2.6.1, 3,809 at 2.6.0, 3,715 at 2.5.3, 3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
 tests, dropped while only the scalar path existed, are ported since 2.3.2.
 
 ## Next
@@ -685,8 +704,8 @@ nodes that report their latency live. 2.8.3 closed the line with its sweep. 2.9.
 extras, opened the 2.9.x MIDI line; 2.9.1 filled the MIDI 1.0 gaps (Modes 3 / 4, data
 increment / decrement, reverse-play MTC, MTC cueing and user bits), 2.9.2 put the system
 messages on UMP, and 2.9.3 added SysEx content (the Mixed Data Set, the universal SysEx
-catalogue, device inquiry). Next is **2.9.4, MIDI-CI** (discovery and profile
-configuration, with the MPE profile).
+catalogue, device inquiry), and 2.9.4 added MIDI-CI (discovery, profile configuration, the
+MPE Profile). Next is **2.9.5, the 2.9.x close-out sweep**.
 
 Waiting on something outside dhvani (2.x.x):
 - `voice_synth/bhava_bridge`, until bhava ports;

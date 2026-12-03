@@ -1026,5 +1026,100 @@ dhvani_mpe_rx_short(dz, 0xB2, 101, 127);
 dhvani_mpe_rx_short(dz, 0xB2, 100, 127);
 assert_eq(dhvani_mpe_rx_short(dz, 0xB2, 96, 0), DH_MPE_RX_IGNORED, "no RPN on a member: ignored");
 
+# ---- mpe_profile_2_9_4 ----
+test_group("mpe_profile_2_9_4");
+# M2-120-UM v2.0.3: the profile's zone has its manager on the lowest channel (here channel
+# 1); pitch-bend sensitivity starts at 48 for all of it and is set on the manager only
+# (3.5); the MCM gives way to the profile (2.2); CC124..127 are not answered (4.7); the
+# device chooses mono or poly (3.6); leaving MPE stops notes and rests controls (3.3)
+var pf_vm = dhvani_voice_manager_new(16, DH_STEAL_OLDEST);
+var pf = dhvani_mpe_rx_new(pf_vm);
+assert_eq(dhvani_mpe_rx_profile(pf), 0, "the profile starts off");
+assert_eq(dhvani_mpe_rx_profile_on(pf, 1), DH_MPE_ERR_ARG, "1 channel refused");
+assert_eq(dhvani_mpe_rx_profile_on(pf, 17), DH_MPE_ERR_ARG, "17 refused");
+var pf_note = dhvani_voice_manager_voice(pf_vm, dhvani_mpe_rx_short(pf, 0x90, 50, 90));
+assert_eq(dhvani_mpe_rx_profile_on(pf, 6), 0, "6 channels");
+assert_eq(dhvani_mpe_rx_profile(pf), 6, "the profile has 6");
+assert_eq(dhvani_mpe_rx_zone_members(pf, DH_MPE_ZONE_LOWER), 5, "the lower zone: 5 members");
+assert_eq(dhvani_voice_state(pf_note), DH_VOICE_STATE_RELEASING, "channel 1's note stopped as it entered MPE");
+var pf_ok = 1;
+var pf_c = 0;
+while (pf_c < 6) { if (f64_eq(dhvani_mpe_rx_bend_range(pf, pf_c), 48.0) == 0) { pf_ok = 0; } pf_c = pf_c + 1; }
+assert_eq(pf_ok, 1, "manager and members at 48 (an MCM gives the manager 2)");
+assert_eq(dhvani_mpe_rx_bend_range(pf, 6), 2.0, "channel 7, outside, at 2");
+# pitch-bend sensitivity: the manager's applies to all; a member's is ignored
+assert_eq(rpn(pf, 3, 0, 0, 12), DH_MPE_RX_IGNORED, "RPN 0 on a member: ignored");
+assert_eq(dhvani_mpe_rx_bend_range(pf, 3), 48.0, "the member keeps 48");
+assert_eq(rpn(pf, 0, 0, 0, 24), DH_MPE_RX_DONE, "RPN 0 on the manager");
+pf_ok = 1;
+pf_c = 0;
+while (pf_c < 6) { if (f64_eq(dhvani_mpe_rx_bend_range(pf, pf_c), 24.0) == 0) { pf_ok = 0; } pf_c = pf_c + 1; }
+assert_eq(pf_ok, 1, "the whole zone at 24");
+dhvani_mpe_rx_short(pf, 0xB0, 96, 0);
+assert_eq(dhvani_mpe_rx_bend_range(pf, 5), 25.0, "a data increment on the manager: the zone at 25");
+# a manager bend and a member bend add, at the same range (M2-120 C.3)
+var pf_v = dhvani_voice_manager_voice(pf_vm, dhvani_mpe_rx_short(pf, 0x92, 60, 100));
+dhvani_mpe_rx_short(pf, 0xE0, 0x7F, 0x7F);
+dhvani_mpe_rx_short(pf, 0xE2, 0x7F, 0x7F);
+assert_eq(dhvani_mpe_rx_voice_semitones(pf, pf_v), 50.0, "+1 x 25 on each: 50 semitones");
+# the MCM and the mode messages
+assert_eq(rpn(pf, 0, 0, 6, 3), DH_MPE_RX_IGNORED, "an MCM on channel 1: ignored");
+assert_eq(rpn(pf, 15, 0, 6, 3), DH_MPE_RX_IGNORED, "an MCM on channel 16: ignored too");
+var pf_z = dhvani_mpe_rx_zone_members(pf, DH_MPE_ZONE_LOWER) * 100;
+assert_eq(pf_z + dhvani_mpe_rx_zone_members(pf, DH_MPE_ZONE_UPPER), 500,
+  "the zones as they were");
+assert_eq(dhvani_mpe_rx_short(pf, 0xB1, 126, 0), DH_MPE_RX_IGNORED, "Mono On on channel 2: ignored");
+assert_eq(dhvani_mpe_rx_is_mono(pf, 1), 0, "channel 2 stays poly");
+assert_eq(dhvani_mpe_rx_short(pf, 0xB1, 127, 0), DH_MPE_RX_IGNORED, "Poly On: ignored");
+assert_eq(dhvani_mpe_rx_short(pf, 0xB0, 124, 0), DH_MPE_RX_IGNORED, "Omni Off on the manager: ignored");
+assert_eq(dhvani_mpe_rx_short(pf, 0xB9, 126, 0), DH_MPE_RX_DONE, "Mono On on channel 10, outside: as before");
+# the device chooses the channel response
+assert_eq(dhvani_mpe_rx_set_mono(pf, 2), DH_MPE_ERR_ARG, "mono 2");
+assert_eq(dhvani_mpe_rx_set_mono(pf, 1), 0, "monophonic");
+assert_eq(dhvani_mpe_rx_is_mono(pf, 1) + dhvani_mpe_rx_is_mono(pf, 5), 2, "members 2 and 6 mono");
+assert_eq(dhvani_mpe_rx_is_mono(pf, 0), 0, "the manager is not");
+assert_eq(dhvani_voice_state(pf_v), DH_VOICE_STATE_ACTIVE, "the note keeps sounding");
+var pf_s2 = dhvani_mpe_rx_short(pf, 0x92, 62, 100);
+assert_eq(dhvani_voice_state(pf_v), DH_VOICE_STATE_RELEASING, "a new note on its channel stops it");
+assert(pf_s2 >= 0, "and sounds");
+assert_eq(dhvani_mpe_rx_short(pf, 0xC2, 9, 0), DH_MPE_RX_PASS, "a member's program change in mono: the caller's");
+dhvani_mpe_rx_set_mono(pf, 0);
+assert_eq(dhvani_mpe_rx_short(pf, 0xC2, 9, 0), DH_MPE_RX_IGNORED, "in poly: ignored (M2-120 4.6)");
+# off: the zone leaves MPE
+var pf_v3 = dhvani_voice_manager_voice(pf_vm, dhvani_mpe_rx_short(pf, 0x94, 64, 100));
+assert_eq(dhvani_mpe_rx_profile_off(pf), 6, "off: it had 6 channels");
+assert_eq(dhvani_mpe_rx_profile(pf), 0, "the profile is off");
+assert_eq(dhvani_mpe_rx_zone_members(pf, DH_MPE_ZONE_LOWER), 0, "the zone too");
+assert_eq(dhvani_voice_state(pf_v3), DH_VOICE_STATE_RELEASING, "its notes stopped (M2-120 3.3)");
+assert_eq(dhvani_mpe_rx_bend_range(pf, 3), 2.0, "its channels at 2, outside MPE");
+assert_eq(dhvani_mpe_rx_profile_off(pf), 0, "off again: 0");
+assert_eq(dhvani_mpe_rx_set_mono(pf, 1), DH_MPE_ERR_ARG, "set_mono with the profile off");
+# an MPE 1.x upper zone beside it keeps the MPE 1.x rules
+var pu = dhvani_mpe_rx_new(0);
+dhvani_mpe_rx_set_zone(pu, DH_MPE_ZONE_UPPER, 4);
+dhvani_mpe_rx_profile_on(pu, 4);
+assert_eq(dhvani_mpe_rx_zone_members(pu, DH_MPE_ZONE_UPPER), 4, "the upper zone (11..14) is left alone");
+assert_eq(rpn(pu, 12, 0, 0, 30), DH_MPE_RX_DONE, "RPN 0 on an upper member: taken, MPE 1.x");
+assert_eq(dhvani_mpe_rx_bend_range(pu, 14), 30.0, "its zone's members at 30");
+assert_eq(dhvani_mpe_rx_bend_range(pu, 2), 48.0, "the profile's at 48");
+assert_eq(dhvani_mpe_rx_short(pu, 0xBB, 126, 0), DH_MPE_RX_DONE, "Mono On on the upper basic channel: taken");
+# a profile on a count that overlaps the upper zone shrinks it, as the newer zone
+dhvani_mpe_rx_profile_on(pu, 14);
+assert_eq(dhvani_mpe_rx_zone_members(pu, DH_MPE_ZONE_UPPER), 1, "14 channels: the upper zone down to 1");
+# configuring the lower zone directly ends the profile; the upper one does not, unless it
+# takes the lower zone's channels
+dhvani_mpe_rx_profile_on(pu, 6);
+dhvani_mpe_rx_set_zone(pu, DH_MPE_ZONE_UPPER, 5);
+assert_eq(dhvani_mpe_rx_profile(pu), 6, "an upper zone of 5 beside it: the profile stays");
+dhvani_mpe_rx_set_zone(pu, DH_MPE_ZONE_UPPER, 12);
+assert_eq(dhvani_mpe_rx_profile(pu), 0, "an upper zone of 12 takes its channels: the profile ends");
+dhvani_mpe_rx_profile_on(pu, 6);
+dhvani_mpe_rx_set_zone(pu, DH_MPE_ZONE_LOWER, 5);
+assert_eq(dhvani_mpe_rx_profile(pu), 0, "set_zone on the lower zone: an MPE 1.x zone again");
+assert_eq(dhvani_mpe_rx_bend_range(pu, 0), 2.0, "its manager at 2, as an MCM sets it");
+dhvani_mpe_rx_profile_on(pu, 6);
+dhvani_mpe_rx_reset(pu);
+assert_eq(dhvani_mpe_rx_profile(pu), 0, "reset: off");
+
 var rc = assert_summary();
 syscall(60, rc);

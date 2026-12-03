@@ -132,6 +132,44 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.9.4 — MIDI-CI (A/B, two new rows)
+
+The MPE receiver gained the profile's checks on its RPN, MCM and mode-message paths, which
+no bench row takes, and the bundle gained `midi_ci.cyr`. The A/B is three trees on 2.9.3's
+bench file, run back to back in each of two rounds:
+- the 2.9.3 bundle (commit f4b1157, the release);
+- 2.9.4's;
+- 2.9.4's without `midi_ci.cyr`, to tell the module's presence from the receiver's changes.
+
+Each cell is the better round's minimum.
+
+| row | 2.9.3 | 2.9.4 | 2.9.4 / 2.9.3 | without `midi_ci` / 2.9.3 |
+|-----|------:|------:|------:|------:|
+| `mpe rx 64 expr msgs` | 8.472 µs | 8.476 µs | 1.00 | 1.02 |
+| `mpe 15-note chord rt` | 13.921 µs | 13.546 µs | 0.97 | 0.99 |
+| `mpe rac zone of 15` | 688 ns | 668 ns | 0.97 | 0.99 |
+| `mpe mode 4 64 notes` | 21.297 µs | 21.272 µs | 1.00 | 1.01 |
+| `mpe legato 64 notes` | 8.143 µs | 8.193 µs | 1.01 | 1.02 |
+| `sysex 1.0 rx 1 KB` | 9.558 µs | 9.440 µs | 0.99 | 1.00 |
+| `ump sysex8 1 KB rt` | 22.185 µs | 22.301 µs | 1.01 | 1.00 |
+| every row, median of 63 | | | 0.99 | 1.01 |
+
+- **No changed path costs anything measurable.**
+- **A two-tree A/B showed a uniform shift, which was drift.** The first two-tree A/B, old
+  run before new, read every row about 3% slower in 2.9.4: the median over all 63 rows was
+  +3.3%, the untouched SMF, stretch and denoise rows included. Reversing the order for two
+  more rounds did not move it, and with dead code eliminated it shrank to +1.6%. Run three
+  trees back to back per round, it is gone (−0.8%). That is drift between batches, not
+  2.9.4.
+
+The two rows below are new in 2.9.4. Each figure is the minimum of one run of the full
+file:
+
+| row | 2.9.4 |
+|-----|------:|
+| `ci discovery read` (a Reply to Discovery read into a `DhCiMsg`) | 190 ns |
+| `ci mpe respond` (an MPE Profile details inquiry answered: read, the reply written) | 316 ns |
+
 ## 2.9.3 — SysEx content (A/B, two new rows)
 
 The UMP assembler checks for a Mixed Data Set before it reads a SysEx packet; the rest is

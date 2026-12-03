@@ -1,0 +1,1040 @@
+# midi_ci.cyr -- MIDI Capability Inquiry (MIDI-CI v1.2): discovery and profile configuration,
+# and the MPE Profile answered for an MPE receiver. New in 2.9.4; rust-old has no MIDI-CI, so
+# there is no oracle. The references are the MMA / AMEI specifications M2-101-UM v1.2
+# (MIDI-CI), M2-102-U v1.1 (Common Rules for MIDI-CI Profiles) and M2-120-UM v2.0.3 (the
+# MIDI-CI Profile for MPE). Design: docs/decisions/020-midi-ci.md.
+# L2: deps error + sysex (identity, manufacturer IDs) + mpe (the MPE Profile's receiver).
+#
+# A MIDI-CI message is a universal non-real-time SysEx: its payload (the bytes between F0
+# and F7, which both SysEx assemblers give and which UMP carries without them) is
+#   7E dev 0D sub2 version src(4) dst(4) data...
+# dev addresses a MIDI channel (00..0F), a group (7E) or a function block (7F); src and dst
+# are 28-bit MUIDs, LSB first in 7-bit bytes; version is 0x02 here (v1.2). Writers write
+# that payload (frame it with sysex_write, or send it with ump_sysex7_encode_into); the
+# reader takes it. Covered: the management messages (discovery and its reply, endpoint
+# inquiry and reply, invalidate MUID, ACK, NAK) and every profile configuration message.
+# Property exchange and process inquiry are read as headers only.
+#
+# Versions (M2-101 5.3, 5.4): a message of version 1 lacks the fields version 2 added (they
+# read as -1); a message of a later version than 2 may carry fields after the known ones,
+# which are not read; a version with a reserved bit set (bits 4..6), or 0, is
+# DH_CI_ERR_VERSION, which a receiver answers with a NAK of status 0x02.
+
+# ---- message types (sub-ID #2) ----
+var DH_CI_PROFILE_INQUIRY = 0x20;
+var DH_CI_PROFILE_REPLY = 0x21;
+var DH_CI_SET_PROFILE_ON = 0x22;
+var DH_CI_SET_PROFILE_OFF = 0x23;
+var DH_CI_PROFILE_ENABLED = 0x24;
+var DH_CI_PROFILE_DISABLED = 0x25;
+var DH_CI_PROFILE_ADDED = 0x26;
+var DH_CI_PROFILE_REMOVED = 0x27;
+var DH_CI_DETAILS_INQUIRY = 0x28;
+var DH_CI_DETAILS_REPLY = 0x29;
+var DH_CI_PROFILE_DATA = 0x2F;
+var DH_CI_DISCOVERY = 0x70;
+var DH_CI_DISCOVERY_REPLY = 0x71;
+var DH_CI_ENDPOINT_INQUIRY = 0x72;
+var DH_CI_ENDPOINT_REPLY = 0x73;
+var DH_CI_ACK = 0x7D;
+var DH_CI_INVALIDATE = 0x7E;
+var DH_CI_NAK = 0x7F;
+
+# ---- addressing, MUIDs, versions ----
+var DH_CI_VERSION = 0x02;              # the message format version written (MIDI-CI v1.2)
+var DH_CI_BROADCAST = 0x0FFFFFFF;      # the broadcast MUID
+var DH_CI_TO_GROUP = 0x7E;             # device ID: the whole group
+var DH_CI_TO_FBLOCK = 0x7F;            # device ID: the whole function block
+var DH_CI_CAT_PROFILES = 0x04;         # discovery's category bitmap: profile configuration
+var DH_CI_CAT_PROPERTIES = 0x08;       # property exchange
+var DH_CI_CAT_PROCESS = 0x10;          # process inquiry
+
+# ---- ACK / NAK status codes (M2-101 tables 14, 16) ----
+var DH_CI_STATUS_OK = 0x00;            # ACK / NAK
+var DH_CI_NAK_UNSUPPORTED = 0x01;      # message not supported
+var DH_CI_NAK_VERSION = 0x02;          # version not supported
+var DH_CI_NAK_NOT_IN_USE = 0x03;       # channel / group / function block not in use
+var DH_CI_NAK_PROFILE = 0x04;          # profile not supported on that address
+var DH_CI_NAK_MALFORMED = 0x41;        # message was malformed
+
+# ---- profiles ----
+# a profile ID's 5 bytes as one integer, byte 1 in bits 32..38: the MPE Profile is
+# 7E 31 00 01 01 (standard, bank 0x31, number 0, version 1, level 1)
+var DH_CI_PROFILE_MPE = 0x7E31000101;
+var DH_CI_TARGET_CHANNELS = 0x00;      # details inquiry target: number of channels (M2-102)
+var DH_CI_MPE_TARGET_FEATURES = 0x01;  # the MPE Profile's: optional features (M2-120 3.7)
+
+# ---- reader results ----
+var DH_CI_ERR_MESSAGE = (0 - 501);     # not a MIDI-CI message, or malformed
+var DH_CI_ERR_VERSION = (0 - 502);     # a reserved version bit, or version 0
+var DH_CI_ERR_ARG = (0 - 503);         # a writer's argument out of range
+
+var _dh_ci_one[8];                     # a one-byte field
+var _dh_ci_four[8];                    # a four-byte field
+var _dh_ci_rmsg = 0;                   # the responder's message, made at its first call
+
+# ================================================================
+# Field helpers
+# ================================================================
+
+# ci_muid_valid(m) -- 1 iff m is a MUID a device can have: 0x0000000..0x0FFFFEFF (0x0FFFFF00 ..
+# 0x0FFFFFFE are reserved, 0x0FFFFFFF is the broadcast MUID).
+#must_use
+fn dhvani_ci_muid_valid(m) {
+    if (m < 0) { return 0; }
+    if (m > 0x0FFFFEFF) { return 0; }
+    return 1;
+}
+
+# ci_muid(x) -- a valid MUID from any 64-bit number (x mod 0x0FFFFF00): the caller brings
+# the randomness a MUID needs (M2-101 3.3.1, appendix A).
+#must_use
+fn dhvani_ci_muid(x) {
+    var m = x % 0x0FFFFF00;
+    if (m < 0) { m = m + 0x0FFFFF00; }
+    return m;
+}
+
+# 1 iff m is a valid MUID or the broadcast MUID
+fn dh_ci_dst_ok(m) {
+    if (m == DH_CI_BROADCAST) { return 1; }
+    return dhvani_ci_muid_valid(m);
+}
+
+# 1 iff d is a device ID MIDI-CI uses: a channel 00..0F, a group 7E, a function block 7F
+fn dh_ci_device_ok(d) {
+    if (d >= 0) { if (d <= 0x0F) { return 1; } }
+    if (d == DH_CI_TO_GROUP) { return 1; }
+    if (d == DH_CI_TO_FBLOCK) { return 1; }
+    return 0;
+}
+
+# 1 iff v is a data byte, 0..127.
+fn dh_ci_data_ok(v) {
+    if (v < 0) { return 0; }
+    if (v > 0x7F) { return 0; }
+    return 1;
+}
+
+# the k 7-bit bytes of v at p, LSB first
+fn dh_ci_put(p, v, k) {
+    var i = 0;
+    while (i < k) { store8(p + i, (v >> (7 * i)) & 0x7F); i = i + 1; }
+    return k;
+}
+
+# the k 7-bit bytes at p, LSB first, as one number
+fn dh_ci_get(p, k) {
+    var v = 0;
+    var i = k - 1;
+    while (i >= 0) { v = (v << 7) | (load8(p + i) & 0x7F); i = i - 1; }
+    return v;
+}
+
+# ci_profile_id(b1, b2, b3, b4, b5) -- a profile ID's five bytes as one integer (b1 in bits
+# 32..38); -1 for a byte outside 0..127. A standard profile is 7E bank number version
+# level; a manufacturer's starts with its SysEx ID (1 byte and 00 00, or 00 b1 b2).
+#must_use
+fn dhvani_ci_profile_id(b1, b2, b3, b4, b5) {
+    if (dh_ci_data_ok(b1) == 0) { return 0 - 1; }
+    if (dh_ci_data_ok(b2) == 0) { return 0 - 1; }
+    if (dh_ci_data_ok(b3) == 0) { return 0 - 1; }
+    if (dh_ci_data_ok(b4) == 0) { return 0 - 1; }
+    if (dh_ci_data_ok(b5) == 0) { return 0 - 1; }
+    return (b1 << 32) | (b2 << 24) | (b3 << 16) | (b4 << 8) | b5;
+}
+
+# ci_profile_byte(id, i) -- byte i (1..5) of a profile ID; -1 for i outside 1..5.
+#must_use
+fn dhvani_ci_profile_byte(id, i) {
+    if (i < 1) { return 0 - 1; }
+    if (i > 5) { return 0 - 1; }
+    return (id >> (8 * (5 - i))) & 0x7F;
+}
+
+# 1 iff id is a profile ID: five 7-bit bytes
+fn dh_ci_profile_ok(id) {
+    if (id < 0) { return 0; }
+    if (id > 0x7F7F7F7F7F) { return 0; }
+    if ((id & 0x8080808080) != 0) { return 0; }
+    return 1;
+}
+
+# a profile ID's five bytes at p, in order
+fn dh_ci_profile_put(p, id) {
+    var i = 0;
+    while (i < 5) { store8(p + i, (id >> (8 * (4 - i))) & 0x7F); i = i + 1; }
+    return 5;
+}
+
+# the profile ID at p
+fn dh_ci_profile_get(p) {
+    var id = 0;
+    var i = 0;
+    while (i < 5) { id = (id << 8) | (load8(p + i) & 0x7F); i = i + 1; }
+    return id;
+}
+
+# a manufacturer ID (as sysex_id gives it) in MIDI-CI's 3-byte form at p: a 1-byte ID as
+# ID 00 00, an extended one as 00 b1 b2 (M2-101 5.5.1)
+fn dh_ci_mfr_put(p, mfr) {
+    if (mfr <= 0x7F) {
+        store8(p, mfr); store8(p + 1, 0); store8(p + 2, 0);
+        return 3;
+    }
+    store8(p, 0); store8(p + 1, (mfr >> 8) & 0x7F); store8(p + 2, mfr & 0x7F);
+    return 3;
+}
+
+# the 3-byte manufacturer ID at p, as sysex_id gives it; -1 for a 1-byte ID whose two pad
+# bytes are not 0
+fn dh_ci_mfr_get(p) {
+    var b0 = load8(p) & 0x7F;
+    if (b0 != 0) {
+        if ((load8(p + 1) & 0x7F) != 0) { return 0 - 1; }
+        if ((load8(p + 2) & 0x7F) != 0) { return 0 - 1; }
+        return b0;
+    }
+    return 0x10000 | ((load8(p + 1) & 0x7F) << 8) | (load8(p + 2) & 0x7F);
+}
+
+# the 13-byte header 7E dev 0D sub2 version src dst at p
+fn dh_ci_head(p, device, sub2, src, dst) {
+    store8(p, 0x7E);
+    store8(p + 1, device);
+    store8(p + 2, 0x0D);
+    store8(p + 3, sub2);
+    store8(p + 4, DH_CI_VERSION);
+    dh_ci_put(p + 5, src, 4);
+    dh_ci_put(p + 9, dst, 4);
+    return 13;
+}
+
+# 1 iff a header's device, source and destination may be written
+fn dh_ci_head_ok(device, src, dst) {
+    if (dh_ci_device_ok(device) == 0) { return 0; }
+    if (dhvani_ci_muid_valid(src) == 0) { return 0; }
+    if (dh_ci_dst_ok(dst) == 0) { return 0; }
+    return 1;
+}
+
+# 1 iff the n bytes at data are data bytes (n 0, or data not null)
+fn dh_ci_bytes_ok(data, n) {
+    if (n < 0) { return 0; }
+    if (n == 0) { return 1; }
+    if (data == 0) { return 0; }
+    var i = 0;
+    while (i < n) {
+        if ((load8(data + i) & 0xFF) > 0x7F) { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+
+# 1 iff the identity's fields fit discovery: a manufacturer ID 01..7D or extended, family
+# and model 0..16383, four 7-bit revision bytes
+fn dh_ci_ident_ok(id) {
+    if (id == 0) { return 0; }
+    if (dh_sysex_mfr_ok(DhSysexIdentity_mfr(id)) == 0) { return 0; }
+    var f = DhSysexIdentity_family(id);
+    var m = DhSysexIdentity_member(id);
+    if (f < 0) { return 0; }
+    if (f > 16383) { return 0; }
+    if (m < 0) { return 0; }
+    if (m > 16383) { return 0; }
+    var r = DhSysexIdentity_revision(id);
+    if (r < 0) { return 0; }
+    if (r > 0x7F7F7F7F) { return 0; }
+    if ((r & 0x80808080) != 0) { return 0; }
+    return 1;
+}
+
+# discovery's device fields at p: manufacturer (3), family (2), model (2), revision (4),
+# categories (1), maximum SysEx size (4)
+fn dh_ci_device_put(p, ident, categories, max_sysex) {
+    dh_ci_mfr_put(p, DhSysexIdentity_mfr(ident));
+    dh_ci_put(p + 3, DhSysexIdentity_family(ident), 2);
+    dh_ci_put(p + 5, DhSysexIdentity_member(ident), 2);
+    var r = DhSysexIdentity_revision(ident);
+    store8(p + 7, (r >> 24) & 0x7F);
+    store8(p + 8, (r >> 16) & 0x7F);
+    store8(p + 9, (r >> 8) & 0x7F);
+    store8(p + 10, r & 0x7F);
+    store8(p + 11, categories);
+    dh_ci_put(p + 12, max_sysex, 4);
+    return 16;
+}
+
+# 1 iff categories and the maximum SysEx size fit discovery (the size at least 128, M2-101
+# 5.5.3, and 28 bits)
+fn dh_ci_caps_ok(categories, max_sysex) {
+    if (dh_ci_data_ok(categories) == 0) { return 0; }
+    if (max_sysex < 128) { return 0; }
+    if (max_sysex > 0x0FFFFFFF) { return 0; }
+    return 1;
+}
+
+# ================================================================
+# Writers: each writes a payload at p and returns its length, or DH_CI_ERR_ARG with nothing
+# written. src is the writer's MUID (valid); dst a valid MUID or DH_CI_BROADCAST.
+# ================================================================
+
+# ci_discovery_write(p, src, ident, categories, max_sysex, path) -- Discovery (0x70), to every
+# device (device 7F, destination broadcast). ident (a DhSysexIdentity) gives manufacturer,
+# family, model (its member code) and revision; categories the DH_CI_CAT_* bits supported;
+# max_sysex the largest SysEx the device takes (128 or more); path the output path ID
+# (0..127; 0 with one output). 30 bytes.
+fn dhvani_ci_discovery_write(p, src, ident, categories, max_sysex, path) {
+    if (dhvani_ci_muid_valid(src) == 0) { return DH_CI_ERR_ARG; }
+    if (dh_ci_ident_ok(ident) == 0) { return DH_CI_ERR_ARG; }
+    if (dh_ci_caps_ok(categories, max_sysex) == 0) { return DH_CI_ERR_ARG; }
+    if (dh_ci_data_ok(path) == 0) { return DH_CI_ERR_ARG; }
+    dh_ci_head(p, DH_CI_TO_FBLOCK, DH_CI_DISCOVERY, src, DH_CI_BROADCAST);
+    dh_ci_device_put(p + 13, ident, categories, max_sysex);
+    store8(p + 29, path);
+    return 30;
+}
+
+# ci_discovery_reply_write(p, src, dst, ident, categories, max_sysex, path, fblock) -- Reply
+# to Discovery (0x71), to the initiator dst: the same device fields, the output path ID the
+# discovery carried, and the function block (0..126, or 7F for none). 31 bytes.
+fn dhvani_ci_discovery_reply_write(p, src, dst, ident, categories, max_sysex, path, fblock) {
+    if (dh_ci_head_ok(DH_CI_TO_FBLOCK, src, dst) == 0) { return DH_CI_ERR_ARG; }
+    if (dst == DH_CI_BROADCAST) { return DH_CI_ERR_ARG; }
+    if (dh_ci_ident_ok(ident) == 0) { return DH_CI_ERR_ARG; }
+    if (dh_ci_caps_ok(categories, max_sysex) == 0) { return DH_CI_ERR_ARG; }
+    if (dh_ci_data_ok(path) == 0) { return DH_CI_ERR_ARG; }
+    if (dh_ci_data_ok(fblock) == 0) { return DH_CI_ERR_ARG; }
+    dh_ci_head(p, DH_CI_TO_FBLOCK, DH_CI_DISCOVERY_REPLY, src, dst);
+    dh_ci_device_put(p + 13, ident, categories, max_sysex);
+    store8(p + 29, path);
+    store8(p + 30, fblock);
+    return 31;
+}
+
+# ci_endpoint_inquiry_write(p, src, dst, status) -- Inquiry: Endpoint (0x72); status 0x00
+# asks for the product instance ID. 14 bytes.
+fn dhvani_ci_endpoint_inquiry_write(p, src, dst, status) {
+    if (dh_ci_head_ok(DH_CI_TO_FBLOCK, src, dst) == 0) { return DH_CI_ERR_ARG; }
+    if (dst == DH_CI_BROADCAST) { return DH_CI_ERR_ARG; }
+    if (dh_ci_data_ok(status) == 0) { return DH_CI_ERR_ARG; }
+    dh_ci_head(p, DH_CI_TO_FBLOCK, DH_CI_ENDPOINT_INQUIRY, src, dst);
+    store8(p + 13, status);
+    return 14;
+}
+
+# ci_endpoint_reply_write(p, src, dst, status, data, n) -- Reply to Endpoint (0x73): the
+# status inquired and n bytes of information. For status 0x00, the product instance ID:
+# ASCII 32..126, at most 16 bytes (M2-101 5.8.3.1). 16 + n bytes.
+fn dhvani_ci_endpoint_reply_write(p, src, dst, status, data, n) {
+    if (dh_ci_head_ok(DH_CI_TO_FBLOCK, src, dst) == 0) { return DH_CI_ERR_ARG; }
+    if (dst == DH_CI_BROADCAST) { return DH_CI_ERR_ARG; }
+    if (dh_ci_data_ok(status) == 0) { return DH_CI_ERR_ARG; }
+    if (dh_ci_bytes_ok(data, n) == 0) { return DH_CI_ERR_ARG; }
+    if (n > 16383) { return DH_CI_ERR_ARG; }
+    if (status == 0) {
+        if (n > 16) { return DH_CI_ERR_ARG; }
+        var i = 0;
+        while (i < n) {
+            if ((load8(data + i) & 0xFF) < 32) { return DH_CI_ERR_ARG; }
+            if ((load8(data + i) & 0xFF) > 126) { return DH_CI_ERR_ARG; }
+            i = i + 1;
+        }
+    }
+    dh_ci_head(p, DH_CI_TO_FBLOCK, DH_CI_ENDPOINT_REPLY, src, dst);
+    store8(p + 13, status);
+    dh_ci_put(p + 14, n, 2);
+    var j = 0;
+    while (j < n) { store8(p + 16 + j, load8(data + j) & 0x7F); j = j + 1; }
+    return 16 + n;
+}
+
+# ci_invalidate_write(p, src, target) -- Invalidate MUID (0x7E), broadcast: target is the
+# MUID to invalidate (a valid MUID). 17 bytes.
+fn dhvani_ci_invalidate_write(p, src, target) {
+    if (dhvani_ci_muid_valid(src) == 0) { return DH_CI_ERR_ARG; }
+    if (dhvani_ci_muid_valid(target) == 0) { return DH_CI_ERR_ARG; }
+    dh_ci_head(p, DH_CI_TO_FBLOCK, DH_CI_INVALIDATE, src, DH_CI_BROADCAST);
+    dh_ci_put(p + 13, target, 4);
+    return 17;
+}
+
+# an ACK or NAK body: the original message type, status code and data, 5 detail bytes (a
+# profile ID for profile messages: pass it as one, or 0), text length and text
+fn dh_ci_acknak(p, type, device, src, dst, orig, code, cdata, details, text, ntext) {
+    if (dh_ci_head_ok(device, src, dst) == 0) { return DH_CI_ERR_ARG; }
+    if (dst == DH_CI_BROADCAST) { return DH_CI_ERR_ARG; }
+    if (dh_ci_data_ok(orig) == 0) { return DH_CI_ERR_ARG; }
+    if (dh_ci_data_ok(code) == 0) { return DH_CI_ERR_ARG; }
+    if (dh_ci_data_ok(cdata) == 0) { return DH_CI_ERR_ARG; }
+    if (dh_ci_profile_ok(details) == 0) { return DH_CI_ERR_ARG; }
+    if (dh_ci_bytes_ok(text, ntext) == 0) { return DH_CI_ERR_ARG; }
+    if (ntext > 16383) { return DH_CI_ERR_ARG; }
+    dh_ci_head(p, device, type, src, dst);
+    store8(p + 13, orig);
+    store8(p + 14, code);
+    store8(p + 15, cdata);
+    dh_ci_profile_put(p + 16, details);
+    dh_ci_put(p + 21, ntext, 2);
+    var i = 0;
+    while (i < ntext) { store8(p + 23 + i, load8(text + i) & 0x7F); i = i + 1; }
+    return 23 + ntext;
+}
+
+# ci_ack_write(p, device, src, dst, orig, code, cdata, details, text, ntext) -- MIDI-CI ACK
+# (0x7D): orig the acknowledged message's type, code and cdata the status (0x00 ACK; 0x10
+# timeout wait, cdata x 100 ms), details 5 bytes as one integer (a profile ID for profile
+# messages, else 0), and ntext bytes of 7-bit text. 23 + ntext bytes.
+fn dhvani_ci_ack_write(p, device, src, dst, orig, code, cdata, details, text, ntext) {
+    return dh_ci_acknak(p, DH_CI_ACK, device, src, dst, orig, code, cdata, details, text, ntext);
+}
+
+# ci_nak_write(p, device, src, dst, orig, code, cdata, details, text, ntext) -- MIDI-CI NAK
+# (0x7F), as ci_ack_write, with a DH_CI_NAK_* status. 23 + ntext bytes.
+fn dhvani_ci_nak_write(p, device, src, dst, orig, code, cdata, details, text, ntext) {
+    return dh_ci_acknak(p, DH_CI_NAK, device, src, dst, orig, code, cdata, details, text, ntext);
+}
+
+# ci_profile_inquiry_write(p, device, src, dst) -- Profile Inquiry (0x20) for the profiles on
+# a channel (00..0F), group (7E) or function block (7F). 13 bytes.
+fn dhvani_ci_profile_inquiry_write(p, device, src, dst) {
+    if (dh_ci_head_ok(device, src, dst) == 0) { return DH_CI_ERR_ARG; }
+    if (dst == DH_CI_BROADCAST) { return DH_CI_ERR_ARG; }
+    return dh_ci_head(p, device, DH_CI_PROFILE_INQUIRY, src, dst);
+}
+
+# 1 iff v (0, or a vec) holds profile IDs, at most 16383 of them
+fn dh_ci_list_ok(v) {
+    if (v == 0) { return 1; }
+    if (vec_len(v) > 16383) { return 0; }
+    var i = 0;
+    while (i < vec_len(v)) {
+        if (dh_ci_profile_ok(vec_get(v, i)) == 0) { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+
+# a count (2 bytes) and the profile IDs of v (0 for none) at p; their length
+fn dh_ci_list_put(p, v) {
+    var n = 0;
+    if (v != 0) { n = vec_len(v); }
+    dh_ci_put(p, n, 2);
+    var i = 0;
+    while (i < n) { dh_ci_profile_put(p + 2 + 5 * i, vec_get(v, i)); i = i + 1; }
+    return 2 + 5 * n;
+}
+
+# ci_profile_reply_write(p, device, src, dst, on, off) -- Reply to Profile Inquiry (0x21):
+# the profiles enabled (vec on) and supported but disabled (vec off) at the address; 0 for
+# an empty list. 17 + 5 x (profiles) bytes.
+fn dhvani_ci_profile_reply_write(p, device, src, dst, on, off) {
+    if (dh_ci_head_ok(device, src, dst) == 0) { return DH_CI_ERR_ARG; }
+    if (dst == DH_CI_BROADCAST) { return DH_CI_ERR_ARG; }
+    if (dh_ci_list_ok(on) == 0) { return DH_CI_ERR_ARG; }
+    if (dh_ci_list_ok(off) == 0) { return DH_CI_ERR_ARG; }
+    dh_ci_head(p, device, DH_CI_PROFILE_REPLY, src, dst);
+    var at = 13 + dh_ci_list_put(p + 13, on);
+    return at + dh_ci_list_put(p + at, off);
+}
+
+# ci_set_profile_write(p, on, device, src, dst, profile, channels) -- Set Profile On (on 1,
+# 0x22) or Off (on 0, 0x23). For On, channels is the number requested, manager included
+# (0..16383; 0 when the address is a group or function block, whose width decides); for
+# Off the field is reserved and written 0 (channels must be 0). 20 bytes.
+fn dhvani_ci_set_profile_write(p, on, device, src, dst, profile, channels) {
+    if (dh_ci_head_ok(device, src, dst) == 0) { return DH_CI_ERR_ARG; }
+    if (dst == DH_CI_BROADCAST) { return DH_CI_ERR_ARG; }
+    if (dh_ci_profile_ok(profile) == 0) { return DH_CI_ERR_ARG; }
+    if (channels < 0) { return DH_CI_ERR_ARG; }
+    if (channels > 16383) { return DH_CI_ERR_ARG; }
+    var t = DH_CI_SET_PROFILE_ON;
+    if (on == 0) {
+        t = DH_CI_SET_PROFILE_OFF;
+        if (channels != 0) { return DH_CI_ERR_ARG; }
+    } elif (on != 1) {
+        return DH_CI_ERR_ARG;
+    }
+    dh_ci_head(p, device, t, src, dst);
+    dh_ci_profile_put(p + 13, profile);
+    dh_ci_put(p + 18, channels, 2);
+    return 20;
+}
+
+# ci_profile_report_write(p, type, device, src, profile, channels) -- a profile report,
+# broadcast: DH_CI_PROFILE_ENABLED or _DISABLED (with the channels enabled or disabled,
+# manager included; 0 for a group or function block address), 20 bytes; or
+# DH_CI_PROFILE_ADDED or _REMOVED (channels must be 0), 18 bytes.
+fn dhvani_ci_profile_report_write(p, type, device, src, profile, channels) {
+    if (dh_ci_head_ok(device, src, DH_CI_BROADCAST) == 0) { return DH_CI_ERR_ARG; }
+    if (dh_ci_profile_ok(profile) == 0) { return DH_CI_ERR_ARG; }
+    if (channels < 0) { return DH_CI_ERR_ARG; }
+    if (channels > 16383) { return DH_CI_ERR_ARG; }
+    var with = 0;
+    if (type == DH_CI_PROFILE_ENABLED) { with = 1; }
+    elif (type == DH_CI_PROFILE_DISABLED) { with = 1; }
+    elif (type == DH_CI_PROFILE_ADDED) { if (channels != 0) { return DH_CI_ERR_ARG; } }
+    elif (type == DH_CI_PROFILE_REMOVED) { if (channels != 0) { return DH_CI_ERR_ARG; } }
+    else { return DH_CI_ERR_ARG; }
+    dh_ci_head(p, device, type, src, DH_CI_BROADCAST);
+    dh_ci_profile_put(p + 13, profile);
+    if (with == 0) { return 18; }
+    dh_ci_put(p + 18, channels, 2);
+    return 20;
+}
+
+# ci_details_inquiry_write(p, device, src, dst, profile, target) -- Profile Details Inquiry
+# (0x28): target 0x00..0x3F registered (0x00 the number of channels), 0x40..0x7F the
+# profile's own. 19 bytes.
+fn dhvani_ci_details_inquiry_write(p, device, src, dst, profile, target) {
+    if (dh_ci_head_ok(device, src, dst) == 0) { return DH_CI_ERR_ARG; }
+    if (dst == DH_CI_BROADCAST) { return DH_CI_ERR_ARG; }
+    if (dh_ci_profile_ok(profile) == 0) { return DH_CI_ERR_ARG; }
+    if (dh_ci_data_ok(target) == 0) { return DH_CI_ERR_ARG; }
+    dh_ci_head(p, device, DH_CI_DETAILS_INQUIRY, src, dst);
+    dh_ci_profile_put(p + 13, profile);
+    store8(p + 18, target);
+    return 19;
+}
+
+# ci_details_reply_write(p, device, src, dst, profile, target, data, n) -- Reply to Profile
+# Details Inquiry (0x29): the target inquired and n bytes of its data (0..16383). 21 + n.
+fn dhvani_ci_details_reply_write(p, device, src, dst, profile, target, data, n) {
+    if (dh_ci_head_ok(device, src, dst) == 0) { return DH_CI_ERR_ARG; }
+    if (dst == DH_CI_BROADCAST) { return DH_CI_ERR_ARG; }
+    if (dh_ci_profile_ok(profile) == 0) { return DH_CI_ERR_ARG; }
+    if (dh_ci_data_ok(target) == 0) { return DH_CI_ERR_ARG; }
+    if (dh_ci_bytes_ok(data, n) == 0) { return DH_CI_ERR_ARG; }
+    if (n > 16383) { return DH_CI_ERR_ARG; }
+    dh_ci_head(p, device, DH_CI_DETAILS_REPLY, src, dst);
+    dh_ci_profile_put(p + 13, profile);
+    store8(p + 18, target);
+    dh_ci_put(p + 19, n, 2);
+    var i = 0;
+    while (i < n) { store8(p + 21 + i, load8(data + i) & 0x7F); i = i + 1; }
+    return 21 + n;
+}
+
+# ci_profile_data_write(p, device, src, dst, profile, data, n) -- Profile Specific Data
+# (0x2F): n bytes (0..0x0FFFFFFF) whose meaning the profile defines. dst may be broadcast
+# only where the profile allows it. 22 + n bytes.
+fn dhvani_ci_profile_data_write(p, device, src, dst, profile, data, n) {
+    if (dh_ci_head_ok(device, src, dst) == 0) { return DH_CI_ERR_ARG; }
+    if (dh_ci_profile_ok(profile) == 0) { return DH_CI_ERR_ARG; }
+    if (dh_ci_bytes_ok(data, n) == 0) { return DH_CI_ERR_ARG; }
+    if (n > 0x0FFFFFFF) { return DH_CI_ERR_ARG; }
+    dh_ci_head(p, device, DH_CI_PROFILE_DATA, src, dst);
+    dh_ci_profile_put(p + 13, profile);
+    dh_ci_put(p + 18, n, 4);
+    var i = 0;
+    while (i < n) { store8(p + 22 + i, load8(data + i) & 0x7F); i = i + 1; }
+    return 22 + n;
+}
+
+# ================================================================
+# The reader
+# ================================================================
+# data / n: the payload read; device, type (sub-ID #2), version, src, dst: the header. The
+# rest is per type, -1 where the type (or its version) has no such field:
+#   discovery and its reply: mfr (as sysex_id gives it), family, model, revision (the four
+#     bytes, first in bits 24..30), categories, max_sysex, path, fblock (reply);
+#   endpoint: status; invalidate: target; ACK / NAK: orig, code, cdata, details;
+#   profile messages: profile, channels, target;
+#   a variable field (endpoint information, ACK / NAK text, details data, profile specific
+#     data; the body of a type not read): off and len into data;
+#   reply to profile inquiry: n_on profiles from on_at, n_off from off_at.
+#derive(accessors)
+struct DhCiMsg {
+    data; n; device; type; version; src; dst;
+    mfr; family; model; revision; categories; max_sysex; path; fblock;
+    status; target_muid; orig; code; cdata; details;
+    profile; channels; target; off; len; n_on; on_at; n_off; off_at;
+}
+
+# ci_msg_new() -- a message to read MIDI-CI payloads into.
+#must_use
+fn dhvani_ci_msg_new() {
+    var m = alloc(sizeof(DhCiMsg));
+    dh_ci_msg_clear(m);
+    DhCiMsg_set_data(m, 0);
+    DhCiMsg_set_n(m, 0);
+    DhCiMsg_set_device(m, 0 - 1);
+    DhCiMsg_set_type(m, 0 - 1);
+    DhCiMsg_set_version(m, 0 - 1);
+    DhCiMsg_set_src(m, 0 - 1);
+    DhCiMsg_set_dst(m, 0 - 1);
+    return m;
+}
+
+# every per-type field to -1
+fn dh_ci_msg_clear(m) {
+    DhCiMsg_set_mfr(m, 0 - 1);
+    DhCiMsg_set_family(m, 0 - 1);
+    DhCiMsg_set_model(m, 0 - 1);
+    DhCiMsg_set_revision(m, 0 - 1);
+    DhCiMsg_set_categories(m, 0 - 1);
+    DhCiMsg_set_max_sysex(m, 0 - 1);
+    DhCiMsg_set_path(m, 0 - 1);
+    DhCiMsg_set_fblock(m, 0 - 1);
+    DhCiMsg_set_status(m, 0 - 1);
+    DhCiMsg_set_target_muid(m, 0 - 1);
+    DhCiMsg_set_orig(m, 0 - 1);
+    DhCiMsg_set_code(m, 0 - 1);
+    DhCiMsg_set_cdata(m, 0 - 1);
+    DhCiMsg_set_details(m, 0 - 1);
+    DhCiMsg_set_profile(m, 0 - 1);
+    DhCiMsg_set_channels(m, 0 - 1);
+    DhCiMsg_set_target(m, 0 - 1);
+    DhCiMsg_set_off(m, 0 - 1);
+    DhCiMsg_set_len(m, 0 - 1);
+    DhCiMsg_set_n_on(m, 0 - 1);
+    DhCiMsg_set_on_at(m, 0 - 1);
+    DhCiMsg_set_n_off(m, 0 - 1);
+    DhCiMsg_set_off_at(m, 0 - 1);
+    return 0;
+}
+
+# the body length a message of version v has: exactly `need` when v is 2 or less, `need`
+# or more (later fields not read) when it is later. 1 iff the n - 13 body bytes fit.
+fn dh_ci_fits(n, need, v) {
+    if (v > DH_CI_VERSION) { if (n - 13 >= need) { return 1; } return 0; }
+    if (n - 13 == need) { return 1; }
+    return 0;
+}
+
+# ci_read(data, n, msg) -- read the MIDI-CI payload at data (n bytes) into msg. Returns 0;
+# DH_CI_ERR_MESSAGE when it is not one (not 7E dev 0D, a byte >= 0x80, a device ID MIDI-CI
+# does not use, a source MUID that is not a device's, a destination that is neither one
+# nor broadcast) or is malformed for its type and version (a length that does not fit its
+# fields); DH_CI_ERR_VERSION for a reserved version bit or version 0. The header (device,
+# type, version, src, dst) is read whenever its 13 bytes are there, so a NAK can answer
+# even a refused message. A type outside discovery and profile configuration reads its
+# header, with the rest as off / len.
+#must_use
+fn dhvani_ci_read(data, n, msg) {
+    dh_ci_msg_clear(msg);
+    DhCiMsg_set_data(msg, data);
+    DhCiMsg_set_n(msg, n);
+    DhCiMsg_set_device(msg, 0 - 1);
+    DhCiMsg_set_type(msg, 0 - 1);
+    DhCiMsg_set_version(msg, 0 - 1);
+    DhCiMsg_set_src(msg, 0 - 1);
+    DhCiMsg_set_dst(msg, 0 - 1);
+    if (data == 0) { return DH_CI_ERR_MESSAGE; }
+    if (n < 13) { return DH_CI_ERR_MESSAGE; }
+    if (dh_ci_bytes_ok(data, n) == 0) { return DH_CI_ERR_MESSAGE; }
+    if ((load8(data) & 0xFF) != 0x7E) { return DH_CI_ERR_MESSAGE; }
+    if ((load8(data + 2) & 0xFF) != 0x0D) { return DH_CI_ERR_MESSAGE; }
+    var dev = load8(data + 1) & 0x7F;
+    var t = load8(data + 3) & 0x7F;
+    var v = load8(data + 4) & 0x7F;
+    var src = dh_ci_get(data + 5, 4);
+    var dst = dh_ci_get(data + 9, 4);
+    DhCiMsg_set_device(msg, dev);
+    DhCiMsg_set_type(msg, t);
+    DhCiMsg_set_version(msg, v);
+    DhCiMsg_set_src(msg, src);
+    DhCiMsg_set_dst(msg, dst);
+    if (dh_ci_device_ok(dev) == 0) { return DH_CI_ERR_MESSAGE; }
+    if (dhvani_ci_muid_valid(src) == 0) { return DH_CI_ERR_MESSAGE; }
+    if (dh_ci_dst_ok(dst) == 0) { return DH_CI_ERR_MESSAGE; }
+    if ((v & 0x70) != 0) { return DH_CI_ERR_VERSION; }
+    if (v == 0) { return DH_CI_ERR_VERSION; }
+    return dh_ci_read_body(data, n, msg, t, v);
+}
+
+# the body of a message of type t, version v (see ci_read)
+fn dh_ci_read_body(data, n, msg, t, v) {
+    var b = data + 13;
+    if (t == DH_CI_DISCOVERY) { return dh_ci_read_device(data, n, msg, v, 0); }
+    if (t == DH_CI_DISCOVERY_REPLY) { return dh_ci_read_device(data, n, msg, v, 1); }
+    if (t == DH_CI_ENDPOINT_INQUIRY) {
+        if (dh_ci_fits(n, 1, v) == 0) { return DH_CI_ERR_MESSAGE; }
+        DhCiMsg_set_status(msg, load8(b) & 0x7F);
+        return 0;
+    }
+    if (t == DH_CI_ENDPOINT_REPLY) {
+        if (n < 16) { return DH_CI_ERR_MESSAGE; }
+        var lid = dh_ci_get(b + 1, 2);
+        if (dh_ci_fits(n, 3 + lid, v) == 0) { return DH_CI_ERR_MESSAGE; }
+        DhCiMsg_set_status(msg, load8(b) & 0x7F);
+        DhCiMsg_set_off(msg, 16);
+        DhCiMsg_set_len(msg, lid);
+        return 0;
+    }
+    if (t == DH_CI_INVALIDATE) {
+        if (dh_ci_fits(n, 4, v) == 0) { return DH_CI_ERR_MESSAGE; }
+        var tm = dh_ci_get(b, 4);
+        if (dhvani_ci_muid_valid(tm) == 0) { return DH_CI_ERR_MESSAGE; }
+        DhCiMsg_set_target_muid(msg, tm);
+        return 0;
+    }
+    if (t == DH_CI_ACK) { return dh_ci_read_acknak(data, n, msg, v); }
+    if (t == DH_CI_NAK) {
+        if (v < 2) {
+            # a version 1 NAK is the header alone
+            if (dh_ci_fits(n, 0, v) == 0) { return DH_CI_ERR_MESSAGE; }
+            return 0;
+        }
+        return dh_ci_read_acknak(data, n, msg, v);
+    }
+    if (t == DH_CI_PROFILE_INQUIRY) {
+        if (dh_ci_fits(n, 0, v) == 0) { return DH_CI_ERR_MESSAGE; }
+        return 0;
+    }
+    if (t == DH_CI_PROFILE_REPLY) {
+        if (n < 15) { return DH_CI_ERR_MESSAGE; }
+        var non = dh_ci_get(b, 2);
+        var at = 15 + 5 * non;
+        if (n < at + 2) { return DH_CI_ERR_MESSAGE; }
+        var noff = dh_ci_get(data + at, 2);
+        if (dh_ci_fits(n, 4 + 5 * non + 5 * noff, v) == 0) { return DH_CI_ERR_MESSAGE; }
+        DhCiMsg_set_n_on(msg, non);
+        DhCiMsg_set_on_at(msg, 15);
+        DhCiMsg_set_n_off(msg, noff);
+        DhCiMsg_set_off_at(msg, at + 2);
+        return 0;
+    }
+    if (t >= DH_CI_SET_PROFILE_ON) {
+        if (t <= DH_CI_PROFILE_DISABLED) {
+            # 5 bytes of profile, then (version 2) 2 bytes of channels (reserved for Off)
+            var need = 5;
+            if (v >= 2) { need = 7; }
+            if (dh_ci_fits(n, need, v) == 0) { return DH_CI_ERR_MESSAGE; }
+            DhCiMsg_set_profile(msg, dh_ci_profile_get(b));
+            if (v >= 2) {
+                if (t != DH_CI_SET_PROFILE_OFF) { DhCiMsg_set_channels(msg, dh_ci_get(b + 5, 2)); }
+            }
+            return 0;
+        }
+    }
+    if (t == DH_CI_PROFILE_ADDED || t == DH_CI_PROFILE_REMOVED) {
+        if (dh_ci_fits(n, 5, v) == 0) { return DH_CI_ERR_MESSAGE; }
+        DhCiMsg_set_profile(msg, dh_ci_profile_get(b));
+        return 0;
+    }
+    if (t == DH_CI_DETAILS_INQUIRY) {
+        if (dh_ci_fits(n, 6, v) == 0) { return DH_CI_ERR_MESSAGE; }
+        DhCiMsg_set_profile(msg, dh_ci_profile_get(b));
+        DhCiMsg_set_target(msg, load8(b + 5) & 0x7F);
+        return 0;
+    }
+    if (t == DH_CI_DETAILS_REPLY) {
+        if (n < 21) { return DH_CI_ERR_MESSAGE; }
+        var dl = dh_ci_get(b + 6, 2);
+        if (dh_ci_fits(n, 8 + dl, v) == 0) { return DH_CI_ERR_MESSAGE; }
+        DhCiMsg_set_profile(msg, dh_ci_profile_get(b));
+        DhCiMsg_set_target(msg, load8(b + 5) & 0x7F);
+        DhCiMsg_set_off(msg, 21);
+        DhCiMsg_set_len(msg, dl);
+        return 0;
+    }
+    if (t == DH_CI_PROFILE_DATA) {
+        if (n < 22) { return DH_CI_ERR_MESSAGE; }
+        var pl = dh_ci_get(b + 5, 4);
+        if (dh_ci_fits(n, 9 + pl, v) == 0) { return DH_CI_ERR_MESSAGE; }
+        DhCiMsg_set_profile(msg, dh_ci_profile_get(b));
+        DhCiMsg_set_off(msg, 22);
+        DhCiMsg_set_len(msg, pl);
+        return 0;
+    }
+    # property exchange, process inquiry, and types not defined: the header, and the rest
+    DhCiMsg_set_off(msg, 13);
+    DhCiMsg_set_len(msg, n - 13);
+    return 0;
+}
+
+# discovery (reply 0) or its reply (reply 1): 16 device bytes, then (version 2) the output
+# path ID and, for the reply, the function block
+fn dh_ci_read_device(data, n, msg, v, reply) {
+    var need = 16;
+    if (v >= 2) { need = 17 + reply; }
+    if (dh_ci_fits(n, need, v) == 0) { return DH_CI_ERR_MESSAGE; }
+    var b = data + 13;
+    var mfr = dh_ci_mfr_get(b);
+    if (mfr < 0) { return DH_CI_ERR_MESSAGE; }
+    DhCiMsg_set_mfr(msg, mfr);
+    DhCiMsg_set_family(msg, dh_ci_get(b + 3, 2));
+    DhCiMsg_set_model(msg, dh_ci_get(b + 5, 2));
+    var r = 0;
+    var i = 0;
+    while (i < 4) { r = (r << 8) | (load8(b + 7 + i) & 0x7F); i = i + 1; }
+    DhCiMsg_set_revision(msg, r);
+    DhCiMsg_set_categories(msg, load8(b + 11) & 0x7F);
+    DhCiMsg_set_max_sysex(msg, dh_ci_get(b + 12, 4));
+    if (v >= 2) {
+        DhCiMsg_set_path(msg, load8(b + 16) & 0x7F);
+        if (reply == 1) { DhCiMsg_set_fblock(msg, load8(b + 17) & 0x7F); }
+    }
+    return 0;
+}
+
+# an ACK or NAK body: orig, code, cdata, 5 detail bytes, text length, text
+fn dh_ci_read_acknak(data, n, msg, v) {
+    if (n < 23) { return DH_CI_ERR_MESSAGE; }
+    var b = data + 13;
+    var ml = dh_ci_get(b + 8, 2);
+    if (dh_ci_fits(n, 10 + ml, v) == 0) { return DH_CI_ERR_MESSAGE; }
+    DhCiMsg_set_orig(msg, load8(b) & 0x7F);
+    DhCiMsg_set_code(msg, load8(b + 1) & 0x7F);
+    DhCiMsg_set_cdata(msg, load8(b + 2) & 0x7F);
+    DhCiMsg_set_details(msg, dh_ci_profile_get(b + 3));
+    DhCiMsg_set_off(msg, 23);
+    DhCiMsg_set_len(msg, ml);
+    return 0;
+}
+
+# ---- what was read (each -1 where the message has no such field) ----
+# ci_msg_device(msg) -- the device ID: 00..0F a channel, 7E a group, 7F a function block.
+#must_use
+fn dhvani_ci_msg_device(m) { return DhCiMsg_device(m); }
+# ci_msg_type(msg) -- the message type (sub-ID #2), a DH_CI_* type.
+#must_use
+fn dhvani_ci_msg_type(m) { return DhCiMsg_type(m); }
+# ci_msg_version(msg) -- the message format version.
+#must_use
+fn dhvani_ci_msg_version(m) { return DhCiMsg_version(m); }
+# ci_msg_src(msg) -- the source MUID.
+#must_use
+fn dhvani_ci_msg_src(m) { return DhCiMsg_src(m); }
+# ci_msg_dst(msg) -- the destination MUID (DH_CI_BROADCAST for every device).
+#must_use
+fn dhvani_ci_msg_dst(m) { return DhCiMsg_dst(m); }
+# ci_msg_mfr(msg) -- discovery: the manufacturer ID, as sysex_id gives it.
+#must_use
+fn dhvani_ci_msg_mfr(m) { return DhCiMsg_mfr(m); }
+# ci_msg_family(msg) -- discovery: the device family.
+#must_use
+fn dhvani_ci_msg_family(m) { return DhCiMsg_family(m); }
+# ci_msg_model(msg) -- discovery: the family model number.
+#must_use
+fn dhvani_ci_msg_model(m) { return DhCiMsg_model(m); }
+# ci_msg_revision(msg) -- discovery: the software revision's four bytes, first in bits 24..30.
+#must_use
+fn dhvani_ci_msg_revision(m) { return DhCiMsg_revision(m); }
+# ci_msg_categories(msg) -- discovery: the DH_CI_CAT_* bits supported.
+#must_use
+fn dhvani_ci_msg_categories(m) { return DhCiMsg_categories(m); }
+# ci_msg_max_sysex(msg) -- discovery: the largest SysEx the device takes.
+#must_use
+fn dhvani_ci_msg_max_sysex(m) { return DhCiMsg_max_sysex(m); }
+# ci_msg_path(msg) -- discovery (version 2): the output path ID.
+#must_use
+fn dhvani_ci_msg_path(m) { return DhCiMsg_path(m); }
+# ci_msg_fblock(msg) -- reply to discovery (version 2): the function block, 7F for none.
+#must_use
+fn dhvani_ci_msg_fblock(m) { return DhCiMsg_fblock(m); }
+# ci_msg_status(msg) -- endpoint inquiry or reply: the status (0x00 product instance ID).
+#must_use
+fn dhvani_ci_msg_status(m) { return DhCiMsg_status(m); }
+# ci_msg_target_muid(msg) -- invalidate MUID: the MUID invalidated.
+#must_use
+fn dhvani_ci_msg_target_muid(m) { return DhCiMsg_target_muid(m); }
+# ci_msg_orig(msg) -- ACK / NAK: the original message's type.
+#must_use
+fn dhvani_ci_msg_orig(m) { return DhCiMsg_orig(m); }
+# ci_msg_code(msg) -- ACK / NAK: the status code.
+#must_use
+fn dhvani_ci_msg_code(m) { return DhCiMsg_code(m); }
+# ci_msg_cdata(msg) -- ACK / NAK: the status data.
+#must_use
+fn dhvani_ci_msg_cdata(m) { return DhCiMsg_cdata(m); }
+# ci_msg_details(msg) -- ACK / NAK: the 5 detail bytes as one integer (a profile ID for
+# profile messages).
+#must_use
+fn dhvani_ci_msg_details(m) { return DhCiMsg_details(m); }
+# ci_msg_profile(msg) -- profile messages: the profile ID.
+#must_use
+fn dhvani_ci_msg_profile(m) { return DhCiMsg_profile(m); }
+# ci_msg_channels(msg) -- Set Profile On and the Enabled / Disabled reports (version 2): the
+# channels, manager included.
+#must_use
+fn dhvani_ci_msg_channels(m) { return DhCiMsg_channels(m); }
+# ci_msg_target(msg) -- profile details inquiry or reply: the inquiry target.
+#must_use
+fn dhvani_ci_msg_target(m) { return DhCiMsg_target(m); }
+# ci_msg_field(msg) -- the variable field (endpoint information, ACK / NAK text, details
+# data, profile specific data; the body of a type not read): a pointer into the payload
+# read, or 0 when there is none.
+#must_use
+fn dhvani_ci_msg_field(m) {
+    if (DhCiMsg_off(m) < 0) { return 0; }
+    return DhCiMsg_data(m) + DhCiMsg_off(m);
+}
+# ci_msg_field_len(msg) -- its length in bytes (-1 when there is none).
+#must_use
+fn dhvani_ci_msg_field_len(m) { return DhCiMsg_len(m); }
+# ci_msg_enabled_count(msg) -- reply to profile inquiry: the profiles enabled.
+#must_use
+fn dhvani_ci_msg_enabled_count(m) { return DhCiMsg_n_on(m); }
+# ci_msg_disabled_count(msg) -- reply to profile inquiry: the profiles supported, disabled.
+#must_use
+fn dhvani_ci_msg_disabled_count(m) { return DhCiMsg_n_off(m); }
+# ci_msg_enabled(msg, i) -- reply to profile inquiry: enabled profile i; -1 out of range.
+#must_use
+fn dhvani_ci_msg_enabled(m, i) {
+    if (i < 0) { return 0 - 1; }
+    if (i >= DhCiMsg_n_on(m)) { return 0 - 1; }
+    return dh_ci_profile_get(DhCiMsg_data(m) + DhCiMsg_on_at(m) + 5 * i);
+}
+# ci_msg_disabled(msg, i) -- reply to profile inquiry: disabled profile i; -1 out of range.
+#must_use
+fn dhvani_ci_msg_disabled(m, i) {
+    if (i < 0) { return 0 - 1; }
+    if (i >= DhCiMsg_n_off(m)) { return 0 - 1; }
+    return dh_ci_profile_get(DhCiMsg_data(m) + DhCiMsg_off_at(m) + 5 * i);
+}
+
+# ================================================================
+# The MPE Profile (M2-120-UM v2.0.3)
+# ================================================================
+
+# ci_mpe_features(rx) -- the MPE Profile's optional features (details target 0x01) this
+# receiver supports, as its four bytes (first in bits 24..30): channel response type
+# notification (bit 0 of the first: 1, it can be sent with ci_mpe_response_write), pitch
+# bend (1, supported), channel pressure (1, as channel pressure only), third dimension of
+# control (1, as CC74 only). The 14-bit bipolar alternatives (RPN 0x20 / 0x20 and 0x21)
+# are not taken.
+#must_use
+fn dhvani_ci_mpe_features(rx) { return 0x01010101; }
+
+# ci_mpe_response_write(p, src, dst, mono) -- the MPE Profile's Channel Response Type
+# Notification (M2-120 3.6.3): Profile Specific Data on the manager channel (device 00)
+# with one byte, 0x00 polyphonic or 0x01 monophonic. 23 bytes.
+fn dhvani_ci_mpe_response_write(p, src, dst, mono) {
+    if (mono != 0) { if (mono != 1) { return DH_CI_ERR_ARG; } }
+    var b = &_dh_ci_one;
+    store8(b, mono);
+    return dhvani_ci_profile_data_write(p, 0, src, dst, DH_CI_PROFILE_MPE, b, 1);
+}
+
+# append a reply of length k (from a writer) to lens; returns its length
+fn dh_ci_emit(lens, k) {
+    vec_push(lens, k);
+    return k;
+}
+
+# ci_mpe_respond(rx, muid, data, n, out, lens) -- answer one received MIDI-CI payload as a
+# device with MUID muid whose MPE receiver rx takes the MPE Profile on manager channel 1
+# (device 00). The replies are written back to back at out (room for 64 bytes) and their
+# lengths into lens (refilled); returns how many. Answered:
+#   - Profile Inquiry: on channel 00, the MPE Profile as enabled or disabled; on any other
+#     channel or a group, no profiles; on the function block, channel 00's reply, then an
+#     empty one for the function block (M2-102 0x21).
+#   - Profile Details Inquiry for the MPE Profile on channel 00: target 0x00, the channels
+#     in use and the most (16); target 0x01, the features (ci_mpe_features). Another target
+#     is a NAK (status 0x00); another profile or channel a NAK 0x04.
+#   - Set Profile On for it on channel 00: 2..16 channels (0, or a version 1 message without
+#     the field, is 16) enables it (rx_profile_on) and is answered with a Profile Enabled
+#     Report; any other count leaves it as it is, answered with its state. Set Profile Off
+#     disables it, answered with a Profile Disabled Report. Another profile or channel: a
+#     NAK 0x04.
+#   - A message with a reserved version bit, or version 0: a NAK 0x02; one malformed: a
+#     NAK 0x41.
+# Nothing else is answered (0): discovery, endpoint, property exchange and the rest are the
+# caller's; so is a message not addressed to muid (or broadcast), or from muid itself.
+fn dhvani_ci_mpe_respond(rx, muid, data, n, out, lens) {
+    vec_truncate(lens, 0);
+    if (dhvani_ci_muid_valid(muid) == 0) { return 0; }
+    if (_dh_ci_rmsg == 0) { _dh_ci_rmsg = dhvani_ci_msg_new(); }
+    var m = _dh_ci_rmsg;
+    var rc = dhvani_ci_read(data, n, m);
+    var src = DhCiMsg_src(m);
+    var dst = DhCiMsg_dst(m);
+    var t = DhCiMsg_type(m);
+    var dev = DhCiMsg_device(m);
+    if (dst != muid) { if (dst != DH_CI_BROADCAST) { return 0; } }
+    if (src == muid) { return 0; }
+    if (dhvani_ci_muid_valid(src) == 0) { return 0; }
+    if (dh_ci_device_ok(dev) == 0) { return 0; }
+    if (rc == DH_CI_ERR_VERSION) {
+        dh_ci_emit(lens, dhvani_ci_nak_write(out, dev, muid, src, t, DH_CI_NAK_VERSION, 0, 0, 0, 0));
+        return 1;
+    }
+    var prof = 0;
+    if (DhCiMsg_profile(m) >= 0) { prof = DhCiMsg_profile(m); }
+    if (rc != 0) {
+        if (dst == DH_CI_BROADCAST) { return 0; }
+        dh_ci_emit(lens, dhvani_ci_nak_write(out, dev, muid, src, t, DH_CI_NAK_MALFORMED, 0, 0, 0, 0));
+        return 1;
+    }
+    if (dst == DH_CI_BROADCAST) { return 0; }   # profile inquiries come to a MUID
+    if (t == DH_CI_PROFILE_INQUIRY) { return dh_ci_mpe_inquiry(rx, muid, src, dev, out, lens); }
+    var is_ours = 0;
+    if (prof == DH_CI_PROFILE_MPE) { if (dev == 0) { is_ours = 1; } }
+    if (t == DH_CI_DETAILS_INQUIRY) {
+        if (is_ours == 0) { return dh_ci_mpe_nak(out, lens, dev, muid, src, t, DH_CI_NAK_PROFILE, prof); }
+        var tg = DhCiMsg_target(m);
+        var b = &_dh_ci_four;
+        if (tg == DH_CI_TARGET_CHANNELS) {
+            dh_ci_put(b, dhvani_mpe_rx_profile(rx), 2);
+            dh_ci_put(b + 2, 16, 2);
+        } elif (tg == DH_CI_MPE_TARGET_FEATURES) {
+            var f = dhvani_ci_mpe_features(rx);
+            store8(b, (f >> 24) & 0x7F); store8(b + 1, (f >> 16) & 0x7F);
+            store8(b + 2, (f >> 8) & 0x7F); store8(b + 3, f & 0x7F);
+        } else {
+            return dh_ci_mpe_nak(out, lens, dev, muid, src, t, DH_CI_STATUS_OK, prof);
+        }
+        dh_ci_emit(lens, dhvani_ci_details_reply_write(out, 0, muid, src, DH_CI_PROFILE_MPE, tg, b, 4));
+        return 1;
+    }
+    if (t == DH_CI_SET_PROFILE_ON) {
+        if (is_ours == 0) { return dh_ci_mpe_nak(out, lens, dev, muid, src, t, DH_CI_NAK_PROFILE, prof); }
+        var ch = DhCiMsg_channels(m);
+        if (ch <= 0) { ch = 16; }
+        dhvani_mpe_rx_profile_on(rx, ch);   # refuses a count outside 2..16, changing nothing
+        return dh_ci_mpe_state(rx, muid, out, lens);
+    }
+    if (t == DH_CI_SET_PROFILE_OFF) {
+        if (is_ours == 0) { return dh_ci_mpe_nak(out, lens, dev, muid, src, t, DH_CI_NAK_PROFILE, prof); }
+        var had = dhvani_mpe_rx_profile_off(rx);
+        dh_ci_emit(lens, dhvani_ci_profile_report_write(out, DH_CI_PROFILE_DISABLED, 0, muid, DH_CI_PROFILE_MPE, had));
+        return 1;
+    }
+    return 0;
+}
+
+# a NAK to src about message type t, its details the profile (0 for none); one reply
+fn dh_ci_mpe_nak(out, lens, dev, muid, src, t, code, prof) {
+    dh_ci_emit(lens, dhvani_ci_nak_write(out, dev, muid, src, t, code, 0, prof, 0, 0));
+    return 1;
+}
+
+# the MPE Profile's state as a report: Enabled with its channels, or Disabled with 0
+fn dh_ci_mpe_state(rx, muid, out, lens) {
+    var ch = dhvani_mpe_rx_profile(rx);
+    var t = DH_CI_PROFILE_DISABLED;
+    if (ch > 0) { t = DH_CI_PROFILE_ENABLED; }
+    dh_ci_emit(lens, dhvani_ci_profile_report_write(out, t, 0, muid, DH_CI_PROFILE_MPE, ch));
+    return 1;
+}
+
+# the replies to a profile inquiry on device dev (see ci_mpe_respond)
+fn dh_ci_mpe_inquiry(rx, muid, src, dev, out, lens) {
+    var at = 0;
+    if (dev == 0) { at = dh_ci_mpe_list(rx, muid, src, out, lens); }
+    elif (dev == DH_CI_TO_FBLOCK) {
+        at = dh_ci_mpe_list(rx, muid, src, out, lens);
+        dh_ci_emit(lens, dhvani_ci_profile_reply_write(out + at, DH_CI_TO_FBLOCK, muid, src, 0, 0));
+        return 2;
+    } else {
+        dh_ci_emit(lens, dhvani_ci_profile_reply_write(out, dev, muid, src, 0, 0));
+    }
+    return vec_len(lens);
+}
+
+# channel 00's reply to a profile inquiry: the MPE Profile, enabled or disabled; its length
+fn dh_ci_mpe_list(rx, muid, src, out, lens) {
+    var b = out;
+    var k = dh_ci_head(b, 0, DH_CI_PROFILE_REPLY, muid, src);
+    var on = 0;
+    if (dhvani_mpe_rx_profile(rx) > 0) { on = 1; }
+    dh_ci_put(b + k, on, 2);
+    var at = k + 2;
+    if (on == 1) { dh_ci_profile_put(b + at, DH_CI_PROFILE_MPE); at = at + 5; }
+    dh_ci_put(b + at, 1 - on, 2);
+    at = at + 2;
+    if (on == 0) { dh_ci_profile_put(b + at, DH_CI_PROFILE_MPE); at = at + 5; }
+    return dh_ci_emit(lens, at);
+}

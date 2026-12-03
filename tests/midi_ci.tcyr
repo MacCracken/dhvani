@@ -1,0 +1,520 @@
+# midi_ci.tcyr -- tests for src/midi_ci.cyr (new in 2.9.4; no rust-old oracle).
+# The references are M2-101-UM v1.2 (MIDI-CI), M2-102-U v1.1 (Common Rules for Profiles) and
+# M2-120-UM v2.0.3 (the MPE Profile). The payloads below were worked out by hand from their
+# message tables: 7E dev 0D type version src(4) dst(4) ..., MUIDs and counts LSB first in
+# 7-bit bytes (0x0ABCDEF = 6F 1B 2F 05, 0x0123456 = 56 68 48 00, broadcast = 7F 7F 7F 7F).
+# Design: docs/decisions/020-midi-ci.md.
+
+include "src/error.cyr"
+include "src/midi.cyr"
+include "src/voice.cyr"
+include "src/mpe.cyr"
+include "src/midi_v2.cyr"
+include "src/sysex.cyr"
+include "src/midi_ci.cyr"
+
+alloc_init();
+
+# ---- helpers ----
+# the value of hex digit c, or -1
+fn hexd(c) {
+    if (c >= 48) { if (c <= 57) { return c - 48; } }
+    if (c >= 65) { if (c <= 70) { return c - 55; } }
+    if (c >= 97) { if (c <= 102) { return c - 87; } }
+    return 0 - 1;
+}
+# write the hex byte pairs of string s (spaces between) at p; their count
+fn hex_put(p, s) {
+    var n = 0;
+    var i = 0;
+    while (load8(s + i) != 0) {
+        var h = hexd(load8(s + i) & 0xFF);
+        if (h >= 0) {
+            store8(p + n, h * 16 + hexd(load8(s + i + 1) & 0xFF));
+            n = n + 1;
+            i = i + 2;
+        } else {
+            i = i + 1;
+        }
+    }
+    return n;
+}
+var _hx = alloc(512);
+# 1 iff the n bytes at p are the hex bytes of s
+fn hex_is(p, n, s) {
+    var k = hex_put(_hx, s);
+    if (k != n) { return 0; }
+    var i = 0;
+    while (i < n) {
+        if ((load8(p + i) & 0xFF) != (load8(_hx + i) & 0xFF)) { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+# 1 iff the n bytes at p are the hex bytes of s1 then s2 (a header, then its body)
+fn hex_is2(p, n, s1, s2) {
+    var k = hex_put(_hx, s1);
+    k = k + hex_put(_hx + k, s2);
+    if (k != n) { return 0; }
+    var i = 0;
+    while (i < n) {
+        if ((load8(p + i) & 0xFF) != (load8(_hx + i) & 0xFF)) { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+var A = 0x0ABCDEF;      # the MUIDs the tests use
+var B = 0x0123456;
+var cm = dhvani_ci_msg_new();
+var cb = alloc(512);
+# an identity: Yamaha (43), family 300, model 1000, revision 01 02 03 04
+var cid = dhvani_sysex_identity_new();
+DhSysexIdentity_set_mfr(cid, 0x43);
+DhSysexIdentity_set_family(cid, 300);
+DhSysexIdentity_set_member(cid, 1000);
+DhSysexIdentity_set_revision(cid, 0x01020304);
+
+# ---- muids_and_ids ----
+test_group("muids_and_ids");
+assert_eq(dhvani_ci_muid_valid(0), 1, "MUID 0");
+assert_eq(dhvani_ci_muid_valid(0x0FFFFEFF), 1, "the last MUID a device can have");
+assert_eq(dhvani_ci_muid_valid(0x0FFFFF00), 0, "0x0FFFFF00: reserved");
+assert_eq(dhvani_ci_muid_valid(DH_CI_BROADCAST), 0, "broadcast is not a device's");
+assert_eq(dhvani_ci_muid_valid(0 - 1), 0, "-1");
+var mu_bad = 0;
+var mu_i = 0;
+while (mu_i < 1000) {
+    var mu_x = (mu_i * 0x9E3779B97F4A7) - 0x3000000000000000;
+    if (dhvani_ci_muid_valid(dhvani_ci_muid(mu_x)) == 0) { mu_bad = mu_bad + 1; }
+    mu_i = mu_i + 1;
+}
+assert_eq(mu_bad, 0, "ci_muid: 1,000 numbers, negative ones too, all valid MUIDs");
+assert_eq(dhvani_ci_muid(0x0FFFFF05), 5, "past the range: wrapped");
+assert_eq(DH_CI_PROFILE_MPE, dhvani_ci_profile_id(0x7E, 0x31, 0x00, 0x01, 0x01), "the MPE Profile: 7E 31 00 01 01");
+assert_eq(dhvani_ci_profile_byte(DH_CI_PROFILE_MPE, 2), 0x31, "its bank, byte 2");
+assert_eq(dhvani_ci_profile_byte(DH_CI_PROFILE_MPE, 6), 0 - 1, "byte 6");
+assert_eq(dhvani_ci_profile_id(0x80, 0, 0, 0, 0), 0 - 1, "a byte 0x80");
+assert_eq(dhvani_ci_profile_id(0x7E, 0x31, 0, 1, 0x80), 0 - 1, "a fifth byte 0x80");
+
+# ---- discovery ----
+test_group("discovery");
+assert_eq(dhvani_ci_discovery_write(cb, A, cid, DH_CI_CAT_PROFILES, 512, 0), 30, "Discovery: 30 bytes");
+assert_eq(hex_is2(cb, 30, "7E 7F 0D 70 02 6F 1B 2F 05 7F 7F 7F 7F",
+    "43 00 00 2C 02 68 07 01 02 03 04 04 00 04 00 00 00"), 1,
+  "7E 7F 0D 70 02, A, broadcast, 43 00 00, 2C 02, 68 07, 01 02 03 04, 04, 00 04 00 00, path 00 (table 6)");
+assert_eq(dhvani_ci_read(cb, 30, cm), 0, "read");
+assert_eq(dhvani_ci_msg_type(cm), DH_CI_DISCOVERY, "a discovery");
+assert_eq(dhvani_ci_msg_device(cm), 0x7F, "to the function block");
+assert_eq(dhvani_ci_msg_version(cm), 2, "version 2");
+assert_eq(dhvani_ci_msg_src(cm), A, "from A");
+assert_eq(dhvani_ci_msg_dst(cm), DH_CI_BROADCAST, "to every device");
+assert_eq(dhvani_ci_msg_mfr(cm), 0x43, "Yamaha");
+assert_eq(dhvani_ci_msg_family(cm) * 100000 + dhvani_ci_msg_model(cm), 30001000, "family 300, model 1000");
+assert_eq(dhvani_ci_msg_revision(cm), 0x01020304, "revision");
+assert_eq(dhvani_ci_msg_categories(cm), DH_CI_CAT_PROFILES, "profile configuration");
+assert_eq(dhvani_ci_msg_max_sysex(cm), 512, "512 bytes");
+assert_eq(dhvani_ci_msg_path(cm), 0, "path 0");
+assert_eq(dhvani_ci_msg_fblock(cm), 0 - 1, "no function block field in a discovery");
+DhSysexIdentity_set_mfr(cid, 0x12109);
+var dr_cat = DH_CI_CAT_PROFILES | DH_CI_CAT_PROPERTIES;
+assert_eq(dhvani_ci_discovery_reply_write(cb, B, A, cid, dr_cat, 0x0FFFFFFF, 3, 0x7F),
+  31, "Reply to Discovery: 31 bytes");
+assert_eq(hex_is2(cb, 31, "7E 7F 0D 71 02 56 68 48 00 6F 1B 2F 05",
+    "00 21 09 2C 02 68 07 01 02 03 04 0C 7F 7F 7F 7F 03 7F"), 1,
+  "an extended ID as 00 21 09, path 03, no function block 7F (table 8)");
+assert_eq(dhvani_ci_read(cb, 31, cm), 0, "read");
+assert_eq(dhvani_ci_msg_mfr(cm), 0x12109, "Native Instruments, as sysex_id gives it");
+assert_eq(dhvani_ci_msg_path(cm) * 1000 + dhvani_ci_msg_fblock(cm), 3127, "path 3, function block 7F");
+DhSysexIdentity_set_mfr(cid, 0x43);
+# version 1: no output path; a later version may append fields, which are not read
+hex_put(cb, "7E 7F 0D 70 01 6F 1B 2F 05 7F 7F 7F 7F 43 00 00 2C 02 68 07 01 02 03 04 04 00 04 00 00");
+assert_eq(dhvani_ci_read(cb, 29, cm), 0, "a version 1 discovery (no path)");
+assert_eq(dhvani_ci_msg_path(cm), 0 - 1, "its path reads -1");
+assert_eq(dhvani_ci_read(cb, 30, cm), DH_CI_ERR_MESSAGE, "version 1 with a byte too many");
+hex_put(cb, "7E 7F 0D 70 03 6F 1B 2F 05 7F 7F 7F 7F 43 00 00 2C 02 68 07 01 02 03 04 04 00 04 00 00 05 66 77");
+assert_eq(dhvani_ci_read(cb, 32, cm), 0, "version 3 with two later bytes: read");
+assert_eq(dhvani_ci_msg_path(cm), 5, "its path, the later bytes ignored");
+assert_eq(dhvani_ci_read(cb, 29, cm), DH_CI_ERR_MESSAGE, "version 3 without its path");
+store8(cb + 4, 0x12);
+assert_eq(dhvani_ci_read(cb, 32, cm), DH_CI_ERR_VERSION, "a reserved version bit (0x12)");
+assert_eq(dhvani_ci_msg_src(cm), A, "the header is still read, to NAK");
+store8(cb + 4, 0x00);
+assert_eq(dhvani_ci_read(cb, 32, cm), DH_CI_ERR_VERSION, "version 0");
+# writer refusals
+assert_eq(dhvani_ci_discovery_write(cb, DH_CI_BROADCAST, cid, 4, 512, 0), DH_CI_ERR_ARG, "source broadcast");
+assert_eq(dhvani_ci_discovery_write(cb, A, cid, 4, 127, 0), DH_CI_ERR_ARG, "a maximum SysEx under 128");
+assert_eq(dhvani_ci_discovery_write(cb, A, cid, 0x80, 512, 0), DH_CI_ERR_ARG, "categories 0x80");
+assert_eq(dhvani_ci_discovery_write(cb, A, cid, 4, 512, 128), DH_CI_ERR_ARG, "path 128");
+assert_eq(dhvani_ci_discovery_write(cb, A, 0, 4, 512, 0), DH_CI_ERR_ARG, "no identity");
+DhSysexIdentity_set_mfr(cid, 0x7E);
+assert_eq(dhvani_ci_discovery_write(cb, A, cid, 4, 512, 0), DH_CI_ERR_ARG, "manufacturer 7E");
+DhSysexIdentity_set_mfr(cid, 0x43);
+assert_eq(dhvani_ci_discovery_reply_write(cb, B, DH_CI_BROADCAST, cid, 4, 512, 0, 0x7F), DH_CI_ERR_ARG,
+  "a reply to broadcast");
+assert_eq(dhvani_ci_discovery_reply_write(cb, B, A, cid, 4, 512, 0, 0x80), DH_CI_ERR_ARG, "function block 0x80");
+
+# ---- management ----
+test_group("management");
+var pi = alloc(32);
+var pin = hex_put(pi, "53 4E 2D 34 32");
+assert_eq(dhvani_ci_endpoint_inquiry_write(cb, A, B, 0), 14, "Inquiry: Endpoint, 14 bytes");
+assert_eq(hex_is(cb, 14, "7E 7F 0D 72 02 6F 1B 2F 05 56 68 48 00 00"), 1, "status 00 (table 9)");
+assert_eq(dhvani_ci_endpoint_reply_write(cb, B, A, 0, pi, pin), 21, "Reply to Endpoint: SN-42");
+assert_eq(hex_is2(cb, 21, "7E 7F 0D 73 02 56 68 48 00 6F 1B 2F 05",
+    "00 05 00 53 4E 2D 34 32"), 1, "length 05 00 (table 11)");
+assert_eq(dhvani_ci_read(cb, 21, cm), 0, "read");
+assert_eq(dhvani_ci_msg_status(cm), 0, "status 0");
+assert_eq(dhvani_ci_msg_field_len(cm), 5, "5 bytes");
+assert_eq(load8(dhvani_ci_msg_field(cm) + 3) & 0xFF, 0x34, "'4'");
+store8(pi, 0x1F);
+assert_eq(dhvani_ci_endpoint_reply_write(cb, B, A, 0, pi, pin), DH_CI_ERR_ARG, "a product ID byte under 32");
+store8(pi, 0x53);
+hex_put(pi, "41 42 43 44 45 46 47 48 49 4A 4B 4C 4D 4E 4F 50 51");
+assert_eq(dhvani_ci_endpoint_reply_write(cb, B, A, 0, pi, 16), 32, "a product ID of 16 bytes");
+assert_eq(dhvani_ci_endpoint_reply_write(cb, B, A, 0, pi, 17), DH_CI_ERR_ARG, "a product ID of 17 bytes");
+hex_put(pi, "53 4E 2D 34 32");
+assert_eq(dhvani_ci_invalidate_write(cb, A, B), 17, "Invalidate MUID: 17 bytes");
+assert_eq(hex_is(cb, 17, "7E 7F 0D 7E 02 6F 1B 2F 05 7F 7F 7F 7F 56 68 48 00"), 1, "broadcast, target B (table 12)");
+assert_eq(dhvani_ci_read(cb, 17, cm), 0, "read");
+assert_eq(dhvani_ci_msg_target_muid(cm), B, "target B");
+assert_eq(dhvani_ci_invalidate_write(cb, A, DH_CI_BROADCAST), DH_CI_ERR_ARG, "invalidating the broadcast MUID");
+var tx = alloc(8);
+var txn = hex_put(tx, "62 75 73 79");
+assert_eq(dhvani_ci_nak_write(cb, 0x7F, B, A, 0x34, DH_CI_NAK_PROFILE, 0, DH_CI_PROFILE_MPE, tx, txn), 27, "a NAK");
+assert_eq(hex_is(cb, 27, "7E 7F 0D 7F 02 56 68 48 00 6F 1B 2F 05 34 04 00 7E 31 00 01 01 04 00 62 75 73 79"), 1,
+  "orig 34, status 04, data 00, details the profile, text busy (table 15)");
+assert_eq(dhvani_ci_read(cb, 27, cm), 0, "read");
+assert_eq(dhvani_ci_msg_orig(cm) * 0x100 + dhvani_ci_msg_code(cm), 0x3404, "orig 34, code 04");
+assert_eq(dhvani_ci_msg_details(cm), DH_CI_PROFILE_MPE, "the profile");
+assert_eq(dhvani_ci_msg_field_len(cm), 4, "4 bytes of text");
+hex_put(cb, "7E 05 0D 7F 01 56 68 48 00 6F 1B 2F 05");
+assert_eq(dhvani_ci_read(cb, 13, cm), 0, "a version 1 NAK: the header alone");
+assert_eq(dhvani_ci_msg_code(cm), 0 - 1, "no status");
+assert_eq(dhvani_ci_msg_device(cm), 5, "from channel 6");
+assert_eq(dhvani_ci_ack_write(cb, 0x7F, B, A, 0x22, 0x10, 30, 0, 0, 0), 23, "an ACK: timeout wait 3 s");
+assert_eq(dhvani_ci_read(cb, 23, cm), 0, "read");
+assert_eq(dhvani_ci_msg_type(cm) * 0x100 + dhvani_ci_msg_cdata(cm), 0x7D1E, "ACK, wait 30 x 100 ms");
+assert_eq(dhvani_ci_read(cb, 22, cm), DH_CI_ERR_MESSAGE, "an ACK cut short");
+
+# ---- profiles ----
+test_group("profiles");
+var pf_on = vec_new();
+var pf_off = vec_new();
+vec_push(pf_on, DH_CI_PROFILE_MPE);
+vec_push(pf_on, dhvani_ci_profile_id(0x43, 0, 0, 0x12, 0x34));
+vec_push(pf_off, dhvani_ci_profile_id(0x7E, 0x21, 0x02, 0x01, 0x01));
+assert_eq(dhvani_ci_profile_inquiry_write(cb, 0, A, B), 13, "Profile Inquiry, channel 1: 13 bytes");
+assert_eq(hex_is(cb, 13, "7E 00 0D 20 02 6F 1B 2F 05 56 68 48 00"), 1, "the header alone (table 17)");
+assert_eq(dhvani_ci_profile_reply_write(cb, 0, B, A, pf_on, pf_off), 32, "a reply with 2 enabled, 1 disabled");
+assert_eq(hex_is2(cb, 32, "7E 00 0D 21 02 56 68 48 00 6F 1B 2F 05",
+    "02 00 7E 31 00 01 01 43 00 00 12 34 01 00 7E 21 02 01 01"), 1,
+  "02 00, two IDs, 01 00, one ID (table 18)");
+assert_eq(dhvani_ci_read(cb, 32, cm), 0, "read");
+assert_eq(dhvani_ci_msg_enabled_count(cm) * 10 + dhvani_ci_msg_disabled_count(cm), 21, "2 enabled, 1 disabled");
+assert_eq(dhvani_ci_msg_enabled(cm, 1), vec_get(pf_on, 1), "the second enabled");
+assert_eq(dhvani_ci_msg_disabled(cm, 0), vec_get(pf_off, 0), "the disabled one");
+assert_eq(dhvani_ci_msg_enabled(cm, 2), 0 - 1, "no third");
+assert_eq(dhvani_ci_read(cb, 31, cm), DH_CI_ERR_MESSAGE, "a list cut short");
+assert_eq(dhvani_ci_profile_reply_write(cb, 0x7F, B, A, 0, 0), 17, "an empty reply: 17 bytes");
+assert_eq(dhvani_ci_read(cb, 17, cm), 0, "read");
+assert_eq(dhvani_ci_msg_enabled_count(cm) + dhvani_ci_msg_disabled_count(cm), 0, "no profiles");
+assert_eq(dhvani_ci_set_profile_write(cb, 1, 0, A, B, DH_CI_PROFILE_MPE, 6), 20, "Set Profile On, 6 channels");
+assert_eq(hex_is(cb, 20, "7E 00 0D 22 02 6F 1B 2F 05 56 68 48 00 7E 31 00 01 01 06 00"), 1, "table 24");
+assert_eq(dhvani_ci_read(cb, 20, cm), 0, "read");
+assert_eq(dhvani_ci_msg_channels(cm), 6, "6 channels");
+assert_eq(dhvani_ci_set_profile_write(cb, 0, 0, A, B, DH_CI_PROFILE_MPE, 0), 20, "Set Profile Off");
+assert_eq(hex_is2(cb, 20, "7E 00 0D 23 02 6F 1B 2F 05 56 68 48 00",
+    "7E 31 00 01 01 00 00"), 1, "reserved 00 00 (table 25)");
+assert_eq(dhvani_ci_read(cb, 20, cm), 0, "read");
+assert_eq(dhvani_ci_msg_channels(cm), 0 - 1, "Off has no channels field");
+assert_eq(dhvani_ci_set_profile_write(cb, 0, 0, A, B, DH_CI_PROFILE_MPE, 3), DH_CI_ERR_ARG, "Off with channels");
+hex_put(cb, "7E 00 0D 22 01 6F 1B 2F 05 56 68 48 00 7E 31 00 01 01");
+assert_eq(dhvani_ci_read(cb, 18, cm), 0, "a version 1 Set Profile On (no channels)");
+assert_eq(dhvani_ci_msg_channels(cm), 0 - 1, "channels -1");
+assert_eq(dhvani_ci_profile_report_write(cb, DH_CI_PROFILE_ENABLED, 0, B, DH_CI_PROFILE_MPE, 6), 20, "Enabled Report");
+assert_eq(hex_is(cb, 20, "7E 00 0D 24 02 56 68 48 00 7F 7F 7F 7F 7E 31 00 01 01 06 00"), 1, "broadcast (table 26)");
+assert_eq(dhvani_ci_profile_report_write(cb, DH_CI_PROFILE_ADDED, 0, B, DH_CI_PROFILE_MPE, 0), 18, "Added Report");
+assert_eq(hex_is(cb, 18, "7E 00 0D 26 02 56 68 48 00 7F 7F 7F 7F 7E 31 00 01 01"), 1, "no channels (table 20)");
+assert_eq(dhvani_ci_read(cb, 18, cm), 0, "read");
+assert_eq(dhvani_ci_msg_profile(cm), DH_CI_PROFILE_MPE, "the profile");
+assert_eq(dhvani_ci_profile_report_write(cb, DH_CI_PROFILE_ADDED, 0, B, DH_CI_PROFILE_MPE, 1), DH_CI_ERR_ARG,
+  "Added with channels");
+assert_eq(dhvani_ci_profile_report_write(cb, DH_CI_PROFILE_REMOVED, 0, B, DH_CI_PROFILE_MPE, 1), DH_CI_ERR_ARG,
+  "Removed with channels");
+assert_eq(dhvani_ci_profile_report_write(cb, DH_CI_SET_PROFILE_ON, 0, B, DH_CI_PROFILE_MPE, 0), DH_CI_ERR_ARG,
+  "a report type that is not one");
+assert_eq(dhvani_ci_details_inquiry_write(cb, 0, A, B, DH_CI_PROFILE_MPE, DH_CI_TARGET_CHANNELS),
+  19, "Details Inquiry");
+assert_eq(hex_is(cb, 19, "7E 00 0D 28 02 6F 1B 2F 05 56 68 48 00 7E 31 00 01 01 00"), 1, "target 00 (table 22)");
+var dd = alloc(8);
+var ddn = hex_put(dd, "06 00 10 00");
+assert_eq(dhvani_ci_details_reply_write(cb, 0, B, A, DH_CI_PROFILE_MPE, 0, dd, ddn), 25, "Details Reply");
+assert_eq(hex_is(cb, 25, "7E 00 0D 29 02 56 68 48 00 6F 1B 2F 05 7E 31 00 01 01 00 04 00 06 00 10 00"), 1,
+  "4 bytes: 6 in use, 16 most (M2-102 table 8)");
+assert_eq(dhvani_ci_read(cb, 25, cm), 0, "read");
+assert_eq(dhvani_ci_msg_target(cm) * 100 + dhvani_ci_msg_field_len(cm), 4, "target 0, 4 bytes");
+assert_eq(dhvani_ci_mpe_response_write(cb, B, A, 1), 23, "Channel Response Type Notification");
+assert_eq(hex_is(cb, 23, "7E 00 0D 2F 02 56 68 48 00 6F 1B 2F 05 7E 31 00 01 01 01 00 00 00 01"), 1,
+  "profile specific data, length 01 00 00 00, mono 01 (M2-120 table 5)");
+assert_eq(dhvani_ci_read(cb, 23, cm), 0, "read");
+assert_eq(dhvani_ci_msg_field_len(cm) * 10 + (load8(dhvani_ci_msg_field(cm)) & 0xFF), 11, "1 byte: 01");
+assert_eq(dhvani_ci_mpe_response_write(cb, B, A, 2), DH_CI_ERR_ARG, "response type 2");
+
+# ---- writer_refusals ----
+test_group("writer_refusals");
+var wr_bad = 0;
+# every message to one device refuses the broadcast MUID as its destination
+if (dhvani_ci_endpoint_inquiry_write(cb, A, DH_CI_BROADCAST, 0) != DH_CI_ERR_ARG) { wr_bad = wr_bad + 1; }
+if (dhvani_ci_endpoint_reply_write(cb, A, DH_CI_BROADCAST, 0, 0, 0) != DH_CI_ERR_ARG) { wr_bad = wr_bad + 1; }
+if (dhvani_ci_ack_write(cb, 0x7F, A, DH_CI_BROADCAST, 0x20, 0, 0, 0, 0, 0) != DH_CI_ERR_ARG) { wr_bad = wr_bad + 1; }
+if (dhvani_ci_profile_inquiry_write(cb, 0, A, DH_CI_BROADCAST) != DH_CI_ERR_ARG) { wr_bad = wr_bad + 1; }
+if (dhvani_ci_profile_reply_write(cb, 0, A, DH_CI_BROADCAST, 0, 0) != DH_CI_ERR_ARG) { wr_bad = wr_bad + 1; }
+if (dhvani_ci_set_profile_write(cb, 1, 0, A, DH_CI_BROADCAST, DH_CI_PROFILE_MPE, 2) != DH_CI_ERR_ARG) {
+    wr_bad = wr_bad + 1;
+}
+if (dhvani_ci_details_inquiry_write(cb, 0, A, DH_CI_BROADCAST, DH_CI_PROFILE_MPE, 0) != DH_CI_ERR_ARG) {
+    wr_bad = wr_bad + 1;
+}
+if (dhvani_ci_details_reply_write(cb, 0, A, DH_CI_BROADCAST, DH_CI_PROFILE_MPE, 0, 0, 0) != DH_CI_ERR_ARG) {
+    wr_bad = wr_bad + 1;
+}
+assert_eq(wr_bad, 0, "eight messages to one device refuse a broadcast destination");
+assert_eq(dhvani_ci_profile_data_write(cb, 0, A, DH_CI_BROADCAST, DH_CI_PROFILE_MPE, 0, 0), 22,
+  "profile specific data may go to broadcast, where the profile says");
+assert_eq(dhvani_ci_profile_inquiry_write(cb, 0x10, A, B), DH_CI_ERR_ARG, "device 10 (reserved)");
+assert_eq(dhvani_ci_profile_inquiry_write(cb, 0x7E, A, B), 13, "device 7E, a group");
+assert_eq(dhvani_ci_profile_inquiry_write(cb, 0, A, 0x0FFFFF00), DH_CI_ERR_ARG, "a reserved destination");
+assert_eq(dhvani_ci_set_profile_write(cb, 1, 0, A, B, 0x7E80000101, 2), DH_CI_ERR_ARG, "a profile ID byte 0x80");
+assert_eq(dhvani_ci_set_profile_write(cb, 2, 0, A, B, DH_CI_PROFILE_MPE, 2), DH_CI_ERR_ARG, "on 2");
+assert_eq(dhvani_ci_set_profile_write(cb, 1, 0, A, B, DH_CI_PROFILE_MPE, 16384), DH_CI_ERR_ARG, "16384 channels");
+var wr_l = vec_new();
+vec_push(wr_l, 0 - 1);
+assert_eq(dhvani_ci_profile_reply_write(cb, 0, A, B, wr_l, 0), DH_CI_ERR_ARG, "a list with an ID of -1");
+assert_eq(dhvani_ci_details_inquiry_write(cb, 0, A, B, DH_CI_PROFILE_MPE, 128), DH_CI_ERR_ARG, "target 128");
+store8(dd, 0x80);
+assert_eq(dhvani_ci_details_reply_write(cb, 0, A, B, DH_CI_PROFILE_MPE, 0, dd, 4), DH_CI_ERR_ARG, "a data byte 0x80");
+store8(dd, 0x06);
+assert_eq(dhvani_ci_ack_write(cb, 0x7F, A, B, 128, 0, 0, 0, 0, 0), DH_CI_ERR_ARG, "an ACK about type 128");
+assert_eq(dhvani_ci_ack_write(cb, 0x7F, A, B, 0x20, 0, 0, 0x8000000000, 0, 0), DH_CI_ERR_ARG, "details with bit 39");
+assert_eq(dhvani_ci_ack_write(cb, 0x7F, A, B, 0x20, 0, 0, 0, 0, 3), DH_CI_ERR_ARG, "3 bytes of text from null");
+var wr_big = alloc(16400);
+assert_eq(dhvani_ci_nak_write(wr_big, 0x7F, A, B, 0x20, 0, 0, 0, wr_big + 8000, 16384), DH_CI_ERR_ARG,
+  "16,384 bytes of text: past the 2-byte length");
+assert_eq(dhvani_ci_endpoint_reply_write(cb, B, A, 0, pi + 4, 1), 17, "a product ID byte 0x32");
+store8(pi + 4, 0x7F);
+assert_eq(dhvani_ci_endpoint_reply_write(cb, B, A, 0, pi + 4, 1), DH_CI_ERR_ARG, "a product ID byte 127");
+assert_eq(dhvani_ci_endpoint_reply_write(cb, B, A, 1, pi + 4, 1), 17, "the same byte for another status");
+DhSysexIdentity_set_family(cid, 16384);
+assert_eq(dhvani_ci_discovery_write(cb, A, cid, 4, 512, 0), DH_CI_ERR_ARG, "family 16384");
+DhSysexIdentity_set_family(cid, 300);
+DhSysexIdentity_set_member(cid, 0 - 1);
+assert_eq(dhvani_ci_discovery_write(cb, A, cid, 4, 512, 0), DH_CI_ERR_ARG, "model -1");
+DhSysexIdentity_set_member(cid, 1000);
+DhSysexIdentity_set_revision(cid, 0x01800304);
+assert_eq(dhvani_ci_discovery_write(cb, A, cid, 4, 512, 0), DH_CI_ERR_ARG, "a revision byte 0x80");
+DhSysexIdentity_set_revision(cid, 0x01020304);
+assert_eq(dhvani_ci_discovery_write(cb, A, cid, 4, 0x10000000, 0), DH_CI_ERR_ARG, "a maximum SysEx past 28 bits");
+
+# ---- reader_refusals ----
+test_group("reader_refusals");
+dhvani_ci_profile_inquiry_write(cb, 3, A, B);
+assert_eq(dhvani_ci_read(cb, 12, cm), DH_CI_ERR_MESSAGE, "12 bytes");
+assert_eq(dhvani_ci_read(0, 13, cm), DH_CI_ERR_MESSAGE, "a null pointer");
+store8(cb + 2, 0x0C);
+assert_eq(dhvani_ci_read(cb, 13, cm), DH_CI_ERR_MESSAGE, "sub-ID #1 0C");
+store8(cb + 2, 0x0D);
+store8(cb, 0x7F);
+assert_eq(dhvani_ci_read(cb, 13, cm), DH_CI_ERR_MESSAGE, "real-time 7F");
+store8(cb, 0x7E);
+store8(cb + 1, 0x10);
+assert_eq(dhvani_ci_read(cb, 13, cm), DH_CI_ERR_MESSAGE, "device 10 (reserved)");
+store8(cb + 1, 0x03);
+dh_ci_put(cb + 5, DH_CI_BROADCAST, 4);
+assert_eq(dhvani_ci_read(cb, 13, cm), DH_CI_ERR_MESSAGE, "a broadcast source");
+dh_ci_put(cb + 5, A, 4);
+dh_ci_put(cb + 9, 0x0FFFFF00, 4);
+assert_eq(dhvani_ci_read(cb, 13, cm), DH_CI_ERR_MESSAGE, "a reserved destination");
+dh_ci_put(cb + 9, B, 4);
+store8(cb + 7, 0x80);
+assert_eq(dhvani_ci_read(cb, 13, cm), DH_CI_ERR_MESSAGE, "a byte 0x80");
+dh_ci_put(cb + 5, A, 4);
+assert_eq(dhvani_ci_read(cb, 14, cm), DH_CI_ERR_MESSAGE, "a profile inquiry with a byte too many");
+hex_put(cb, "7E 00 0D 26 02 6F 1B 2F 05 7F 7F 7F 7F 7E 31 00 01");
+assert_eq(dhvani_ci_read(cb, 17, cm), DH_CI_ERR_MESSAGE, "a report with a 4-byte profile");
+hex_put(cb, "7E 7F 0D 70 02 6F 1B 2F 05 7F 7F 7F 7F 43 01 00 2C 02 68 07 01 02 03 04 04 00 04 00 00 00");
+assert_eq(dhvani_ci_read(cb, 30, cm), DH_CI_ERR_MESSAGE, "a 1-byte manufacturer whose pad is not 00 00");
+dhvani_ci_endpoint_inquiry_write(cb, A, B, 0);
+assert_eq(dhvani_ci_read(cb, 14, cm), 0, "an endpoint inquiry");
+assert_eq(dhvani_ci_msg_status(cm), 0, "status 0");
+assert_eq(dhvani_ci_read(cb, 13, cm), DH_CI_ERR_MESSAGE, "an endpoint inquiry without its status");
+dhvani_ci_endpoint_reply_write(cb, B, A, 0, pi, 4);
+assert_eq(dhvani_ci_read(cb, 19, cm), DH_CI_ERR_MESSAGE, "an endpoint reply a byte short of its length");
+hex_put(cb, "7E 7F 0D 7E 02 6F 1B 2F 05 7F 7F 7F 7F 7F 7F 7F 7F");
+assert_eq(dhvani_ci_read(cb, 17, cm), DH_CI_ERR_MESSAGE, "invalidating the broadcast MUID");
+hex_put(cb, "7E 7F 0D 7D 02 56 68 48 00 6F 1B 2F 05 20 00 00 00 00 00 00 00 05 00 61 62 63 64");
+assert_eq(dhvani_ci_read(cb, 27, cm), DH_CI_ERR_MESSAGE, "an ACK claiming 5 bytes of text, carrying 4");
+hex_put(cb, "7E 05 0D 7F 01 56 68 48 00 6F 1B 2F 05 00");
+assert_eq(dhvani_ci_read(cb, 14, cm), DH_CI_ERR_MESSAGE, "a version 1 NAK with a byte after its header");
+dhvani_ci_details_inquiry_write(cb, 0, A, B, DH_CI_PROFILE_MPE, 0x41);
+assert_eq(dhvani_ci_read(cb, 19, cm), 0, "a details inquiry");
+var rr_t = dhvani_ci_msg_target(cm) * 0x10000000000;
+assert_eq(rr_t + dhvani_ci_msg_profile(cm), 0x417E31000101, "target 41, the MPE Profile");
+assert_eq(dhvani_ci_read(cb, 18, cm), DH_CI_ERR_MESSAGE, "without its target");
+dhvani_ci_details_reply_write(cb, 0, B, A, DH_CI_PROFILE_MPE, 0, dd, 4);
+assert_eq(dhvani_ci_read(cb, 24, cm), DH_CI_ERR_MESSAGE, "a details reply a byte short");
+hex_put(cb, "7E 7F 0D 34 02 6F 1B 2F 05 56 68 48 00 01 02 03");
+assert_eq(dhvani_ci_read(cb, 16, cm), 0, "a property exchange message: its header");
+assert_eq(dhvani_ci_msg_type(cm) * 0x100 + dhvani_ci_msg_field_len(cm), 0x3403, "type 34, 3 bytes of body");
+hex_put(cb, "7E 7F 0D 2F 02 6F 1B 2F 05 56 68 48 00 7E 31 00 01 01 05 00 00 00 01");
+assert_eq(dhvani_ci_read(cb, 23, cm), DH_CI_ERR_MESSAGE, "profile data claiming 5 bytes, carrying 1");
+
+# ---- transports ----
+test_group("transports");
+# a MIDI-CI payload framed for MIDI 1.0 and through its receiver, and as UMP SysEx7
+var tr_f = alloc(64);
+var tr_rx = dhvani_sysex_rx_new(64);
+var tr_ux = dhvani_ump_sysex_rx_new(64, 2);
+var tr_w = vec_new();
+var tr_n = dhvani_ci_discovery_write(cb, A, cid, DH_CI_CAT_PROFILES, 512, 0);
+var tr_fn = dhvani_sysex_write(tr_f, cb, tr_n);
+var tr_i = 0;
+var tr_c = 0;
+while (tr_i < tr_fn) { tr_c = dhvani_sysex_rx_byte(tr_rx, load8(tr_f + tr_i) & 0xFF); tr_i = tr_i + 1; }
+assert_eq(tr_c, DH_SYSEX_DONE, "MIDI 1.0: framed and received");
+assert_eq(dhvani_ci_read(dhvani_sysex_rx_data(tr_rx), dhvani_sysex_rx_len(tr_rx), cm), 0, "read from the payload");
+assert_eq(dhvani_ci_msg_max_sysex(cm), 512, "512");
+dhvani_ump_sysex7_encode_into(2, cb, tr_n, tr_w);
+tr_i = 0;
+while (tr_i < vec_len(tr_w)) { tr_c = dhvani_ump_sysex_rx_words(tr_ux, tr_w, tr_i); tr_i = tr_i + 2; }
+assert_eq(tr_c, DH_SYSEX_DONE, "UMP SysEx7: five packets assembled");
+assert_eq(dhvani_ci_read(dhvani_ump_sysex_msg_data(tr_ux), dhvani_ump_sysex_msg_len(tr_ux), cm), 0, "read");
+assert_eq(dhvani_ci_msg_family(cm), 300, "family 300");
+assert_eq(dhvani_sysex_universal_read(cb, tr_n), 0x007F0D70, "the catalogue: universal 0D 70");
+assert_streq(dhvani_sysex_universal_name(0, 0x0D, 0x70), "MIDI-CI Message", "named as MIDI-CI");
+
+# ---- mpe_responder ----
+test_group("mpe_responder");
+# the negotiation of M2-120 appendix A, with this device (MUID B) as the responder
+var rs_vm = dhvani_voice_manager_new(16, DH_STEAL_OLDEST);
+var rs = dhvani_mpe_rx_new(rs_vm);
+var ro = alloc(64);
+var rl = vec_new();
+var rm = dhvani_ci_msg_new();
+# respond to the payload in cb (n bytes); then read reply i into rm and return its type
+fn reply_type(i) {
+    var at = 0;
+    var k = 0;
+    while (k < i) { at = at + vec_get(rl, k); k = k + 1; }
+    if (dhvani_ci_read(ro + at, vec_get(rl, i), rm) != 0) { return 0 - 1; }
+    return dhvani_ci_msg_type(rm);
+}
+# step 1: which profiles on channel 1
+var rq_n = dhvani_ci_profile_inquiry_write(cb, 0, A, B);
+assert_eq(dhvani_ci_mpe_respond(rs, B, cb, rq_n, ro, rl), 1, "Profile Inquiry, channel 1: one reply");
+assert_eq(reply_type(0), DH_CI_PROFILE_REPLY, "a Reply to Profile Inquiry");
+assert_eq(dhvani_ci_msg_src(rm) * 0x10000000 + dhvani_ci_msg_dst(rm), B * 0x10000000 + A, "from B to A");
+assert_eq(dhvani_ci_msg_enabled_count(rm) * 10 + dhvani_ci_msg_disabled_count(rm), 1, "the MPE Profile, disabled");
+assert_eq(dhvani_ci_msg_disabled(rm, 0), DH_CI_PROFILE_MPE, "it is the MPE Profile");
+rq_n = dhvani_ci_profile_inquiry_write(cb, 0x7F, A, B);
+assert_eq(dhvani_ci_mpe_respond(rs, B, cb, rq_n, ro, rl), 2, "on the function block: two replies");
+assert_eq(reply_type(0) * 0x100 + dhvani_ci_msg_device(rm), 0x2100, "channel 1's first");
+assert_eq(reply_type(1) * 0x100 + dhvani_ci_msg_device(rm), 0x217F, "then the function block's");
+assert_eq(dhvani_ci_msg_enabled_count(rm) + dhvani_ci_msg_disabled_count(rm), 0, "which is empty (M2-102 0x21)");
+rq_n = dhvani_ci_profile_inquiry_write(cb, 5, A, B);
+dhvani_ci_mpe_respond(rs, B, cb, rq_n, ro, rl);
+assert_eq(reply_type(0) * 0x100 + dhvani_ci_msg_device(rm), 0x2105, "channel 6: a reply on channel 6");
+assert_eq(dhvani_ci_msg_enabled_count(rm) + dhvani_ci_msg_disabled_count(rm), 0, "with no profiles");
+# step 2: how many channels, and which features
+rq_n = dhvani_ci_details_inquiry_write(cb, 0, A, B, DH_CI_PROFILE_MPE, DH_CI_TARGET_CHANNELS);
+assert_eq(dhvani_ci_mpe_respond(rs, B, cb, rq_n, ro, rl), 1, "Details Inquiry, number of channels");
+assert_eq(hex_is(ro, vec_get(rl, 0), "7E 00 0D 29 02 56 68 48 00 6F 1B 2F 05 7E 31 00 01 01 00 04 00 00 00 10 00"), 1,
+  "none in use, 16 at most");
+rq_n = dhvani_ci_details_inquiry_write(cb, 0, A, B, DH_CI_PROFILE_MPE, DH_CI_MPE_TARGET_FEATURES);
+dhvani_ci_mpe_respond(rs, B, cb, rq_n, ro, rl);
+assert_eq(hex_is(ro, vec_get(rl, 0), "7E 00 0D 29 02 56 68 48 00 6F 1B 2F 05 7E 31 00 01 01 01 04 00 01 01 01 01"), 1,
+  "features: response notification, pitch bend, pressure as channel pressure, CC74 (M2-120 table 8)");
+rq_n = dhvani_ci_details_inquiry_write(cb, 0, A, B, DH_CI_PROFILE_MPE, 0x02);
+dhvani_ci_mpe_respond(rs, B, cb, rq_n, ro, rl);
+assert_eq(reply_type(0) * 0x100 + dhvani_ci_msg_code(rm), 0x7F00, "target 2: a NAK, status 00");
+rq_n = dhvani_ci_details_inquiry_write(cb, 3, A, B, DH_CI_PROFILE_MPE, 0);
+dhvani_ci_mpe_respond(rs, B, cb, rq_n, ro, rl);
+assert_eq(reply_type(0) * 0x100 + dhvani_ci_msg_code(rm), 0x7F04, "on channel 4: NAK 04, not supported there");
+assert_eq(dhvani_ci_msg_details(rm), DH_CI_PROFILE_MPE, "its details the profile");
+rq_n = dhvani_ci_details_inquiry_write(cb, 0, A, B, dhvani_ci_profile_id(0x7E, 0x21, 0, 1, 1), 0);
+dhvani_ci_mpe_respond(rs, B, cb, rq_n, ro, rl);
+assert_eq(reply_type(0) * 0x100 + dhvani_ci_msg_code(rm), 0x7F04, "another profile: NAK 04 (M2-102 0x28)");
+# steps 3 and 4: Set Profile On with 6 channels, answered with an Enabled Report
+rq_n = dhvani_ci_set_profile_write(cb, 1, 0, A, B, DH_CI_PROFILE_MPE, 6);
+assert_eq(dhvani_ci_mpe_respond(rs, B, cb, rq_n, ro, rl), 1, "Set Profile On, 6 channels");
+assert_eq(hex_is(ro, vec_get(rl, 0), "7E 00 0D 24 02 56 68 48 00 7F 7F 7F 7F 7E 31 00 01 01 06 00"), 1,
+  "Profile Enabled Report, broadcast, 6 channels (M2-120 A.4)");
+assert_eq(dhvani_mpe_rx_profile(rs), 6, "the receiver's profile: 6 channels");
+assert_eq(dhvani_mpe_rx_zone_members(rs, DH_MPE_ZONE_LOWER), 5, "manager 1 and 5 members");
+assert_eq(dhvani_mpe_rx_bend_range(rs, 0), 48.0, "the manager at 48");
+rq_n = dhvani_ci_details_inquiry_write(cb, 0, A, B, DH_CI_PROFILE_MPE, DH_CI_TARGET_CHANNELS);
+dhvani_ci_mpe_respond(rs, B, cb, rq_n, ro, rl);
+assert_eq(hex_is(ro + 21, 4, "06 00 10 00"), 1, "now 6 in use");
+rq_n = dhvani_ci_profile_inquiry_write(cb, 0, A, B);
+dhvani_ci_mpe_respond(rs, B, cb, rq_n, ro, rl);
+reply_type(0);
+assert_eq(dhvani_ci_msg_enabled_count(rm) * 10 + dhvani_ci_msg_disabled_count(rm), 10, "the inquiry lists it enabled");
+# a count it cannot take leaves it as it is, and says so
+rq_n = dhvani_ci_set_profile_write(cb, 1, 0, A, B, DH_CI_PROFILE_MPE, 17);
+dhvani_ci_mpe_respond(rs, B, cb, rq_n, ro, rl);
+assert_eq(reply_type(0) * 0x100 + dhvani_ci_msg_channels(rm), 0x2406, "17 channels: still enabled with 6");
+rq_n = dhvani_ci_set_profile_write(cb, 1, 4, A, B, DH_CI_PROFILE_MPE, 6);
+dhvani_ci_mpe_respond(rs, B, cb, rq_n, ro, rl);
+assert_eq(reply_type(0) * 0x100 + dhvani_ci_msg_code(rm), 0x7F04, "On, on channel 5: NAK 04");
+rq_n = dhvani_ci_set_profile_write(cb, 0, 0, A, B, DH_CI_PROFILE_MPE, 0);
+dhvani_ci_mpe_respond(rs, B, cb, rq_n, ro, rl);
+assert_eq(reply_type(0) * 0x100 + dhvani_ci_msg_channels(rm), 0x2506, "Set Profile Off: Disabled Report, 6 channels");
+assert_eq(dhvani_mpe_rx_profile(rs), 0, "the profile is off");
+assert_eq(dhvani_mpe_rx_zone_members(rs, DH_MPE_ZONE_LOWER), 0, "its zone too");
+hex_put(cb, "7E 00 0D 22 01 6F 1B 2F 05 56 68 48 00 7E 31 00 01 01");
+dhvani_ci_mpe_respond(rs, B, cb, 18, ro, rl);
+assert_eq(reply_type(0) * 0x100 + dhvani_ci_msg_channels(rm), 0x2410, "a version 1 On (no count): all 16");
+dhvani_ci_set_profile_write(cb, 1, 0, A, B, DH_CI_PROFILE_MPE, 1);
+dhvani_ci_mpe_respond(rs, B, cb, 20, ro, rl);
+assert_eq(dhvani_mpe_rx_profile(rs), 16, "1 channel cannot be taken: still 16");
+rq_n = dhvani_ci_profile_inquiry_write(cb, 0x7E, A, B);
+dhvani_ci_mpe_respond(rs, B, cb, rq_n, ro, rl);
+assert_eq(reply_type(0) * 0x100 + dhvani_ci_msg_device(rm), 0x217E, "on the group: a reply on the group");
+assert_eq(dhvani_ci_msg_enabled_count(rm) + dhvani_ci_msg_disabled_count(rm), 0, "with no profiles");
+# what it does not answer, and what it refuses
+rq_n = dhvani_ci_discovery_write(cb, A, cid, 4, 512, 0);
+assert_eq(dhvani_ci_mpe_respond(rs, B, cb, rq_n, ro, rl), 0, "discovery is the caller's");
+rq_n = dhvani_ci_profile_inquiry_write(cb, 0, A, 0x0555555);
+assert_eq(dhvani_ci_mpe_respond(rs, B, cb, rq_n, ro, rl), 0, "a message to another MUID");
+rq_n = dhvani_ci_profile_inquiry_write(cb, 0, B, B);
+assert_eq(dhvani_ci_mpe_respond(rs, B, cb, rq_n, ro, rl), 0, "a message from its own MUID, to it");
+rq_n = dhvani_ci_profile_inquiry_write(cb, 0, A, B);
+store8(cb + 4, 0x22);
+assert_eq(dhvani_ci_mpe_respond(rs, B, cb, rq_n, ro, rl), 1, "a reserved version bit");
+assert_eq(reply_type(0) * 0x10000 + dhvani_ci_msg_orig(rm) * 0x100 + dhvani_ci_msg_code(rm), 0x7F2002,
+  "NAK 02 about the profile inquiry (M2-101 5.3)");
+dhvani_ci_set_profile_write(cb, 1, 0, A, B, DH_CI_PROFILE_MPE, 6);
+assert_eq(dhvani_ci_mpe_respond(rs, B, cb, 19, ro, rl), 1, "a Set Profile On cut short");
+assert_eq(reply_type(0) * 0x100 + dhvani_ci_msg_code(rm), 0x7F41, "NAK 41, malformed");
+dhvani_ci_profile_report_write(cb, DH_CI_PROFILE_ADDED, 0, A, DH_CI_PROFILE_MPE, 0);
+assert_eq(dhvani_ci_mpe_respond(rs, B, cb, 17, ro, rl), 0, "a broadcast cut short: no NAK to everyone");
+assert_eq(dhvani_ci_mpe_respond(rs, DH_CI_BROADCAST, cb, 18, ro, rl), 0, "a responder MUID that is not a device's");
+hex_put(cb, "7E 00 0D 20 02 6F 1B 2F 05 00 7E 7F 7F");
+assert_eq(dhvani_ci_mpe_respond(rs, 0x0FFFFF00, cb, 13, ro, rl), 0, "a reserved responder MUID, the message to it");
+hex_put(cb, "7E 00 0D 20 02 6F 1B 2F 05 7F 7F 7F 7F");
+assert_eq(dhvani_ci_mpe_respond(rs, B, cb, 13, ro, rl), 0, "a profile inquiry to broadcast: not answered");
+hex_put(cb, "7E 10 0D 20 02 6F 1B 2F 05 56 68 48 00");
+assert_eq(dhvani_ci_mpe_respond(rs, B, cb, 13, ro, rl), 0, "device 10: no NAK to an address MIDI-CI has not");
+hex_put(cb, "7E 00 0D 20 02 7F 7F 7F 7F 56 68 48 00");
+assert_eq(dhvani_ci_mpe_respond(rs, B, cb, 13, ro, rl), 0, "from the broadcast MUID: no NAK to it");
+# no allocation once the responder has its message
+var ra_u = alloc_used();
+var ra_i = 0;
+while (ra_i < 200) {
+    rq_n = dhvani_ci_details_inquiry_write(cb, 0, A, B, DH_CI_PROFILE_MPE, ra_i & 1);
+    dhvani_ci_mpe_respond(rs, B, cb, rq_n, ro, rl);
+    ra_i = ra_i + 1;
+}
+assert_eq(alloc_used() - ra_u, 0, "200 details inquiries answered: 0 bytes");
+
+var rc = assert_summary();
+syscall(60, rc);

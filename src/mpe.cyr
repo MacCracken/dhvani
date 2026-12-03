@@ -25,6 +25,13 @@
 # held there: it is released and the new note gets a voice, or with rx_set_legato the
 # sounding voice takes the new note.
 #
+# The MIDI-CI MPE Profile (2.9.4, M2-120-UM v2.0.3): rx_profile_on(rx, channels) enables the
+# profile's zone, manager channel 1 (0-based 0, the lowest channel, as the profile has it)
+# and channels - 1 members. In it, pitch-bend sensitivity starts at 48 on every channel and
+# is set on the manager only, for the whole zone (RPN 0 on a member is ignored); the MCM
+# and the mode messages (CC124..127) are ignored; the device chooses mono or poly response
+# (rx_set_mono). midi_ci.cyr answers MIDI-CI profile messages for it.
+#
 # Allocation: new() allocates everything. The message path, the allocator and the writers
 # allocate nothing.
 
@@ -114,8 +121,9 @@ fn dhvani_mpe_bend_from_semitones(semis, range) {
 # counts (0 = zone off). Per channel (vecs of 16): bend (14-bit), pressure, timbre (7-bit),
 # semis / cents (pitch-bend range), rpn_msb / rpn_lsb (selected RPN; 127 / 127 = none),
 # mono (1 = MIDI Mode 4). legato: 1 = a mono channel's new note takes the sounding voice.
+# profile: the channels the MPE Profile's zone uses (2..16), or 0 when it is off (2.9.4).
 #derive(accessors)
-struct DhMpeRx { vm; lower; upper; bend; pressure; timbre; semis; cents; rpn_msb; rpn_lsb; mono; legato; }
+struct DhMpeRx { vm; lower; upper; bend; pressure; timbre; semis; cents; rpn_msb; rpn_lsb; mono; legato; profile; }
 
 # A vec of 16 copies of x.
 fn dh_mpe_vec16(x) {
@@ -141,12 +149,13 @@ fn dh_mpe_rx_range_set(rx, ch, semis, cents) {
     return 0;
 }
 
-# rx_reset(rx) -- both zones off, and every channel at rest in Mode 3 with a range of 2
-# semitones and no RPN selected. The bound voice manager and the legato setting are not
+# rx_reset(rx) -- both zones off (the MPE Profile too), and every channel at rest in Mode 3
+# with a range of 2 semitones and no RPN selected. The bound voice manager and the legato setting are not
 # touched.
 fn dhvani_mpe_rx_reset(rx) {
     DhMpeRx_set_lower(rx, 0);
     DhMpeRx_set_upper(rx, 0);
+    DhMpeRx_set_profile(rx, 0);
     var ch = 0;
     while (ch < 16) {
         dh_mpe_rx_rest(rx, ch);
@@ -243,7 +252,19 @@ fn dh_mpe_rx_timbre_f(rx, ch) { return f64_div(f64_from(vec_get(DhMpeRx_timbre(r
 #   - The configured zone's manager range becomes 2 semitones and its members' 48 (2.4),
 #     even when the layout did not change.
 # Returns DH_MPE_RX_ZONES, or DH_MPE_ERR_ARG for a bad zone or a count outside 0..15.
+# Configuring the lower zone, or shrinking it, ends the MPE Profile (2.9.4): the zone is
+# then an MPE 1.x zone, with its ranges.
 fn dhvani_mpe_rx_set_zone(rx, zone, members) {
+    var lo = DhMpeRx_lower(rx);
+    var rc = dh_mpe_rx_zone_set(rx, zone, members);
+    if (rc != DH_MPE_RX_ZONES) { return rc; }
+    if (zone == DH_MPE_ZONE_LOWER) { DhMpeRx_set_profile(rx, 0); }
+    if (DhMpeRx_lower(rx) != lo) { DhMpeRx_set_profile(rx, 0); }
+    return rc;
+}
+
+# the zone configuration of rx_set_zone (and of the MCM), leaving the profile flag alone
+fn dh_mpe_rx_zone_set(rx, zone, members) {
     if (members < 0) { return DH_MPE_ERR_ARG; }
     if (members > 15) { return DH_MPE_ERR_ARG; }
     var lo = DhMpeRx_lower(rx);
@@ -297,13 +318,18 @@ fn dh_mpe_rx_manager(rx, ch) {
 
 # Pitch-bend range data entry on channel ch: on a member channel it applies to every
 # member of the zone (spec 2.4); on a manager or non-MPE channel, to that channel. A
-# negative semis or cents leaves that part as it is.
+# negative semis or cents leaves that part as it is. In the MPE Profile's zone it is taken
+# on the manager only and applies to the whole zone; on a member it is DH_MPE_RX_IGNORED.
 fn dh_mpe_rx_range_entry(rx, ch, semis, cents) {
     var lo = DhMpeRx_lower(rx);
     var up = DhMpeRx_upper(rx);
     var first = ch;
     var last = ch;
-    if (dh_mpe_role(lo, up, ch) == DH_MPE_ROLE_MEMBER) {
+    if (dh_mpe_rx_in_profile(rx, ch) == 1) {
+        # the MPE Profile: set on the manager only, for the whole zone (M2-120 3.5)
+        if (ch != 0) { return DH_MPE_RX_IGNORED; }
+        last = lo;
+    } elif (dh_mpe_role(lo, up, ch) == DH_MPE_ROLE_MEMBER) {
         if (dh_mpe_zone(lo, up, ch) == DH_MPE_ZONE_LOWER) { first = 1; last = lo; }
         else { first = 15 - up; last = 14; }
     }
@@ -375,7 +401,9 @@ fn dh_mpe_rx_rac(rx, ch, r) {
 #     or M past the last channel, means all of them (MIDI 1.0: M channels from the basic
 #     channel). Poly On puts them all in Mode 3.
 #   - Both act as All Notes Off on the instrument (for a zone, its manager too).
+#   - In the MPE Profile's zone all four are ignored (M2-120 4.7).
 fn dh_mpe_rx_mode(rx, ch, r, cc, value) {
+    if (dh_mpe_rx_in_profile(rx, ch) == 1) { return DH_MPE_RX_IGNORED; }   # M2-120 4.7
     if (r == DH_MPE_ROLE_NONE) {
         if (cc < 126) { return DH_MPE_RX_PASS; }
     }
@@ -477,6 +505,7 @@ fn dh_mpe_rx_cc(rx, ch, r, cc, value) {
             var lsb = vec_get(DhMpeRx_rpn_lsb(rx), ch);
             if (lsb == 0) { return dh_mpe_rx_range_entry(rx, ch, value, 0 - 1); }
             if (lsb == 6) {
+                if (DhMpeRx_profile(rx) > 0) { return DH_MPE_RX_IGNORED; }   # the profile governs
                 # the MCM: valid on channels 1 and 16 only, with 0..15 members (spec 2.1.1)
                 if (ch == 0) { if (value <= 15) { return dhvani_mpe_rx_set_zone(rx, DH_MPE_ZONE_LOWER, value); } }
                 if (ch == 15) { if (value <= 15) { return dhvani_mpe_rx_set_zone(rx, DH_MPE_ZONE_UPPER, value); } }
@@ -694,6 +723,57 @@ fn dhvani_mpe_rx_set_legato(rx, on) {
 # rx_legato(rx) -- the legato setting: 1 on, 0 off.
 #must_use
 fn dhvani_mpe_rx_legato(rx) { return DhMpeRx_legato(rx); }
+
+# ---- the MIDI-CI MPE Profile (2.9.4) ----
+
+# 1 iff channel ch is in the MPE Profile's zone (the profile on, ch its manager or member)
+fn dh_mpe_rx_in_profile(rx, ch) {
+    if (DhMpeRx_profile(rx) == 0) { return 0; }
+    if (ch > DhMpeRx_lower(rx)) { return 0; }   # ch is a channel 0..15 here
+    return 1;
+}
+
+# rx_profile_on(rx, channels) -- enable the MPE Profile (M2-120-UM) on manager channel 1
+# (0-based 0) with `channels` channels, manager included: 2..16, so 1..15 members. It is
+# the lower zone, configured as rx_set_zone would (channels entering or leaving MPE stop
+# their notes and rest their controls; an overlapping upper zone shrinks), then every
+# channel of the zone gets a pitch-bend range of 48 (M2-120 3.5). Enabling it again with
+# another count reconfigures it. Returns 0, or DH_MPE_ERR_ARG for a count outside 2..16.
+fn dhvani_mpe_rx_profile_on(rx, channels) {
+    if (channels < 2) { return DH_MPE_ERR_ARG; }
+    if (channels > 16) { return DH_MPE_ERR_ARG; }
+    dh_mpe_rx_zone_set(rx, DH_MPE_ZONE_LOWER, channels - 1);
+    var c = 0;
+    while (c < channels) { dh_mpe_rx_range_set(rx, c, DH_MPE_MEMBER_RANGE, 0); c = c + 1; }
+    DhMpeRx_set_profile(rx, channels);
+    return 0;
+}
+
+# rx_profile_off(rx) -- disable the MPE Profile: its zone turns off, its channels stopping
+# their notes and resting their controls (M2-120 3.3). Returns the channels it had (for the
+# Profile Disabled Report), or 0 when it was off.
+fn dhvani_mpe_rx_profile_off(rx) {
+    var n = DhMpeRx_profile(rx);
+    if (n == 0) { return 0; }
+    dh_mpe_rx_zone_set(rx, DH_MPE_ZONE_LOWER, 0);
+    DhMpeRx_set_profile(rx, 0);
+    return n;
+}
+
+# rx_profile(rx) -- the channels the MPE Profile's zone uses (2..16), or 0 when it is off.
+#must_use
+fn dhvani_mpe_rx_profile(rx) { return DhMpeRx_profile(rx); }
+
+# rx_set_mono(rx, mono) -- the MPE Profile zone's channel response, which the device
+# chooses with its sound (M2-120 3.6): 1 monophonic (every member in Mode 4), 0 polyphonic.
+# Notes keep sounding. Returns 0, or DH_MPE_ERR_ARG with the profile off or mono not 0/1.
+fn dhvani_mpe_rx_set_mono(rx, mono) {
+    if (DhMpeRx_profile(rx) == 0) { return DH_MPE_ERR_ARG; }
+    if (mono != 0) { if (mono != 1) { return DH_MPE_ERR_ARG; } }
+    var c = 1;
+    while (c <= DhMpeRx_lower(rx)) { vec_set(DhMpeRx_mono(rx), c, mono); c = c + 1; }
+    return 0;
+}
 
 # rx_manager_of(rx, ch) -- the manager channel of ch's zone (0 or 15), or -1.
 #must_use
