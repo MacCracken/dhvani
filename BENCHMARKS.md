@@ -132,6 +132,34 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.9.3 — SysEx content (A/B, two new rows)
+
+The UMP assembler checks for a Mixed Data Set before it reads a SysEx packet; the rest is
+new code. The table is an interleaved A/B of the 2.9.2 bundle (commit 473080d, the
+release) and 2.9.3's, on 2.9.2's bench file: two rounds each, old first. The load average
+rose to about 6 during the first round, so each cell is the better round's minimum.
+
+| row | 2.9.2 | 2.9.3 | 2.9.3 / 2.9.2 |
+|-----|------:|------:|------:|
+| `sysex 1.0 rx 1 KB` | 9.299 µs | 9.303 µs | 1.00 |
+| `ump sysex8 1 KB rt` | 21.83 µs | 21.88 µs | 1.00 |
+| `mtc qf 512 ump 29.97` | 193 ns | 192 ns | 0.99 |
+| `clock follow ump + bpm` | 55 ns | 55 ns | 1.00 |
+
+- **The SysEx paths cost nothing measurable.** Two G.711 rows, which the release does not
+  touch, read 7% faster, inside the 52–68% spread of the disturbed 2.9.2 round.
+
+The two rows below are new in 2.9.3. Each figure is the minimum of one run of the full
+file:
+
+| row | 2.9.3 |
+|-----|------:|
+| `ump mds 64 KB rt` (65,536 bytes, two chunks, encoded and reassembled) | 1.372 ms |
+| `sysex identity rt` (an Identity Reply with a 3-byte ID, written and read) | 101 ns |
+
+- **A Mixed Data Set costs about 21 ns a byte,** the same rate as SysEx8 (21.6 µs for
+  1 KB): both carry 8-bit data in 128-bit packets, through the same slots.
+
 ## 2.9.2 — UMP system messages (A/B, two new rows)
 
 The release adds UMP code beside the byte paths and changes no benchmarked path: the

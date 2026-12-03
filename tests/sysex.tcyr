@@ -288,7 +288,8 @@ assert_eq(dhvani_ump_sysex_rx_packet(er, 0x30410000, 0, 0, 0), DH_SYSEX_ERR_PACK
 assert_eq(dhvani_ump_sysex_rx_packet(er, 0x40000000, 0, 0, 0), DH_SYSEX_ERR_PACKET, "message type 4");
 assert_eq(dhvani_ump_sysex_rx_packet(er, 0x50000000, 0, 0, 0), DH_SYSEX_ERR_PACKET, "SysEx8 with 0 bytes");
 assert_eq(dhvani_ump_sysex_rx_packet(er, 0x500F0000, 0, 0, 0), DH_SYSEX_ERR_PACKET, "SysEx8 with 15 bytes");
-assert_eq(dhvani_ump_sysex_rx_packet(er, 0x50810000, 0, 0, 0), DH_SYSEX_ERR_PACKET, "SysEx8 status 8 (mixed data set)");
+assert_eq(dhvani_ump_sysex_rx_packet(er, 0x50810000, 0, 0, 0), DH_SYSEX_ERR_PACKET,
+  "a mixed data set header claiming 0 valid bytes (2.9.3: status 8 reads as a header; under 16 is malformed)");
 # a start over one in progress abandons it, and the new one assembles
 assert_eq(dhvani_ump_sysex_rx_packet(er, 0x30120102, 0, 0, 0), DH_SYSEX_NONE, "start, group 0");
 assert_eq(dhvani_ump_sysex_rx_packet(er, 0x30120304, 0, 0, 0), DH_SYSEX_NONE, "another start, group 0");
@@ -344,5 +345,505 @@ assert_eq(dhvani_ump_sysex_dropped(dd), 1, "still one lost (2.6.2 counted 2)");
 assert_eq(dhvani_ump_sysex_rx_packet(dd, 0x30120102, 0, 0, 0), DH_SYSEX_NONE, "a start in progress");
 assert_eq(dhvani_ump_sysex_rx_packet(dd, 0x30020304, 0, 0, 0), DH_SYSEX_DONE, "abandoned by a complete");
 assert_eq(dhvani_ump_sysex_dropped(dd), 2, "an abandoned message in progress is counted");
+# ---- mixed_data_set_2_9_3 ----
+test_group("mixed_data_set_2_9_3");
+# UMP spec 7.9 (M2-104-UM v1.1.1), the layout cmidi2 and AM_MIDI2.0Lib also use:
+#   header  w0 = 5 << 28 | group << 24 | 8 << 20 | mds_id << 16 | valid bytes
+#           w1 = chunks << 16 | this chunk; w2 = mfr << 16 | device; w3 = sub1 << 16 | sub2
+#   payload w0 = 5 << 28 | group << 24 | 9 << 20 | mds_id << 16 | d0 << 8 | d1; w1..w3 d2..d13
+# valid bytes = 16 for the header + (2 + its data) for each payload packet
+var md_d = alloc(130000);
+var md_i = 0;
+while (md_i < 130000) { store8(md_d + md_i, (md_i * 7 + 0x10) & 0xFF); md_i = md_i + 1; }
+var md_s = alloc(20);
+md_i = 0;
+while (md_i < 20) { store8(md_s + md_i, 0x10 + md_i); md_i = md_i + 1; }
+var md_w = vec_new();
+assert_eq(dhvani_ump_mds_encode_into(3, 5, 0x007E, 0x7F7F, 0x0102, 0x0304, md_s, 20, md_w), 3,
+  "20 bytes: a header and two payload packets");
+var md_want = vec_new();
+vec_push(md_want, 0x53850028); vec_push(md_want, 0x00010001); vec_push(md_want, 0x007E7F7F);
+vec_push(md_want, 0x01020304);
+vec_push(md_want, 0x53951011); vec_push(md_want, 0x12131415); vec_push(md_want, 0x16171819);
+vec_push(md_want, 0x1A1B1C1D);
+vec_push(md_want, 0x53951E1F); vec_push(md_want, 0x20212223); vec_push(md_want, 0); vec_push(md_want, 0);
+var md_ok = 1;
+md_i = 0;
+while (md_i < 12) { if (vec_get(md_w, md_i) != vec_get(md_want, md_i)) { md_ok = 0; } md_i = md_i + 1; }
+assert_eq(md_ok, 1, "by hand: valid bytes 16 + 2 x 2 + 20 = 40, chunk 1 of 1, data 10 .. 23, padded with 0");
+# feed every 128-bit packet in w; the codes, and how many were DONE
+fn mds_feed(r, w) {
+    var i = 0;
+    var last = 0;
+    while (i < vec_len(w)) { last = dhvani_ump_sysex_rx_words(r, w, i); i = i + 4; }
+    return last;
+}
+# 1 iff r's completed message is the n bytes at p
+fn md_msg_is(r, p, n) {
+    if (dhvani_ump_sysex_msg_len(r) != n) { return 0; }
+    var m = dhvani_ump_sysex_msg_data(r);
+    var i = 0;
+    while (i < n) { if ((load8(m + i) & 0xFF) != (load8(p + i) & 0xFF)) { return 0; } i = i + 1; }
+    return 1;
+}
+var md_r = dhvani_ump_sysex_rx_new(140000, 4);
+# every size around a packet and a chunk boundary: encode, assemble, compare
+fn mds_round_bad(r, p, n) {
+    var w = vec_new();
+    var k = dhvani_ump_mds_encode_into(9, 12, 0xA109, 0x0042, 0x0D, 0x7C, p, n, w);
+    var bad = 0;
+    if (k != dhvani_ump_mds_packets(n)) { bad = bad + 1; }
+    var i = 0;
+    var done = 0;
+    while (i < vec_len(w)) {
+        var c = dhvani_ump_sysex_rx_words(r, w, i);
+        if (c == DH_SYSEX_DONE) { done = done + 1; if (i != vec_len(w) - 4) { bad = bad + 1; } }
+        elif (c != DH_SYSEX_NONE) { bad = bad + 1; }
+        i = i + 4;
+    }
+    if (done != 1) { bad = bad + 100; }
+    if (md_msg_is(r, p, n) == 0) { bad = bad + 1000; }
+    if (dhvani_ump_sysex_msg_kind(r) != DH_SYSEX_MDS) { bad = bad + 1; }
+    if (dhvani_ump_sysex_msg_group(r) != 9) { bad = bad + 1; }
+    if (dhvani_ump_sysex_msg_stream(r) != 12) { bad = bad + 1; }
+    if (dhvani_ump_mds_msg_mfr(r) != 0xA109) { bad = bad + 1; }
+    if (dhvani_ump_mds_msg_device(r) != 0x0042) { bad = bad + 1; }
+    if (dhvani_ump_mds_msg_sub1(r) * 0x10000 + dhvani_ump_mds_msg_sub2(r) != 0x000D007C) { bad = bad + 1; }
+    return bad;
+}
+var md_sizes = vec_new();
+vec_push(md_sizes, 0); vec_push(md_sizes, 1); vec_push(md_sizes, 2); vec_push(md_sizes, 13); vec_push(md_sizes, 14);
+vec_push(md_sizes, 15); vec_push(md_sizes, 28); vec_push(md_sizes, 29); vec_push(md_sizes, 57315);
+vec_push(md_sizes, 57316); vec_push(md_sizes, 57317); vec_push(md_sizes, 120000);
+var md_bad = 0;
+md_i = 0;
+while (md_i < vec_len(md_sizes)) {
+    md_bad = md_bad + mds_round_bad(md_r, md_d, vec_get(md_sizes, md_i));
+    md_i = md_i + 1;
+}
+assert_eq(md_bad, 0, "0 .. 120,000 bytes (3 chunks), 8-bit data: assembled exactly, DONE on the last packet");
+assert_eq(dhvani_ump_mds_packets(0), 1, "an empty set: one header");
+assert_eq(dhvani_ump_mds_packets(57317), 2 + 4095, "57,317 bytes: two chunks, 4,095 payload packets");
+assert_eq(dhvani_ump_mds_packets(0 - 1), 0 - 1, "-1 bytes");
+dhvani_ump_mds_encode_into(0, 0, 0, 0, 0, 0, md_d, 57316, md_w);
+assert_eq(vec_get(md_w, 0) & 0xFFFF, 65520, "a full chunk counts 16 + 4,094 x 16 = 65,520 valid bytes");
+dhvani_ump_mds_encode_into(0, 0, 0, 0, 0, 0, md_d, 120000, md_w);
+assert_eq(vec_get(md_w, 1), 0x00030001, "120,000 bytes: chunk 1 of 3");
+# two data sets on one group, a SysEx8 message on it too: interleaved packet by packet
+var mi_r = dhvani_ump_sysex_rx_new(1000, 4);
+var mi_a = vec_new();
+var mi_b = vec_new();
+var mi_c = vec_new();
+dhvani_ump_mds_encode_into(2, 1, 0x7E, 0x7F, 1, 2, md_d, 300, mi_a);
+dhvani_ump_mds_encode_into(2, 2, 0x43, 0x10, 3, 4, md_d + 7, 200, mi_b);
+dhvani_ump_sysex8_encode_into(2, 1, md_d + 3, 100, mi_c);
+var mi_done = 0;
+var mi_ok = 1;
+var mi_i = 0;
+while (mi_i < 30) {
+    if (mi_i * 4 < vec_len(mi_a)) {
+        if (dhvani_ump_sysex_rx_words(mi_r, mi_a, mi_i * 4) == DH_SYSEX_DONE) {
+            mi_done = mi_done + 1;
+            if (md_msg_is(mi_r, md_d, 300) == 0) { mi_ok = 0; }
+            if (dhvani_ump_sysex_msg_stream(mi_r) != 1) { mi_ok = 0; }
+        }
+    }
+    if (mi_i * 4 < vec_len(mi_b)) {
+        if (dhvani_ump_sysex_rx_words(mi_r, mi_b, mi_i * 4) == DH_SYSEX_DONE) {
+            mi_done = mi_done + 1;
+            if (md_msg_is(mi_r, md_d + 7, 200) == 0) { mi_ok = 0; }
+            if (dhvani_ump_mds_msg_mfr(mi_r) != 0x43) { mi_ok = 0; }
+        }
+    }
+    if (mi_i * 4 < vec_len(mi_c)) {
+        if (dhvani_ump_sysex_rx_words(mi_r, mi_c, mi_i * 4) == DH_SYSEX_DONE) {
+            mi_done = mi_done + 1;
+            if (md_msg_is(mi_r, md_d + 3, 100) == 0) { mi_ok = 0; }
+            if (dhvani_ump_sysex_msg_kind(mi_r) != DH_SYSEX8) { mi_ok = 0; }
+            if (dhvani_ump_mds_msg_mfr(mi_r) != 0) { mi_ok = 0; }
+        }
+    }
+    mi_i = mi_i + 1;
+}
+assert_eq(mi_done, 3, "two data sets (MDS IDs 1, 2) and a SysEx8 message, one group, interleaved: three messages");
+assert_eq(mi_ok, 1, "each its own bytes and fields");
+var m1_r = dhvani_ump_sysex_rx_new(400, 1);
+dhvani_ump_mds_encode_into(0, 0, 0x43, 0x10, 3, 4, md_d, 30, mi_a);
+mds_feed(m1_r, mi_a);
+dhvani_ump_sysex8_encode_into(0, 0, md_d, 20, mi_c);
+assert_eq(mds_feed(m1_r, mi_c), DH_SYSEX_DONE, "a SysEx8 message in the slot a data set used");
+assert_eq(dhvani_ump_mds_msg_mfr(m1_r) + dhvani_ump_mds_msg_device(m1_r) + dhvani_ump_mds_msg_sub1(m1_r)
+  + dhvani_ump_mds_msg_sub2(m1_r), 0, "reports no data set fields");
+# headers that are malformed, and packets out of sequence
+var me_r = dhvani_ump_sysex_rx_new(100, 2);
+assert_eq(dhvani_ump_sysex_rx_packet(me_r, 0x5080000F, 0x00010001, 0, 0), DH_SYSEX_ERR_PACKET, "15 valid bytes");
+assert_eq(dhvani_ump_sysex_rx_packet(me_r, 0x50800021, 0x00010001, 0, 0), DH_SYSEX_ERR_PACKET,
+  "33 valid bytes: a packet of 1 byte, under its own 2");
+assert_eq(dhvani_ump_sysex_rx_packet(me_r, 0x50800010, 0x00020003, 0, 0), DH_SYSEX_ERR_PACKET, "chunk 3 of 2");
+assert_eq(dhvani_ump_sysex_rx_packet(me_r, 0x50A00010, 0x00010001, 0, 0), DH_SYSEX_ERR_PACKET, "status 10");
+assert_eq(dhvani_ump_sysex_rx_packet(me_r, 0x30800000, 0, 0, 0), DH_SYSEX_ERR_PACKET, "status 8 in SysEx7");
+assert_eq(dhvani_ump_sysex_rx_packet(me_r, 0x50900102, 0, 0, 0), DH_SYSEX_ERR_SEQUENCE, "a payload with no set");
+assert_eq(dhvani_ump_sysex_rx_packet(me_r, 0x50800010, 0x00020002, 0, 0), DH_SYSEX_ERR_SEQUENCE, "chunk 2 with no set");
+assert_eq(dhvani_ump_sysex_rx_packet(me_r, 0x50800010, 0x00010001, 0, 0), DH_SYSEX_DONE,
+  "a header alone (16 valid bytes), chunk 1 of 1: an empty set, DONE");
+assert_eq(dhvani_ump_sysex_msg_len(me_r), 0, "of no bytes");
+assert_eq(dhvani_ump_sysex_rx_packet(me_r, 0x50800010, 0x00010000, 0, 0), DH_SYSEX_ERR_SEQUENCE,
+  "chunk 0 with no set");
+# a chunk cut short, or one skipped: the set is lost
+assert_eq(dhvani_ump_sysex_rx_packet(me_r, 0x50800030, 0x00030001, 0, 0), DH_SYSEX_NONE, "chunk 1 of 3: 2 packets");
+assert_eq(dhvani_ump_sysex_rx_packet(me_r, 0x50900102, 0, 0, 0), DH_SYSEX_NONE, "its first packet");
+var me_dr = dhvani_ump_sysex_dropped(me_r);
+assert_eq(dhvani_ump_sysex_rx_packet(me_r, 0x50800010, 0x00030002, 0, 0), DH_SYSEX_ERR_SEQUENCE,
+  "chunk 2 before chunk 1's second packet");
+assert_eq(dhvani_ump_sysex_dropped(me_r), me_dr + 1, "the set is dropped");
+assert_eq(dhvani_ump_sysex_rx_packet(me_r, 0x50900102, 0, 0, 0), DH_SYSEX_ERR_SEQUENCE, "and its payload is stray");
+dhvani_ump_sysex_rx_packet(me_r, 0x50800010, 0x00030001, 0, 0);
+assert_eq(dhvani_ump_sysex_rx_packet(me_r, 0x50800010, 0x00030003, 0, 0), DH_SYSEX_ERR_SEQUENCE, "chunk 1 then 3");
+assert_eq(dhvani_ump_sysex_dropped(me_r), me_dr + 2, "dropped");
+# a new chunk 1 over a set in progress abandons it; the new one assembles
+dhvani_ump_sysex_rx_packet(me_r, 0x50800010, 0x00020001, 0, 0);
+assert_eq(dhvani_ump_sysex_rx_packet(me_r, 0x50800013, 0x00010001, 0, 0), DH_SYSEX_NONE, "a new set, 1 byte");
+assert_eq(dhvani_ump_sysex_dropped(me_r), me_dr + 3, "the old one dropped");
+assert_eq(dhvani_ump_sysex_rx_packet(me_r, 0x5090AB00, 0, 0, 0), DH_SYSEX_DONE, "its packet: DONE");
+assert_eq(dhvani_ump_sysex_msg_len(me_r) * 0x100 + dhvani_ump_sysex_msg_at(me_r, 0), 0x1AB, "one byte, AB");
+# a streaming set: count 0 until the last chunk declares it
+assert_eq(dhvani_ump_sysex_rx_packet(me_r, 0x50800013, 0x00000001, 0, 0), DH_SYSEX_NONE, "chunk 1 of unknown");
+assert_eq(dhvani_ump_sysex_rx_packet(me_r, 0x50900100, 0, 0, 0), DH_SYSEX_NONE, "its byte");
+assert_eq(dhvani_ump_sysex_rx_packet(me_r, 0x509077FF, 0, 0, 0), DH_SYSEX_ERR_SEQUENCE,
+  "a payload packet between chunks: stray");
+assert_eq(dhvani_ump_sysex_rx_packet(me_r, 0x50800014, 0x00020002, 0, 0), DH_SYSEX_NONE, "chunk 2 of 2, 2 bytes");
+assert_eq(dhvani_ump_sysex_rx_packet(me_r, 0x50900203, 0, 0, 0), DH_SYSEX_DONE, "DONE");
+var me_3 = dhvani_ump_sysex_msg_at(me_r, 1) * 0x100 + dhvani_ump_sysex_msg_at(me_r, 2);
+assert_eq(dhvani_ump_sysex_msg_len(me_r) * 0x10000 + me_3,
+  0x30203, "01 02 03");
+# a sender that ends early declares the count down to the chunk it ends on
+dhvani_ump_sysex_rx_packet(me_r, 0x50800013, 0x00050001, 0, 0);
+dhvani_ump_sysex_rx_packet(me_r, 0x50900700, 0, 0, 0);
+assert_eq(dhvani_ump_sysex_rx_packet(me_r, 0x50800010, 0x00020002, 0, 0), DH_SYSEX_DONE,
+  "5 chunks declared, chunk 2 declares 2 and is the last: DONE");
+# chunk 0: the sender knows the set is bad. Its payload is swallowed, then ABORTED
+dhvani_ump_sysex_rx_packet(me_r, 0x50800013, 0x00030001, 0, 0);
+dhvani_ump_sysex_rx_packet(me_r, 0x50900800, 0, 0, 0);
+me_dr = dhvani_ump_sysex_dropped(me_r);
+assert_eq(dhvani_ump_sysex_rx_packet(me_r, 0x50800014, 0x00030000, 0, 0), DH_SYSEX_NONE, "chunk 0, 1 packet");
+assert_eq(dhvani_ump_sysex_dropped(me_r), me_dr + 1, "the set counted as dropped");
+assert_eq(dhvani_ump_sysex_rx_packet(me_r, 0x50900909, 0, 0, 0), DH_SYSEX_ERR_ABORTED, "its packet: ABORTED");
+assert_eq(dhvani_ump_sysex_msg_at(me_r, 0), 0x07, "the last completed message is still the one before");
+dhvani_ump_sysex_rx_packet(me_r, 0x50800013, 0x00030001, 0, 0);
+dhvani_ump_sysex_rx_packet(me_r, 0x50900800, 0, 0, 0);
+assert_eq(dhvani_ump_sysex_rx_packet(me_r, 0x50800010, 0x00030000, 0, 0), DH_SYSEX_ERR_ABORTED,
+  "chunk 0 with no payload: ABORTED at once");
+assert_eq(dhvani_ump_sysex_rx_packet(me_r, 0x50900800, 0, 0, 0), DH_SYSEX_ERR_SEQUENCE, "and the set is gone");
+# a set past max_len: OVERFLOW once, the rest swallowed, the slot free at its end
+var mo_r = dhvani_ump_sysex_rx_new(100, 1);
+var mo_w = vec_new();
+dhvani_ump_mds_encode_into(0, 3, 0, 0, 0, 0, md_d, 300, mo_w);
+var mo_ov = 0;
+var mo_other = 0;
+var mo_i = 0;
+while (mo_i < vec_len(mo_w)) {
+    var mo_c = dhvani_ump_sysex_rx_words(mo_r, mo_w, mo_i);
+    if (mo_c == DH_SYSEX_ERR_OVERFLOW) { mo_ov = mo_ov + 1; }
+    elif (mo_c != DH_SYSEX_NONE) { mo_other = mo_other + 1; }
+    mo_i = mo_i + 4;
+}
+assert_eq(mo_ov * 10 + mo_other, 10, "300 bytes into a 100-byte assembler: OVERFLOW once, nothing else");
+assert_eq(dhvani_ump_sysex_dropped(mo_r), 1, "counted once");
+# an overflowed set abandoned by a new chunk 1 is not counted again
+var mo_r2 = dhvani_ump_sysex_rx_new(100, 1);
+mo_i = 0;
+while (mo_i < 9 * 4) { dhvani_ump_sysex_rx_words(mo_r2, mo_w, mo_i); mo_i = mo_i + 4; }
+assert_eq(dhvani_ump_sysex_dropped(mo_r2), 1, "overflowed after 8 packets: dropped once");
+assert_eq(dhvani_ump_sysex_rx_packet(mo_r2, 0x50830013, 0x00010001, 0, 0), DH_SYSEX_NONE, "a new chunk 1 on its ID");
+assert_eq(dhvani_ump_sysex_dropped(mo_r2), 1, "the overflowed set is not counted twice");
+# a set that passes the limit on its last packet: OVERFLOW there, not NONE
+var mo_r3 = dhvani_ump_sysex_rx_new(100, 1);
+var mo_w3 = vec_new();
+dhvani_ump_mds_encode_into(0, 4, 0, 0, 0, 0, md_d, 101, mo_w3);
+assert_eq(mds_feed(mo_r3, mo_w3), DH_SYSEX_ERR_OVERFLOW, "101 bytes into 100: OVERFLOW on the last packet");
+dhvani_ump_mds_encode_into(0, 5, 0, 0, 0, 0, md_d, 50, mo_w);
+assert_eq(mds_feed(mo_r, mo_w), DH_SYSEX_DONE, "the slot is free again: a 50-byte set on another MDS ID assembles");
+var mo_s7 = vec_new();
+dhvani_ump_sysex7_encode_into(0, md_s, 20, mo_s7);
+dhvani_ump_sysex_rx_words(mo_r, mo_s7, 0);
+assert_eq(dhvani_ump_sysex_rx_packet(mo_r, 0x50830013, 0x00010001, 0, 0), DH_SYSEX_ERR_NO_SLOT,
+  "the one slot busy with SysEx7: a data set has none");
+# encoder refusals
+assert_eq(dhvani_ump_mds_encode_into(16, 0, 0, 0, 0, 0, md_d, 10, md_w), DH_SYSEX_ERR_ARG, "group 16");
+assert_eq(vec_len(md_w), 0, "out left empty");
+assert_eq(dhvani_ump_mds_encode_into(0, 16, 0, 0, 0, 0, md_d, 10, md_w), DH_SYSEX_ERR_ARG, "MDS ID 16");
+assert_eq(dhvani_ump_mds_encode_into(0, 0, 0x10000, 0, 0, 0, md_d, 10, md_w), DH_SYSEX_ERR_ARG, "mfr past 16 bits");
+assert_eq(dhvani_ump_mds_encode_into(0, 0, 0, 0 - 1, 0, 0, md_d, 10, md_w), DH_SYSEX_ERR_ARG, "device -1");
+assert_eq(dhvani_ump_mds_encode_into(0, 0, 0, 0, 0x10000, 0, md_d, 10, md_w), DH_SYSEX_ERR_ARG,
+  "sub-ID #1 past 16 bits");
+assert_eq(dhvani_ump_mds_encode_into(0, 0, 0, 0, 0, 0 - 1, md_d, 10, md_w), DH_SYSEX_ERR_ARG, "sub-ID #2 -1");
+assert_eq(dhvani_ump_mds_encode_into(0, 0, 0, 0, 0, 0, md_d, 0 - 1, md_w), DH_SYSEX_ERR_ARG, "-1 bytes");
+assert_eq(dhvani_ump_mds_encode_into(0, 0, 0, 0, 0, 0, 0, 10, md_w), DH_SYSEX_ERR_ARG, "null data");
+assert_eq(dhvani_ump_mds_encode_into(0, 0, 0, 0, 0, 0, 0, 0, md_w), 1, "null data with 0 bytes: one header");
+assert_eq(dhvani_ump_mds_encode_into(0, 0, 0, 0, 0, 0, md_d, 65535 * DH_UMP_MDS_CHUNK_MAX + 1, md_w), DH_SYSEX_ERR_ARG,
+  "past 65,535 chunks (the count is 16-bit)");
+# no allocation once the vec and the assembler are sized
+dhvani_ump_mds_encode_into(1, 1, 0, 0, 0, 0, md_d, 60000, md_w);
+var ma_rx = dhvani_ump_sysex_rx_new(60000, 2);
+mds_feed(ma_rx, md_w);
+var ma_u = alloc_used();
+dhvani_ump_mds_encode_into(1, 1, 0, 0, 0, 0, md_d + 1, 60000, md_w);
+var ma_c = mds_feed(ma_rx, md_w);
+assert_eq(alloc_used() - ma_u, 0, "a 60,000-byte set encoded and assembled again: 0 bytes");
+assert_eq(ma_c, DH_SYSEX_DONE, "DONE");
+
+# ---- mfr_ids_2_9_3 ----
+test_group("mfr_ids_2_9_3");
+# UMP spec 7.10, Table 21's examples: a 1-byte ID as itself, 00 b1 b2 as 0x8000 | b1 << 8 | b2
+assert_eq(dhvani_sysex_id_to_ump(0x04), 0x0004, "Moog 04");
+assert_eq(dhvani_sysex_id_to_ump(0x43), 0x0043, "Yamaha 43");
+assert_eq(dhvani_sysex_id_to_ump(0x1003B), 0x803B, "Mark of the Unicorn 00 00 3B");
+assert_eq(dhvani_sysex_id_to_ump(0x1021D), 0x821D, "Sensel 00 02 1D");
+assert_eq(dhvani_sysex_id_to_ump(0x12025), 0xA025, "Samick 00 20 25");
+assert_eq(dhvani_sysex_id_to_ump(0x12109), 0xA109, "Native Instruments 00 21 09");
+assert_eq(dhvani_sysex_id_to_ump(0x12132), 0xA132, "Bome 00 21 32");
+assert_eq(dhvani_sysex_id_to_ump(0x7E), 0x007E, "universal non-real-time");
+var mf_b = alloc(4);
+store8(mf_b, 0x00); store8(mf_b + 1, 0x21); store8(mf_b + 2, 0x09);
+assert_eq(dhvani_sysex_id_to_ump(dhvani_sysex_id(mf_b, 3)), 0xA109, "from a payload's ID bytes");
+var mf_bad = 0;
+var mf_i = 0;
+while (mf_i < 0x80) {
+    if (dhvani_sysex_id_from_ump(dhvani_sysex_id_to_ump(mf_i)) != mf_i) { mf_bad = mf_bad + 1; }
+    mf_i = mf_i + 1;
+}
+mf_i = 0;
+while (mf_i < 16384) {
+    var mf_x = 0x10000 | ((mf_i >> 7) << 8) | (mf_i & 0x7F);
+    if (dhvani_sysex_id_from_ump(dhvani_sysex_id_to_ump(mf_x)) != mf_x) { mf_bad = mf_bad + 1; }
+    mf_i = mf_i + 1;
+}
+assert_eq(mf_bad, 0, "every 1-byte and 3-byte ID round-trips");
+assert_eq(dhvani_sysex_id_to_ump(0 - 1), 0 - 1, "-1");
+assert_eq(dhvani_sysex_id_to_ump(0x80), 0 - 1, "0x80");
+assert_eq(dhvani_sysex_id_to_ump(0x10080), 0 - 1, "00 00 80");
+assert_eq(dhvani_sysex_id_to_ump(0x18000), 0 - 1, "00 80 00");
+assert_eq(dhvani_sysex_id_from_ump(0x0080), 0 - 1, "1-byte form past 0x7F");
+assert_eq(dhvani_sysex_id_from_ump(0x80FF), 0 - 1, "a 3-byte form's low byte past 7 bits");
+assert_eq(dhvani_sysex_id_from_ump(0x10000), 0 - 1, "past 16 bits");
+assert_eq(dhvani_sysex_id_from_ump(0x18000), 0 - 1, "past 16 bits, bit 15 set");
+
+# ---- universal_2_9_3 ----
+test_group("universal_2_9_3");
+var uv_b = alloc(16);
+# put the bytes of v (a vec) at uv_b; returns its length
+fn uv_put(v) {
+    var i = 0;
+    while (i < vec_len(v)) { store8(uv_b + i, vec_get(v, i)); i = i + 1; }
+    return vec_len(v);
+}
+assert_eq(dhvani_sysex_universal_read(uv_b, uv_put(bv(0x7E, 0x7F, 0x06, 0x01, X, X, X, X))), 0x007F0601,
+  "7E 7F 06 01: non-real-time, all devices, 06 01");
+assert_eq(dhvani_sysex_universal_read(uv_b, uv_put(bv(0x7F, 0x10, 0x01, 0x01, 0x21, X, X, X))), 0x01100101,
+  "7F 10 01 01: real-time, device 10, 01 01");
+assert_eq(dhvani_sysex_universal_read(uv_b, uv_put(bv(0x7E, 0x05, 0x03, 0x22, 0x01, X, X, X))), 0x000503FF,
+  "a sample dump request: no sub-ID #2 (its sample number follows)");
+assert_eq(dhvani_sysex_universal_read(uv_b, uv_put(bv(0x7E, 0x05, 0x7F, 0x12, X, X, X, X))), 0x00057FFF,
+  "an ACK: no sub-ID #2 (its packet number follows)");
+assert_eq(dhvani_sysex_universal_read(uv_b, uv_put(bv(0x7E, 0x05, 0x7F, X, X, X, X, X))), 0x00057FFF,
+  "an ACK cut after sub-ID #1 still has its header");
+assert_eq(dhvani_sysex_universal_read(uv_b, uv_put(bv(0x41, 0x10, 0x42, 0x12, X, X, X, X))), 0 - 1,
+  "a manufacturer's message (41) is not universal");
+assert_eq(dhvani_sysex_universal_read(uv_b, uv_put(bv(0x7E, 0x7F, 0x00, 0x01, X, X, X, X))), 0 - 1,
+  "sub-ID #1 00 (unused)");
+assert_eq(dhvani_sysex_universal_read(uv_b, uv_put(bv(0x7E, 0x7F, 0x06, X, X, X, X, X))), 0 - 1,
+  "06 with no sub-ID #2");
+assert_eq(dhvani_sysex_universal_read(uv_b, uv_put(bv(0x7E, 0x80, 0x06, 0x01, X, X, X, X))), 0 - 1,
+  "a device byte 0x80");
+assert_eq(dhvani_sysex_universal_read(uv_b, uv_put(bv(0x7E, 0x7F, 0x06, 0x81, X, X, X, X))), 0 - 1, "a sub-ID #2 0x81");
+assert_eq(dhvani_sysex_universal_read(uv_b, 2), 0 - 1, "2 bytes");
+assert_eq(dhvani_sysex_universal_read(0, 4), 0 - 1, "a null pointer");
+# a SysEx8 payload's ID is 16-bit (00 7E): read from its second byte
+uv_put(bv(0x00, 0x7E, 0x7F, 0x06, 0x01, X, X, X));
+assert_eq(dhvani_sysex_universal_read(uv_b + 1, 4), 0x007F0601, "SysEx8 00 7E 7F 06 01, from byte 1");
+# the catalogue: rows of the MMA's table, as it words them
+var uc_bad = 0;
+# 1 iff universal_name(rt, s1, s2) is name
+fn uc_is(rt, s1, s2, name) {
+    var got = dhvani_sysex_universal_name(rt, s1, s2);
+    if (got == 0) { return 0; }
+    return streq(got, name);
+}
+if (uc_is(0, 0x06, 0x01, "Identity Request") == 0) { uc_bad = uc_bad + 1; }
+if (uc_is(0, 0x06, 0x02, "Identity Reply") == 0) { uc_bad = uc_bad + 1; }
+if (uc_is(0, 0x04, 0x05, "Event Start Point") == 0) { uc_bad = uc_bad + 1; }
+if (uc_is(1, 0x05, 0x05, "Event Start points") == 0) { uc_bad = uc_bad + 1; }
+if (uc_is(0, 0x04, 0x0D, "Delete Cue Point") == 0) { uc_bad = uc_bad + 1; }
+if (uc_is(0, 0x05, 0x07, "Extended Loop Points Request") == 0) { uc_bad = uc_bad + 1; }
+if (uc_is(0, 0x07, 0x02, "Data Packet") == 0) { uc_bad = uc_bad + 1; }
+if (uc_is(0, 0x08, 0x09, "Scale/Octave Tuning, 2 byte format") == 0) { uc_bad = uc_bad + 1; }
+if (uc_is(0, 0x09, 0x03, "General MIDI 2 System On") == 0) { uc_bad = uc_bad + 1; }
+if (uc_is(0, 0x0A, 0x04, "Turn DLS Voice Allocation On") == 0) { uc_bad = uc_bad + 1; }
+if (uc_is(0, 0x0B, 0x03, "Open File and Select Contents") == 0) { uc_bad = uc_bad + 1; }
+if (uc_is(0, 0x0C, 0x40, "MVC Command") == 0) { uc_bad = uc_bad + 1; }
+if (uc_is(0, 0x0D, 0x70, "MIDI-CI Message") == 0) { uc_bad = uc_bad + 1; }
+if (uc_is(0, 0x01, DH_SYSEX_NO_SUB2, "Sample Dump Header") == 0) { uc_bad = uc_bad + 1; }
+if (uc_is(0, 0x7F, DH_SYSEX_NO_SUB2, "ACK") == 0) { uc_bad = uc_bad + 1; }
+if (uc_is(0, 0x7C, 0x05, "Wait") == 0) { uc_bad = uc_bad + 1; }
+if (uc_is(1, 0x01, 0x02, "User Bits") == 0) { uc_bad = uc_bad + 1; }
+if (uc_is(1, 0x02, 0x00, "MSC Extensions") == 0) { uc_bad = uc_bad + 1; }
+if (uc_is(1, 0x02, 0x7F, "MSC Command") == 0) { uc_bad = uc_bad + 1; }
+if (uc_is(1, 0x03, 0x42, "Time Signature (Delayed)") == 0) { uc_bad = uc_bad + 1; }
+if (uc_is(1, 0x04, 0x05, "Global Parameter Control") == 0) { uc_bad = uc_bad + 1; }
+if (uc_is(1, 0x06, 0x44, "MMC Command") == 0) { uc_bad = uc_bad + 1; }
+if (uc_is(1, 0x07, 0x01, "MMC Response") == 0) { uc_bad = uc_bad + 1; }
+if (uc_is(1, 0x08, 0x02, "Single Note Tuning Change") == 0) { uc_bad = uc_bad + 1; }
+if (uc_is(1, 0x09, 0x02, "Polyphonic Key Pressure (Aftertouch)") == 0) { uc_bad = uc_bad + 1; }
+if (uc_is(1, 0x0A, 0x01, "Key-based Instrument Control") == 0) { uc_bad = uc_bad + 1; }
+if (uc_is(1, 0x0B, 0x01, "Scalable Polyphony MIDI MIP Message") == 0) { uc_bad = uc_bad + 1; }
+if (uc_is(1, 0x0C, 0x00, "Mobile Phone Control Message") == 0) { uc_bad = uc_bad + 1; }
+assert_eq(uc_bad, 0, "28 rows across the table: named as it words them");
+assert_eq(dhvani_sysex_universal_name(1, 0x05, 0x03), 0, "real-time cueing 03 is reserved");
+assert_eq(dhvani_sysex_universal_name(0, 0x0B, 0x00), 0, "file reference 00 is reserved");
+assert_eq(dhvani_sysex_universal_name(0, 0x06, 0x03), 0, "general information 03 is not defined");
+assert_eq(dhvani_sysex_universal_name(0, 0x0E, 0x01), 0, "non-real-time 0E is not defined");
+assert_eq(dhvani_sysex_universal_name(1, 0x06, 0x80), 0, "an MMC command past 7 bits");
+assert_eq(dhvani_sysex_universal_name(2, 0x06, 0x01), 0, "rt 2");
+# 1 iff universal_group(rt, s1) is name (0, not a crash, when it is null)
+fn ug_is(rt, s1, name) {
+    var got = dhvani_sysex_universal_group(rt, s1);
+    if (got == 0) { return 0; }
+    return streq(got, name);
+}
+assert_eq(ug_is(0, 0x0D, "MIDI Capability Inquiry"), 1, "group 0D");
+assert_eq(ug_is(1, 0x06, "MIDI Machine Control Commands"), 1, "real-time group 06");
+assert_eq(dhvani_sysex_universal_group(1, 0x0D), 0, "real-time 0D is not defined");
+# every defined row named, every name found from a read header: count the named
+# (rt, sub1, sub2) of the 2 x 127 x 128 space
+var ug_n = 0;
+var ug_rt = 0;
+while (ug_rt < 2) {
+    var ug_s1 = 1;
+    while (ug_s1 < 128) {
+        var ug_s2 = 0;
+        while (ug_s2 < 128) {
+            if (dhvani_sysex_universal_name(ug_rt, ug_s1, ug_s2) != 0) { ug_n = ug_n + 1; }
+            ug_s2 = ug_s2 + 1;
+        }
+        ug_s1 = ug_s1 + 1;
+    }
+    ug_rt = ug_rt + 1;
+}
+# non-real-time: 15 + 7 + 2 + 3 + 9 + 3 + 4 + 4 + 128 (0C) + 128 (0D), and 8 groups with no
+# sub-ID #2 named for any of the 128; real-time: 2 + 128 (02) + 3 + 5 + 10 + 128 (06) + 128
+# (07) + 4 + 3 + 1 + 1 + 1
+assert_eq(ug_n, (15 + 7 + 2 + 3 + 9 + 3 + 4 + 4 + 128 + 128 + 8 * 128) + (2 + 128 + 3 + 5 + 10 + 128 + 128 + 4 + 3 + 3),
+  "the table's rows, and no others");
+
+# ---- identity_2_9_3 ----
+test_group("identity_2_9_3");
+var id_b = alloc(32);
+assert_eq(dhvani_sysex_identity_request_write(id_b, 0x7F), 4, "Identity Request: 4 bytes");
+assert_eq((load8(id_b) & 0xFF) * 0x1000000 + (load8(id_b + 1) & 0xFF) * 0x10000 + (load8(id_b + 2) & 0xFF) * 0x100
+  + (load8(id_b + 3) & 0xFF), 0x7E7F0601, "7E 7F 06 01");
+assert_eq(dhvani_sysex_identity_request_read(id_b, 4), 0x7F, "read: to every device");
+assert_eq(dhvani_sysex_identity_request_read(id_b, 5), 0 - 1, "5 bytes");
+store8(id_b, 0x7F);
+assert_eq(dhvani_sysex_identity_request_read(id_b, 4), 0 - 1, "7F 7F 06 01, a real-time MMC command, is not one");
+store8(id_b, 0x7E);
+assert_eq(dhvani_sysex_identity_request_write(id_b, 128), DH_SYSEX_ERR_ARG, "device 128");
+# Yamaha (43), family 300 (2C 02), member 1000 (68 07), revision 01 02 03 04, device 10
+assert_eq(dhvani_sysex_identity_reply_write(id_b, 0x10, 0x43, 300, 1000, 0x01020304), 13, "a reply: 13 bytes");
+var id_want = vec_new();
+vec_push(id_want, 0x7E); vec_push(id_want, 0x10); vec_push(id_want, 0x06); vec_push(id_want, 0x02);
+vec_push(id_want, 0x43); vec_push(id_want, 0x2C); vec_push(id_want, 0x02); vec_push(id_want, 0x68);
+vec_push(id_want, 0x07); vec_push(id_want, 0x01); vec_push(id_want, 0x02); vec_push(id_want, 0x03);
+vec_push(id_want, 0x04);
+var id_ok = 1;
+var id_i = 0;
+while (id_i < 13) { if ((load8(id_b + id_i) & 0xFF) != vec_get(id_want, id_i)) { id_ok = 0; } id_i = id_i + 1; }
+assert_eq(id_ok, 1, "7E 10 06 02 43 2C 02 68 07 01 02 03 04");
+assert_eq(dhvani_sysex_identity_request_read(id_b, 13), 0 - 1, "a reply is not a request");
+var id_r = dhvani_sysex_identity_new();
+assert_eq(dhvani_sysex_identity_reply_read(id_b, 13, id_r), 0, "read");
+assert_eq(dhvani_sysex_identity_device(id_r), 0x10, "device 10");
+assert_eq(dhvani_sysex_identity_mfr(id_r), 0x43, "Yamaha");
+assert_eq(dhvani_sysex_identity_family(id_r), 300, "family 300");
+assert_eq(dhvani_sysex_identity_member(id_r), 1000, "member 1000");
+assert_eq(dhvani_sysex_identity_revision(id_r), 0x01020304, "revision 01 02 03 04");
+assert_eq(dhvani_sysex_identity_reply_write(id_b, 0x7F, 0x12109, 16383, 0, 0x7F7F7F7F), 15,
+  "an extended ID (Native Instruments 00 21 09): 15 bytes");
+assert_eq((load8(id_b + 4) & 0xFF) * 0x10000 + (load8(id_b + 5) & 0xFF) * 0x100 + (load8(id_b + 6) & 0xFF), 0x002109,
+  "00 21 09");
+assert_eq(dhvani_sysex_identity_reply_read(id_b, 15, id_r), 0, "read");
+assert_eq(dhvani_sysex_identity_mfr(id_r), 0x12109, "its ID, as sysex_id gives it");
+assert_eq(dhvani_sysex_identity_family(id_r), 16383, "family 16383");
+# random replies round-trip, framed for MIDI 1.0 and as UMP SysEx7
+var ir_rx = dhvani_sysex_rx_new(64);
+var ir_ux = dhvani_ump_sysex_rx_new(64, 2);
+var ir_f = alloc(40);
+var ir_w = vec_new();
+var ir_bad = 0;
+var ir_i = 0;
+while (ir_i < 500) {
+    var ir_m = 0x01 + rnd() % 0x7D;
+    if ((ir_i % 2) == 1) { ir_m = 0x10000 | ((rnd() % 128) << 8) | (rnd() % 128); }
+    var ir_fam = rnd() % 16384;
+    var ir_mem = rnd() % 16384;
+    var ir_rev = ((rnd() % 128) << 24) | ((rnd() % 128) << 16) | ((rnd() % 128) << 8) | (rnd() % 128);
+    var ir_dev = rnd() % 128;
+    var ir_n = dhvani_sysex_identity_reply_write(id_b, ir_dev, ir_m, ir_fam, ir_mem, ir_rev);
+    var ir_fn = dhvani_sysex_write(ir_f, id_b, ir_n);
+    var ir_j = 0;
+    var ir_c = 0;
+    while (ir_j < ir_fn) { ir_c = dhvani_sysex_rx_byte(ir_rx, load8(ir_f + ir_j) & 0xFF); ir_j = ir_j + 1; }
+    if (ir_c != DH_SYSEX_DONE) { ir_bad = ir_bad + 1; }
+    var ir_ok1 = dhvani_sysex_identity_reply_read(dhvani_sysex_rx_data(ir_rx), dhvani_sysex_rx_len(ir_rx), id_r);
+    if (ir_ok1 != 0) { ir_bad = ir_bad + 1; }
+    if (dhvani_sysex_identity_mfr(id_r) != ir_m) { ir_bad = ir_bad + 1; }
+    if (dhvani_sysex_identity_revision(id_r) != ir_rev) { ir_bad = ir_bad + 1; }
+    dhvani_ump_sysex7_encode_into(ir_i % 16, id_b, ir_n, ir_w);
+    ir_j = 0;
+    while (ir_j < vec_len(ir_w)) { ir_c = dhvani_ump_sysex_rx_words(ir_ux, ir_w, ir_j); ir_j = ir_j + 2; }
+    if (ir_c != DH_SYSEX_DONE) { ir_bad = ir_bad + 1; }
+    var ir_md = dhvani_ump_sysex_msg_data(ir_ux);
+    var ir_ok2 = dhvani_sysex_identity_reply_read(ir_md, dhvani_ump_sysex_msg_len(ir_ux), id_r);
+    if (ir_ok2 != 0) {
+        ir_bad = ir_bad + 1;
+    }
+    if (dhvani_sysex_identity_family(id_r) * 16384 + dhvani_sysex_identity_member(id_r) != ir_fam * 16384 + ir_mem) {
+        ir_bad = ir_bad + 1;
+    }
+    if (dhvani_sysex_identity_device(id_r) != ir_dev) { ir_bad = ir_bad + 1; }
+    ir_i = ir_i + 1;
+}
+assert_eq(ir_bad, 0, "500 random replies through both assemblers: read back whole");
+# writer refusals
+assert_eq(dhvani_sysex_identity_reply_write(id_b, 0, 0x00, 0, 0, 0), DH_SYSEX_ERR_ARG, "manufacturer 00");
+assert_eq(dhvani_sysex_identity_reply_write(id_b, 0, 0x7E, 0, 0, 0), DH_SYSEX_ERR_ARG, "manufacturer 7E");
+assert_eq(dhvani_sysex_identity_reply_write(id_b, 0, 0x80, 0, 0, 0), DH_SYSEX_ERR_ARG, "manufacturer 80");
+assert_eq(dhvani_sysex_identity_reply_write(id_b, 0, 0x10080, 0, 0, 0), DH_SYSEX_ERR_ARG, "00 00 80");
+assert_eq(dhvani_sysex_identity_reply_write(id_b, 0, 0x43, 16384, 0, 0), DH_SYSEX_ERR_ARG, "family 16384");
+assert_eq(dhvani_sysex_identity_reply_write(id_b, 0, 0x43, 0, 0 - 1, 0), DH_SYSEX_ERR_ARG, "member -1");
+assert_eq(dhvani_sysex_identity_reply_write(id_b, 0, 0x43, 0, 0, 0x00800000), DH_SYSEX_ERR_ARG, "a revision byte 80");
+assert_eq(dhvani_sysex_identity_reply_write(id_b, 128, 0x43, 0, 0, 0), DH_SYSEX_ERR_ARG, "device 128");
+# reader refusals leave the identity as it was
+dhvani_sysex_identity_reply_write(id_b, 0x22, 0x43, 5, 6, 7);
+assert_eq(dhvani_sysex_identity_reply_read(id_b, 13, id_r), 0, "a good reply");
+assert_eq(dhvani_sysex_identity_reply_read(id_b, 12, id_r), 0 - 1, "12 bytes");
+dhvani_sysex_identity_reply_write(id_b, 0x55, 0x41, 9, 9, 9);
+assert_eq(dhvani_sysex_identity_reply_read(id_b, 12, id_r), 0 - 1, "another reply, cut to 12 bytes");
+assert_eq(dhvani_sysex_identity_device(id_r) * 1000 + dhvani_sysex_identity_mfr(id_r), 34067,
+  "the identity still holds device 22, Yamaha");
+dhvani_sysex_identity_reply_write(id_b, 0x22, 0x43, 5, 6, 7);
+assert_eq(dhvani_sysex_identity_reply_read(id_b, 14, id_r), 0 - 1, "14 bytes");
+store8(id_b + 4, 0x7E);
+assert_eq(dhvani_sysex_identity_reply_read(id_b, 13, id_r), 0 - 1, "manufacturer 7E");
+store8(id_b + 4, 0x43);
+store8(id_b + 12, 0x85);
+assert_eq(dhvani_sysex_identity_reply_read(id_b, 13, id_r), 0 - 1, "a revision byte 0x85");
+store8(id_b + 12, 0x07);
+store8(id_b + 4, 0x00);
+assert_eq(dhvani_sysex_identity_reply_read(id_b, 13, id_r), 0 - 1, "an extended ID in 13 bytes");
+dhvani_sysex_identity_request_write(id_b, 3);
+assert_eq(dhvani_sysex_identity_reply_read(id_b, 4, id_r), 0 - 1, "a request is not a reply");
+assert_eq(dhvani_sysex_identity_device(id_r) * 1000 + dhvani_sysex_identity_family(id_r) * 10
+  + dhvani_sysex_identity_member(id_r), 34056, "the identity still holds device 22, family 5, member 6");
+
 var rc = assert_summary();
 syscall(60, rc);

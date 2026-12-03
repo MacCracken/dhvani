@@ -18,10 +18,17 @@
 # UMP SysEx8 (message type 5, four words): the same statuses, a byte count of 1 .. 14 that
 # includes the stream ID, up to 13 8-bit data bytes a packet, one message at a time per
 # (group, stream ID).
+# UMP Mixed Data Set (2.9.3; message type 5, statuses 8 and 9): a data set of any length
+# and 8-bit bytes, in chunks of one header packet (MDS ID, the chunk's valid bytes, chunk
+# count and number, manufacturer, device, sub-IDs) and payload packets of 14 bytes. Up to
+# 16 sets at once per group, by MDS ID.
 # The encoders split a payload into packets; the assembler joins them back, for any
-# interleaving of groups and streams up to the slot count set at new(). A completed
-# message is copied out and stays readable until the next packet. Nothing allocates after
-# new(): every buffer is sized there.
+# interleaving of groups, streams and data sets up to the slot count set at new(). A
+# completed message is copied out and stays readable until the next packet. Nothing
+# allocates after new(): every buffer is sized there.
+# Universal SysEx (2.9.3): the payload header (non-real-time 7E / real-time 7F, device ID,
+# sub-IDs) read and named from the MMA catalogue, device inquiry (identity request and
+# reply) written and read, and manufacturer IDs converted to the UMP's 16-bit form.
 
 var DH_SYSEX_NONE = 0;                 # nothing completed by this byte / packet
 var DH_SYSEX_DONE = 1;                 # a message completed: read it now
@@ -34,6 +41,10 @@ var DH_SYSEX_ERR_ARG = (0 - 206);      # an argument out of range
 
 var DH_SYSEX7 = 7;                     # message kinds the assembler reports
 var DH_SYSEX8 = 8;
+var DH_SYSEX_MDS = 9;                  # a UMP Mixed Data Set (2.9.3)
+# data bytes in a Mixed Data Set chunk the encoder writes: 4,094 payload packets of 14, so
+# the chunk's 16-bit valid-byte count (16 + 16 a packet) stays under 65,536
+var DH_UMP_MDS_CHUNK_MAX = 57316;
 
 # ---- MIDI 1.0 ----
 
@@ -247,9 +258,15 @@ fn dhvani_ump_sysex8_encode_into(group, stream, data, n, out) {
 # ---- the UMP assembler ----
 
 #derive(accessors)
+# Per slot (vecs): kind, group, stream (the SysEx8 stream ID, or a data set's MDS ID),
+# state, length, buffer; for a Mixed Data Set also its header's manufacturer, device and
+# sub-IDs, its chunk number and count, the payload packets left in the chunk, the data
+# bytes in the chunk's last packet, and 1 when the chunk is the set's last (2.9.3).
 struct DhUmpSysexRx {
     cap; nslots; skind; sgroup; sstream; sstate; slen; sbuf;
+    smfr; sdev; ssub1; ssub2; schunk; snch; sleft; slastn; sfinal;
     msg; msg_len; msg_kind; msg_group; msg_stream; dropped;
+    msg_mfr; msg_dev; msg_sub1; msg_sub2;
 }
 
 # ump_sysex_rx_new(max_len, slots) -- an assembler for messages of up to max_len bytes (1 ..
@@ -288,6 +305,15 @@ fn dhvani_ump_sysex_rx_new(max_len, slots) {
     DhUmpSysexRx_set_sstate(r, sta);
     DhUmpSysexRx_set_slen(r, len);
     DhUmpSysexRx_set_sbuf(r, buf);
+    DhUmpSysexRx_set_smfr(r, dh_ump_zeros(slots));
+    DhUmpSysexRx_set_sdev(r, dh_ump_zeros(slots));
+    DhUmpSysexRx_set_ssub1(r, dh_ump_zeros(slots));
+    DhUmpSysexRx_set_ssub2(r, dh_ump_zeros(slots));
+    DhUmpSysexRx_set_schunk(r, dh_ump_zeros(slots));
+    DhUmpSysexRx_set_snch(r, dh_ump_zeros(slots));
+    DhUmpSysexRx_set_sleft(r, dh_ump_zeros(slots));
+    DhUmpSysexRx_set_slastn(r, dh_ump_zeros(slots));
+    DhUmpSysexRx_set_sfinal(r, dh_ump_zeros(slots));
     var m = alloc(max_len);
     if (m == 0) { return 0; }
     DhUmpSysexRx_set_msg(r, m);
@@ -296,7 +322,19 @@ fn dhvani_ump_sysex_rx_new(max_len, slots) {
     DhUmpSysexRx_set_msg_group(r, 0);
     DhUmpSysexRx_set_msg_stream(r, 0);
     DhUmpSysexRx_set_dropped(r, 0);
+    DhUmpSysexRx_set_msg_mfr(r, 0);
+    DhUmpSysexRx_set_msg_dev(r, 0);
+    DhUmpSysexRx_set_msg_sub1(r, 0);
+    DhUmpSysexRx_set_msg_sub2(r, 0);
     return r;
+}
+
+# a vec of n zeros
+fn dh_ump_zeros(n) {
+    var v = vec_new();
+    var i = 0;
+    while (i < n) { vec_push(v, 0); i = i + 1; }
+    return v;
 }
 
 # the slot in progress for (kind, group, stream), or -1. Slot states: 0 free, 1 active,
@@ -357,6 +395,10 @@ fn dh_ump_finish(r, s) {
     DhUmpSysexRx_set_msg_kind(r, vec_get(DhUmpSysexRx_skind(r), s));
     DhUmpSysexRx_set_msg_group(r, vec_get(DhUmpSysexRx_sgroup(r), s));
     DhUmpSysexRx_set_msg_stream(r, vec_get(DhUmpSysexRx_sstream(r), s));
+    DhUmpSysexRx_set_msg_mfr(r, vec_get(DhUmpSysexRx_smfr(r), s));
+    DhUmpSysexRx_set_msg_dev(r, vec_get(DhUmpSysexRx_sdev(r), s));
+    DhUmpSysexRx_set_msg_sub1(r, vec_get(DhUmpSysexRx_ssub1(r), s));
+    DhUmpSysexRx_set_msg_sub2(r, vec_get(DhUmpSysexRx_ssub2(r), s));
     vec_set(DhUmpSysexRx_sstate(r), s, 0);
     return DH_SYSEX_DONE;
 }
@@ -367,9 +409,13 @@ var _dh_ump_pk[16];
 # ump_sysex_rx_packet(w0, w1, w2, w3) -- feed one packet (SysEx7 uses w0, w1; SysEx8 all
 # four; pass 0 for words a packet does not have).
 #   DH_SYSEX_DONE: a message completed (msg_len / msg_at / msg_data / msg_kind / msg_group /
-#     msg_stream, until the next packet);
-#   DH_SYSEX_ERR_PACKET: not a SysEx7 / SysEx8 packet, a status past 3, a byte count past 6
-#     (SysEx7) or outside 1 .. 14 (SysEx8), or a SysEx7 data byte >= 0x80;
+#     msg_stream, until the next packet; for a Mixed Data Set also ump_mds_msg_*);
+#   DH_SYSEX_ERR_PACKET: not a SysEx7 / SysEx8 / Mixed Data Set packet, a SysEx status
+#     past 3 (and not 8 or 9 in message type 5), a byte count past 6 (SysEx7) or outside
+#     1 .. 14 (SysEx8), a SysEx7 data byte >= 0x80, or a malformed data set header (see
+#     dh_ump_mds_packet);
+#   DH_SYSEX_ERR_ABORTED: a data set its sender ended as invalid (chunk number 0) is
+#     dropped, at the end of that chunk;
 #   DH_SYSEX_ERR_SEQUENCE: a continue / end with nothing started for its group (and stream);
 #   DH_SYSEX_ERR_NO_SLOT: a start with every slot busy;
 #   DH_SYSEX_ERR_OVERFLOW: the message passed max_len and is dropped (its later packets are
@@ -382,6 +428,10 @@ fn dhvani_ump_sysex_rx_packet(r, w0, w1, w2, w3) {
     var group = (w0 >> 24) & 0xF;
     var status = (w0 >> 20) & 0xF;
     var nb = (w0 >> 16) & 0xF;
+    if (mt == DH_UMP_DATA128) {
+        if (status == 8) { return dh_ump_mds_packet(r, w0, w1, w2, w3); }
+        if (status == 9) { return dh_ump_mds_packet(r, w0, w1, w2, w3); }
+    }
     if (status > 3) { return DH_SYSEX_ERR_PACKET; }
     var kind = 0;
     var stream = 0;
@@ -437,6 +487,7 @@ fn dhvani_ump_sysex_rx_packet(r, w0, w1, w2, w3) {
         vec_set(DhUmpSysexRx_sgroup(r), s, group);
         vec_set(DhUmpSysexRx_sstream(r), s, stream);
         vec_set(DhUmpSysexRx_slen(r), s, 0);
+        dh_ump_mds_fields(r, s, 0, 0, 0, 0);
         var rc = dh_ump_append(r, s, pk, nd);
         if (rc != DH_SYSEX_NONE) {
             if (status == 0) { vec_set(DhUmpSysexRx_sstate(r), s, 0); }
@@ -516,3 +567,641 @@ fn dhvani_ump_sysex_rx_reset(r) {
     while (i < DhUmpSysexRx_nslots(r)) { vec_set(DhUmpSysexRx_sstate(r), i, 0); i = i + 1; }
     return 0;
 }
+
+# ---- UMP Mixed Data Set (2.9.3) ----
+# Message type 5, status 8 (a chunk's header) and 9 (its payload). UMP spec M2-104-UM 7.9:
+#   header  w0 = 5 << 28 | group << 24 | 8 << 20 | mds_id << 16 | valid bytes in the chunk
+#           w1 = chunks in the set << 16 | this chunk's number
+#           w2 = manufacturer (16-bit MfrID, 7.10) << 16 | device ID
+#           w3 = sub-ID #1 << 16 | sub-ID #2
+#   payload w0 = 5 << 28 | group << 24 | 9 << 20 | mds_id << 16 | d0 << 8 | d1,
+#           w1 .. w3 = d2 .. d13: 14 data bytes, the last packet padded with 0.
+# A chunk's valid bytes count its packets' bytes, "including the header": 16 for the
+# header and 2 + its data bytes for each payload packet, so a chunk of d data bytes in p
+# packets counts 16 + 2p + d, and a header alone 16. Chunks number from 1; the set ends at
+# the chunk whose number equals the count (a count of 0 is unknown, for streaming, until
+# that last chunk declares it), and a chunk numbered 0 ends a set its sender knows is bad.
+
+# ump_mds_packets(n) -- 128-bit packets ump_mds_encode_into writes for n bytes: a header
+# for each chunk of up to DH_UMP_MDS_CHUNK_MAX bytes (one at least), and a payload packet
+# for each 14 bytes. -1 for n < 0.
+#must_use
+fn dhvani_ump_mds_packets(n) {
+    if (n < 0) { return 0 - 1; }
+    var chunks = (n + DH_UMP_MDS_CHUNK_MAX - 1) / DH_UMP_MDS_CHUNK_MAX;
+    if (chunks < 1) { chunks = 1; }
+    return chunks + (n + 13) / 14;
+}
+
+# 1 iff x is a 16-bit field value, 0..0xFFFF.
+fn dh_ump_u16_ok(x) {
+    if (x < 0) { return 0; }
+    if (x > 0xFFFF) { return 0; }
+    return 1;
+}
+
+# ump_mds_encode_into(group, mds_id, mfr, device, sub1, sub2, data, n, out) -- the n bytes at
+# data as one Mixed Data Set: out is refilled with four words a packet, each chunk a header
+# then its payload. mfr, device, sub1 and sub2 are the 16-bit header fields (mfr as the
+# UMP's MfrID: sysex_id_to_ump). Returns the packet count, or DH_SYSEX_ERR_ARG (out left
+# empty) for a group or mds_id outside 0..15, a field outside 0..0xFFFF, n < 0 or past
+# 65,535 chunks, or a null data with n > 0.
+fn dhvani_ump_mds_encode_into(group, mds_id, mfr, device, sub1, sub2, data, n, out) {
+    vec_truncate(out, 0);
+    if (group < 0) { return DH_SYSEX_ERR_ARG; }
+    if (group > 15) { return DH_SYSEX_ERR_ARG; }
+    if (mds_id < 0) { return DH_SYSEX_ERR_ARG; }
+    if (mds_id > 15) { return DH_SYSEX_ERR_ARG; }
+    if (dh_ump_u16_ok(mfr) == 0) { return DH_SYSEX_ERR_ARG; }
+    if (dh_ump_u16_ok(device) == 0) { return DH_SYSEX_ERR_ARG; }
+    if (dh_ump_u16_ok(sub1) == 0) { return DH_SYSEX_ERR_ARG; }
+    if (dh_ump_u16_ok(sub2) == 0) { return DH_SYSEX_ERR_ARG; }
+    if (n < 0) { return DH_SYSEX_ERR_ARG; }
+    if (n > 65535 * DH_UMP_MDS_CHUNK_MAX) { return DH_SYSEX_ERR_ARG; }
+    if (n > 0) { if (data == 0) { return DH_SYSEX_ERR_ARG; } }
+    var chunks = (n + DH_UMP_MDS_CHUNK_MAX - 1) / DH_UMP_MDS_CHUNK_MAX;
+    if (chunks < 1) { chunks = 1; }
+    var base = (DH_UMP_DATA128 << 28) | (group << 24) | (mds_id << 16);
+    var off = 0;
+    var c = 1;
+    while (c <= chunks) {
+        var d = n - off;
+        if (d > DH_UMP_MDS_CHUNK_MAX) { d = DH_UMP_MDS_CHUNK_MAX; }
+        var pk = (d + 13) / 14;
+        var e = off + d;
+        vec_push(out, base | (8 << 20) | (16 + 2 * pk + d));
+        vec_push(out, (chunks << 16) | c);
+        vec_push(out, (mfr << 16) | device);
+        vec_push(out, (sub1 << 16) | sub2);
+        var k = 0;
+        while (k < pk) {
+            var at = off + 14 * k;
+            vec_push(out, base | (9 << 20) | (dh_ump_byte(data, e, at) << 8) | dh_ump_byte(data, e, at + 1));
+            vec_push(out, dh_ump_word(data, e, at + 2));
+            vec_push(out, dh_ump_word(data, e, at + 6));
+            vec_push(out, dh_ump_word(data, e, at + 10));
+            k = k + 1;
+        }
+        off = e;
+        c = c + 1;
+    }
+    return vec_len(out) / 4;
+}
+
+# slot s's data set header fields
+fn dh_ump_mds_fields(r, s, mfr, dev, sub1, sub2) {
+    vec_set(DhUmpSysexRx_smfr(r), s, mfr);
+    vec_set(DhUmpSysexRx_sdev(r), s, dev);
+    vec_set(DhUmpSysexRx_ssub1(r), s, sub1);
+    vec_set(DhUmpSysexRx_ssub2(r), s, sub2);
+    return 0;
+}
+
+# slot s's chunk has all its payload: the set ends there when the chunk is its last (DONE,
+# or NONE for a set that overflowed), or as aborted (chunk number 0); else the set waits
+# for its next chunk (NONE).
+fn dh_ump_mds_chunk_end(r, s) {
+    var st = vec_get(DhUmpSysexRx_sstate(r), s);
+    if (st == 3) {
+        vec_set(DhUmpSysexRx_sstate(r), s, 0);
+        return DH_SYSEX_ERR_ABORTED;
+    }
+    if (vec_get(DhUmpSysexRx_sfinal(r), s) == 0) { return DH_SYSEX_NONE; }
+    if (st == 1) { return dh_ump_finish(r, s); }
+    vec_set(DhUmpSysexRx_sstate(r), s, 0);
+    return DH_SYSEX_NONE;
+}
+
+# slot s, in progress, is lost (a chunk out of order, or cut short): counted once (a set
+# that overflowed or was aborted was counted then) and freed
+fn dh_ump_mds_lose(r, s) {
+    if (vec_get(DhUmpSysexRx_sstate(r), s) == 1) { DhUmpSysexRx_set_dropped(r, DhUmpSysexRx_dropped(r) + 1); }
+    vec_set(DhUmpSysexRx_sstate(r), s, 0);
+    return 0;
+}
+
+# One Mixed Data Set packet (from ump_sysex_rx_packet). Slot states: 1 assembling, 2
+# overflowed (counted; the rest is swallowed), 3 aborted by its sender (counted; the rest
+# of the chunk is swallowed). A header is DH_SYSEX_ERR_PACKET when its valid bytes are
+# under 16 or leave a payload packet with 1 byte (2 + data bytes each), or its number is
+# past a nonzero count.
+#   - Chunk 1 starts a set: one in progress on the same group and MDS ID is abandoned
+#     (dropped), and DH_SYSEX_ERR_NO_SLOT when every slot is busy.
+#   - Any other chunk must follow its set's last one once that chunk's payload is all in;
+#     otherwise the set is lost (dropped) and the header is DH_SYSEX_ERR_SEQUENCE, as is a
+#     header for no set.
+#   - Chunk 0 aborts the set: counted as dropped, its payload swallowed, then
+#     DH_SYSEX_ERR_ABORTED.
+#   - A payload packet with no chunk expecting one is DH_SYSEX_ERR_SEQUENCE.
+fn dh_ump_mds_packet(r, w0, w1, w2, w3) {
+    var group = (w0 >> 24) & 0xF;
+    var status = (w0 >> 20) & 0xF;
+    var id = (w0 >> 16) & 0xF;
+    var s = dh_ump_find(r, DH_SYSEX_MDS, group, id);
+    if (status == 8) {
+        var valid = w0 & 0xFFFF;
+        var nch = (w1 >> 16) & 0xFFFF;
+        var cur = w1 & 0xFFFF;
+        if (valid < 16) { return DH_SYSEX_ERR_PACKET; }
+        var body = valid - 16;
+        if ((body % 16) == 1) { return DH_SYSEX_ERR_PACKET; }
+        if (nch != 0) { if (cur > nch) { return DH_SYSEX_ERR_PACKET; } }
+        var pk = (body + 15) / 16;
+        var d = body - 2 * pk;
+        if (cur == 1) {
+            if (s >= 0) { dh_ump_mds_lose(r, s); }
+            s = dh_ump_free_slot(r);
+            if (s < 0) { return DH_SYSEX_ERR_NO_SLOT; }
+            vec_set(DhUmpSysexRx_sstate(r), s, 1);
+            vec_set(DhUmpSysexRx_skind(r), s, DH_SYSEX_MDS);
+            vec_set(DhUmpSysexRx_sgroup(r), s, group);
+            vec_set(DhUmpSysexRx_sstream(r), s, id);
+            vec_set(DhUmpSysexRx_slen(r), s, 0);
+            dh_ump_mds_fields(r, s, (w2 >> 16) & 0xFFFF, w2 & 0xFFFF, (w3 >> 16) & 0xFFFF, w3 & 0xFFFF);
+        } else {
+            if (s < 0) { return DH_SYSEX_ERR_SEQUENCE; }
+            var ok = 1;
+            if (vec_get(DhUmpSysexRx_sleft(r), s) != 0) { ok = 0; }
+            if (cur != 0) { if (cur != vec_get(DhUmpSysexRx_schunk(r), s) + 1) { ok = 0; } }
+            if (ok == 0) {
+                dh_ump_mds_lose(r, s);
+                return DH_SYSEX_ERR_SEQUENCE;
+            }
+            if (cur == 0) {
+                if (vec_get(DhUmpSysexRx_sstate(r), s) == 1) {
+                    DhUmpSysexRx_set_dropped(r, DhUmpSysexRx_dropped(r) + 1);
+                }
+                vec_set(DhUmpSysexRx_sstate(r), s, 3);
+            }
+        }
+        vec_set(DhUmpSysexRx_schunk(r), s, cur);
+        vec_set(DhUmpSysexRx_snch(r), s, nch);
+        vec_set(DhUmpSysexRx_sleft(r), s, pk);
+        vec_set(DhUmpSysexRx_slastn(r), s, d - 14 * (pk - 1));
+        # the last chunk is the one whose number is the count (a chunk 0 is aborted, and
+        # chunk_end sees that first)
+        var fin = 0;
+        if (nch == cur) { fin = 1; }
+        vec_set(DhUmpSysexRx_sfinal(r), s, fin);
+        if (pk == 0) { return dh_ump_mds_chunk_end(r, s); }
+        return DH_SYSEX_NONE;
+    }
+    # a payload packet
+    if (s < 0) { return DH_SYSEX_ERR_SEQUENCE; }
+    var left = vec_get(DhUmpSysexRx_sleft(r), s);
+    if (left == 0) { return DH_SYSEX_ERR_SEQUENCE; }
+    var rc = DH_SYSEX_NONE;
+    if (vec_get(DhUmpSysexRx_sstate(r), s) == 1) {
+        var nb = 14;
+        if (left == 1) { nb = vec_get(DhUmpSysexRx_slastn(r), s); }
+        var b = &_dh_ump_pk;
+        store8(b, (w0 >> 8) & 0xFF);
+        store8(b + 1, w0 & 0xFF);
+        var wi = 0;
+        while (wi < 3) {
+            var w = w1;
+            if (wi == 1) { w = w2; }
+            if (wi == 2) { w = w3; }
+            store8(b + 2 + wi * 4, (w >> 24) & 0xFF);
+            store8(b + 3 + wi * 4, (w >> 16) & 0xFF);
+            store8(b + 4 + wi * 4, (w >> 8) & 0xFF);
+            store8(b + 5 + wi * 4, w & 0xFF);
+            wi = wi + 1;
+        }
+        rc = dh_ump_append(r, s, b, nb);
+    }
+    vec_set(DhUmpSysexRx_sleft(r), s, left - 1);
+    if (left > 1) { return rc; }
+    var end = dh_ump_mds_chunk_end(r, s);
+    if (rc != DH_SYSEX_NONE) { return rc; }
+    return end;
+}
+
+# ump_mds_msg_mfr() -- the completed data set's manufacturer (16-bit MfrID; 0 for SysEx).
+#must_use
+fn dhvani_ump_mds_msg_mfr(r) { return DhUmpSysexRx_msg_mfr(r); }
+# ump_mds_msg_device() -- its device ID field.
+#must_use
+fn dhvani_ump_mds_msg_device(r) { return DhUmpSysexRx_msg_dev(r); }
+# ump_mds_msg_sub1() -- its sub-ID #1 field.
+#must_use
+fn dhvani_ump_mds_msg_sub1(r) { return DhUmpSysexRx_msg_sub1(r); }
+# ump_mds_msg_sub2() -- its sub-ID #2 field.
+#must_use
+fn dhvani_ump_mds_msg_sub2(r) { return DhUmpSysexRx_msg_sub2(r); }
+
+# ---- manufacturer IDs in the UMP's 16-bit form (2.9.3) ----
+
+# sysex_id_to_ump(id) -- a manufacturer ID as sysex_id gives it, in the 16-bit form SysEx8
+# and Mixed Data Set headers carry (UMP spec 7.10): a 1-byte ID 0x00..0x7F as itself, an
+# extended 00 b1 b2 (0x10000 | b1 << 8 | b2) as 0x8000 | b1 << 8 | b2. -1 for anything else.
+#must_use
+fn dhvani_sysex_id_to_ump(id) {
+    if (id >= 0) { if (id <= 0x7F) { return id; } }
+    if (id < 0x10000) { return 0 - 1; }
+    if (id > 0x17F7F) { return 0 - 1; }
+    if ((id & 0x80) != 0) { return 0 - 1; }
+    return 0x8000 | (id & 0x7F7F);
+}
+
+# sysex_id_from_ump(mfr) -- the inverse: a 16-bit MfrID as a sysex_id value; -1 for one with
+# bits set that neither form uses (a 1-byte form past 0x7F, a data byte past 7 bits).
+#must_use
+fn dhvani_sysex_id_from_ump(mfr) {
+    if (mfr < 0) { return 0 - 1; }
+    if (mfr > 0xFFFF) { return 0 - 1; }
+    if ((mfr & 0x8000) == 0) {
+        if (mfr > 0x7F) { return 0 - 1; }
+        return mfr;
+    }
+    if ((mfr & 0x0080) != 0) { return 0 - 1; }
+    return 0x10000 | (mfr & 0x7F7F);
+}
+
+# ---- universal SysEx (2.9.3) ----
+# A universal message's payload (the bytes between F0 and F7, as both assemblers give it):
+# 7E (non-real-time) or 7F (real-time), a device ID (7F: all devices), sub-ID #1, and for
+# most messages sub-ID #2. In a SysEx8 payload the ID is 16-bit (00 7E / 00 7F): read from
+# its second byte. The names are the MMA's table of defined universal messages.
+
+var DH_SYSEX_NO_SUB2 = 0xFF;           # sysex_universal_read: the message has no sub-ID #2
+var DH_SYSEX_ALL_DEVICES = 0x7F;       # the device ID that addresses every device
+
+# 1 iff the universal message (rt, sub1) has a sub-ID #2: all but the non-real-time sample
+# dump header, data packet and request (01..03) and handshakes (7B..7F), which carry data or
+# a packet number there
+fn dh_sysex_has_sub2(rt, sub1) {
+    if (rt == 1) { return 1; }
+    if (sub1 >= 0x01) { if (sub1 <= 0x03) { return 0; } }
+    if (sub1 >= 0x7B) { return 0; }
+    return 1;
+}
+
+# sysex_universal_read(data, n) -- the header of a universal message's payload:
+# rt << 24 | device << 16 | sub1 << 8 | sub2, with rt 1 for real-time (7F) and 0 for
+# non-real-time (7E), and sub2 DH_SYSEX_NO_SUB2 for a message that has none. -1 when the
+# payload is not one: too short, not 7E / 7F, a header byte >= 0x80, or sub-ID #1 00
+# (unused).
+#must_use
+fn dhvani_sysex_universal_read(data, n) {
+    if (data == 0) { return 0 - 1; }
+    if (n < 3) { return 0 - 1; }
+    var id = load8(data) & 0xFF;
+    var rt = 0;
+    if (id == 0x7F) { rt = 1; }
+    elif (id != 0x7E) { return 0 - 1; }
+    var dev = load8(data + 1) & 0xFF;
+    var sub1 = load8(data + 2) & 0xFF;
+    if (dev > 0x7F) { return 0 - 1; }
+    if (sub1 > 0x7F) { return 0 - 1; }
+    if (sub1 == 0) { return 0 - 1; }
+    var sub2 = DH_SYSEX_NO_SUB2;
+    if (dh_sysex_has_sub2(rt, sub1) == 1) {
+        if (n < 4) { return 0 - 1; }
+        sub2 = load8(data + 3) & 0xFF;
+        if (sub2 > 0x7F) { return 0 - 1; }
+    }
+    return (rt << 24) | (dev << 16) | (sub1 << 8) | sub2;
+}
+
+# sysex_universal_group(rt, sub1) -- the name of universal sub-ID #1 sub1 (rt 1 real-time,
+# 0 non-real-time), from the MMA's table, or 0 for one it does not define.
+#must_use
+fn dhvani_sysex_universal_group(rt, sub1) {
+    if (rt == 0) {
+        if (sub1 == 0x01) { return "Sample Dump Header"; }
+        if (sub1 == 0x02) { return "Sample Data Packet"; }
+        if (sub1 == 0x03) { return "Sample Dump Request"; }
+        if (sub1 == 0x04) { return "MIDI Time Code"; }
+        if (sub1 == 0x05) { return "Sample Dump Extensions"; }
+        if (sub1 == 0x06) { return "General Information"; }
+        if (sub1 == 0x07) { return "File Dump"; }
+        if (sub1 == 0x08) { return "MIDI Tuning Standard (Non-Real Time)"; }
+        if (sub1 == 0x09) { return "General MIDI"; }
+        if (sub1 == 0x0A) { return "Downloadable Sounds"; }
+        if (sub1 == 0x0B) { return "File Reference Message"; }
+        if (sub1 == 0x0C) { return "MIDI Visual Control"; }
+        if (sub1 == 0x0D) { return "MIDI Capability Inquiry"; }
+        if (sub1 == 0x7B) { return "End of File"; }
+        if (sub1 == 0x7C) { return "Wait"; }
+        if (sub1 == 0x7D) { return "Cancel"; }
+        if (sub1 == 0x7E) { return "NAK"; }
+        if (sub1 == 0x7F) { return "ACK"; }
+        return 0;
+    }
+    if (rt != 1) { return 0; }
+    if (sub1 == 0x01) { return "MIDI Time Code"; }
+    if (sub1 == 0x02) { return "MIDI Show Control"; }
+    if (sub1 == 0x03) { return "Notation Information"; }
+    if (sub1 == 0x04) { return "Device Control"; }
+    if (sub1 == 0x05) { return "Real Time MTC Cueing"; }
+    if (sub1 == 0x06) { return "MIDI Machine Control Commands"; }
+    if (sub1 == 0x07) { return "MIDI Machine Control Responses"; }
+    if (sub1 == 0x08) { return "MIDI Tuning Standard (Real Time)"; }
+    if (sub1 == 0x09) { return "Controller Destination Setting"; }
+    if (sub1 == 0x0A) { return "Key-based Instrument Control"; }
+    if (sub1 == 0x0B) { return "Scalable Polyphony MIDI MIP Message"; }
+    if (sub1 == 0x0C) { return "Mobile Phone Control Message"; }
+    return 0;
+}
+
+# the name of non-real-time universal message (sub1, sub2), or 0
+fn dh_sysex_nrt_name(sub1, sub2) {
+    if (dh_sysex_has_sub2(0, sub1) == 0) { return dhvani_sysex_universal_group(0, sub1); }
+    if (sub1 == 0x04) {
+        if (sub2 == 0x00) { return "Special"; }
+        if (sub2 == 0x01) { return "Punch In Points"; }
+        if (sub2 == 0x02) { return "Punch Out Points"; }
+        if (sub2 == 0x03) { return "Delete Punch In Point"; }
+        if (sub2 == 0x04) { return "Delete Punch Out Point"; }
+        if (sub2 == 0x05) { return "Event Start Point"; }
+        if (sub2 == 0x06) { return "Event Stop Point"; }
+        if (sub2 == 0x07) { return "Event Start Points with additional info."; }
+        if (sub2 == 0x08) { return "Event Stop Points with additional info."; }
+        if (sub2 == 0x09) { return "Delete Event Start Point"; }
+        if (sub2 == 0x0A) { return "Delete Event Stop Point"; }
+        if (sub2 == 0x0B) { return "Cue Points"; }
+        if (sub2 == 0x0C) { return "Cue Points with additional info."; }
+        if (sub2 == 0x0D) { return "Delete Cue Point"; }
+        if (sub2 == 0x0E) { return "Event Name in additional info."; }
+        return 0;
+    }
+    if (sub1 == 0x05) {
+        if (sub2 == 0x01) { return "Loop Points Transmission"; }
+        if (sub2 == 0x02) { return "Loop Points Request"; }
+        if (sub2 == 0x03) { return "Sample Name Transmission"; }
+        if (sub2 == 0x04) { return "Sample Name Request"; }
+        if (sub2 == 0x05) { return "Extended Dump Header"; }
+        if (sub2 == 0x06) { return "Extended Loop Points Transmission"; }
+        if (sub2 == 0x07) { return "Extended Loop Points Request"; }
+        return 0;
+    }
+    if (sub1 == 0x06) {
+        if (sub2 == 0x01) { return "Identity Request"; }
+        if (sub2 == 0x02) { return "Identity Reply"; }
+        return 0;
+    }
+    if (sub1 == 0x07) {
+        if (sub2 == 0x01) { return "Header"; }
+        if (sub2 == 0x02) { return "Data Packet"; }
+        if (sub2 == 0x03) { return "Request"; }
+        return 0;
+    }
+    if (sub1 == 0x08) {
+        if (sub2 == 0x00) { return "Bulk Dump Request"; }
+        if (sub2 == 0x01) { return "Bulk Dump Reply"; }
+        if (sub2 == 0x03) { return "Tuning Dump Request"; }
+        if (sub2 == 0x04) { return "Key-Based Tuning Dump"; }
+        if (sub2 == 0x05) { return "Scale/Octave Tuning Dump, 1 byte format"; }
+        if (sub2 == 0x06) { return "Scale/Octave Tuning Dump, 2 byte format"; }
+        if (sub2 == 0x07) { return "Single Note Tuning Change with Bank Select"; }
+        if (sub2 == 0x08) { return "Scale/Octave Tuning, 1 byte format"; }
+        if (sub2 == 0x09) { return "Scale/Octave Tuning, 2 byte format"; }
+        return 0;
+    }
+    if (sub1 == 0x09) {
+        if (sub2 == 0x01) { return "General MIDI 1 System On"; }
+        if (sub2 == 0x02) { return "General MIDI System Off"; }
+        if (sub2 == 0x03) { return "General MIDI 2 System On"; }
+        return 0;
+    }
+    if (sub1 == 0x0A) {
+        if (sub2 == 0x01) { return "Turn DLS On"; }
+        if (sub2 == 0x02) { return "Turn DLS Off"; }
+        if (sub2 == 0x03) { return "Turn DLS Voice Allocation Off"; }
+        if (sub2 == 0x04) { return "Turn DLS Voice Allocation On"; }
+        return 0;
+    }
+    if (sub1 == 0x0B) {
+        if (sub2 == 0x01) { return "Open File"; }
+        if (sub2 == 0x02) { return "Select or Reselect Contents"; }
+        if (sub2 == 0x03) { return "Open File and Select Contents"; }
+        if (sub2 == 0x04) { return "Close File"; }
+        return 0;
+    }
+    if (sub1 == 0x0C) { return "MVC Command"; }
+    if (sub1 == 0x0D) { return "MIDI-CI Message"; }
+    return 0;
+}
+
+# the name of real-time universal message (sub1, sub2), or 0
+fn dh_sysex_rt_name(sub1, sub2) {
+    if (sub1 == 0x01) {
+        if (sub2 == 0x01) { return "Full Message"; }
+        if (sub2 == 0x02) { return "User Bits"; }
+        return 0;
+    }
+    if (sub1 == 0x02) {
+        if (sub2 == 0x00) { return "MSC Extensions"; }
+        return "MSC Command";
+    }
+    if (sub1 == 0x03) {
+        if (sub2 == 0x01) { return "Bar Number"; }
+        if (sub2 == 0x02) { return "Time Signature (Immediate)"; }
+        if (sub2 == 0x42) { return "Time Signature (Delayed)"; }
+        return 0;
+    }
+    if (sub1 == 0x04) {
+        if (sub2 == 0x01) { return "Master Volume"; }
+        if (sub2 == 0x02) { return "Master Balance"; }
+        if (sub2 == 0x03) { return "Master Fine Tuning"; }
+        if (sub2 == 0x04) { return "Master Coarse Tuning"; }
+        if (sub2 == 0x05) { return "Global Parameter Control"; }
+        return 0;
+    }
+    if (sub1 == 0x05) {
+        if (sub2 == 0x00) { return "Special"; }
+        if (sub2 == 0x01) { return "Punch In Points"; }
+        if (sub2 == 0x02) { return "Punch Out Points"; }
+        if (sub2 == 0x05) { return "Event Start points"; }
+        if (sub2 == 0x06) { return "Event Stop points"; }
+        if (sub2 == 0x07) { return "Event Start points with additional info."; }
+        if (sub2 == 0x08) { return "Event Stop points with additional info."; }
+        if (sub2 == 0x0B) { return "Cue points"; }
+        if (sub2 == 0x0C) { return "Cue points with additional info."; }
+        if (sub2 == 0x0E) { return "Event Name in additional info."; }
+        return 0;
+    }
+    if (sub1 == 0x06) { return "MMC Command"; }
+    if (sub1 == 0x07) { return "MMC Response"; }
+    if (sub1 == 0x08) {
+        if (sub2 == 0x02) { return "Single Note Tuning Change"; }
+        if (sub2 == 0x07) { return "Single Note Tuning Change with Bank Select"; }
+        if (sub2 == 0x08) { return "Scale/Octave Tuning, 1 byte format"; }
+        if (sub2 == 0x09) { return "Scale/Octave Tuning, 2 byte format"; }
+        return 0;
+    }
+    if (sub1 == 0x09) {
+        if (sub2 == 0x01) { return "Channel Pressure (Aftertouch)"; }
+        if (sub2 == 0x02) { return "Polyphonic Key Pressure (Aftertouch)"; }
+        if (sub2 == 0x03) { return "Controller (Control Change)"; }
+        return 0;
+    }
+    if (sub1 == 0x0A) { if (sub2 == 0x01) { return "Key-based Instrument Control"; } return 0; }
+    if (sub1 == 0x0B) { if (sub2 == 0x01) { return "Scalable Polyphony MIDI MIP Message"; } return 0; }
+    if (sub1 == 0x0C) { if (sub2 == 0x00) { return "Mobile Phone Control Message"; } return 0; }
+    return 0;
+}
+
+# sysex_universal_name(rt, sub1, sub2) -- the name of a universal message, as the MMA's table
+# words it: a specific message ("Identity Reply"); for the ranges the table hands to other
+# documents, the family ("MSC Command", "MMC Command", "MMC Response", "MVC Command",
+# "MIDI-CI Message"); for one with no sub-ID #2, its sub-ID #1 name (sub2 is then not
+# read). 0 for one the table does not define, a reserved one, or a sub2 outside 0..127.
+#must_use
+fn dhvani_sysex_universal_name(rt, sub1, sub2) {
+    if (dh_sysex_has_sub2(rt, sub1) == 1) {
+        if (dh_sysex_data_ok(sub2) == 0) { return 0; }
+    }
+    if (rt == 0) { return dh_sysex_nrt_name(sub1, sub2); }
+    if (rt == 1) { return dh_sysex_rt_name(sub1, sub2); }
+    return 0;
+}
+
+# ---- device inquiry (2.9.3) ----
+# Identity Request: 7E dev 06 01. Identity Reply: 7E dev 06 02, the manufacturer ID (1 byte,
+# or 00 b1 b2), the device family code and family member code (14 bits each, LSB first),
+# and 4 bytes of software revision (their meaning the device's own). Writers write the
+# payload: frame it with sysex_write, or send it as UMP with ump_sysex7_encode_into.
+
+#derive(accessors)
+struct DhSysexIdentity { device; mfr; family; member; revision; }
+
+# sysex_identity_new() -- an empty identity to read replies into.
+#must_use
+fn dhvani_sysex_identity_new() {
+    var id = alloc(sizeof(DhSysexIdentity));
+    DhSysexIdentity_set_device(id, 0);
+    DhSysexIdentity_set_mfr(id, 0);
+    DhSysexIdentity_set_family(id, 0);
+    DhSysexIdentity_set_member(id, 0);
+    DhSysexIdentity_set_revision(id, 0);
+    return id;
+}
+
+# 1 iff v is a data byte, 0..127.
+fn dh_sysex_data_ok(v) {
+    if (v < 0) { return 0; }
+    if (v > 0x7F) { return 0; }
+    return 1;
+}
+
+# 1 iff mfr is a manufacturer ID an identity reply can carry (as sysex_id gives it): a
+# 1-byte ID 01..7D, or an extended 00 b1 b2.
+fn dh_sysex_mfr_ok(mfr) {
+    if (mfr >= 0x01) { if (mfr <= 0x7D) { return 1; } }
+    if (mfr < 0x10000) { return 0; }
+    if (mfr > 0x17F7F) { return 0; }
+    if ((mfr & 0x80) != 0) { return 0; }
+    return 1;
+}
+
+# sysex_identity_request_write(p, device) -- the 4-byte Identity Request payload
+# 7E dev 06 01 at p (device 7F: every device answers). Returns 4, or DH_SYSEX_ERR_ARG for a
+# device outside 0..127.
+fn dhvani_sysex_identity_request_write(p, device) {
+    if (dh_sysex_data_ok(device) == 0) { return DH_SYSEX_ERR_ARG; }
+    store8(p, 0x7E);
+    store8(p + 1, device);
+    store8(p + 2, 0x06);
+    store8(p + 3, 0x01);
+    return 4;
+}
+
+# sysex_identity_request_read(data, n) -- the device ID an Identity Request payload is
+# addressed to, or -1 when the n bytes are not exactly one.
+#must_use
+fn dhvani_sysex_identity_request_read(data, n) {
+    if (n != 4) { return 0 - 1; }
+    var h = dhvani_sysex_universal_read(data, n);
+    if (h < 0) { return 0 - 1; }
+    if ((h & 0x0100FFFF) != 0x0601) { return 0 - 1; }
+    return (h >> 16) & 0x7F;
+}
+
+# sysex_identity_reply_write(p, device, mfr, family, member, revision) -- an Identity Reply
+# payload at p: 7E dev 06 02, mfr (01..7D, or 0x10000 | b1 << 8 | b2 for 00 b1 b2, as
+# sysex_id gives it), family and member (0..16383, LSB first), and revision as its four
+# bytes, the first sent in bits 24..30 (each byte 0..127). Returns 13, or 15 with an
+# extended ID; DH_SYSEX_ERR_ARG (nothing written) for an argument out of range.
+fn dhvani_sysex_identity_reply_write(p, device, mfr, family, member, revision) {
+    if (dh_sysex_data_ok(device) == 0) { return DH_SYSEX_ERR_ARG; }
+    if (dh_sysex_mfr_ok(mfr) == 0) { return DH_SYSEX_ERR_ARG; }
+    if (family < 0) { return DH_SYSEX_ERR_ARG; }
+    if (family > 16383) { return DH_SYSEX_ERR_ARG; }
+    if (member < 0) { return DH_SYSEX_ERR_ARG; }
+    if (member > 16383) { return DH_SYSEX_ERR_ARG; }
+    if (revision < 0) { return DH_SYSEX_ERR_ARG; }
+    if (revision > 0x7F7F7F7F) { return DH_SYSEX_ERR_ARG; }
+    if ((revision & 0x80808080) != 0) { return DH_SYSEX_ERR_ARG; }
+    store8(p, 0x7E);
+    store8(p + 1, device);
+    store8(p + 2, 0x06);
+    store8(p + 3, 0x02);
+    var at = 5;
+    if (mfr <= 0x7D) {
+        store8(p + 4, mfr);
+    } else {
+        store8(p + 4, 0);
+        store8(p + 5, (mfr >> 8) & 0x7F);
+        store8(p + 6, mfr & 0x7F);
+        at = 7;
+    }
+    store8(p + at, family & 0x7F);
+    store8(p + at + 1, family >> 7);
+    store8(p + at + 2, member & 0x7F);
+    store8(p + at + 3, member >> 7);
+    store8(p + at + 4, (revision >> 24) & 0x7F);
+    store8(p + at + 5, (revision >> 16) & 0x7F);
+    store8(p + at + 6, (revision >> 8) & 0x7F);
+    store8(p + at + 7, revision & 0x7F);
+    return at + 8;
+}
+
+# sysex_identity_reply_read(data, n, id) -- read an Identity Reply payload into id (from
+# sysex_identity_new): 0, or -1 with id unchanged when the n bytes are not exactly one (a
+# byte >= 0x80, the wrong length for its ID, another message, or a manufacturer ID an
+# identity cannot carry: 7E / 7F).
+#must_use
+fn dhvani_sysex_identity_reply_read(data, n, id) {
+    var h = dhvani_sysex_universal_read(data, n);
+    if (h < 0) { return 0 - 1; }
+    if ((h & 0x0100FFFF) != 0x0602) { return 0 - 1; }
+    var i = 4;
+    while (i < n) {
+        if ((load8(data + i) & 0xFF) > 0x7F) { return 0 - 1; }
+        i = i + 1;
+    }
+    if (n < 5) { return 0 - 1; }
+    var mfr = dhvani_sysex_id(data + 4, n - 4);
+    var at = 4 + dhvani_sysex_id_len(data + 4, n - 4);
+    if (mfr < 0) { return 0 - 1; }
+    if (dh_sysex_mfr_ok(mfr) == 0) { return 0 - 1; }
+    if (n != at + 8) { return 0 - 1; }
+    DhSysexIdentity_set_device(id, (h >> 16) & 0x7F);
+    DhSysexIdentity_set_mfr(id, mfr);
+    DhSysexIdentity_set_family(id, (load8(data + at) & 0x7F) | ((load8(data + at + 1) & 0x7F) << 7));
+    DhSysexIdentity_set_member(id, (load8(data + at + 2) & 0x7F) | ((load8(data + at + 3) & 0x7F) << 7));
+    var rev = 0;
+    i = 0;
+    while (i < 4) { rev = (rev << 8) | (load8(data + at + 4 + i) & 0x7F); i = i + 1; }
+    DhSysexIdentity_set_revision(id, rev);
+    return 0;
+}
+
+# sysex_identity_device(id) -- the replying device's ID.
+#must_use
+fn dhvani_sysex_identity_device(id) { return DhSysexIdentity_device(id); }
+# sysex_identity_mfr(id) -- its manufacturer ID, as sysex_id gives it.
+#must_use
+fn dhvani_sysex_identity_mfr(id) { return DhSysexIdentity_mfr(id); }
+# sysex_identity_family(id) -- its device family code, 0..16383.
+#must_use
+fn dhvani_sysex_identity_family(id) { return DhSysexIdentity_family(id); }
+# sysex_identity_member(id) -- its device family member code, 0..16383.
+#must_use
+fn dhvani_sysex_identity_member(id) { return DhSysexIdentity_member(id); }
+# sysex_identity_revision(id) -- its software revision, the four bytes as sent (the first
+# in bits 24..30).
+#must_use
+fn dhvani_sysex_identity_revision(id) { return DhSysexIdentity_revision(id); }

@@ -16,8 +16,8 @@
 # minimum-phase oversampler, two low-latency resampler and one low-delay crossover rows
 # added in 2.8.1, the two graph-node rows added in 2.8.2, and the two lenient-SMF rows
 # added in 2.9.0 (the to_clip row, also 2.9.0, runs on any tree since 2.5.0), and the reverse
-# MTC and two MPE Mode 4 rows added in 2.9.1, and the two UMP rows added in 2.9.2: drop those
-# to run the file on an older tree. Inputs
+# MTC and two MPE Mode 4 rows added in 2.9.1, the two UMP rows added in 2.9.2, and the Mixed
+# Data Set and identity rows added in 2.9.3: drop those to run the file on an older tree. Inputs
 # are in-band sines so the in-place, repeated processing stays bounded. Links abaco +
 # the assembled bundle, as a consumer does.
 
@@ -68,6 +68,11 @@ var _sxr = 0;
 var _sxm = 0;
 var _sxu = 0;
 var _sxw = 0;
+var _mdsd = 0;      # 65,536 bytes of 8-bit data (2.9.3)
+var _mdsw = 0;      # its packets
+var _mdsr = 0;      # an assembler for it
+var _idb = 0;       # identity reply payload buffer
+var _idr = 0;       # identity it is read into
 var _mpr = 0;      # MPE receiver: lower zone of 15, a note held on every member
 var _mpr2 = 0;     # MPE receiver for the chord row
 var _mpv2 = 0;
@@ -205,6 +210,18 @@ fn b_sx8() {
     var i = 0;
     while (i < k) { dhvani_ump_sysex_rx_words(_sxu, _sxw, i * 4); i = i + 1; }
     return k;
+}
+# row: a 64 KB Mixed Data Set (two chunks), encoded and reassembled (2.9.3)
+fn b_mds() {
+    var k = dhvani_ump_mds_encode_into(4, 7, 0x007E, 0x007F, 0x0D, 0x01, _mdsd, 65536, _mdsw);
+    var i = 0;
+    while (i < k) { dhvani_ump_sysex_rx_words(_mdsr, _mdsw, i * 4); i = i + 1; }
+    return k;
+}
+# row: an Identity Reply written and read back (2.9.3)
+fn b_idr() {
+    dhvani_sysex_identity_reply_write(_idb, 0x10, 0x12109, 300, 1000, 0x01020304);
+    return dhvani_sysex_identity_reply_read(_idb, 15, _idr);
 }
 # row: 64 expression messages (bend, pressure, CC74) over the 15 member channels, each
 # written into the voice held on its channel (a 16-voice pool)
@@ -416,6 +433,13 @@ fn main() {
     _sxu = dhvani_ump_sysex_rx_new(2048, 4);
     _sxw = vec_new();
     _sxm = alloc(1024);
+    _mdsd = alloc(65536);
+    var mdi = 0;
+    while (mdi < 65536) { store8(_mdsd + mdi, (mdi * 13) & 0xFF); mdi = mdi + 1; }
+    _mdsw = vec_new();
+    _mdsr = dhvani_ump_sysex_rx_new(65536, 2);
+    _idb = alloc(16);
+    _idr = dhvani_sysex_identity_new();
     var sxi = 0;
     while (sxi < 1024) { store8(_sxm + sxi, sxi & 0x7F); sxi = sxi + 1; }
     var mpv = dhvani_voice_manager_new(16, DH_STEAL_OLDEST);
@@ -540,6 +564,8 @@ fn main() {
     bench_block("mtc qf 512 ump 29.97", &b_syqu, 20000);
     bench_block("sysex 1.0 rx 1 KB   ", &b_sx1, 2000);
     bench_block("ump sysex8 1 KB rt  ", &b_sx8, 2000);
+    bench_block("ump mds 64 KB rt    ", &b_mds, 200);
+    bench_block("sysex identity rt   ", &b_idr, 20000);
     bench_block("mpe rx 64 expr msgs ", &b_mpx, 20000);
     bench_block("mpe 15-note chord rt", &b_mpn, 5000);
     bench_block("mpe rac zone of 15  ", &b_mprac, 20000);

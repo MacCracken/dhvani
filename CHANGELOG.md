@@ -7,6 +7,98 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.9.3] — SysEx content: the Mixed Data Set, the universal SysEx catalogue, device inquiry
+
+The fourth release of the 2.9.x MIDI line (ADR 014 amended). The UMP assembler takes the
+Mixed Data Set it used to refuse, and SysEx payloads can be read for what they are:
+universal messages are named from the MMA's table, and device inquiry is written and
+read.
+
+No dependency or toolchain change (cyrius 6.7.18).
+
+**80 suites, 5,531 assertions, all green headless** (2.9.2: 80 / 5,383).
+
+### Added — the UMP Mixed Data Set (ADR 014)
+
+- **`dhvani_ump_mds_encode_into(group, mds_id, mfr, device, sub1, sub2, data, n, out)`**
+  writes a data set of any length and 8-bit bytes. Each chunk is a header packet and
+  14-byte payload packets, and holds up to 57,316 bytes. `dhvani_ump_mds_packets(n)` is
+  the packet count.
+- **The assembler takes statuses 8 and 9,** which it refused as malformed. Data sets are a
+  third kind in the same fixed slots, keyed by (group, MDS ID):
+  - chunks must arrive in order;
+  - a chunk numbered 0 aborts the set (`DH_SYSEX_ERR_ABORTED`);
+  - a chunk count of 0 means unknown, for streaming;
+  - a set ends at the chunk whose number is the count.
+- **A completed set** reads as any message does, with kind `DH_SYSEX_MDS`, plus its
+  header's fields: `dhvani_ump_mds_msg_mfr`, `_device`, `_sub1`, `_sub2`.
+- **A chunk's valid-byte count is read as the spec words it:** the packets' bytes, header
+  included, so 16 + 2 a packet + the data. cmidi2 reads it as data bytes; ADR 014 says
+  why the spec text was followed.
+
+### Added — the universal SysEx catalogue and device inquiry (ADR 014)
+
+- **`dhvani_sysex_universal_read(data, n)`** reads a payload's header: real-time or not,
+  device ID, sub-IDs. The sample dump and handshake messages carry data where a sub-ID #2
+  would be, and report `DH_SYSEX_NO_SUB2`.
+- **`dhvani_sysex_universal_name(rt, sub1, sub2)` and `_group(rt, sub1)`** name every
+  message in the MMA's table of universal messages, as it words them. Ranges it hands to
+  other documents get the family name, such as "MMC Command" or "MIDI-CI Message".
+- **Device inquiry:**
+  - `dhvani_sysex_identity_request_write` and `_read`;
+  - `dhvani_sysex_identity_reply_write` and `_read`, into a `DhSysexIdentity`: device,
+    manufacturer ID, family and member codes, revision.
+  - The writers write payloads, for `sysex_write` or `ump_sysex7_encode_into`.
+- **`dhvani_sysex_id_to_ump` / `_from_ump`** convert manufacturer IDs to and from the
+  UMP's 16-bit MfrID, which SysEx8 and Mixed Data Set headers use.
+
+### Changed
+
+- **A Mixed Data Set packet is no longer `DH_SYSEX_ERR_PACKET`** unless its header is
+  malformed. The one existing test that pinned the refusal sends a header claiming 0
+  valid bytes, which is still refused, now for that reason.
+
+### Tests
+
+- **+148 assertions** in `tests/sysex.tcyr` (252), in four groups:
+  - `mixed_data_set_2_9_3`:
+    - a set's packets worked by hand;
+    - every size around a packet and chunk boundary, up to 120,000 bytes in 3 chunks,
+      assembled exactly;
+    - two sets and a SysEx8 message interleaved on one group;
+    - the abort, streaming, early-end, overflow, sequence and slot cases;
+    - 0 bytes allocated once sized.
+  - `mfr_ids_2_9_3`: the spec's Table 21 examples, and every 1- and 3-byte ID
+    round-tripped.
+  - `universal_2_9_3`:
+    - headers, including a SysEx8 payload's;
+    - 28 rows named as the table words them;
+    - every named (rt, sub-ID #1, sub-ID #2) counted against the table.
+  - `identity_2_9_3`:
+    - a reply's bytes by hand;
+    - 500 random replies through both assemblers;
+    - the refusals, which leave the identity as it was.
+- **The new tests need API that 2.9.2 does not have.** The one existing test that pinned
+  the Mixed Data Set refusal holds, for its malformed header.
+- **Mutation check: 66 mutants, all caught.**
+  - The first run left one, a test gap: the slot freed after an overflowed set was
+    reused by the same MDS ID, which would have taken it anyway. It is now reused by
+    another.
+  - One check the walk-through found redundant was removed before the run: the "not
+    chunk 0" condition on a set's last chunk. An aborted chunk is seen first.
+  - Two mutants are caught by a crash on the path they broke: a missing length limit
+    reads past the data, and a missing null check dereferences it. A third crashed in
+    `assert_streq` on a null name; the test now checks for null first and fails with its
+    message.
+
+### Bench
+
+- **The SysEx paths are within noise of 2.9.2** in an interleaved A/B, the SysEx8 row
+  included, which now checks for a data set first.
+- **New rows** (`BENCHMARKS.md`, 2.9.3):
+  - `ump mds 64 KB rt`: 1.372 ms, about 21 ns a byte, as SysEx8;
+  - `sysex identity rt`: 101 ns to write and read an Identity Reply.
+
 ## [2.9.2] — UMP system messages: clock, SPP and MTC as MIDI 2.0 packets
 
 The third release of the 2.9.x MIDI line (ADR 013 amended). `midi_sync` speaks the

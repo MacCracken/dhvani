@@ -5,7 +5,8 @@
 (`roadmap.md`). rust-old has no SysEx code, so there is no oracle. The references are the
 MIDI 1.0 specification (SysEx framing, realtime bytes inside a message, manufacturer IDs)
 and the Universal MIDI Packet specification (SysEx7 in 64-bit Data messages, message
-type 3; SysEx8 in 128-bit ones, message type 5).
+type 3; SysEx8 in 128-bit ones, message type 5). Amended in 2.6.3 (the close-out sweep)
+and 2.9.3 (the Mixed Data Set, the universal SysEx catalogue, device inquiry).
 
 ## Context
 
@@ -69,8 +70,10 @@ A receiver must not grow without bound, and must not allocate on the MIDI input 
   `sysex_write`) is the same two calls.
 - **Not done, demand-gated:**
   - the SysEx8 Mixed Data Set (statuses 8 and 9), which is refused as a malformed packet;
+    *done in 2.9.3, see below;*
   - MIDI-CI and the universal SysEx message catalogue (device inquiry and the rest), which
-    are content inside a payload, not framing;
+    are content inside a payload, not framing; *the catalogue and device inquiry are done
+    in 2.9.3; MIDI-CI is 2.9.4;*
   - MPE, which is 2.5.3.
 
 ## Amended in 2.6.3 (the 2.6.x close-out sweep)
@@ -79,3 +82,109 @@ A receiver must not grow without bound, and must not allocate on the MIDI input 
   It was counted again when a new start or complete on its key abandoned it. An abandoned
   message still in progress is counted, as before.
 - **Docs:** `sysex_rx_len` reads the fragment an abort left, until the next F0.
+
+## Amended in 2.9.3 (SysEx content)
+
+### The Mixed Data Set
+
+- **Reference:** the UMP spec M2-104-UM v1.1.1, §7.9, §7.10 and Appendix F, read from the
+  AMEI PDF.
+  - A data set is "Multiple Mixed Data Set Chunks". Each chunk is "one Mixed Data Set
+    Header UMP, followed by multiple Mixed Data Set Payload UMPs".
+  - The 4-bit MDS ID "differentiates between up to 16 simultaneous Mixed Data Set messages
+    within one Group".
+  - Chunks number from 1. "The end of the messages is reached when (Number of this Chunk
+    = Number of Chunks in Mixed Data Set)".
+  - A count of 0 is unknown, "e.g. for streaming data", until the final chunk declares
+    it. A chunk numbered 0 ends a set the sender does not know is valid.
+- **The layout:**
+  - header: `w0 = 5 | group | 8 | MDS ID | valid bytes (16)`, `w1 = chunks | this
+    chunk`, `w2 = manufacturer | device`, `w3 = sub-ID #1 | sub-ID #2`, 16 bits each;
+  - payload: `w0 = 5 | group | 9 | MDS ID | 2 data bytes`, then 12 more in `w1`..`w3`.
+
+  The PDF's figure does not extract legibly. The field order is cmidi2's and
+  AM_MIDI2.0Lib's: both libraries' sources were read, not run, and they agree.
+- **A chunk's valid bytes count its packets' bytes, header included,** as the spec words
+  it:
+  - "the size of this Mixed Data Set Message Chunk in bytes including the header";
+  - padding when the count "is not an integer multiple of 16";
+  - "set to 16 (header bytes only)".
+
+  So a chunk of d data bytes in p payload packets counts 16 + 2p + d. A count that leaves
+  a last packet of 1 byte, under its own 2, is malformed.
+  - **The libraries do not settle it.** cmidi2 counts data bytes only, but its own chunks
+    of 14 × 65,535 bytes overflow the 16-bit field. AM_MIDI2.0Lib passes the field
+    through unread.
+  - **The spec text wins.** A sender that writes a data-byte count would be misread.
+- **The encoder** (`dhvani_ump_mds_encode_into`) writes chunks of up to 57,316 bytes
+  (4,094 payload packets of 14), so a full chunk counts 65,520. An empty data set is one
+  header. The manufacturer field is the UMP's 16-bit MfrID (§7.10).
+- **The assembler takes data sets as a third kind** in the same fixed slots, keyed by
+  (group, MDS ID):
+  - **Starting:** chunk 1 starts a set. One in progress on the same key is abandoned and
+    counted by `dropped()`.
+  - **Order:** every other chunk must follow its set's last one, once that chunk's payload
+    is all in. Otherwise the set is lost (counted) and the header is
+    `DH_SYSEX_ERR_SEQUENCE`. A payload packet no chunk expects is
+    `DH_SYSEX_ERR_SEQUENCE` too.
+  - **Abort:** a chunk numbered 0 is counted as dropped, its payload swallowed, then it
+    returns `DH_SYSEX_ERR_ABORTED`.
+  - **Malformed headers** are `DH_SYSEX_ERR_PACKET`: valid bytes under 16 or leaving a
+    1-byte packet, or a chunk number past a nonzero count.
+  - **Overflow** and **no free slot** work as they do for SysEx.
+  - **A completed set** gives its bytes as any message does, with kind `DH_SYSEX_MDS` and
+    its MDS ID as the stream. Its header's fields come from `ump_mds_msg_mfr`, `_device`,
+    `_sub1` and `_sub2`, which read 0 for a SysEx message.
+- **No MIDI 1.0 path:** the spec says a Mixed Data Set "cannot be translated to non-UMP
+  MIDI 1.0 Systems".
+
+### The universal SysEx catalogue and device inquiry
+
+- **References:**
+  - MIDI.org's "Defined Universal System Exclusive Messages" table (Table 4);
+  - the MIDI 1.0 text on device inquiry, as the "Guide to the MIDI Software
+    Specification" copies it.
+- **`sysex_universal_read(data, n)`** reads a payload's header: non-real-time 7E or
+  real-time 7F, device ID (7F for all devices), sub-ID #1, and sub-ID #2. Some messages
+  have no sub-ID #2 and carry data or a packet number in its place: the non-real-time
+  sample dump header, data packet and request (01..03), and the handshakes (7B..7F).
+  Sub-ID #1 00 is unused.
+- **`sysex_universal_name(rt, sub1, sub2)` and `_group(rt, sub1)`** name messages as the
+  table words them. For the ranges the table hands to other documents they give the
+  family: MSC Command, MMC Command, MMC Response, MVC Command and MIDI-CI Message. A
+  reserved or undefined message gives 0.
+- **A SysEx8 payload's ID is the 16-bit MfrID,** so a universal one begins `00 7E` / `00
+  7F`. Its header reads from the second byte.
+- **Device inquiry:**
+  - Identity Request: `7E dev 06 01`.
+  - Identity Reply: `7E dev 06 02`, the manufacturer ID (1 byte, or `00 b1 b2`), the family
+    and member codes (14 bits each, LSB first), and 4 software-revision bytes whose meaning
+    is the device's.
+  - **The writers write payloads,** which `sysex_write` frames for MIDI 1.0 and
+    `ump_sysex7_encode_into` sends as UMP. The readers take payloads, as both assemblers
+    give them.
+  - **The reply reader** refuses:
+    - a byte ≥ 0x80;
+    - a length wrong for its ID;
+    - a manufacturer an identity cannot carry: 00, 7E, 7F;
+    - another message.
+
+    It leaves the identity as it was when it refuses.
+- **`sysex_id_to_ump` / `sysex_id_from_ump`** convert a manufacturer ID between
+  `sysex_id`'s form and the UMP's 16-bit MfrID (§7.10). A 1-byte ID is itself, and `00 b1
+  b2` is `0x8000 | b1 << 8 | b2`. Checked against the spec's Table 21 examples, and every
+  1- and 3-byte ID round-trips.
+- **Not done:** codecs for the other catalogue entries (sample dump, tuning, GM, MMC,
+  MSC). The catalogue names them; their contents wait for a consumer. MIDI-CI is 2.9.4.
+
+### Checked, and the cost
+
+- **+148 assertions** (`tests/sysex.tcyr`): `mixed_data_set_2_9_3`, `mfr_ids_2_9_3`,
+  `universal_2_9_3` and `identity_2_9_3`.
+- **Mutation:** 66 mutants, all caught. The walk-through before the run found one
+  redundant check, the "not chunk 0" condition on a set's last chunk (an aborted chunk is
+  seen first), which is gone.
+- **Cost** (`BENCHMARKS.md`, 2.9.3):
+  - a 64 KB data set encodes and reassembles in 1.37 ms, about 21 ns a byte, as SysEx8;
+  - an Identity Reply is written and read in 101 ns;
+  - the SysEx paths are within noise of 2.9.2.
