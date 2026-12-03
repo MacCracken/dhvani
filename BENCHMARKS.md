@@ -132,6 +132,42 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.9.1 — MIDI 1.0 gaps (A/B, three new rows)
+
+The MPE receiver gained a mode branch in its CC dispatch and a Mode 4 check on note-on,
+and the MTC follower a direction. The table is an interleaved A/B of the 2.9.0 bundle
+(commit 5dedc6c, the release; its dist rebuilt byte for byte) and 2.9.1's, on 2.9.0's
+bench file: two rounds each, old first, at a load average of about 4. Each cell is the
+better round's minimum, and no other of the file's 56 rows moved more than 5%.
+
+| row | 2.9.0 | 2.9.1 | 2.9.1 / 2.9.0 |
+|-----|------:|------:|------:|
+| `mpe rx 64 expr msgs` | 8.543 µs | 8.606 µs | 1.01 |
+| `mpe 15-note chord rt` | 13.42 µs | 13.60 µs | 1.01 |
+| `mpe rac zone of 15` | 668 ns | 672 ns | 1.01 |
+| `mtc qf 512 (29.97df)` | 163 ns | 162 ns | 0.99 |
+| `midi clock ticks 512` | 75 ns | 74 ns | 0.99 |
+| `clock follow F8 + bpm` | 40 ns | 40 ns | 1.00 |
+
+- **No row on a changed path costs anything measurable.** The chord row's 1.3% is inside
+  its own round-to-round spread (2.5%).
+
+The three rows below are new in 2.9.1, so they have no A/B. Each figure is the minimum of
+one run of the full file:
+
+| row | 2.9.1 |
+|-----|------:|
+| `mtc qf rev 512 29.97` (a block played in reverse) | 118 ns |
+| `mpe mode 4 64 notes` (15 Mode 4 members, a 16-voice pool) | 21.52 µs |
+| `mpe legato 64 notes` (the same with legato on) | 8.321 µs |
+
+- **Reverse quarter frames cost less than forward ones** (118 ns against 162 ns). The
+  reverse form finds its first quarter frame with one division. The forward form makes an
+  estimate, then checks it against the quarter frames on either side.
+- **A Mode 4 note-on costs about 340 ns.** It walks the 16-voice pool to stop the held note,
+  then allocates a voice, which steals the oldest once the pool is full.
+- **A legato note-on costs about 130 ns,** one walk of the pool, with no allocation.
+
 ## 2.9.0 — SMF extras (A/B, three new rows)
 
 The reader gained lenient branches at its fault sites, and the tempo lookups go through a

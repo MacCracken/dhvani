@@ -5,6 +5,34 @@
 
 ## Version
 
+**2.9.1** — **MIDI 1.0 gaps** (ADRs 013 and 015 amended), the second release of the 2.9.x
+MIDI line.
+- **MIDI Modes 3 / 4** in the MPE receiver.
+  - CC126 / 127 count on an instrument's basic channel: a zone's lowest member (ignored on
+    its manager or another member), or a non-MPE channel on its own.
+  - Mono On with M makes the first M channels monophonic. Both mode messages release the
+    instrument's notes.
+  - A Mode 4 note-on stops the held note, by retrigger (default) or legato
+    (`rx_set_legato`).
+  - Program change and bank select pass to the caller on a Mode 4 member, and CC124 / 125
+    are ignored in a zone.
+  - New: `rx_is_mono`, `tx_basic` and `mode_write`.
+- **CC96 / 97 step RPN 0 a semitone at a time,** held to 0..127, keeping the cents, and
+  zone-wide on a member. RP-018 is not public; the rule is TiMidity++'s.
+- **MTC in reverse.**
+  - `mtc_qf_reverse_into` walks the forward quarter-frame grid down: pieces 7..0, with
+    piece 0 on the coded frame.
+  - The follower takes either direction and reports it (`mtc_follow_direction`).
+- **MTC user bits and cueing.**
+  - `mtc_user_bits_write` / `_read`.
+  - Cueing: `mtc_cue_write` (set-up), `mtc_cue_rt_write` (real time) and `mtc_cue_read`
+    into a `DhMtcCue`; `mtc_cue_to_samples` gives a cue's sample.
+- **Fixed:** the full-frame writer refuses a device past 7 bits; it masked it to another
+  device.
+- +245 assertions (mpe +115, midi_sync +130). 87 mutants: 85 caught, 2 equivalent (kept
+  checks). The changed paths are within noise of 2.9.0. A Mode 4 note-on costs about
+  340 ns, a legato one 130 ns, and a reverse MTC block 118 ns.
+
 **2.9.0** — **SMF extras** (ADR 012 amended), the first release of the 2.9.x MIDI line.
 - **A lenient reader** (`dhvani_smf_parse_lenient`) salvages broken files.
   - A file the strict reader accepts reads the same, with no repairs.
@@ -461,6 +489,9 @@ externalized from the dist like the Wave F siblings; stdlib gained only `hashmap
 (the dictionary `map_*`) — not `mmap`/`bayan` (unreachable, DCE-prune). Parity `tests/g2p.tcyr` (14 one-for-one) +
 `tests/bundle_g2p.tcyr`. **Full CI suite: 1692 assertions across 64 top-level
 suites, all green on 6.4.12** (+ `tests/hw/device.tcyr`, HW-gated, excluded from CI).
+**As of 2.9.1: 80 suites green on 6.7.18**: 5,307 assertions headless (the CI shape).
+- New since 2.9.0, +245: mpe +115 (476), midi_sync +130 (250).
+
 **As of 2.9.0: 80 suites green on 6.7.18**: 5,062 assertions headless (the CI shape).
 - New since 2.8.3, +223: smf +164 (330), midi +59 (152).
 
@@ -594,8 +625,8 @@ Per-module parity ledger + conventions: [`port-audit.md`](port-audit.md).
 
 One `tests/<module>.tcyr` per ported module, each Rust `#[test]` ported one-for-one
 (serde round-trip + Display tests dropped), plus the integration / dsp-reference /
-proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **80 suites, 5,062
-assertions headless** (4,839 at 2.8.3, 4,634 at 2.8.2, 4,523 at 2.8.1, 4,372 at 2.8.0, 4,306 at 2.7.2, 4,165 at 2.7.1, 4,153 at 2.7.0, 4,137 at 2.6.3, 4,005 at 2.6.2, 3,911 at 2.6.1, 3,809 at 2.6.0, 3,715 at 2.5.3, 3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
+proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **80 suites, 5,307
+assertions headless** (5,062 at 2.9.0, 4,839 at 2.8.3, 4,634 at 2.8.2, 4,523 at 2.8.1, 4,372 at 2.8.0, 4,306 at 2.7.2, 4,165 at 2.7.1, 4,153 at 2.7.0, 4,137 at 2.6.3, 4,005 at 2.6.2, 3,911 at 2.6.1, 3,809 at 2.6.0, 3,715 at 2.5.3, 3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
 tests, dropped while only the scalar path existed, are ported since 2.3.2.
 
 ## Next
@@ -617,8 +648,9 @@ hardening gaps the docs pass found), and `cyrius audit` passes whole. 2.8.0, the
 resampler, opened the 2.8.x live path, 2.8.1 added the low-latency options (the
 resampler's, the oversampler's and the crossover's), and 2.8.2 the graph-node forms, on
 nodes that report their latency live. 2.8.3 closed the line with its sweep. 2.9.0, SMF
-extras, opened the 2.9.x MIDI line. Next is **2.9.1, the MIDI 1.0 gaps** (Modes 3 / 4,
-data increment / decrement, reverse-play MTC).
+extras, opened the 2.9.x MIDI line, and 2.9.1 filled the MIDI 1.0 gaps (Modes 3 / 4, data
+increment / decrement, reverse-play MTC, MTC cueing and user bits). Next is **2.9.2, UMP
+system messages** (clock, SPP and MTC as MIDI 2.0 system packets).
 
 Waiting on something outside dhvani (2.x.x):
 - `voice_synth/bhava_bridge`, until bhava ports;

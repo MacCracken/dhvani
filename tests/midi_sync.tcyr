@@ -479,5 +479,511 @@ fz_i = 0;
 while (fz_i < 3) { fz_at = fz_at + 800; dhvani_clockfollow_byte(fz, 0xF8, fz_at); fz_i = fz_i + 1; }
 assert_eq(dhvani_clockfollow_bpm(fz), 150.0, "two intervals of 800 after it: 150 BPM exactly");
 
+# ---- reverse_quarter_frames_2_9_1 ----
+test_group("reverse_quarter_frames_2_9_1");
+# Reverse play walks the forward grid down: QF q on the first sample at or before q quarter
+# frames, pieces 7..0, each QF carrying the byte it carries in forward play, so piece 0 is
+# still on the frame its cycle codes (the coded moment) and pieces 0 and 4 on frame starts.
+# the real frame rate's numerator, written out here
+fn r_num(rate) {
+    if (rate == DH_MTC_24) { return 24; }
+    if (rate == DH_MTC_25) { return 25; }
+    if (rate == DH_MTC_2997DF) { return 30000; }
+    return 30;
+}
+# ... and its denominator
+fn r_den(rate) { if (rate == DH_MTC_2997DF) { return 1001; } return 1; }
+# model: the last sample s with s / sr seconds <= q quarter frames, from the ceiling and an
+# exactness test
+fn rev_s(q, sr, rate) {
+    var a = q * sr * r_den(rate);
+    var b = 4 * r_num(rate);
+    var c = (a + b - 1) / b;
+    if (c * b > a) { c = c - 1; }
+    return c;
+}
+# faults of reverse_into(start, frames) against the model: every QF q with its sample in
+# [start - frames + 1, start], high q first, offset start - sample, the forward byte
+fn rev_faults(rate, sr, start, frames) {
+    var offs = vec_new();
+    var bytes = vec_new();
+    var n = dhvani_mtc_qf_reverse_into(start, frames, sr, rate, offs, bytes);
+    var lo = start - frames + 1;
+    var faults = 0;
+    var k = 0;
+    var q = (start + 2) * 4 * r_num(rate) / (sr * r_den(rate)) + 2;
+    while (q >= 0) {
+        var s = rev_s(q, sr, rate);
+        if (s <= start) {
+            if (s >= lo) {
+                var piece = q % 8;
+                var want = dhvani_mtc_qf_byte(dhvani_mtc_from_count((q - piece) / 4, rate), rate, piece);
+                if (k >= n) { faults = faults + 1; }
+                else {
+                    if (vec_get(offs, k) != start - s) { faults = faults + 1; }
+                    if (vec_get(bytes, k) != want) { faults = faults + 1; }
+                }
+                k = k + 1;
+            }
+        }
+        q = q - 1;
+    }
+    if (k != n) { faults = faults + 1; }
+    if (k < 1) { faults = faults + 100; }
+    return faults;
+}
+var rv_bad = 0;
+var rv_r = 0;
+while (rv_r < 4) {
+    rv_bad = rv_bad + rev_faults(rv_r, 48000, 123457, 4096);
+    rv_bad = rv_bad + rev_faults(rv_r, 44100, 2000000, 999);
+    rv_bad = rv_bad + rev_faults(rv_r, 44100, rev_s(10, 44100, rv_r), 1);   # a block of 1 on QF 10
+    rv_bad = rv_bad + rev_faults(rv_r, 96, 50, 20);       # several QFs a sample
+    rv_bad = rv_bad + rev_faults(rv_r, 48000, 300, 5000);  # past sample 0
+    rv_r = rv_r + 1;
+}
+assert_eq(rv_bad, 0, "every rate, five blocks: the messages the model lists, in its order");
+# 30 fps at 48 kHz, a quarter frame every 400 samples: a block ending at sample 0 gets
+# pieces 7..0 of 00:00:00:00, piece 0 on sample 0
+var rv_o = vec_new();
+var rv_b = vec_new();
+assert_eq(dhvani_mtc_qf_reverse_into(3199, 3200, 48000, DH_MTC_30, rv_o, rv_b), 8, "8 quarter frames");
+var rv_ok = 1;
+var rv_i = 0;
+while (rv_i < 8) {
+    if (vec_get(rv_o, rv_i) != 399 + 400 * rv_i) { rv_ok = 0; }
+    var rv_p = 7 - rv_i;
+    var rv_w = rv_p << 4;
+    if (rv_p == 7) { rv_w = 0x76; }
+    if (vec_get(rv_b, rv_i) != rv_w) { rv_ok = 0; }
+    rv_i = rv_i + 1;
+}
+assert_eq(rv_ok, 1, "76 60 50 40 30 20 10 00 at offsets 399, 799 .. 3199");
+# 29.97: a quarter frame is 400.4 samples; QF 1 (400.4) is on 400 in reverse, 401 forward;
+# QF 5 (2002.0) on 2002 either way
+dhvani_mtc_qf_reverse_into(2002, 1603, 48000, DH_MTC_2997DF, rv_o, rv_b);
+assert_eq(vec_len(rv_o), 5, "29.97: QFs 5..1 in samples 400..2002");
+assert_eq(vec_get(rv_o, 0), 0, "QF 5 on 2002");
+assert_eq(vec_get(rv_o, 4), 1602, "QF 1 on 400");
+dhvani_mtc_qf_into(400, 2, 48000, DH_MTC_2997DF, rv_o, rv_b);
+assert_eq(vec_get(rv_o, 0), 1, "forward, QF 1 is on 401");
+# block splits do not change the messages
+fn rev_all(rate, start, total, blk) {
+    var offs = vec_new();
+    var bytes = vec_new();
+    var all = vec_new();
+    var done = 0;
+    while (done < total) {
+        var n = blk;
+        if (total - done < n) { n = total - done; }
+        var at = start - done;
+        dhvani_mtc_qf_reverse_into(at, n, 48000, rate, offs, bytes);
+        var i = 0;
+        while (i < vec_len(offs)) {
+            vec_push(all, (at - vec_get(offs, i)) * 256 + vec_get(bytes, i));
+            i = i + 1;
+        }
+        done = done + n;
+    }
+    return all;
+}
+var rva = rev_all(DH_MTC_2997DF, 90000, 20000, 20000);
+assert_eq(vec_len(rva), 50, "20,000 samples at 29.97 in reverse: 50 quarter frames");
+assert_eq(same_vec(rev_all(DH_MTC_2997DF, 90000, 20000, 7), rva), 1, "blocks of 7: the same messages");
+assert_eq(same_vec(rev_all(DH_MTC_2997DF, 90000, 20000, 1), rva), 1, "blocks of 1");
+# generator -> follower in reverse: each cycle completes on piece 0, two frames below the
+# last, at the sample its frame starts on (or the one before, when that start falls
+# between samples)
+fn rev_roundtrip_faults(rate, sr, start, total, blk) {
+    var f = dhvani_mtc_follow_new();
+    var offs = vec_new();
+    var bytes = vec_new();
+    var faults = 0;
+    var cycles = 0;
+    var prev = 0 - 1;
+    var done = 0;
+    while (done < total) {
+        var n = blk;
+        if (total - done < n) { n = total - done; }
+        var at = start - done;
+        dhvani_mtc_qf_reverse_into(at, n, sr, rate, offs, bytes);
+        var i = 0;
+        while (i < vec_len(offs)) {
+            var s = at - vec_get(offs, i);
+            if (dhvani_mtc_follow_qf(f, vec_get(bytes, i), s) == 1) {
+                cycles = cycles + 1;
+                var n0 = dhvani_mtc_to_count(dhvani_mtc_follow_timecode(f), rate);
+                if (dhvani_mtc_follow_rate(f) != rate) { faults = faults + 1; }
+                if (dhvani_mtc_follow_direction(f) != DH_MTC_REVERSE) { faults = faults + 1; }
+                if ((n0 % 2) != 0) { faults = faults + 1; }
+                if (dhvani_mtc_follow_position_samples(f, sr) != s) { faults = faults + 1; }
+                var b = dhvani_mtc_count_to_samples(n0, sr, rate);
+                if (b != s) { if (b != s + 1) { faults = faults + 1; } }
+                if (prev >= 0) { if (n0 != prev - 2) { faults = faults + 1; } }
+                prev = n0;
+            }
+            i = i + 1;
+        }
+        done = done + n;
+    }
+    if (cycles < 10) { faults = faults + 1000; }
+    return faults;
+}
+assert_eq(rev_roundtrip_faults(DH_MTC_24, 48000, 1234567, 96000, 512), 0, "24 fps in reverse: generator -> follower");
+assert_eq(rev_roundtrip_faults(DH_MTC_25, 44100, 777777, 96000, 333), 0, "25 fps at 44.1 kHz");
+assert_eq(rev_roundtrip_faults(DH_MTC_2997DF, 48000, 48000 * 61, 48000 * 3, 1000), 0,
+  "29.97 DF back across a minute");
+assert_eq(rev_roundtrip_faults(DH_MTC_30, 48000, 96000, 96001, 1), 0, "30 fps in blocks of 1, down to sample 0");
+# a transport rocking back and forth: every timecode the follower completes is right for
+# its direction, both directions complete, and a cycle cut by a turn yields nothing
+fn rock_faults(rate) {
+    var f = dhvani_mtc_follow_new();
+    var offs = vec_new();
+    var bytes = vec_new();
+    var faults = 0;
+    var fwd = 0;
+    var rev = 0;
+    var x = 500000;           # the sample played last
+    var leg = 0;
+    while (leg < 400) {
+        var len = 1 + rnd() % 9000;
+        var dir = 1;
+        if (((rnd() >> 12) % 2) == 0) { dir = 0 - 1; }   # the LCG's low bit alternates
+        var at = x + dir;
+        var i = 0;
+        if (dir > 0) { dhvani_mtc_qf_into(at, len, 48000, rate, offs, bytes); }
+        else { dhvani_mtc_qf_reverse_into(at, len, 48000, rate, offs, bytes); }
+        while (i < vec_len(offs)) {
+            var s = at + dir * vec_get(offs, i);
+            if (dhvani_mtc_follow_qf(f, vec_get(bytes, i), s) == 1) {
+                var n0 = dhvani_mtc_to_count(dhvani_mtc_follow_timecode(f), rate);
+                if (dhvani_mtc_follow_position_samples(f, 48000) != s) { faults = faults + 1; }
+                if (dhvani_mtc_follow_direction(f) != dir) { faults = faults + 1; }
+                if (dir > 0) {
+                    fwd = fwd + 1;
+                    if (dhvani_mtc_count_from_samples(s, 48000, rate) != n0 + 1) { faults = faults + 1; }
+                } else {
+                    rev = rev + 1;
+                    var b = dhvani_mtc_count_to_samples(n0, 48000, rate);
+                    if (b != s) { if (b != s + 1) { faults = faults + 1; } }
+                }
+            }
+            i = i + 1;
+        }
+        x = at + dir * (len - 1);
+        leg = leg + 1;
+    }
+    if (fwd < 20) { faults = faults + 1000; }
+    if (rev < 20) { faults = faults + 1000; }
+    return faults;
+}
+assert_eq(rock_faults(DH_MTC_25), 0, "rocking at 25 fps: every timecode right for its direction");
+assert_eq(rock_faults(DH_MTC_2997DF), 0, "rocking at 29.97 DF");
+# the follower by hand: pieces 7..0 complete on piece 0
+var rf = dhvani_mtc_follow_new();
+assert_eq(dhvani_mtc_follow_direction(rf), 0, "no direction before a timecode");
+var rf_r = 0;
+var rf_p = 7;
+while (rf_p >= 0) {
+    rf_r = rf_r + dhvani_mtc_follow_qf(rf, dhvani_mtc_qf_byte(tc1, DH_MTC_30, rf_p), 0);
+    if (rf_p == 1) { assert_eq(rf_r, 0, "nothing before piece 0"); }
+    rf_p = rf_p - 1;
+}
+assert_eq(rf_r, 1, "7..0: one timecode");
+assert_eq(dhvani_mtc_follow_timecode(rf), tc1, "01:37:52:29");
+assert_eq(dhvani_mtc_follow_direction(rf), DH_MTC_REVERSE, "in reverse");
+assert_eq(dhvani_mtc_follow_position_samples(rf, 48000), dhvani_mtc_to_samples(tc1, 48000, DH_MTC_30),
+  "position: the frame's own first sample (30 fps at 48 kHz: exact)");
+# out of order in reverse, and a turn mid-cycle, give nothing
+var rx2 = dhvani_mtc_follow_new();
+# piece p of 01:37:52:29 at 30 fps into rx2
+fn rx2_qf(p) { return dhvani_mtc_follow_qf(rx2, dhvani_mtc_qf_byte(tc1, DH_MTC_30, p), 0); }
+rf_r = 0;
+rf_r = rf_r + dhvani_mtc_follow_qf(rx2, dhvani_mtc_qf_byte(tc1, DH_MTC_30, 7), 0);
+rf_r = rf_r + dhvani_mtc_follow_qf(rx2, dhvani_mtc_qf_byte(tc1, DH_MTC_30, 6), 0);
+rf_r = rf_r + dhvani_mtc_follow_qf(rx2, dhvani_mtc_qf_byte(tc1, DH_MTC_30, 4), 0);
+rf_p = 3;
+while (rf_p >= 0) { rf_r = rf_r + rx2_qf(rf_p); rf_p = rf_p - 1; }
+assert_eq(rf_r, 0, "7 6 4 3 2 1 0 (5 lost): no timecode");
+rf_p = 0;
+while (rf_p < 4) { rf_r = rf_r + rx2_qf(rf_p); rf_p = rf_p + 1; }
+rf_p = 3;
+while (rf_p >= 0) { rf_r = rf_r + rx2_qf(rf_p); rf_p = rf_p - 1; }
+assert_eq(rf_r, 0, "0 1 2 3, then a turn: 3 2 1 0: no timecode");
+assert_eq(dhvani_mtc_follow_is_valid(rx2), 0, "still none");
+# a jump mid-cycle: pieces 0..3 of one timecode, then 2..7 of another. The stray 2 drops
+# the first cycle, so the two never join into a timecode
+var rj = dhvani_mtc_follow_new();
+var rj_tc = dhvani_mtc_pack(5, 6, 7, 8);
+var rj_r = 0;
+# piece p of tc at 30 fps into rj
+fn rj_qf(tc, p) { return dhvani_mtc_follow_qf(rj, dhvani_mtc_qf_byte(tc, DH_MTC_30, p), 0); }
+rf_p = 0;
+while (rf_p < 4) { rj_r = rj_r + rj_qf(tc1, rf_p); rf_p = rf_p + 1; }
+rf_p = 2;
+while (rf_p < 8) { rj_r = rj_r + rj_qf(rj_tc, rf_p); rf_p = rf_p + 1; }
+assert_eq(rj_r, 0, "0..3 of one timecode, then 2..7 of another: no timecode");
+assert_eq(dhvani_mtc_follow_is_valid(rj), 0, "the follower has none");
+# forward then a turn on piece 7: the repeated 7 starts a reverse cycle
+rf_p = 0;
+while (rf_p < 8) { rf_r = rf_r + rx2_qf(rf_p); rf_p = rf_p + 1; }
+assert_eq(dhvani_mtc_follow_direction(rx2), DH_MTC_FORWARD, "a forward cycle");
+rf_p = 7;
+while (rf_p >= 0) { rf_r = rf_r + rx2_qf(rf_p); rf_p = rf_p - 1; }
+assert_eq(rf_r, 2, "then 7 again and down to 0: a second, reverse, timecode");
+assert_eq(dhvani_mtc_follow_direction(rx2), DH_MTC_REVERSE, "in reverse");
+# bad arguments, and no allocation once the vecs have grown
+assert_eq(dhvani_mtc_qf_reverse_into(1000, 100, 48000, 7, rv_o, rv_b), 0, "rate code 7");
+assert_eq(dhvani_mtc_qf_reverse_into(1000, 100, 0, DH_MTC_25, rv_o, rv_b), 0, "sample rate 0");
+assert_eq(dhvani_mtc_qf_reverse_into(1000, 0, 48000, DH_MTC_25, rv_o, rv_b), 0, "0 frames");
+assert_eq(dhvani_mtc_qf_reverse_into(0 - 1, 100, 48000, DH_MTC_25, rv_o, rv_b), 0, "start -1");
+assert_eq(dhvani_mtc_qf_reverse_into(DH_MTC_MAX_SAMPLES + 1, 100, 48000, DH_MTC_25, rv_o, rv_b), 0, "start past 2^45");
+assert_eq(vec_len(rv_o), 0, "and the vecs are emptied");
+dhvani_mtc_qf_reverse_into(96000, 48000, 48000, DH_MTC_25, rv_o, rv_b);
+var rv_u = alloc_used();
+dhvani_mtc_qf_reverse_into(48000, 48000, 48000, DH_MTC_25, rv_o, rv_b);
+assert_eq(alloc_used() - rv_u, 0, "qf_reverse_into: 0 bytes once the vecs have grown");
+
+# ---- user_bits_2_9_1 ----
+test_group("user_bits_2_9_1");
+var ub = alloc(16);
+assert_eq(dhvani_mtc_user_bits_write(ub, 0x12345678, 2, 0x7F), 15, "15 bytes");
+var ub_want = vec_new();
+var ub_w = 0;
+vec_push(ub_want, 0xF0); vec_push(ub_want, 0x7F); vec_push(ub_want, 0x7F); vec_push(ub_want, 0x01);
+vec_push(ub_want, 0x02);
+while (ub_w < 8) { vec_push(ub_want, ub_w + 1); ub_w = ub_w + 1; }
+vec_push(ub_want, 0x02); vec_push(ub_want, 0xF7);
+var ub_ok = 1;
+ub_w = 0;
+while (ub_w < 15) { if ((load8(ub + ub_w) & 0xFF) != vec_get(ub_want, ub_w)) { ub_ok = 0; } ub_w = ub_w + 1; }
+assert_eq(ub_ok, 1, "F0 7F 7F 01 02 01 02 03 04 05 06 07 08 02 F7: u1 the top nibble");
+assert_eq(dhvani_mtc_user_bits_read(ub, 15), (2 << 32) | 0x12345678, "read back: flags and bits");
+var ub_bad = 0;
+ub_w = 0;
+while (ub_w < 1000) {
+    var ub_bits = ((rnd() << 1) ^ rnd()) & 0xFFFFFFFF;
+    var ub_fl = rnd() % 4;
+    dhvani_mtc_user_bits_write(ub, ub_bits, ub_fl, rnd() % 128);
+    if (dhvani_mtc_user_bits_read(ub, 15) != ((ub_fl << 32) | ub_bits)) { ub_bad = ub_bad + 1; }
+    ub_w = ub_w + 1;
+}
+assert_eq(ub_bad, 0, "1,000 random bits and flags round-trip");
+assert_eq(dhvani_mtc_user_bits_write(ub, 0 - 1, 0, 0), 0 - 1, "bits -1 refused");
+assert_eq(dhvani_mtc_user_bits_write(ub, 0x100000000, 0, 0), 0 - 1, "33 bits refused");
+assert_eq(dhvani_mtc_user_bits_write(ub, 0, 4, 0), 0 - 1, "flags 4 refused");
+assert_eq(dhvani_mtc_user_bits_write(ub, 0, 0, 128), 0 - 1, "device 128 refused");
+dhvani_mtc_user_bits_write(ub, 0xCAFEF00D, 3, 5);
+assert_eq(dhvani_mtc_user_bits_read(ub, 14), 0 - 1, "14 bytes");
+store8(ub + 6, 0x10);
+assert_eq(dhvani_mtc_user_bits_read(ub, 15), 0 - 1, "a nibble byte with bit 4 set");
+store8(ub + 6, 0x0A);
+store8(ub + 13, 0x04);
+assert_eq(dhvani_mtc_user_bits_read(ub, 15), 0 - 1, "u9 with bit 2 set");
+store8(ub + 13, 0x03);
+store8(ub + 4, 0x01);
+assert_eq(dhvani_mtc_user_bits_read(ub, 15), 0 - 1, "sub-ID 01 (a full frame)");
+store8(ub + 4, 0x02);
+store8(ub + 14, 0xF0);
+assert_eq(dhvani_mtc_user_bits_read(ub, 15), 0 - 1, "no F7");
+store8(ub + 14, 0xF7);
+assert_eq(dhvani_mtc_user_bits_read(ub, 15), (3 << 32) | 0xCAFEF00D, "restored: reads again");
+assert_eq(dhvani_mtc_user_bits_read(0, 15), 0 - 1, "a null pointer");
+store8(ub + 2, 0x85);
+assert_eq(dhvani_mtc_user_bits_read(ub, 15), 0 - 1, "a device byte >= 0x80");
+store8(ub + 2, 0x05);
+# the full-frame writer refuses a device past 7 bits (2.9.1: it masked it to another one)
+assert_eq(dhvani_mtc_full_frame_write(ub, tc1, DH_MTC_30, 128), 0 - 1, "full frame: device 128 refused");
+assert_eq(dhvani_mtc_full_frame_write(ub, tc1, DH_MTC_30, 0 - 1), 0 - 1, "device -1 refused");
+
+# ---- cueing_2_9_1 ----
+test_group("cueing_2_9_1");
+var cq = alloc(64);
+var cu = dhvani_mtc_cue_new();
+# Punch In at 01:02:03:04.50, 25 fps, event 300 (2C 02), device 0x10
+var cq_tc = dhvani_mtc_pack(1, 2, 3, 4);
+assert_eq(dhvani_mtc_cue_write(cq, DH_MTC_CUE_PUNCH_IN, cq_tc, DH_MTC_25, 50, 300, 0, 0, 0x10), 13, "13 bytes");
+var cq_want = vec_new();
+vec_push(cq_want, 0xF0); vec_push(cq_want, 0x7E); vec_push(cq_want, 0x10); vec_push(cq_want, 0x04);
+vec_push(cq_want, 0x01); vec_push(cq_want, 0x21); vec_push(cq_want, 0x02); vec_push(cq_want, 0x03);
+vec_push(cq_want, 0x04); vec_push(cq_want, 50); vec_push(cq_want, 0x2C); vec_push(cq_want, 0x02);
+vec_push(cq_want, 0xF7);
+var cq_ok = 1;
+var cq_i = 0;
+while (cq_i < 13) { if ((load8(cq + cq_i) & 0xFF) != vec_get(cq_want, cq_i)) { cq_ok = 0; } cq_i = cq_i + 1; }
+assert_eq(cq_ok, 1, "F0 7E 10 04 01 21 02 03 04 32 2C 02 F7");
+assert_eq(dhvani_mtc_cue_read(cq, 13, cu), 0, "read");
+assert_eq(dhvani_mtc_cue_realtime(cu), 0, "non-real-time");
+assert_eq(dhvani_mtc_cue_device(cu), 0x10, "device");
+assert_eq(dhvani_mtc_cue_type(cu), DH_MTC_CUE_PUNCH_IN, "Punch In");
+assert_eq(dhvani_mtc_cue_event(cu), 300, "event 300");
+assert_eq(dhvani_mtc_cue_timecode(cu), cq_tc, "01:02:03:04");
+assert_eq(dhvani_mtc_cue_rate(cu), DH_MTC_25, "25 fps");
+assert_eq(dhvani_mtc_cue_fraction(cu), 50, "50 hundredths");
+assert_eq(vec_len(dhvani_mtc_cue_info(cu)), 0, "no information");
+# Event Start with information: the note on 91 46 7F as nibbles 01 09 06 04 0F 07
+var cq_inf = alloc(8);
+store8(cq_inf, 0x91); store8(cq_inf + 1, 0x46); store8(cq_inf + 2, 0x7F);
+assert_eq(dhvani_mtc_cue_write(cq, DH_MTC_CUE_EVENT_START_INFO, cq_tc, DH_MTC_25, 0, 7, cq_inf, 3, 0x7F), 19,
+  "13 + 6 bytes");
+assert_eq((load8(cq + 12) & 0xFF) * 0x10000 + (load8(cq + 13) & 0xFF) * 0x100 + (load8(cq + 14) & 0xFF), 0x010906,
+  "01 09 06 ..");
+assert_eq((load8(cq + 15) & 0xFF) * 0x10000 + (load8(cq + 16) & 0xFF) * 0x100 + (load8(cq + 17) & 0xFF), 0x040F07,
+  ".. 04 0F 07, low nibble first");
+assert_eq(dhvani_mtc_cue_read(cq, 19, cu), 0, "read");
+var cq_iv = dhvani_mtc_cue_info(cu);
+assert_eq(vec_len(cq_iv), 3, "3 bytes of information");
+assert_eq(vec_get(cq_iv, 0) * 0x10000 + vec_get(cq_iv, 1) * 0x100 + vec_get(cq_iv, 2), 0x91467F, "91 46 7F");
+# an event name, ASCII with CR LF
+store8(cq_inf, 0x48); store8(cq_inf + 1, 0x69); store8(cq_inf + 2, 0x0D); store8(cq_inf + 3, 0x0A);
+assert_eq(dhvani_mtc_cue_write(cq, DH_MTC_CUE_EVENT_NAME, cq_tc, DH_MTC_25, 0, 7, cq_inf, 4, 0x7F), 21, "a name");
+assert_eq(dhvani_mtc_cue_read(cq, 21, cu), 0, "read");
+assert_eq(vec_get(dhvani_mtc_cue_info(cu), 1), 0x69, "'i'");
+assert_eq(vec_get(dhvani_mtc_cue_info(cu), 3), 0x0A, "LF");
+# the real-time form: Cue Point, event 3, no time
+assert_eq(dhvani_mtc_cue_rt_write(cq, DH_MTC_CUE_POINT, 3, 0, 0, 0x7F), 8, "real-time: 8 bytes");
+assert_eq((load8(cq + 1) & 0xFF) * 0x100 + (load8(cq + 3) & 0xFF), 0x7F05, "F0 7F .. 05");
+assert_eq((load8(cq + 4) & 0xFF) * 0x10000 + (load8(cq + 5) & 0xFF) * 0x100 + (load8(cq + 6) & 0xFF), 0x0B0300,
+  "0B 03 00");
+assert_eq(dhvani_mtc_cue_read(cq, 8, cu), 0, "read");
+assert_eq(dhvani_mtc_cue_realtime(cu), 1, "real-time");
+assert_eq(dhvani_mtc_cue_event(cu), 3, "event 3");
+assert_eq(dhvani_mtc_cue_timecode(cu), 0 - 1, "no time");
+assert_eq(dhvani_mtc_cue_rate(cu) + dhvani_mtc_cue_fraction(cu), 0 - 2, "no rate, no fraction");
+assert_eq(dhvani_mtc_cue_rt_write(cq, DH_MTC_CUE_DEL_POINT, 3, 0, 0, 0x7F), 0 - 1, "a delete in real time: refused");
+assert_eq(dhvani_mtc_cue_rt_write(cq, DH_MTC_CUE_POINT_INFO, 3, cq_inf, 2, 1), 12, "real-time with information");
+assert_eq(dhvani_mtc_cue_read(cq, 12, cu), 0, "read");
+assert_eq(vec_get(dhvani_mtc_cue_info(cu), 0), 0x48, "read back");
+# every type and event in both forms round-trips
+var cq_bad = 0;
+var cq_t = 0;
+while (cq_t <= 0x0E) {
+    var cq_n = 0;
+    if (dh_mtc_cue_has_info(cq_t) == 1) { cq_n = 2; }
+    var cq_e = (cq_t * 1171) % 16384;
+    var cq_x = dhvani_mtc_from_count(cq_t * 9000 + 17, DH_MTC_2997DF);
+    if (dhvani_mtc_cue_write(cq, cq_t, cq_x, DH_MTC_2997DF, cq_t * 7, cq_e, cq_inf, cq_n, 9) != 13 + 2 * cq_n) {
+        cq_bad = cq_bad + 1;
+    }
+    if (dhvani_mtc_cue_read(cq, 13 + 2 * cq_n, cu) != 0) { cq_bad = cq_bad + 1; }
+    if (dhvani_mtc_cue_type(cu) != cq_t) { cq_bad = cq_bad + 1; }
+    if (dhvani_mtc_cue_event(cu) != cq_e) { cq_bad = cq_bad + 1; }
+    if (dhvani_mtc_cue_timecode(cu) != cq_x) { cq_bad = cq_bad + 1; }
+    if (dhvani_mtc_cue_fraction(cu) != cq_t * 7) { cq_bad = cq_bad + 1; }
+    if (vec_len(dhvani_mtc_cue_info(cu)) != cq_n) { cq_bad = cq_bad + 1; }
+    var cq_rt = dhvani_mtc_cue_rt_write(cq, cq_t, cq_e, cq_inf, cq_n, 9);
+    var cq_del = 0;
+    if (cq_t == 3) { cq_del = 1; }
+    if (cq_t == 4) { cq_del = 1; }
+    if (cq_t == 9) { cq_del = 1; }
+    if (cq_t == 10) { cq_del = 1; }
+    if (cq_t == 13) { cq_del = 1; }
+    if (cq_del == 1) { if (cq_rt != 0 - 1) { cq_bad = cq_bad + 1; } }
+    else {
+        if (cq_rt != 8 + 2 * cq_n) { cq_bad = cq_bad + 1; }
+        if (dhvani_mtc_cue_read(cq, cq_rt, cu) != 0) { cq_bad = cq_bad + 1; }
+        if (dhvani_mtc_cue_event(cu) != cq_e) { cq_bad = cq_bad + 1; }
+    }
+    cq_t = cq_t + 1;
+}
+assert_eq(cq_bad, 0, "types 00..0E, both forms: written and read back (deletes refused in real time)");
+# writer refusals
+assert_eq(dhvani_mtc_cue_write(cq, 0x0F, cq_tc, DH_MTC_25, 0, 0, 0, 0, 0), 0 - 1, "type 0F");
+assert_eq(dhvani_mtc_cue_write(cq, 1, cq_tc, DH_MTC_25, 100, 0, 0, 0, 0), 0 - 1, "fraction 100");
+assert_eq(dhvani_mtc_cue_write(cq, 1, cq_tc, DH_MTC_25, 0, 16384, 0, 0, 0), 0 - 1, "event 16384");
+assert_eq(dhvani_mtc_cue_write(cq, 1, cq_tc, DH_MTC_25, 0, 0, cq_inf, 1, 0), 0 - 1, "information with a Punch In");
+assert_eq(dhvani_mtc_cue_write(cq, 7, cq_tc, DH_MTC_25, 0, 0, 0, 1, 0), 0 - 1, "information from a null pointer");
+assert_eq(dhvani_mtc_cue_write(cq, 1, cq_tc, DH_MTC_25, 0, 0, 0, 0, 128), 0 - 1, "device 128");
+assert_eq(dhvani_mtc_cue_write(cq, 1, dhvani_mtc_pack(0, 1, 0, 0), DH_MTC_2997DF, 0, 0, 0, 0, 0), 0 - 1,
+  "a Punch In at a dropped label, 00:01:00;00");
+assert_eq(dhvani_mtc_cue_rt_write(cq, 1, 0 - 1, 0, 0, 0), 0 - 1, "real-time event -1");
+# a Special that ignores its time: a time code offset may be a duration that is not a
+# frame label, and a reader does not check it
+assert_eq(dhvani_mtc_cue_write(cq, DH_MTC_CUE_SPECIAL, dhvani_mtc_pack(0, 1, 0, 0), DH_MTC_2997DF, 0,
+    DH_MTC_SPECIAL_OFFSET, 0, 0, 0), 13, "a time code offset of 00:01:00;00");
+assert_eq(dhvani_mtc_cue_write(cq, DH_MTC_CUE_SPECIAL, dhvani_mtc_pack(0, 1, 0, 0), DH_MTC_2997DF, 0,
+    DH_MTC_SPECIAL_REQUEST, 0, 0, 0), 0 - 1, "an Event List Request's time is a time code: refused there");
+assert_eq(dhvani_mtc_cue_write(cq, DH_MTC_CUE_SPECIAL, dhvani_mtc_pack(24, 0, 0, 0), DH_MTC_25, 0,
+    DH_MTC_SPECIAL_ENABLE, 0, 0, 0), 0 - 1, "fields out of range are refused even so");
+dhvani_mtc_cue_write(cq, DH_MTC_CUE_SPECIAL, 0, DH_MTC_25, 0, DH_MTC_SPECIAL_ENABLE, 0, 0, 0);
+store8(cq + 5, 0x7F); store8(cq + 6, 0x7F); store8(cq + 9, 0x7F);
+assert_eq(dhvani_mtc_cue_read(cq, 13, cu), 0, "Enable Event List with a garbage time: read");
+assert_eq(dhvani_mtc_cue_event(cu), DH_MTC_SPECIAL_ENABLE, "Enable Event List");
+store8(cq + 10, DH_MTC_SPECIAL_REQUEST);
+assert_eq(dhvani_mtc_cue_read(cq, 13, cu), 0 - 1, "the same time on an Event List Request: refused");
+# reader refusals leave the cue as it was
+dhvani_mtc_cue_write(cq, DH_MTC_CUE_POINT, cq_tc, DH_MTC_25, 99, 42, 0, 0, 3);
+assert_eq(dhvani_mtc_cue_read(cq, 13, cu), 0, "a Cue Point, event 42 .99");
+store8(cq + 9, 100);
+assert_eq(dhvani_mtc_cue_read(cq, 13, cu), 0 - 1, "fraction 100");
+store8(cq + 9, 99);
+store8(cq + 4, 0x0F);
+assert_eq(dhvani_mtc_cue_read(cq, 13, cu), 0 - 1, "type 0F");
+store8(cq + 4, DH_MTC_CUE_POINT);
+store8(cq + 3, 0x05);
+assert_eq(dhvani_mtc_cue_read(cq, 13, cu), 0 - 1, "7E with sub-ID 05");
+store8(cq + 3, 0x04);
+store8(cq + 7, 60);
+store8(cq + 10, 7);
+assert_eq(dhvani_mtc_cue_read(cq, 13, cu), 0 - 1, "60 seconds (and event 7)");
+store8(cq + 7, 3);
+store8(cq + 10, 42);
+assert_eq(dhvani_mtc_cue_read(cq, 12, cu), 0 - 1, "12 bytes");
+store8(cq + 10, 0xF7);
+assert_eq(dhvani_mtc_cue_read(cq, 11, cu), 0 - 1, "11 bytes, framed: the event number is missing");
+store8(cq + 8, 0xF7);
+assert_eq(dhvani_mtc_cue_read(cq, 9, cu), 0 - 1, "9 bytes, framed");
+dhvani_mtc_cue_write(cq, DH_MTC_CUE_POINT, cq_tc, DH_MTC_25, 99, 42, 0, 0, 3);
+assert_eq(dhvani_mtc_cue_event(cu) * 1000 + dhvani_mtc_cue_fraction(cu), 42099, "the cue still holds event 42 .99");
+dhvani_mtc_cue_write(cq, DH_MTC_CUE_POINT_INFO, cq_tc, DH_MTC_25, 0, 1, cq_inf, 2, 3);
+store8(cq + 13, 0x10);
+assert_eq(dhvani_mtc_cue_read(cq, 17, cu), 0 - 1, "a nibble above 0x0F");
+store8(cq + 13, 0x04);
+store8(cq + 15, 0xF7);
+assert_eq(dhvani_mtc_cue_read(cq, 16, cu), 0 - 1, "an odd number of nibbles");
+dhvani_mtc_cue_write(cq, DH_MTC_CUE_POINT, cq_tc, DH_MTC_25, 0, 1, 0, 0, 3);
+store8(cq + 12, 0x01); store8(cq + 13, 0x02); store8(cq + 14, 0xF7);
+assert_eq(dhvani_mtc_cue_read(cq, 15, cu), 0 - 1, "information on a type that carries none");
+dhvani_mtc_cue_rt_write(cq, DH_MTC_CUE_POINT, 1, 0, 0, 3);
+store8(cq + 4, DH_MTC_CUE_DEL_POINT);
+assert_eq(dhvani_mtc_cue_read(cq, 8, cu), 0 - 1, "a real-time delete");
+assert_eq(dhvani_mtc_cue_read(cq, 7, cu), 0 - 1, "7 bytes");
+assert_eq(dhvani_mtc_cue_read(0, 13, cu), 0 - 1, "a null pointer");
+dhvani_mtc_cue_write(cq, DH_MTC_CUE_POINT, cq_tc, DH_MTC_25, 0, 1, 0, 0, 3);
+store8(cq + 2, 0x90);
+assert_eq(dhvani_mtc_cue_read(cq, 13, cu), 0 - 1, "a device byte >= 0x80");
+# cue_to_samples: the first sample at or after the time
+assert_eq(dhvani_mtc_cue_to_samples(dhvani_mtc_pack(0, 0, 1, 0), 50, 48000, DH_MTC_25), 48960,
+  "00:00:01:00.50 at 25 fps: 25.5 frames of 1,920 = 48,960");
+assert_eq(dhvani_mtc_cue_to_samples(dhvani_mtc_pack(0, 0, 1, 0), 0, 48000, DH_MTC_2997DF), 48048,
+  "00:00:01;00 at 29.97: 30 frames of 1,601.6 = 48,048");
+assert_eq(dhvani_mtc_cue_to_samples(dhvani_mtc_pack(0, 0, 1, 0), 50, 48000, DH_MTC_2997DF), 48849,
+  ".. .50: 48,848.8, up to 48,849");
+var cs_bad = 0;
+var cs_i = 0;
+while (cs_i < 2000) {
+    var cs_r = cs_i % 4;
+    var cs_tc = dhvani_mtc_from_count(rnd() % dhvani_mtc_frames_per_day(cs_r), cs_r);
+    if (dhvani_mtc_cue_to_samples(cs_tc, 0, 44100, cs_r) != dhvani_mtc_to_samples(cs_tc, 44100, cs_r)) {
+        cs_bad = cs_bad + 1;
+    }
+    var cs_s = dhvani_mtc_cue_to_samples(cs_tc, 99, 44100, cs_r);
+    if (dhvani_mtc_count_from_samples(cs_s, 44100, cs_r) != dhvani_mtc_to_count(cs_tc, cs_r)) { cs_bad = cs_bad + 1; }
+    cs_i = cs_i + 1;
+}
+assert_eq(cs_bad, 0, "2,000 times: fraction 0 is to_samples, fraction 99 still in the frame");
+assert_eq(dhvani_mtc_cue_to_samples(cq_tc, 100, 48000, DH_MTC_25), 0 - 1, "fraction 100 refused");
+assert_eq(dhvani_mtc_cue_to_samples(dhvani_mtc_pack(0, 1, 0, 0), 0, 48000, DH_MTC_2997DF), 0 - 1, "a dropped label");
+assert_eq(dhvani_mtc_cue_to_samples(cq_tc, 0, 0, DH_MTC_25), 0 - 1, "sample rate 0");
+assert_eq(dhvani_mtc_cue_to_samples(cq_tc, 0, 0x7FFFFFFFFFFF, DH_MTC_25), 0 - 1, "a result past i64");
+dhvani_mtc_cue_write(cq, DH_MTC_CUE_POINT_INFO, cq_tc, DH_MTC_25, 0, 1, cq_inf, 4, 3);
+assert_eq(dhvani_mtc_cue_read(cq, 21, cu), 0, "4 bytes of information");
+var cq_u = alloc_used();
+var cq_rd = 0;
+cq_i = 0;
+while (cq_i < 100) { cq_rd = cq_rd + dhvani_mtc_cue_read(cq, 21, cu); cq_i = cq_i + 1; }
+assert_eq(cq_rd, 0, "100 reads");
+assert_eq(alloc_used() - cq_u, 0, "cue_read: 0 bytes once the information vec has grown");
+
 var rc = assert_summary();
 syscall(60, rc);

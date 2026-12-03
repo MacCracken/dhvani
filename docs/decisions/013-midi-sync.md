@@ -5,7 +5,8 @@
 line (`roadmap.md`). rust-old has no sync code, so there is no oracle. The references are
 the MIDI 1.0 specification (Timing Clock, Start / Continue / Stop, Song Position Pointer,
 MIDI Time Code quarter-frame and full-frame messages), the SMPTE drop-frame rule, and
-`DhAudioClock` itself.
+`DhAudioClock` itself. Amended in 2.6.3 (the close-out sweep) and 2.9.1 (reverse-play
+quarter frames, MTC user bits and cueing).
 
 ## Context
 
@@ -85,9 +86,9 @@ Both need it sample-accurate, block by block, without allocating.
   makes the tick grid jump with it. A tempo map in the clock would be a change to
   `src/clock.cyr`, not to sync.
 - **Not done, demand-gated:**
-  - reverse-play quarter frames (pieces 7..0);
-  - MTC cueing / user bits;
-  - MIDI 2.0 UMP system messages (2.5.2 covers SysEx framing).
+  - reverse-play quarter frames (pieces 7..0); *done in 2.9.1, see below;*
+  - MTC cueing / user bits; *done in 2.9.1;*
+  - MIDI 2.0 UMP system messages (2.5.2 covers SysEx framing); *scheduled for 2.9.2.*
 
 ## Amended in 2.6.3 (the 2.6.x close-out sweep)
 
@@ -113,3 +114,104 @@ Both need it sample-accurate, block by block, without allocating.
   - `mtc_follow_position_samples` returns −1 for a rate below 1.
 - **Dead state removed:** the MTC follower's piece mask (always complete at piece 7)
   and its unread arrival sample.
+
+## Amended in 2.9.1 (MIDI 1.0 gaps)
+
+The first two items "Not done" listed are done: reverse-play quarter frames, and MTC user
+bits and cueing. The MMA's MTC text was not reachable; the references are published
+copies of it, each named below, cross-checked against one another.
+
+### Reverse-play quarter frames
+
+- **What the references say:**
+  - "When MTC is running in reverse …, these are sent in the opposite order, ie, the
+    Hours High Nibble is sent first and the Frames Low Nibble is last", and "The arrival
+    of the 0xF1 0x0n and 0xF1 0x4n messages always denote where SMPTE Frames actually
+    occur in realtime" (the MTC page of the Teragon / Glatt MIDI technical notes);
+  - "If the MIDI data stream is being rewound, the piece numbers count backward. Again,
+    piece 0 is transmitted at the coded moment" (Wikipedia, "MIDI timecode");
+  - a transport rocked by hand turns the order with the tape (Teragon, "Cue Mode").
+- **Reverse play walks the forward grid down.** QF q is on the first sample at or before
+  q quarter frames, the forward rule mirrored, and carries the byte it carries in forward
+  play. That satisfies every statement above at once:
+  - a cycle's pieces go out 7..0;
+  - piece 0 is on the frame its cycle codes, the coded moment;
+  - pieces 0 and 4 are on frame starts.
+- **`mtc_qf_reverse_into(start, frames, sample_rate, rate, offsets, bytes)`.** Block offset
+  i plays sample start − i. Samples below 0 hold no quarter frame. Like the forward form
+  it is stateless, so any split of a reverse run into blocks gives the same messages.
+- **The follower takes either direction:**
+  - pieces 0..7 complete a forward timecode, and 7..0 a reverse one;
+  - a piece 0 that does not complete a reverse cycle starts a forward one, and a piece 7
+    that does not complete a forward one starts a reverse one;
+  - any other piece out of order drops the cycle.
+  - At a turn the quarter frame on the turning point can go out twice, once each way. A
+    cycle cut by a turn gives nothing, since neither direction's eight pieces arrive in
+    order.
+- **`mtc_follow_direction`** reports the last timecode's direction. In reverse,
+  `mtc_follow_position_samples` is the sample piece 0 went out on: the frame's first
+  sample, or the one before when the frame starts between samples. Forward is unchanged:
+  the frame plus seven quarter frames.
+- **Checked:**
+  - against a model that finds each QF's sample from the ceiling and an exactness test,
+    at every rate, at 48 kHz, 44.1 kHz and 96 Hz (several QFs a sample);
+  - generator → follower in reverse at every rate, across a 29.97 DF minute and down to
+    sample 0;
+  - a transport rocking at random, 400 legs per rate. Every timecode the follower
+    completes holds its direction's rule, and both directions complete.
+
+### MTC user bits
+
+- **`F0 7F dev 01 02 u1 .. u9 F7`.** u1..u8 carry SMPTE binary groups 1..8, one per low
+  nibble, and u9 = `000000ji` the two binary group flag bits. The source is the MIDI
+  spec's text as two published copies give it.
+- **`mtc_user_bits_write(p, bits, flags, device)` / `_read(p, n)`.** `bits` is the spec's
+  "aaaabbbb ccccdddd eeeeffff gggghhhh" read as one 32-bit integer, so u1 is the top
+  nibble. `flags` is 0..3, and a read returns `(flags << 32) | bits`.
+- **The reader refuses bits set where the spec writes 0:** above u1..u8's low nibbles, or
+  above u9's low two bits.
+
+### MTC cueing
+
+- **The layouts,** from the copies of the spec text and MIDI.org's universal SysEx table:
+  - **Set-up (non-real-time):** `F0 7E dev 04 type hr mn sc fr ff sl sm [info] F7`.
+  - **Real-time:** `F0 7F dev 05 type sl sm [info] F7`. It has no time, since it takes
+    effect on receipt, and no deletes: 03, 04, 09, 0A and 0D are reserved there.
+- **The fields:**
+  - `hr mn sc fr` is a full-frame time, with `hr = rate << 5 | hours`. `ff` is hundredths
+    of a frame, 0..99.
+  - `sl sm` is the 14-bit event number, LSB first. For the Special type (00) it names the
+    action: time code offset 0, enable event list 1, disable 2, clear 3, system stop 4,
+    event list request 5.
+  - **Additional information** goes only with types 07, 08, 0C and 0E: MIDI data, or ASCII
+    for an event name, each byte as two nibbles, the low one first.
+- **The Specials' time.** The spec text says that every Special except Event List Request
+  ignores the time field.
+  - The reader checks the time only where it is a time code: every other type, and the
+    request. Other Specials are read with the time as sent.
+  - The writer asks only that the fields be in range there. A time code offset is a
+    duration, not a frame label: at 29.97 DF, 00:01:00;00 is a valid one-minute offset
+    though not a frame.
+- **`mtc_cue_write`, `mtc_cue_rt_write` and `mtc_cue_read`** (into a `DhMtcCue` from
+  `mtc_cue_new`, whose information is a vec refilled by each read). A refused read leaves
+  the cue as it was.
+- **`mtc_cue_to_samples(tc, fraction, sample_rate, rate)`** is a cue's first sample,
+  ceil((100 n + fraction) × sample_rate / (100 fps)) in integers. With fraction 0 it is
+  `mtc_to_samples`.
+- **No event list is kept.** A slave's list of cues, and acting on them, belong to the
+  consumer, a DAW's transport. dhvani reads and writes the messages and gives the sample.
+
+### Checked, and the cost
+
+- **+130 assertions** (`tests/midi_sync.tcyr`): `reverse_quarter_frames_2_9_1`,
+  `user_bits_2_9_1` and `cueing_2_9_1`.
+- **Mutation:** part of 2.9.1's 87 mutants, all caught but two equivalents. The one here is
+  `qf_reverse_into`'s check for a block of 0 or fewer frames: the walk lists nothing for
+  one anyway. It is kept as the stated contract, as in the forward form.
+- **Cost** (`BENCHMARKS.md`, 2.9.1): a 512-frame reverse block at 29.97 takes 118 ns,
+  against 162 ns forward.
+
+### Fixed
+
+- **`mtc_full_frame_write` refuses a device outside 0..127.** It masked the device to 7
+  bits, so a device of 0x80 addressed device 0. The new writers refuse it too.

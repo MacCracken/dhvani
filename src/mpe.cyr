@@ -18,6 +18,13 @@
 # also reaches released notes. Voice fields keep the oracle's units: pitch_bend -1..+1,
 # pressure and brightness 0..1.
 #
+# MIDI Modes 3 / 4 (2.9.1, spec 2.2): every channel starts in Mode 3 (poly). Mono Mode On
+# (CC126) and Poly Mode On (CC127) count on an instrument's basic channel: a zone's lowest
+# member channel (on its manager or another member they are ignored), or a non-MPE channel,
+# which is an instrument of its own. A note-on on a Mode 4 (mono) channel stops the note
+# held there: it is released and the new note gets a voice, or with rx_set_legato the
+# sounding voice takes the new note.
+#
 # Allocation: new() allocates everything. The message path, the allocator and the writers
 # allocate nothing.
 
@@ -105,9 +112,10 @@ fn dhvani_mpe_bend_from_semitones(semis, range) {
 # ================================================================
 # vm: the bound DhVoiceManager (0 = track channel state only). lower / upper: member
 # counts (0 = zone off). Per channel (vecs of 16): bend (14-bit), pressure, timbre (7-bit),
-# semis / cents (pitch-bend range), rpn_msb / rpn_lsb (selected RPN; 127 / 127 = none).
+# semis / cents (pitch-bend range), rpn_msb / rpn_lsb (selected RPN; 127 / 127 = none),
+# mono (1 = MIDI Mode 4). legato: 1 = a mono channel's new note takes the sounding voice.
 #derive(accessors)
-struct DhMpeRx { vm; lower; upper; bend; pressure; timbre; semis; cents; rpn_msb; rpn_lsb; }
+struct DhMpeRx { vm; lower; upper; bend; pressure; timbre; semis; cents; rpn_msb; rpn_lsb; mono; legato; }
 
 # A vec of 16 copies of x.
 fn dh_mpe_vec16(x) {
@@ -133,8 +141,9 @@ fn dh_mpe_rx_range_set(rx, ch, semis, cents) {
     return 0;
 }
 
-# rx_reset(rx) -- both zones off, and every channel at rest with a range of 2 semitones
-# and no RPN selected. The bound voice manager is not touched.
+# rx_reset(rx) -- both zones off, and every channel at rest in Mode 3 with a range of 2
+# semitones and no RPN selected. The bound voice manager and the legato setting are not
+# touched.
 fn dhvani_mpe_rx_reset(rx) {
     DhMpeRx_set_lower(rx, 0);
     DhMpeRx_set_upper(rx, 0);
@@ -144,6 +153,7 @@ fn dhvani_mpe_rx_reset(rx) {
         dh_mpe_rx_range_set(rx, ch, DH_MPE_MANAGER_RANGE, 0);
         vec_set(DhMpeRx_rpn_msb(rx), ch, 127);
         vec_set(DhMpeRx_rpn_lsb(rx), ch, 127);
+        vec_set(DhMpeRx_mono(rx), ch, 0);
         ch = ch + 1;
     }
     return 0;
@@ -163,6 +173,8 @@ fn dhvani_mpe_rx_new(vm) {
     DhMpeRx_set_cents(rx, dh_mpe_vec16(0));
     DhMpeRx_set_rpn_msb(rx, dh_mpe_vec16(0));
     DhMpeRx_set_rpn_lsb(rx, dh_mpe_vec16(0));
+    DhMpeRx_set_mono(rx, dh_mpe_vec16(0));
+    DhMpeRx_set_legato(rx, 0);
     dhvani_mpe_rx_reset(rx);
     return rx;
 }
@@ -226,8 +238,8 @@ fn dh_mpe_rx_timbre_f(rx, ch) { return f64_div(f64_from(vec_get(DhMpeRx_timbre(r
 #   - Channels the new zone takes from the other zone move to it, and the other zone
 #     shrinks; it turns off when it has no member left or its manager is taken.
 #   - Every channel whose zone or role (manager, member, neither) changes has its held
-#     notes released and its controls put back to rest (spec 2.1.4); one that leaves MPE
-#     gets a range of 2 semitones.
+#     notes released, its controls put back to rest and its mode set back to Mode 3 (spec
+#     2.1.4); one that leaves MPE gets a range of 2 semitones.
 #   - The configured zone's manager range becomes 2 semitones and its members' 48 (2.4),
 #     even when the layout did not change.
 # Returns DH_MPE_RX_ZONES, or DH_MPE_ERR_ARG for a bad zone or a count outside 0..15.
@@ -261,6 +273,7 @@ fn dhvani_mpe_rx_set_zone(rx, zone, members) {
         if (moved == 1) {
             dh_mpe_rx_release_channel(rx, ch);
             dh_mpe_rx_rest(rx, ch);
+            vec_set(DhMpeRx_mono(rx), ch, 0);
             if (now == DH_MPE_ROLE_NONE) { dh_mpe_rx_range_set(rx, ch, DH_MPE_MANAGER_RANGE, 0); }
         }
         if (members > 0) {
@@ -352,6 +365,89 @@ fn dh_mpe_rx_rac(rx, ch, r) {
     return DH_MPE_RX_DONE;
 }
 
+# A Channel Mode message on channel ch, role r: cc 124 / 125 (Omni Off / On), 126 (Mono
+# Mode On, value = M channels) or 127 (Poly Mode On). The instrument is a zone, whose basic
+# channel is its lowest member (spec 2.2.3, table 1), or a non-MPE channel on its own.
+#   - Omni Off / On: ignored in a zone (MPE supports Modes 3 and 4 only, table 1 note 4);
+#     DH_MPE_RX_PASS on a non-MPE channel.
+#   - On a manager, or on a member that is not the basic channel: ignored.
+#   - Mono On puts the instrument's first M channels in Mode 4 and the rest in Mode 3; M = 0,
+#     or M past the last channel, means all of them (MIDI 1.0: M channels from the basic
+#     channel). Poly On puts them all in Mode 3.
+#   - Both act as All Notes Off on the instrument (for a zone, its manager too).
+fn dh_mpe_rx_mode(rx, ch, r, cc, value) {
+    if (r == DH_MPE_ROLE_NONE) {
+        if (cc < 126) { return DH_MPE_RX_PASS; }
+    }
+    if (r != DH_MPE_ROLE_NONE) {
+        if (cc < 126) { return DH_MPE_RX_IGNORED; }
+        if (r != DH_MPE_ROLE_MEMBER) { return DH_MPE_RX_IGNORED; }
+    }
+    var first = ch;     # the instrument's channels: first..last
+    var last = ch;
+    var zfirst = ch;    # the channels whose notes stop: zfirst..zlast
+    var zlast = ch;
+    if (r == DH_MPE_ROLE_MEMBER) {
+        if (dh_mpe_zone(DhMpeRx_lower(rx), DhMpeRx_upper(rx), ch) == DH_MPE_ZONE_LOWER) {
+            first = 1; last = DhMpeRx_lower(rx); zfirst = 0; zlast = last;
+        } else {
+            first = 15 - DhMpeRx_upper(rx); last = 14; zfirst = first; zlast = 15;
+        }
+        if (ch != first) { return DH_MPE_RX_IGNORED; }
+    }
+    var k = 0;
+    if (cc == 126) {
+        k = last - first + 1;
+        if (value >= 1) { if (value < k) { k = value; } }
+    }
+    var c = first;
+    while (c <= last) {
+        if (c < first + k) { vec_set(DhMpeRx_mono(rx), c, 1); } else { vec_set(DhMpeRx_mono(rx), c, 0); }
+        c = c + 1;
+    }
+    var vm = DhMpeRx_vm(rx);
+    if (vm == 0) { return DH_MPE_RX_DONE; }
+    var voices = DhVoiceManager_voices(vm);
+    var n = vec_len(voices);
+    var i = 0;
+    while (i < n) {
+        var v = vec_get(voices, i);
+        var vc = DhVoice_channel(v);
+        if (vc >= zfirst) {
+            if (vc <= zlast) {
+                if (DhVoice_state(v) == DH_VOICE_STATE_ACTIVE) { DhVoice_set_state(v, DH_VOICE_STATE_RELEASING); }
+            }
+        }
+        i = i + 1;
+    }
+    return DH_MPE_RX_DONE;
+}
+
+# A note-on on a Mode 4 channel ch: the note held there stops. Walks the pool once and
+# releases every ACTIVE voice on ch, except the first one when keep is 1. Returns the slot
+# of that first one (kept or released), or -1 when ch holds no note.
+fn dh_mpe_rx_mono_take(rx, ch, keep) {
+    var voices = DhVoiceManager_voices(DhMpeRx_vm(rx));
+    var n = vec_len(voices);
+    var held = 0 - 1;
+    var i = 0;
+    while (i < n) {
+        var v = vec_get(voices, i);
+        if (DhVoice_channel(v) == ch) {
+            if (DhVoice_state(v) == DH_VOICE_STATE_ACTIVE) {
+                var stop = 1;
+                if (held < 0) {
+                    held = i;
+                    if (keep == 1) { stop = 0; }
+                }
+                if (stop == 1) { DhVoice_set_state(v, DH_VOICE_STATE_RELEASING); }
+            }
+        }
+        i = i + 1;
+    }
+    return held;
+}
+
 # A control change: controller cc = value on channel ch, role r.
 fn dh_mpe_rx_cc(rx, ch, r, cc, value) {
     var rel = 1;
@@ -361,9 +457,17 @@ fn dh_mpe_rx_cc(rx, ch, r, cc, value) {
         dh_mpe_rx_voices_put(rx, ch, 2, dh_mpe_rx_timbre_f(rx, ch), rel);
         return DH_MPE_RX_DONE;
     }
-    # every other answer for a member channel is "ignore" (spec 2.3.1, table 1)
+    if (cc >= 124) { return dh_mpe_rx_mode(rx, ch, r, cc, value); }
+    # every other answer for a member channel is "ignore" (spec 2.3.1, table 1), except
+    # bank select on a Mode 4 member, which goes with program change (spec 2.3.3)
     var other = DH_MPE_RX_PASS;
-    if (r == DH_MPE_ROLE_MEMBER) { other = DH_MPE_RX_IGNORED; }
+    if (r == DH_MPE_ROLE_MEMBER) {
+        other = DH_MPE_RX_IGNORED;
+        if (vec_get(DhMpeRx_mono(rx), ch) == 1) {
+            if (cc == 0) { return DH_MPE_RX_PASS; }
+            if (cc == 32) { return DH_MPE_RX_PASS; }
+        }
+    }
     if (cc == 101) { vec_set(DhMpeRx_rpn_msb(rx), ch, value); return other; }
     if (cc == 100) { vec_set(DhMpeRx_rpn_lsb(rx), ch, value); return other; }
     if (cc == 99) { vec_set(DhMpeRx_rpn_msb(rx), ch, 127); vec_set(DhMpeRx_rpn_lsb(rx), ch, 127); return other; }
@@ -387,6 +491,25 @@ fn dh_mpe_rx_cc(rx, ch, r, cc, value) {
         }
         return other;
     }
+    if (cc >= 96) {
+        if (cc <= 97) {
+            # Data Increment / Decrement (2.9.1): on RPN 0, the semitones step by one,
+            # held to 0..127, and the cents stay; the value byte is ignored. The MCM is a
+            # data entry (spec 2.1.1), so a step of RPN 6 is ignored.
+            if (vec_get(DhMpeRx_rpn_msb(rx), ch) == 0) {
+                var sl = vec_get(DhMpeRx_rpn_lsb(rx), ch);
+                if (sl == 0) {
+                    var s = vec_get(DhMpeRx_semis(rx), ch) + 1;
+                    if (cc == 97) { s = s - 2; }
+                    if (s < 0) { s = 0; }
+                    if (s > 127) { s = 127; }
+                    return dh_mpe_rx_range_entry(rx, ch, s, vec_get(DhMpeRx_cents(rx), ch));
+                }
+                if (sl == 6) { return DH_MPE_RX_IGNORED; }
+            }
+            return other;
+        }
+    }
     if (cc == 121) {
         if (r == DH_MPE_ROLE_MEMBER) { return DH_MPE_RX_IGNORED; }
         return dh_mpe_rx_rac(rx, ch, r);
@@ -397,14 +520,18 @@ fn dh_mpe_rx_cc(rx, ch, r, cc, value) {
 # rx_short(rx, status, d1, d2) -- one channel message. Returns the voice slot (>= 0) for a
 # note-on that got a voice, or one of the DH_MPE_RX_* codes:
 #   - note on / off: to the voice manager, keyed by (note, channel); velocity 0 is a
-#     note-off. A new voice starts from its channel's bend, pressure and timbre.
+#     note-off. A new voice starts from its channel's bend, pressure and timbre. On a Mode 4
+#     channel the note held there stops first (see the header).
 #   - pitch bend (14-bit), channel pressure and CC74: stored for the channel and written
 #     into its voices (see the header for which ones).
-#   - RPN 0 (pitch-bend range: data entry MSB = semitones, LSB = cents) and RPN 6 (the
-#     MCM, on channels 1 and 16) are applied; RPN and NRPN selects are tracked.
+#   - RPN 0 (pitch-bend range: data entry MSB = semitones, LSB = cents, and since 2.9.1
+#     Data Increment / Decrement, CC96 / 97, a semitone at a time) and RPN 6 (the MCM, on
+#     channels 1 and 16) are applied; RPN and NRPN selects are tracked.
 #   - CC121 (Reset All Controllers) on a manager or non-MPE channel.
+#   - CC124..127, the Channel Mode messages (2.9.1): see dh_mpe_rx_mode.
 #   - On a member channel, anything else (other CCs, program change, poly pressure) is
-#     DH_MPE_RX_IGNORED, as the spec directs; elsewhere it is DH_MPE_RX_PASS.
+#     DH_MPE_RX_IGNORED, as the spec directs; elsewhere it is DH_MPE_RX_PASS. In Mode 4,
+#     a member's program change and bank select (CC0 / 32) are DH_MPE_RX_PASS (spec 2.3.3).
 #   - A system message (status >= 0xF0) is DH_MPE_RX_PASS.
 # DH_MPE_ERR_MESSAGE for a status below 0x80, or a data byte outside 0..127 (d2 is not
 # checked for program change and channel pressure, which have none).
@@ -431,6 +558,20 @@ fn dhvani_mpe_rx_short(rx, status, d1, d2) {
     if (kind == 0x90) {
         if (d2 > 0) {
             if (vm == 0) { return DH_MPE_RX_DONE; }
+            if (vec_get(DhMpeRx_mono(rx), ch) == 1) {
+                # Mode 4: the note held on this channel stops (spec 2.2.2); with legato on,
+                # its voice goes on sounding as the new note
+                var keep = DhMpeRx_legato(rx);
+                var held = dh_mpe_rx_mono_take(rx, ch, keep);
+                if (held >= 0) {
+                    if (keep == 1) {
+                        var lv = dhvani_voice_manager_voice(vm, held);
+                        DhVoice_set_note(lv, d1);
+                        DhVoice_set_velocity(lv, d2);
+                        return held;
+                    }
+                }
+            }
             var slot = dhvani_voice_manager_note_on(vm, d1, d2, ch);
             if (slot < 0) { return DH_MPE_RX_FULL; }
             var v = dhvani_voice_manager_voice(vm, slot);
@@ -456,8 +597,12 @@ fn dhvani_mpe_rx_short(rx, status, d1, d2) {
         return DH_MPE_RX_DONE;
     }
     if (kind == 0xB0) { return dh_mpe_rx_cc(rx, ch, r, d1, d2); }
-    # poly pressure (0xA0) and program change (0xC0)
-    if (r == DH_MPE_ROLE_MEMBER) { return DH_MPE_RX_IGNORED; }
+    # poly pressure (0xA0) and program change (0xC0); on a member, program change is valid
+    # in Mode 4 only (spec 2.3.3, table 1)
+    if (r == DH_MPE_ROLE_MEMBER) {
+        if (kind == 0xC0) { if (vec_get(DhMpeRx_mono(rx), ch) == 1) { return DH_MPE_RX_PASS; } }
+        return DH_MPE_RX_IGNORED;
+    }
     return DH_MPE_RX_PASS;
 }
 
@@ -526,6 +671,29 @@ fn dhvani_mpe_rx_is_member(rx, ch) {
     if (dh_mpe_role(DhMpeRx_lower(rx), DhMpeRx_upper(rx), ch) == DH_MPE_ROLE_MEMBER) { return 1; }
     return 0;
 }
+
+# rx_is_mono(rx, ch) -- 1 iff channel ch is in MIDI Mode 4 (mono), set by Mono Mode On
+# (CC126) on its instrument's basic channel.
+#must_use
+fn dhvani_mpe_rx_is_mono(rx, ch) {
+    if (dh_mpe_ch_ok(ch) == 0) { return 0; }
+    return vec_get(DhMpeRx_mono(rx), ch);
+}
+
+# rx_set_legato(rx, on) -- how a note-on on a Mode 4 channel stops the held note: 0 (the
+# default) releases it and gives the new note a voice of its own; 1 keeps the sounding
+# voice, which takes the new note and velocity with its envelope, age and expression
+# unchanged (a legato transition, spec 2.2.2). Returns 0, or DH_MPE_ERR_ARG for on not 0
+# or 1.
+fn dhvani_mpe_rx_set_legato(rx, on) {
+    if (on != 0) { if (on != 1) { return DH_MPE_ERR_ARG; } }
+    DhMpeRx_set_legato(rx, on);
+    return 0;
+}
+
+# rx_legato(rx) -- the legato setting: 1 on, 0 off.
+#must_use
+fn dhvani_mpe_rx_legato(rx) { return DhMpeRx_legato(rx); }
 
 # rx_manager_of(rx, ch) -- the manager channel of ch's zone (0 or 15), or -1.
 #must_use
@@ -761,6 +929,14 @@ fn dhvani_mpe_tx_manager(tx) {
     return 15;
 }
 
+# tx_basic(tx) -- the zone's basic channel, its lowest-numbered member (spec 2.2.3), where
+# its mode messages go: 1 (lower) or 15 - members (upper).
+#must_use
+fn dhvani_mpe_tx_basic(tx) {
+    if (DhMpeTx_zone(tx) == DH_MPE_ZONE_LOWER) { return 1; }
+    return 15 - DhMpeTx_members(tx);
+}
+
 # ================================================================
 # Writers: raw MIDI 1.0 bytes at p, no running status. Each returns the byte count, or
 # DH_MPE_ERR_ARG with nothing written.
@@ -843,6 +1019,22 @@ fn dhvani_mpe_note_on_write(p, ch, note, velocity, bend, pressure, timbre) {
     dhvani_mpe_pressure_write(p + 6, ch, pressure);
     store8(p + 8, 0x90 | ch); store8(p + 9, note); store8(p + 10, velocity);
     return 11;
+}
+
+# mode_write(p, ch, mono, m) -- a mode message on channel ch: Mono Mode On, Bn 7E m (m
+# channels, 0 = all), when mono is 1, or Poly Mode On, Bn 7F 00, when mono is 0. For an MPE
+# zone send it on tx_basic. m 0..16. 3 bytes.
+fn dhvani_mpe_mode_write(p, ch, mono, m) {
+    if (dh_mpe_ch_ok(ch) == 0) { return DH_MPE_ERR_ARG; }
+    if (mono == 0) {
+        store8(p, 0xB0 | ch); store8(p + 1, 127); store8(p + 2, 0);
+        return 3;
+    }
+    if (mono != 1) { return DH_MPE_ERR_ARG; }
+    if (m < 0) { return DH_MPE_ERR_ARG; }
+    if (m > 16) { return DH_MPE_ERR_ARG; }
+    store8(p, 0xB0 | ch); store8(p + 1, 126); store8(p + 2, m);
+    return 3;
 }
 
 # note_off_write(p, ch, note, velocity) -- 8n note velocity. The spec's advice to zero

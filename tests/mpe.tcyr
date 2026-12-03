@@ -765,5 +765,266 @@ assert_eq(dhvani_voice_pressure(rz_in), 0, "and its pressure 0");
 assert_eq(dhvani_voice_pitch_bend(rz_out), rz_bend, "the note on channel 9, outside the zone, keeps its bend");
 assert_eq(dhvani_voice_pressure(rz_out), rz_pres, "and its pressure");
 
+# ---- modes_2_9_1 ----
+test_group("modes_2_9_1");
+# MPE 2.2: Mode 3 / 4 switch on the basic channel, the lowest member (table 1); CC124 / 125
+# are ignored in a zone (note 4); a Mode 4 channel is mono, a new note stopping the held
+# one (2.2.2); a member's program change and bank select count in Mode 4 only (2.3.3).
+var md_vm = dhvani_voice_manager_new(16, DH_STEAL_OLDEST);
+var md = dhvani_mpe_rx_new(md_vm);
+dhvani_mpe_rx_set_zone(md, DH_MPE_ZONE_LOWER, 5);
+assert_eq(dhvani_mpe_rx_is_mono(md, 1), 0, "a member starts in Mode 3");
+assert_eq(dhvani_mpe_rx_short(md, 0xB0, 126, 0), DH_MPE_RX_IGNORED, "Mono On on the manager: ignored");
+assert_eq(dhvani_mpe_rx_short(md, 0xB3, 126, 0), DH_MPE_RX_IGNORED, "on a member that is not the basic channel");
+assert_eq(dhvani_mpe_rx_is_mono(md, 3), 0, "which stays in Mode 3");
+assert_eq(dhvani_mpe_rx_short(md, 0xB0, 124, 0), DH_MPE_RX_IGNORED, "Omni Off on the manager: ignored (note 4)");
+assert_eq(dhvani_mpe_rx_short(md, 0xB0, 125, 0), DH_MPE_RX_IGNORED, "Omni On on the manager");
+assert_eq(dhvani_mpe_rx_short(md, 0xB1, 125, 0), DH_MPE_RX_IGNORED, "Omni On on the basic channel");
+assert_eq(dhvani_mpe_rx_short(md, 0xB9, 124, 0), DH_MPE_RX_PASS, "Omni Off on a non-MPE channel: the caller's");
+assert_eq(dhvani_mpe_rx_short(md, 0xB0, 127, 0), DH_MPE_RX_IGNORED, "Poly On on the manager: ignored");
+# a note on the manager, one on a member and one outside the zone: the mode message stops
+# the zone's notes, as All Notes Off
+var md_m = dhvani_voice_manager_voice(md_vm, dhvani_mpe_rx_short(md, 0x90, 40, 90));
+var md_n = dhvani_voice_manager_voice(md_vm, dhvani_mpe_rx_short(md, 0x93, 50, 90));
+var md_o = dhvani_voice_manager_voice(md_vm, dhvani_mpe_rx_short(md, 0x99, 55, 90));
+assert_eq(dhvani_mpe_rx_short(md, 0xB1, 126, 0), DH_MPE_RX_DONE, "Mono On (M = 0) on the basic channel");
+var md_all = 1;
+var md_c = 1;
+while (md_c <= 5) { if (dhvani_mpe_rx_is_mono(md, md_c) != 1) { md_all = 0; } md_c = md_c + 1; }
+assert_eq(md_all, 1, "M = 0: all five members in Mode 4");
+assert_eq(dhvani_mpe_rx_is_mono(md, 0), 0, "the manager is not");
+assert_eq(dhvani_mpe_rx_is_mono(md, 6), 0, "nor channel 7, outside the zone");
+assert_eq(dhvani_voice_state(md_m), DH_VOICE_STATE_RELEASING, "the manager's note stopped");
+assert_eq(dhvani_voice_state(md_n), DH_VOICE_STATE_RELEASING, "the member's note stopped");
+assert_eq(dhvani_voice_state(md_o), DH_VOICE_STATE_ACTIVE, "the note outside the zone plays on");
+# M counts channels from the basic channel
+dhvani_mpe_rx_short(md, 0xB1, 126, 2);
+assert_eq(dhvani_mpe_rx_is_mono(md, 1) + dhvani_mpe_rx_is_mono(md, 2), 2, "M = 2: channels 2 and 3 mono");
+assert_eq(dhvani_mpe_rx_is_mono(md, 3) + dhvani_mpe_rx_is_mono(md, 4) + dhvani_mpe_rx_is_mono(md, 5), 0,
+  "the other three back in Mode 3");
+dhvani_mpe_rx_short(md, 0xB1, 126, 9);
+assert_eq(dhvani_mpe_rx_is_mono(md, 5), 1, "M = 9, past the last member: all of them");
+# Mode 4, legato off: the held note is released and the new one gets its own voice
+dhvani_mpe_rx_short(md, 0xE2, 0x00, 0x50);
+var md_s1 = dhvani_mpe_rx_short(md, 0x92, 60, 80);
+var md_v1 = dhvani_voice_manager_voice(md_vm, md_s1);
+var md_s2 = dhvani_mpe_rx_short(md, 0x92, 64, 100);
+var md_v2 = dhvani_voice_manager_voice(md_vm, md_s2);
+assert(md_s2 >= 0, "the second note gets a voice");
+assert(md_s2 != md_s1, "a voice of its own");
+assert_eq(dhvani_voice_state(md_v1), DH_VOICE_STATE_RELEASING, "the first note is released");
+assert_eq(dhvani_voice_state(md_v2), DH_VOICE_STATE_ACTIVE, "the second plays");
+assert_eq(dhvani_voice_note(md_v2), 64, "note 64");
+assert_eq(dhvani_voice_pitch_bend(md_v2), dhvani_mpe_rx_bend(md, 2), "with its channel's bend");
+dhvani_mpe_rx_short(md, 0x82, 60, 0);
+assert_eq(dhvani_voice_state(md_v2), DH_VOICE_STATE_ACTIVE, "the first note's note-off leaves it alone");
+dhvani_mpe_rx_short(md, 0x82, 64, 0);
+assert_eq(dhvani_voice_state(md_v2), DH_VOICE_STATE_RELEASING, "its own note-off releases it");
+# a channel holding only a releasing note: a plain new voice, the releasing one untouched
+var md_s3 = dhvani_mpe_rx_short(md, 0x92, 65, 90);
+assert(md_s3 != md_s2, "a new voice");
+assert_eq(dhvani_voice_state(md_v2), DH_VOICE_STATE_RELEASING, "the released note keeps releasing");
+dhvani_mpe_rx_short(md, 0x82, 65, 0);
+# legato on: the sounding voice takes the new note, keeping envelope, age and expression
+assert_eq(dhvani_mpe_rx_set_legato(md, 2), DH_MPE_ERR_ARG, "legato 2 refused");
+assert_eq(dhvani_mpe_rx_legato(md), 0, "legato starts off");
+assert_eq(dhvani_mpe_rx_set_legato(md, 1), 0, "legato on");
+var md_l = dhvani_mpe_rx_short(md, 0x93, 60, 70);
+var md_lv = dhvani_voice_manager_voice(md_vm, md_l);
+dhvani_voice_set_envelope_level(md_lv, 0.5);
+dhvani_voice_manager_tick_age(md_vm);
+dhvani_voice_manager_tick_age(md_vm);
+var md_age = dhvani_voice_age(md_lv);
+dhvani_mpe_rx_short(md, 0xD3, 77, 0);
+assert_eq(dhvani_mpe_rx_short(md, 0x93, 62, 110), md_l, "a legato note-on returns the sounding voice");
+assert_eq(dhvani_voice_note(md_lv), 62, "which now plays note 62");
+assert_eq(dhvani_voice_velocity(md_lv), 110, "at the new velocity");
+assert_eq(dhvani_voice_state(md_lv), DH_VOICE_STATE_ACTIVE, "still active");
+assert_eq(dhvani_voice_envelope_level(md_lv), 0.5, "its envelope goes on");
+assert_eq(dhvani_voice_age(md_lv), md_age, "and its age");
+assert_eq(dhvani_voice_pressure(md_lv), f64_div(77.0, 127.0), "and its pressure");
+dhvani_mpe_rx_short(md, 0x83, 60, 0);
+assert_eq(dhvani_voice_state(md_lv), DH_VOICE_STATE_ACTIVE, "the old note's note-off does nothing");
+dhvani_mpe_rx_short(md, 0x83, 62, 0);
+assert_eq(dhvani_voice_state(md_lv), DH_VOICE_STATE_RELEASING, "the new note's releases it");
+# program change and bank select on a member: valid in Mode 4 only
+assert_eq(dhvani_mpe_rx_short(md, 0xC3, 5, 0), DH_MPE_RX_PASS, "program change on a Mode 4 member: the caller's");
+assert_eq(dhvani_mpe_rx_short(md, 0xB3, 0, 1), DH_MPE_RX_PASS, "bank select MSB too");
+assert_eq(dhvani_mpe_rx_short(md, 0xB3, 32, 1), DH_MPE_RX_PASS, "and LSB");
+assert_eq(dhvani_mpe_rx_short(md, 0xB3, 7, 100), DH_MPE_RX_IGNORED, "other member CCs stay ignored");
+# Poly On: every member back in Mode 3, the zone's notes stopped
+var md_p = dhvani_voice_manager_voice(md_vm, dhvani_mpe_rx_short(md, 0x94, 70, 90));
+assert_eq(dhvani_mpe_rx_short(md, 0xB1, 127, 0), DH_MPE_RX_DONE, "Poly On on the basic channel");
+md_all = 0;
+md_c = 1;
+while (md_c <= 5) { md_all = md_all + dhvani_mpe_rx_is_mono(md, md_c); md_c = md_c + 1; }
+assert_eq(md_all, 0, "every member in Mode 3");
+assert_eq(dhvani_voice_state(md_p), DH_VOICE_STATE_RELEASING, "the held note stopped");
+assert_eq(dhvani_mpe_rx_short(md, 0xC3, 5, 0), DH_MPE_RX_IGNORED, "program change on a Mode 3 member: ignored");
+assert_eq(dhvani_mpe_rx_short(md, 0xB3, 0, 1), DH_MPE_RX_IGNORED, "bank select too");
+var md_q1 = dhvani_mpe_rx_short(md, 0x94, 71, 90);
+var md_q2 = dhvani_mpe_rx_short(md, 0x94, 72, 90);
+assert_eq(dhvani_voice_state(dhvani_voice_manager_voice(md_vm, md_q1)), DH_VOICE_STATE_ACTIVE, "Mode 3: two notes");
+assert_eq(dhvani_voice_state(dhvani_voice_manager_voice(md_vm, md_q2)), DH_VOICE_STATE_ACTIVE, "both sound");
+# a zone change puts the channels that move back in Mode 3; the ones that stay keep theirs
+dhvani_mpe_rx_short(md, 0xB1, 126, 0);
+dhvani_mpe_rx_set_zone(md, DH_MPE_ZONE_LOWER, 3);
+assert_eq(dhvani_mpe_rx_is_mono(md, 1) + dhvani_mpe_rx_is_mono(md, 3), 2, "members 2..4 stay in Mode 4");
+assert_eq(dhvani_mpe_rx_is_mono(md, 4) + dhvani_mpe_rx_is_mono(md, 5), 0, "channels 5 and 6 leave MPE in Mode 3");
+dhvani_mpe_rx_reset(md);
+assert_eq(dhvani_mpe_rx_is_mono(md, 1), 0, "reset: Mode 3");
+assert_eq(dhvani_mpe_rx_legato(md), 1, "reset keeps the legato setting");
+# the upper zone's basic channel is its lowest member, 16 - members
+var mu = dhvani_mpe_rx_new(0);
+dhvani_mpe_rx_set_zone(mu, DH_MPE_ZONE_UPPER, 3);
+assert_eq(dhvani_mpe_rx_short(mu, 0xBE, 126, 0), DH_MPE_RX_IGNORED, "upper zone: channel 15 is not its basic channel");
+assert_eq(dhvani_mpe_rx_short(mu, 0xBF, 126, 0), DH_MPE_RX_IGNORED, "nor its manager, 16");
+assert_eq(dhvani_mpe_rx_short(mu, 0xBC, 126, 0), DH_MPE_RX_DONE, "channel 13 is (no voice manager bound)");
+assert_eq(dhvani_mpe_rx_is_mono(mu, 12) + dhvani_mpe_rx_is_mono(mu, 13) + dhvani_mpe_rx_is_mono(mu, 14), 3,
+  "members 13..15 mono");
+assert_eq(dhvani_mpe_rx_is_mono(mu, 15), 0, "the manager is not");
+assert_eq(dhvani_mpe_rx_short(mu, 0x9C, 60, 100), DH_MPE_RX_DONE, "a note-on with no voice manager: done");
+# a non-MPE channel is an instrument of its own: M can only reach itself
+var mc = dhvani_mpe_rx_new(0);
+assert_eq(dhvani_mpe_rx_short(mc, 0xB9, 126, 4), DH_MPE_RX_DONE, "Mono On on a non-MPE channel");
+assert_eq(dhvani_mpe_rx_is_mono(mc, 9), 1, "channel 10 mono");
+assert_eq(dhvani_mpe_rx_is_mono(mc, 10), 0, "channel 11 is another instrument");
+assert_eq(dhvani_mpe_rx_short(mc, 0xC9, 3, 0), DH_MPE_RX_PASS, "its program change is the caller's, as before");
+assert_eq(dhvani_mpe_rx_short(mc, 0xB9, 127, 0), DH_MPE_RX_DONE, "Poly On");
+assert_eq(dhvani_mpe_rx_is_mono(mc, 9), 0, "channel 10 back in Mode 3");
+assert_eq(dhvani_mpe_rx_is_mono(mc, 16), 0, "is_mono: 0 outside 0..15");
+# the upper zone's mode message stops its manager's notes too, and only the zone's
+var mz_vm = dhvani_voice_manager_new(8, DH_STEAL_OLDEST);
+var mz = dhvani_mpe_rx_new(mz_vm);
+dhvani_mpe_rx_set_zone(mz, DH_MPE_ZONE_UPPER, 3);
+var mz_m = dhvani_voice_manager_voice(mz_vm, dhvani_mpe_rx_short(mz, 0x9F, 40, 90));
+var mz_b = dhvani_voice_manager_voice(mz_vm, dhvani_mpe_rx_short(mz, 0x9B, 41, 90));
+dhvani_mpe_rx_short(mz, 0xBC, 126, 0);
+assert_eq(dhvani_voice_state(mz_m), DH_VOICE_STATE_RELEASING, "upper zone: its manager's note (16) stopped");
+assert_eq(dhvani_voice_state(mz_b), DH_VOICE_STATE_ACTIVE, "channel 12, below the zone, plays on");
+# two notes on a Mode 4 channel (put there by the caller, through the voice manager): a
+# legato note-on keeps the first in the pool and releases the other; without legato both
+# stop
+var m2_vm = dhvani_voice_manager_new(8, DH_STEAL_OLDEST);
+var m2 = dhvani_mpe_rx_new(m2_vm);
+dhvani_mpe_rx_short(m2, 0xB5, 126, 1);
+var m2_a = dhvani_voice_manager_note_on(m2_vm, 60, 90, 5);
+var m2_b = dhvani_voice_manager_note_on(m2_vm, 61, 90, 5);
+dhvani_mpe_rx_set_legato(m2, 1);
+assert_eq(dhvani_mpe_rx_short(m2, 0x95, 62, 90), m2_a, "legato: the first voice in the pool takes the note");
+assert_eq(dhvani_voice_state(dhvani_voice_manager_voice(m2_vm, m2_b)), DH_VOICE_STATE_RELEASING, "the other stops");
+var m2_c = dhvani_voice_manager_note_on(m2_vm, 63, 90, 5);
+dhvani_mpe_rx_set_legato(m2, 0);
+var m2_d = dhvani_mpe_rx_short(m2, 0x95, 64, 90);
+assert_eq(dhvani_voice_state(dhvani_voice_manager_voice(m2_vm, m2_a)), DH_VOICE_STATE_RELEASING,
+  "retrigger: both stop");
+assert_eq(dhvani_voice_state(dhvani_voice_manager_voice(m2_vm, m2_c)), DH_VOICE_STATE_RELEASING, "the second too");
+assert_eq(dhvani_voice_state(dhvani_voice_manager_voice(m2_vm, m2_d)), DH_VOICE_STATE_ACTIVE, "the new note plays");
+# the mode writer, and a sender -> receiver loop through tx_basic
+var mw = alloc(4);
+assert_eq(dhvani_mpe_mode_write(mw, 1, 1, 5), 3, "Mono On: 3 bytes");
+assert_eq(load8(mw) & 0xFF, 0xB1, "B1");
+assert_eq(load8(mw + 1) & 0xFF, 0x7E, "7E");
+assert_eq(load8(mw + 2) & 0xFF, 5, "M = 5");
+assert_eq(dhvani_mpe_mode_write(mw, 1, 0, 9), 3, "Poly On");
+assert_eq((load8(mw + 1) & 0xFF) * 256 + (load8(mw + 2) & 0xFF), 0x7F00, "B1 7F 00");
+assert_eq(dhvani_mpe_mode_write(mw, 1, 1, 17), DH_MPE_ERR_ARG, "M = 17 refused");
+assert_eq(dhvani_mpe_mode_write(mw, 1, 2, 0), DH_MPE_ERR_ARG, "mono 2 refused");
+assert_eq(dhvani_mpe_mode_write(mw, 16, 1, 0), DH_MPE_ERR_ARG, "channel 16 refused");
+var mt_lo = dhvani_mpe_tx_new(DH_MPE_ZONE_LOWER, 6);
+var mt_up = dhvani_mpe_tx_new(DH_MPE_ZONE_UPPER, 6);
+assert_eq(dhvani_mpe_tx_basic(mt_lo), 1, "lower zone basic channel: 2");
+assert_eq(dhvani_mpe_tx_basic(mt_up), 9, "upper zone of 6: 10");
+var ml = dhvani_mpe_rx_new(0);
+dhvani_mpe_rx_set_zone(ml, DH_MPE_ZONE_UPPER, 6);
+dhvani_mpe_mode_write(mw, dhvani_mpe_tx_basic(mt_up), 1, 6);
+assert_eq(feed(ml, mw, 3), DH_MPE_RX_DONE, "sender -> receiver");
+assert_eq(dhvani_mpe_rx_is_mono(ml, 9) + dhvani_mpe_rx_is_mono(ml, 14), 2, "the receiver's zone is in Mode 4");
+# no allocation on the Mode 4 paths
+var ma_vm = dhvani_voice_manager_new(8, DH_STEAL_OLDEST);
+var ma = dhvani_mpe_rx_new(ma_vm);
+dhvani_mpe_rx_set_zone(ma, DH_MPE_ZONE_LOWER, 4);
+dhvani_mpe_rx_short(ma, 0xB1, 126, 0);
+dhvani_mpe_rx_short(ma, 0x91, 60, 100);
+dhvani_mpe_rx_short(ma, 0x91, 61, 100);
+var ma_u = alloc_used();
+var ma_i = 0;
+while (ma_i < 500) {
+    dhvani_mpe_rx_set_legato(ma, ma_i & 1);
+    dhvani_mpe_rx_short(ma, 0x91 + (ma_i % 4), 40 + (ma_i % 50), 100);
+    if ((ma_i % 7) == 0) { dhvani_mpe_rx_short(ma, 0xB1, 126 + (ma_i & 1), 0); }
+    ma_i = ma_i + 1;
+}
+assert_eq(alloc_used() - ma_u, 0, "500 Mode 4 note-ons and mode messages: 0 bytes");
+
+# ---- data_increment_2_9_1 ----
+test_group("data_increment_2_9_1");
+# Data Increment / Decrement (CC96 / 97) step RPN 0 a semitone at a time, cents kept,
+# held to 0..127, value byte ignored; the null RPN and NRPN selects stop them; on a member
+# they apply to the whole zone (MPE 2.4)
+var di = dhvani_mpe_rx_new(0);
+rpn(di, 9, 0, 0, 2);
+dhvani_mpe_rx_short(di, 0xB9, 38, 50);
+assert_eq(dhvani_mpe_rx_bend_range(di, 9), 2.5, "2 semitones 50 cents");
+assert_eq(dhvani_mpe_rx_short(di, 0xB9, 96, 0), DH_MPE_RX_DONE, "increment");
+assert_eq(dhvani_mpe_rx_bend_range(di, 9), 3.5, "3.5: a semitone up, the cents kept");
+dhvani_mpe_rx_short(di, 0xB9, 96, 127);
+assert_eq(dhvani_mpe_rx_bend_range(di, 9), 4.5, "the value byte is not a step size");
+dhvani_mpe_rx_short(di, 0xB9, 97, 0);
+dhvani_mpe_rx_short(di, 0xB9, 97, 0);
+dhvani_mpe_rx_short(di, 0xB9, 97, 0);
+assert_eq(dhvani_mpe_rx_bend_range(di, 9), 1.5, "three decrements: 1.5");
+dhvani_mpe_rx_short(di, 0xB9, 97, 0);
+dhvani_mpe_rx_short(di, 0xB9, 97, 0);
+assert_eq(dhvani_mpe_rx_bend_range(di, 9), 0.5, "held at 0 semitones");
+dhvani_mpe_rx_short(di, 0xB9, 6, 127);
+dhvani_mpe_rx_short(di, 0xB9, 96, 0);
+assert_eq(dhvani_mpe_rx_bend_range(di, 9), 127.0, "held at 127");
+assert_eq(dhvani_mpe_rx_bend_range(di, 8), 2.0, "another channel untouched");
+dhvani_mpe_rx_short(di, 0xB9, 101, 127);
+dhvani_mpe_rx_short(di, 0xB9, 100, 127);
+assert_eq(dhvani_mpe_rx_short(di, 0xB9, 97, 0), DH_MPE_RX_PASS, "the null RPN: not an RPN step");
+assert_eq(dhvani_mpe_rx_bend_range(di, 9), 127.0, "the range stays");
+dhvani_mpe_rx_short(di, 0xB9, 101, 0);
+dhvani_mpe_rx_short(di, 0xB9, 100, 0);
+dhvani_mpe_rx_short(di, 0xB9, 99, 0);
+assert_eq(dhvani_mpe_rx_short(di, 0xB9, 97, 0), DH_MPE_RX_PASS, "an NRPN select stops it too");
+assert_eq(dhvani_mpe_rx_bend_range(di, 9), 127.0, "the range stays");
+dhvani_mpe_rx_short(di, 0xB9, 101, 0);
+dhvani_mpe_rx_short(di, 0xB9, 100, 1);
+assert_eq(dhvani_mpe_rx_short(di, 0xB9, 96, 0), DH_MPE_RX_PASS, "another RPN: the caller's");
+dhvani_mpe_rx_short(di, 0xB9, 101, 1);
+dhvani_mpe_rx_short(di, 0xB9, 100, 0);
+assert_eq(dhvani_mpe_rx_short(di, 0xB9, 97, 0), DH_MPE_RX_PASS, "RPN (1, 0): not RPN 0");
+assert_eq(dhvani_mpe_rx_bend_range(di, 9), 127.0, "the range stays");
+dhvani_mpe_rx_short(di, 0xB9, 101, 0);
+dhvani_mpe_rx_short(di, 0xB9, 100, 0);
+assert_eq(dhvani_mpe_rx_short(di, 0xB9, 95, 0), DH_MPE_RX_PASS, "CC95 with RPN 0 selected: not a step");
+dhvani_mpe_rx_short(di, 0xB9, 97, 0);
+dhvani_mpe_rx_short(di, 0xB9, 98, 0);
+assert_eq(dhvani_mpe_rx_bend_range(di, 9), 126.0, "one decrement: 126");
+# in a zone
+var dz = dhvani_mpe_rx_new(0);
+dhvani_mpe_rx_set_zone(dz, DH_MPE_ZONE_LOWER, 4);
+dhvani_mpe_rx_short(dz, 0xB2, 101, 0);
+dhvani_mpe_rx_short(dz, 0xB2, 100, 0);
+assert_eq(dhvani_mpe_rx_short(dz, 0xB2, 96, 0), DH_MPE_RX_DONE, "increment on member channel 3");
+var dz_ok = 1;
+var dz_c = 1;
+while (dz_c <= 4) { if (f64_eq(dhvani_mpe_rx_bend_range(dz, dz_c), 49.0) == 0) { dz_ok = 0; } dz_c = dz_c + 1; }
+assert_eq(dz_ok, 1, "every member at 49 (MPE 2.4)");
+assert_eq(dhvani_mpe_rx_bend_range(dz, 0), 2.0, "the manager stays at 2");
+dhvani_mpe_rx_short(dz, 0xB0, 101, 0);
+dhvani_mpe_rx_short(dz, 0xB0, 100, 0);
+dhvani_mpe_rx_short(dz, 0xB0, 97, 0);
+assert_eq(dhvani_mpe_rx_bend_range(dz, 0), 1.0, "a decrement on the manager: 1");
+assert_eq(dhvani_mpe_rx_bend_range(dz, 1), 49.0, "the members keep 49");
+dhvani_mpe_rx_short(dz, 0xB0, 100, 6);
+assert_eq(dhvani_mpe_rx_short(dz, 0xB0, 96, 0), DH_MPE_RX_IGNORED, "a step of RPN 6 is not an MCM");
+assert_eq(dhvani_mpe_rx_zone_members(dz, DH_MPE_ZONE_LOWER), 4, "the zone keeps 4 members");
+dhvani_mpe_rx_short(dz, 0xB2, 101, 127);
+dhvani_mpe_rx_short(dz, 0xB2, 100, 127);
+assert_eq(dhvani_mpe_rx_short(dz, 0xB2, 96, 0), DH_MPE_RX_IGNORED, "no RPN on a member: ignored");
+
 var rc = assert_summary();
 syscall(60, rc);

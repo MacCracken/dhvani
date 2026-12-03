@@ -15,8 +15,8 @@
 # added in 2.7.1, the three streaming-resampler rows added in 2.8.0 and the two
 # minimum-phase oversampler, two low-latency resampler and one low-delay crossover rows
 # added in 2.8.1, the two graph-node rows added in 2.8.2, and the two lenient-SMF rows
-# added in 2.9.0 (the to_clip row, also 2.9.0, runs on any tree since 2.5.0): drop those
-# to run the file on an older tree. Inputs
+# added in 2.9.0 (the to_clip row, also 2.9.0, runs on any tree since 2.5.0), and the reverse
+# MTC and two MPE Mode 4 rows added in 2.9.1: drop those to run the file on an older tree. Inputs
 # are in-band sines so the in-place, repeated processing stays bounded. Links abaco +
 # the assembled bundle, as a consumer does.
 
@@ -69,6 +69,10 @@ var _mpr2 = 0;     # MPE receiver for the chord row
 var _mpv2 = 0;
 var _mpt = 0;      # MPE sender allocator, lower zone of 15
 var _mpb = 0;      # 16-byte write buffer
+var _mpm = 0;      # MPE receiver, lower zone of 15 in Mode 4, retriggering (2.9.1)
+var _mpmv = 0;
+var _mpl = 0;      # the same with legato on
+var _syr = 0;      # the sample a reverse MTC block starts on
 var _g7f = 0;      # 4096 mono float samples (a 440 Hz sine at 0.8)
 var _g7c = 0;      # 4096 codes
 var _g7d = 0;      # 4096 decoded floats
@@ -165,6 +169,12 @@ fn b_cfol() {
 fn b_syck() { var n = dhvani_midisync_clock_ticks_into(_syc, 512, _syo); dhvani_clock_advance(_syc, 512); return n; }
 # row: MTC quarter frames for a 512-frame block, 29.97 drop-frame
 fn b_syqf() { var n = dhvani_mtc_qf_into(_syq, 512, 48000, DH_MTC_2997DF, _syo, _syb); _syq = _syq + 512; return n; }
+# row: MTC quarter frames for a 512-frame block played in reverse, 29.97 drop-frame (2.9.1)
+fn b_syqr() {
+    var n = dhvani_mtc_qf_reverse_into(_syr, 512, 48000, DH_MTC_2997DF, _syo, _syb);
+    _syr = _syr - 512;
+    return n;
+}
 # row: a 1024-byte SysEx message through the MIDI 1.0 receiver, byte by byte
 fn b_sx1() {
     dhvani_sysex_rx_byte(_sxr, 0xF0);
@@ -220,6 +230,24 @@ fn b_mpn() {
 # row: Reset All Controllers on the lower zone's manager, 15 notes held in a 16-voice
 # pool: every member channel and its voices back to rest (added in 2.7.1)
 fn b_mprac() { return dhvani_mpe_rx_short(_mpr, 0xB0, 121, 0); }
+# row: 64 note-ons over the 15 Mode 4 member channels of a lower zone (16-voice pool): each
+# releases the note held on its channel and takes a voice, stealing the oldest once the pool
+# is full; then the pool is cleared (2.9.1)
+fn b_mpmo() {
+    var i = 0;
+    var r = 0;
+    while (i < 64) { r = dhvani_mpe_rx_short(_mpm, 0x91 + i % 15, 40 + i % 48, 100); i = i + 1; }
+    dhvani_voice_manager_reset(_mpmv);
+    return r;
+}
+# row: the same 64 note-ons with legato on: each moves the voice held on its channel to the
+# new note (2.9.1)
+fn b_mplg() {
+    var i = 0;
+    var r = 0;
+    while (i < 64) { r = dhvani_mpe_rx_short(_mpl, 0x91 + i % 15, 40 + i % 48, 100); i = i + 1; }
+    return r;
+}
 # row: 4096 float samples to A-law and back
 fn b_g7a() { dhvani_convert_f32_to_alaw(_g7f, _g7c); return dhvani_convert_alaw_to_f32(_g7c, _g7d); }
 # row: 4096 float samples to mu-law and back
@@ -380,6 +408,15 @@ fn main() {
     dhvani_mpe_rx_set_zone(_mpr2, DH_MPE_ZONE_LOWER, 15);
     _mpt = dhvani_mpe_tx_new(DH_MPE_ZONE_LOWER, 15);
     _mpb = alloc(16);
+    _mpmv = dhvani_voice_manager_new(16, DH_STEAL_OLDEST);
+    _mpm = dhvani_mpe_rx_new(_mpmv);
+    dhvani_mpe_rx_set_zone(_mpm, DH_MPE_ZONE_LOWER, 15);
+    dhvani_mpe_rx_short(_mpm, 0xB1, 126, 0);
+    _mpl = dhvani_mpe_rx_new(dhvani_voice_manager_new(16, DH_STEAL_OLDEST));
+    dhvani_mpe_rx_set_zone(_mpl, DH_MPE_ZONE_LOWER, 15);
+    dhvani_mpe_rx_short(_mpl, 0xB1, 126, 0);
+    dhvani_mpe_rx_set_legato(_mpl, 1);
+    _syr = 48000 * 3600;
     _g7f = vec_new();
     _g7c = vec_new();
     _g7d = vec_new();
@@ -478,11 +515,14 @@ fn main() {
     bench_block("midi clock ticks 512", &b_syck, 20000);
     bench_block("clock follow F8 + bpm", &b_cfol, 20000);
     bench_block("mtc qf 512 (29.97df)", &b_syqf, 20000);
+    bench_block("mtc qf rev 512 29.97", &b_syqr, 20000);
     bench_block("sysex 1.0 rx 1 KB   ", &b_sx1, 2000);
     bench_block("ump sysex8 1 KB rt  ", &b_sx8, 2000);
     bench_block("mpe rx 64 expr msgs ", &b_mpx, 20000);
     bench_block("mpe 15-note chord rt", &b_mpn, 5000);
     bench_block("mpe rac zone of 15  ", &b_mprac, 20000);
+    bench_block("mpe mode 4 64 notes ", &b_mpmo, 20000);
+    bench_block("mpe legato 64 notes ", &b_mplg, 20000);
     bench_block("g711 alaw rt 4096    ", &b_g7a, 2000);
     bench_block("g711 ulaw rt 4096    ", &b_g7u, 2000);
     bench_block("g711 alaw i16 rt 4096", &b_g7ai, 2000);

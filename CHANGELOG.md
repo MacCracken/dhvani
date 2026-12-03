@@ -7,6 +7,135 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.9.1] — MIDI 1.0 gaps: Modes 3 / 4, data increment / decrement, reverse-play MTC, MTC cueing and user bits
+
+The second release of the 2.9.x MIDI line (ADRs 013 and 015 amended). It fills the gaps
+the MPE receiver and MIDI sync left in MIDI 1.0 itself:
+- an MPE zone or a plain channel can be monophonic;
+- CC96 / 97 step the pitch-bend range;
+- MTC runs in reverse as well as forward;
+- MTC user bits and cueing messages are written and read.
+
+No dependency or toolchain change (cyrius 6.7.18).
+
+**80 suites, 5,307 assertions, all green headless** (2.9.0: 80 / 5,062).
+
+### Added — MIDI Modes 3 / 4 (ADR 015)
+
+- **Mono Mode On (CC126) and Poly Mode On (CC127) are taken on an instrument's basic
+  channel,** as MPE §2.2.3 and Table 1 direct:
+  - **an MPE zone:** its lowest member channel. On the manager, or on another member,
+    they are ignored;
+  - **a non-MPE channel:** an instrument of its own, reaching only itself.
+- **Mono On with M puts the instrument's first M channels in Mode 4** and the rest in
+  Mode 3 (M = 0: all of them). Poly On puts them all in Mode 3. Both release the
+  instrument's held notes, as MIDI 1.0's mode messages do.
+- **A note-on on a Mode 4 channel stops the note held there** (§2.2.2). By default the
+  held note is released and the new one takes its own voice. With
+  `dhvani_mpe_rx_set_legato(rx, 1)` the sounding voice takes the new note instead,
+  keeping its envelope, age and expression: a legato transition.
+- **Program change and bank select on a Mode 4 member** are `DH_MPE_RX_PASS`, for the
+  caller (§2.3.3); on a Mode 3 member they are still ignored.
+- **CC124 / 125 (Omni) are ignored in a zone** (Table 1, note 4), and passed to the caller
+  on a non-MPE channel.
+- A channel that changes zone or role goes back to Mode 3; `rx_reset` puts every channel
+  in Mode 3.
+- New: `dhvani_mpe_rx_is_mono`, `_rx_set_legato`, `_rx_legato`, `dhvani_mpe_tx_basic`
+  (a zone's basic channel) and `dhvani_mpe_mode_write` (`Bn 7E m` / `Bn 7F 00`).
+
+### Added — data increment / decrement for RPN 0 (ADR 015)
+
+- **CC96 / 97 step the pitch-bend range a semitone at a time,** held to 0..127, keeping
+  the cents. The value byte is ignored. On a member channel the step applies to the whole
+  zone, as any RPN 0 entry does (MPE §2.4).
+- **RP-018's text is not public.** The rule is TiMidity++'s, whose source was read: it
+  steps the selected RPN's data entry MSB, held to 0..127. It also matches MIDI's own CC
+  table, "Data Increment (Data Entry +1)".
+- Without RPN 0 selected (null RPN, an NRPN or another RPN), CC96 / 97 answer as other
+  CCs do. A step of RPN 6 is ignored: the MCM is a data entry.
+
+### Added — reverse-play MTC quarter frames (ADR 013)
+
+- **`dhvani_mtc_qf_reverse_into(start, frames, sample_rate, rate, offsets, bytes)`** lists
+  the quarter frames of a block played backwards: offset i plays sample start − i.
+  - Reverse play walks the forward grid down. QF q is on the first sample at or before q
+    quarter frames, with the byte it carries forward.
+  - So a cycle's pieces go out 7..0, and piece 0 is on the frame its cycle codes, the
+    "coded moment" the references describe.
+  - Like the forward form, it is stateless and allocates nothing once the vecs have
+    grown.
+- **The follower takes either direction.**
+  - 0..7 completes a forward timecode, and 7..0 a reverse one.
+  - A piece 0 or 7 out of turn starts a cycle in its direction, and a cycle cut by a turn
+    gives nothing.
+  - `dhvani_mtc_follow_direction` reports the last timecode's direction, and in reverse
+    `mtc_follow_position_samples` is the sample piece 0 went out on.
+
+### Added — MTC user bits and cueing (ADR 013)
+
+- **User bits:** `dhvani_mtc_user_bits_write(p, bits, flags, device)` and `_read(p, n)`,
+  `F0 7F dev 01 02 u1 .. u9 F7`. The 32 bits are binary groups 1..8 (u1 the top nibble),
+  and `flags` the two binary group flag bits.
+- **Cueing:**
+  - `dhvani_mtc_cue_write` writes the set-up form (`F0 7E dev 04 …`: a time code with
+    hundredths of a frame, an event number, and optional information as nibbles).
+  - `dhvani_mtc_cue_rt_write` writes the real-time form (`F0 7F dev 05 …`, no time).
+  - `dhvani_mtc_cue_read` reads either into a `DhMtcCue` (`dhvani_mtc_cue_new`). Its
+    getters give the type, event, time, rate, fraction and information.
+  - The `DH_MTC_CUE_*` constants name the types, and the `DH_MTC_SPECIAL_*` constants the
+    Special event numbers.
+- **`dhvani_mtc_cue_to_samples(tc, fraction, sample_rate, rate)`** gives a cue's first
+  sample, in integers.
+- The Specials that the spec says ignore their time are read with it as sent. A time code
+  offset can be a duration that is not a frame label.
+
+### Fixed
+
+- **`dhvani_mtc_full_frame_write` refuses a device outside 0..127.** It masked the device
+  to 7 bits, so a device of 0x80 addressed device 0.
+
+### Tests
+
+- **+245 assertions:**
+  - `tests/mpe.tcyr` +115 (476), in `modes_2_9_1` and `data_increment_2_9_1`;
+  - `tests/midi_sync.tcyr` +130 (250), in `reverse_quarter_frames_2_9_1`,
+    `user_bits_2_9_1` and `cueing_2_9_1`.
+- **The reverse generator is checked against a model** that finds each quarter frame's
+  sample a different way, at every rate, at three sample rates. Generator → follower runs
+  in reverse at every rate, and a transport rocking at random (400 legs per rate) checks
+  every timecode the follower completes against its direction's rule.
+- **On the 2.9.0 sources** a probe written in 2.9.0's API fails all six of its checks:
+  - the full-frame writer takes device 128;
+  - Mono On on the basic channel is ignored;
+  - a second note on that channel leaves the first sounding;
+  - CC96 is passed on and the range stays;
+  - a 7..0 quarter-frame cycle gives no timecode.
+
+  The other new tests need API that 2.9.0 does not have.
+- **Mutation check: 87 mutants, 85 caught, 2 equivalent.**
+  - **The clamp at 0 semitones on a decrement:** without it the step passes −1, which
+    `range_entry` reads as "leave the semitones", so the result is the same. Kept, so the
+    rule does not lean on that convention.
+  - **`qf_reverse_into`'s check for a block of 0 or fewer frames:** the walk lists
+    nothing for one anyway. Kept as the stated contract, as in the forward form.
+  - **Three survivors of the first run were test gaps,** each now caught:
+    - a stream that jumps mid-cycle (pieces 0..3 of one timecode, then 2..7 of another)
+      could have joined two cycles without the drop on an out-of-order piece;
+    - a set-up message 9 or 11 bytes long passed every check but the length guard;
+    - a refused cue read could have overwritten the event number without anything
+      noticing.
+
+### Bench
+
+- **The changed paths cost nothing measurable** in an interleaved A/B against 2.9.0:
+  `mpe rx 64 expr msgs`, `mpe 15-note chord rt`, `mpe rac zone of 15` and `mtc qf 512` are
+  within 1.3% of it, inside their own round-to-round spread.
+- **New rows** (`BENCHMARKS.md`, 2.9.1):
+  - `mtc qf rev 512 29.97`: 118 ns a block, against 162 ns forward;
+  - `mpe mode 4 64 notes`: about 340 ns a note-on, which stops the held note and takes a
+    voice;
+  - `mpe legato 64 notes`: about 130 ns, with no allocation.
+
 ## [2.9.0] — SMF extras: lenient reading, per-track tempo maps, a clip that keeps bend, pressure and program
 
 The first release of the 2.9.x MIDI line (ADR 012 amended). It finishes what a DAW meets
