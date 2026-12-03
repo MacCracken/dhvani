@@ -132,6 +132,49 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.9.0 — SMF extras (A/B, three new rows)
+
+The reader gained lenient branches at its fault sites, and the tempo lookups go through a
+per-track map. `to_clip` was rebuilt to gather each kind of event, then order it by one
+stable sort. The table is an interleaved A/B of the 2.8.3 bundle (commit c21b0f4) and
+2.9.0's: five rounds, alternating which goes first. The load average was 8–11 from other
+sessions' jobs, so each cell is the best of the five rounds' minimums. The last three
+rows are control rows the release does not touch.
+
+| row | 2.8.3 | 2.9.0 | 2.9.0 / 2.8.3 |
+|-----|------:|------:|------:|
+| `smf parse 10k events` | 834.7 µs | 806.4 µs | 0.97 |
+| `smf write 10k events` | 627.1 µs | 603.8 µs | 0.96 |
+| `smf to_clip 10k ev` (new row; runs on both) | 1.698 ms | 1.848 ms | 1.09 |
+| `midi clock ticks 512` | 81 ns | 77 ns | 0.95 |
+| `clock follow F8 + bpm` | 42 ns | 42 ns | 1.00 |
+| `sysex 1.0 rx 1 KB` | 10.06 µs | 9.89 µs | 0.98 |
+
+- **Parse and write show no cost.** Their 3–4% gain is no larger than the untouched
+  control rows' spread under this load.
+- **`to_clip` costs 8% more on one track.**
+  - The `to_clip` row was measured in a separate five-round A/B, and the five rounds'
+    ratios ran 1.05 to 1.12, with a median of 1.08.
+  - That is about 30 ns a note: the build makes a second pass, gathering every event,
+    then adding it in order, where 2.8.3 added each note as it closed.
+  - The second pass is what keeps several tracks linear. 16 tracks × 3,000 notes and CCs
+    went from 38 s to 0.14 s (`tests/smf.tcyr` asserts under 1 s).
+  - Two cuts brought the cost down from 13%: fetching each track's tempo map once, not
+    per event, and skipping the order vec when a list is already sorted.
+
+The two lenient rows are new in 2.9.0, so they have no A/B. Each figure is the minimum of
+two runs at a load average of about 1.5:
+
+| row | 2.9.0 |
+|-----|------:|
+| `smf lenient 10k ev` (a valid file) | 721 µs |
+| `smf salvage 10k ev` (a velocity byte of 0xE4 at the first note) | 725 µs |
+
+- **A valid file reads leniently at the cost of a plain parse,** in one strict pass. A
+  first version checked strictly and then parsed, at 1.10 ms.
+- **A broken file costs one more pass,** but its strict attempt stops at the fault. Here
+  that is the first note, so the cost is about one parse.
+
 ## 2.8.3 — the 2.8.x close-out sweep (A/B, no new rows)
 
 The sweep put code on two hot paths:

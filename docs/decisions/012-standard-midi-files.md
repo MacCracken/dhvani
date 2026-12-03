@@ -156,14 +156,16 @@ Building them turned up two more changes, to the reader's meta rule and the clip
   - mido (Python, main d261ee4). Its `clip=True` option is the model for data bytes
     over 127.
 - **A file the strict reader accepts reads exactly as strict reads it, with no repairs.**
-  Lenient reading tries the strict reader first. So a valid file never changes under it:
-  bytes after the declared tracks stay ignored, even another MTrk chunk.
+  Lenient reading tries the strict parse first, which is all a valid file costs. So a
+  valid file never changes under it: bytes after the declared tracks stay ignored, even
+  another MTrk chunk. For a broken file, what the strict attempt built before the fault
+  is left to the allocator.
 - **A file it refuses is salvaged:**
   - **Format.** A format past 2 reads as format 1, as the spec allows ("may still read
     other MTrk chunks it finds … as format 1 or 2"). So does format 0 with several
     tracks.
   - **Tracks.** Every MTrk chunk to the end of the bytes is read, however many the header
-    declares.
+    declares, up to the 65,535 a header can count, so the result can be written.
   - **Chunk length.** An MTrk chunk whose length runs past the end is the rest of the
     bytes. An alien chunk past the end just ends the walk.
   - **A track ends at an event it cannot read,** and keeps the events before it. That
@@ -243,6 +245,9 @@ Building them turned up two more changes, to the reader's meta rule and the clip
   - Answering from track 0, or from a merge, would be a guess.
   - An SMPTE division is still answered: its ticks are absolute time for every track.
 - **`to_clip` times each track through its own map.**
+- **A stale map is rebuilt from scratch.** Since nothing removes an event, re-adding every
+  tempo into the old map would give the same map, so mutation testing cannot tell the
+  truncation is there. It stays so that a rebuild never depends on that.
 - **`track_to_clip(t, sample_rate, name)` is new:**
   - one track alone, with the duration at its last tick;
   - one lane per track for a format-1 import, or one pattern of a format-2 file.
@@ -286,3 +291,5 @@ Building them turned up two more changes, to the reader's meta rule and the clip
     interleave: 16 tracks × 3,000 notes and CCs took 38 s, and now take 0.14 s.
   - `vec_sort_by` is an introsort, not stable, so the sort is dhvani's own, and an
     already-ordered list costs one pass.
+  - On one track it costs about 8% more than 2.5.0's direct insert (`BENCHMARKS.md`,
+    2.9.0): a second pass over the gathered events, the price of staying linear.

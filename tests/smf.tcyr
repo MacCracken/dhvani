@@ -891,7 +891,9 @@ while (f1_k < 2000) {
     if (dhvani_smf_track_frame_to_tick(f1, 1, f1_k * 41, 44100) != dhvani_smf_frame_to_tick(f1, f1_k * 41, 44100)) {
         f1_bad = f1_bad + 1;
     }
-    if (dhvani_smf_track_tick_to_seconds(f1, 0, f1_tk) != dhvani_smf_tick_to_seconds(f1, f1_tk)) { f1_bad = f1_bad + 1; }
+    if (dhvani_smf_track_tick_to_seconds(f1, 0, f1_tk) != dhvani_smf_tick_to_seconds(f1, f1_tk)) {
+        f1_bad = f1_bad + 1;
+    }
     f1_k = f1_k + 1;
 }
 assert_eq(f1_bad, 0, "format 1: every track form equals the file form, bit for bit");
@@ -1039,8 +1041,9 @@ assert_eq(dhvani_smf_track_len(lr, 0), 3, "note-on, text, note-on at velocity 0"
 assert_eq(dhvani_smf_event_status(dhvani_smf_event(lr, 0, 2)), 0x90, "the status carried over the meta");
 assert_eq(dhvani_smf_repairs(lr) * 10 + dhvani_smf_repair_count(lr), DH_SMF_FIX_RUNNING * 10 + 1, "FIX_RUNNING, once");
 var lr2 = lpt("00 C5 05 00 F0 01 F7 00 07");
-assert_eq(dhvani_smf_event_data1(dhvani_smf_event(lr2, 0, 2)) * 1000 + dhvani_smf_event_status(dhvani_smf_event(lr2, 0, 2)),
-  7000 + 0xC5, "after a sysex: program 7 on C5");
+var lr2e = dhvani_smf_event(lr2, 0, 2);
+assert_eq(dhvani_smf_event_data1(lr2e) * 1000 + dhvani_smf_event_status(lr2e), 7000 + 0xC5,
+  "after a sysex: program 7 on C5");
 # a data byte over 127 reads as 127 (each one a repair)
 var ldb = lpt("00 90 3C C0");
 assert_eq(dhvani_smf_event_data2(dhvani_smf_event(ldb, 0, 0)), 127, "velocity 0xC0 -> 127");
@@ -1137,6 +1140,17 @@ assert_eq(DhNoteEvent_velocity(vec_get(dhvani_midi_clip_notes(lcl), 0)), 127, "a
 var lli = dhvani_smf_parse_lenient(trk(lim_hex));
 assert_eq(dhvani_smf_track_len(lli, 0), 4097, "ticks past 2^40: the 4097 events below kept");
 assert_eq(dhvani_smf_repairs(lli), DH_SMF_FIX_CUT, "FIX_CUT");
+# at most 65535 tracks, the most a header can count: a broken first track, then 65535 more
+# MTrk chunks, salvages 65535 tracks, and the file writes (with them all it could not)
+var lmx_n = 65535 * 12;
+var lmx_p = alloc(lmx_n + 1);
+var lmx_e = hx(TRK_EOT);
+var lmx_i = 0;
+while (lmx_i < lmx_n) { store8(lmx_p + lmx_i, load8(str_data(lmx_e) + lmx_i % 12)); lmx_i = lmx_i + 1; }
+var lmx = dhvani_smf_parse_lenient(cat(hdr(1, 1, 96), cat(hx("4D54726B 00000003 00903C"), str_new(lmx_p, lmx_n))));
+assert_eq(dhvani_smf_num_tracks(lmx), 65535, "65536 MTrk chunks: the first 65535 read");
+assert_eq(dhvani_smf_repairs(lmx), DH_SMF_FIX_CUT | DH_SMF_FIX_TRACKS, "the cut and the count");
+assert_eq(dhvani_smf_check(dhvani_smf_write(lmx)), DH_SMF_OK, "and it writes a valid file");
 # the names
 assert_streq(dhvani_smf_repair_name(DH_SMF_FIX_DATA), "data byte over 127 read as 127", "repair_name");
 var ln_ok = 1;

@@ -26,7 +26,10 @@
     its program change;
   - `to_clip` orders simultaneous notes by their note-ons and builds the clip by stable
     sort: 16 tracks × 3,000 notes took 38 s, and take 0.14 s.
-- @STATE_TESTS@
+- +223 assertions (smf +164, midi +59). 68 mutants: 66 caught, 2 equivalent (redundant
+  tick checks removed; a map rebuild's truncation kept). Parse and write are within noise
+  of 2.8.3; `to_clip` on one track costs 8% more (its second pass), lenient reading of a
+  valid file costs one parse.
 
 **2.8.3** — **The 2.8.x close-out: a P(-1) sweep** (ADRs 003, 005, 009, 010, 011, 017,
 018, 019 amended), the last release of the 2.8.x live-path line.
@@ -458,6 +461,9 @@ externalized from the dist like the Wave F siblings; stdlib gained only `hashmap
 (the dictionary `map_*`) — not `mmap`/`bayan` (unreachable, DCE-prune). Parity `tests/g2p.tcyr` (14 one-for-one) +
 `tests/bundle_g2p.tcyr`. **Full CI suite: 1692 assertions across 64 top-level
 suites, all green on 6.4.12** (+ `tests/hw/device.tcyr`, HW-gated, excluded from CI).
+**As of 2.9.0: 80 suites green on 6.7.18**: 5,062 assertions headless (the CI shape).
+- New since 2.8.3, +223: smf +164 (330), midi +59 (152).
+
 **As of 2.8.3: 80 suites green on 6.7.18**: 4,839 assertions headless (the CI shape).
 - New since 2.8.2, in `sweep_2_8_3` groups, +205:
   - stretch_rt +26 (114), graph_nodes +25 (98), multiband +21 (206), resample_mp +20
@@ -588,8 +594,8 @@ Per-module parity ledger + conventions: [`port-audit.md`](port-audit.md).
 
 One `tests/<module>.tcyr` per ported module, each Rust `#[test]` ported one-for-one
 (serde round-trip + Display tests dropped), plus the integration / dsp-reference /
-proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **79 suites, 4,496
-assertions headless** (4,372 at 2.8.0, 4,306 at 2.7.2, 4,165 at 2.7.1, 4,153 at 2.7.0, 4,137 at 2.6.3, 4,005 at 2.6.2, 3,911 at 2.6.1, 3,809 at 2.6.0, 3,715 at 2.5.3, 3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
+proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **80 suites, 5,062
+assertions headless** (4,839 at 2.8.3, 4,634 at 2.8.2, 4,523 at 2.8.1, 4,372 at 2.8.0, 4,306 at 2.7.2, 4,165 at 2.7.1, 4,153 at 2.7.0, 4,137 at 2.6.3, 4,005 at 2.6.2, 3,911 at 2.6.1, 3,809 at 2.6.0, 3,715 at 2.5.3, 3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
 tests, dropped while only the scalar path existed, are ported since 2.3.2.
 
 ## Next

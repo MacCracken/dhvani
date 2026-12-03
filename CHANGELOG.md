@@ -20,7 +20,7 @@ metas longer than defined, and simultaneous notes came back from a round trip re
 
 No dependency or toolchain change (cyrius 6.7.18).
 
-**80 suites, @TOTAL@ assertions, all green headless** (2.8.3: 80 / 4,839).
+**80 suites, 5,062 assertions, all green headless** (2.8.3: 80 / 4,839).
 
 ### Added — a lenient reader (ADR 012)
 
@@ -32,7 +32,8 @@ No dependency or toolchain change (cyrius 6.7.18).
   first event it cannot read, and keeps the events before it. The smaller faults are
   repaired in place:
   - A format past 2, or format 0 with several tracks, reads as format 1.
-  - Every MTrk chunk is read, however many the header declares.
+  - Every MTrk chunk is read, however many the header declares, up to the 65,535 a
+    header can count.
   - A chunk whose length runs past the end is the rest of the bytes.
   - Running status carries over a meta, sysex or system-common event.
   - A data byte ≥ 0x80 reads as 127, as mido's `clip` does.
@@ -47,7 +48,7 @@ No dependency or toolchain change (cyrius 6.7.18).
   - A file read strictly, or built, reports 0.
 - **A salvaged file is an ordinary file object.** It converts to a clip, and `write()` of
   it reads back strictly with the same events.
-- **Tested against midly and mido.** The two readers were read from source, not run.
+- **Modelled on midly and mido,** whose sources were read, not run.
   - Every prefix of a valid file salvages exactly the whole events before its cut.
   - Of the 3,000 random mutants the strict reader is tested on, 1,217 it refuses are
     salvaged, and every salvage writes a strictly valid file.
@@ -110,9 +111,41 @@ No dependency or toolchain change (cyrius 6.7.18).
 - **`to_clip` was quadratic on files with several tracks.** It inserted each event into
   the clip's sorted vecs, and interleaved tracks insert mid-vec. 16 tracks × 3,000 notes
   and CCs took 38 s; one stable merge sort per kind now takes 0.14 s.
+
 ### Tests
 
-- @TESTS@
+- **+223 assertions:**
+  - `tests/smf.tcyr` +164 (330), in three groups (`clip_messages_2_9_0`,
+    `track_tempo_2_9_0`, `lenient_2_9_0`); one pin changed: an end of track of length 1
+    now reads;
+  - `tests/midi.tcyr` +59 (152), in `clip_messages_2_9_0`.
+- **On the 2.8.3 sources:**
+  - the format-2 tempo test's note lasts 36,000 frames instead of 48,000;
+  - the multi-track `to_clip` test takes 38 s against its 1 s bound;
+  - the shared-tick order test finds the CCs after the note-ons.
+  The other new groups need API 2.8.3 does not have.
+- **Mutation check: 68 mutants, 66 caught, 2 equivalent.**
+  - Six were caught by a crash rather than a failed assertion, each on a path the mutant
+    broke.
+  - **The upfront tick checks in `from_clip`:** `add_channel` / `add_meta` refuse the same
+    ticks, and `from_clip` fails on that. The checks are removed, for notes and CCs too.
+  - **The truncation before a format-2 tempo map is rebuilt:** nothing removes an event,
+    and re-adding the same tempos replaces them in place, so the rebuilt map is the same.
+    It is kept so a rebuild stays from scratch.
+  - Changes made after the run were re-checked by hand, and each is caught:
+    - the 65,535-track cap fails its test without the cap;
+    - the one-pass lenient parse fails the strict-first test without its strict pass;
+    - the sorted-list shortcut and the per-track map fetch in `to_clip` each fail a test
+      when broken.
+
+### Bench
+
+- **`smf parse` and `smf write`** are within noise of 2.8.3 in an interleaved A/B.
+- **`to_clip` on one track costs 8% more** (the new `smf to_clip 10k ev` row: 1.85 ms
+  against 1.70). The build gathers every event and then adds it in order, a second pass
+  that keeps several tracks linear: 38 s became 0.14 s.
+- **New rows:** `smf lenient 10k ev`, 721 µs for a valid file (one strict pass, the cost
+  of a parse), and `smf salvage 10k ev`, 725 µs (`BENCHMARKS.md`, 2.9.0).
 
 ## [2.8.3] — the 2.8.x close-out: a P(-1) sweep; a pitch raise glides in, a bypass restarts cleanly
 

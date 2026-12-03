@@ -351,12 +351,12 @@ fn main() {
     _smfb = dhvani_smf_write(smf);
     _smfp = dhvani_smf_parse(_smfb);
     # header 14, MTrk header 8, tempo meta 7, then delta 00, 90, key, velocity: byte 32
-    var sxn = str_len(_smfb);
-    var sxp = alloc(sxn + 1);
-    var sxi = 0;
-    while (sxi < sxn) { store8(sxp + sxi, load8(str_data(_smfb) + sxi)); sxi = sxi + 1; }
-    store8(sxp + 32, 0xE4);
-    _smfx = str_new(sxp, sxn);
+    var smxn = str_len(_smfb);
+    var smxp = alloc(smxn + 1);
+    var smxi = 0;
+    while (smxi < smxn) { store8(smxp + smxi, load8(str_data(_smfb) + smxi)); smxi = smxi + 1; }
+    store8(smxp + 32, 0xE4);
+    _smfx = str_new(smxp, smxn);
     _syc = dhvani_clock_with_tempo(48000, 133.0);
     dhvani_clock_start(_syc);
     _syo = vec_new();
