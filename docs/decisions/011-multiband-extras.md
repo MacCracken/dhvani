@@ -2,7 +2,8 @@
 
 ## Status
 **Accepted** (2026-12-01, 2.4.3). **Amended in 2.8.1:** a low-delay FIR crossover,
-`new_low_delay()`, in place of the planned minimum-phase one. This amends ADR 007, and closes the 2.4.x "Advanced
+`new_low_delay()`, in place of the planned minimum-phase one. **Amended in 2.8.2:** the
+graph node in that mode, and its latency while bypassed. This amends ADR 007, and closes the 2.4.x "Advanced
 DSP" line (`roadmap.md`). There is no rust-old oracle. The references are the 2.4.2
 module itself (the IIR path must not move a bit) and analytic properties: telescoping
 bands, symmetric impulse responses, and self-keying equal to plain processing.
@@ -160,3 +161,12 @@ shared allpasses.
 **Mutation check:** 12 mutants (the window's two halves, the delay line's length, the
 centre kept through the sidechain, redesign and constructors, the bounds and the two
 predicates), all caught.
+
+## Amended in 2.8.2 (the node in the low-delay mode)
+
+- **The graph node is unchanged.** Its latency is fixed per instance, so the fixed field
+  is right; `set_crossovers` and `set_sample_rate` keep it.
+- **Bypassed, it reports latency 0** (ADR 019): the graph copies input 0 through it
+  undelayed.
+- `tests/graph_nodes.tcyr` runs it in the 2.8.1 low-delay mode (delay 127: latency 383)
+  against the compressor itself, bit for bit.

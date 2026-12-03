@@ -138,3 +138,17 @@ calls per tap.
   sample itself.
 - **`dh_str_build`** is `new()` without the 768 kHz cap on the rate, for the offline calls,
   which take any rate ≥ 1. `new()` keeps the cap.
+
+## Amended in 2.8.2 (a graph node)
+
+ADR 019 has the detail.
+- **`dhvani_stretcher_graph_node(st)`** wraps a stretcher at stretch 1 as a real-time
+  pitch-shift node. It primes the stretcher on the first block (and the first after a
+  reset), so the output starts aligned.
+- **Its latency is frames in minus frames out**, which at stretch 1 is exactly how late
+  the output is. Pitch changes keep it: `latency_frames()` is an upper bound, and the
+  delay primed in was enough after every change measured (±24 semitones). A reset
+  re-primes at the latency of that moment.
+- **`dhvani_stretcher_is_drained()`** (new) is 1 after `finish()` once every output frame
+  has been pulled. The node drains the tail after `finish()` and reports itself finished
+  then.

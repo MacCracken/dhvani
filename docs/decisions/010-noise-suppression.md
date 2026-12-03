@@ -96,3 +96,10 @@ suppressor that:
   - A frame with any bin at the cap, or a NaN, now skips the tracker; it still gets a gain
     of about 1.
   - The stream after the spike matches the clean stream's within 0.5 dB.
+
+## Amended in 2.8.2 (a graph node)
+
+`dhvani_denoiser_graph_node(dn)` (ADR 019) wraps the denoiser. Its latency, asked live, is
+`latency_frames()` (window − 1), or 0 while `dhvani_denoiser_set_bypass()` has it bypassed,
+since that leaves buffers untouched. A compiled plan goes stale when the bypass is toggled.
+The node's output is the denoiser's, bit for bit.

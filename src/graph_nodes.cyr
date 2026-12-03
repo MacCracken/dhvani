@@ -1,0 +1,235 @@
+# graph_nodes.cyr -- graph-node forms of the streaming processors (2.8.2, ADR 019).
+# rust-old has no node forms of these. The reference for each node is its processor run
+# directly on the same blocks, which the node must equal bit for bit.
+# L3: deps graph + the processors it wraps (compressor, limiter, oversample, convolution,
+# denoise, stretch_rt). The multiband compressor's node stays in multiband.cyr (2.4.3).
+#
+# Each node wraps a processor the caller built and keeps: the node holds a pointer to it
+# and owns nothing else, so settings changed on the processor apply at the next cycle.
+#   - Compressor (plain, or keyed by input 1), limiter, saturator: no latency.
+#   - Convolution and denoiser: latency asked live (graph.cyr's latency query), so an IR
+#     loaded or emptied, or the denoiser's own bypass, shows at once.
+#   - Oversampler with its stage: the chain's whole-frame latency.
+#   - Real-time pitch shift: a stretcher at stretch 1. Its latency is the delay it has
+#     actually built up, set when it is primed.
+# Every node:
+#   - copies input 0 into its output and processes the output in place. With no input
+#     the output is silence (the graph processor zeroed it), and processing silence lets
+#     a latency tail drain;
+#   - passes input 0 through unprocessed when its processor refuses the block (wrong
+#     channel count), since a processor leaves a refused buffer untouched;
+#   - supports bypass, which copies input 0 through and reports latency 0 (graph.cyr);
+#   - relies on the graph processor zeroing its output before each call, as it does.
+#   - allocates nothing per cycle. The convolution node makes the channel state its
+#     processor would otherwise make on the first block.
+
+# input 0's samples into output (the common prefix; the graph processor has zeroed the
+# output, so a shorter input leaves the rest silent). No input: nothing to copy.
+fn dh_gn_input(inputs, output) {
+    if (vec_len(inputs) < 1) { return 0; }
+    var os = DhAudioBuffer_samples(output);
+    var is = DhAudioBuffer_samples(vec_get(inputs, 0));
+    var n = dh_imin(vec_len(os), vec_len(is));
+    var s = dh_vec_data(is);
+    var d = dh_vec_data(os);
+    var end = s + n * 8;
+    while (s < end) { store64(d, load64(s)); s = s + 8; d = d + 8; }
+    return 0;
+}
+
+# ---- no latency: compressor, limiter, saturator ----
+
+# the compressor node's process: input 0 compressed in place
+fn dh_gn_comp_process(state, inputs, output) {
+    dh_gn_input(inputs, output);
+    return dhvani_comp_process(state, output);
+}
+
+# keyed: input 1, when connected, is the detector's key (dhvani_comp_process_keyed)
+fn dh_gn_comp_keyed_process(state, inputs, output) {
+    dh_gn_input(inputs, output);
+    if (vec_len(inputs) >= 2) { return dhvani_comp_process_keyed(state, output, vec_get(inputs, 1)); }
+    return dhvani_comp_process(state, output);
+}
+
+# the limiter node's process: input 0 limited in place
+fn dh_gn_lim_process(state, inputs, output) {
+    dh_gn_input(inputs, output);
+    return dhvani_lim_process(state, output);
+}
+
+# the saturator node's process: input 0 saturated in place
+fn dh_gn_sat_process(state, inputs, output) {
+    dh_gn_input(inputs, output);
+    return dhvani_saturator_process(state, output);
+}
+
+# comp_graph_node(comp) -- a node around a compressor: one input, latency 0. 0 for a null
+# compressor.
+#must_use
+fn dhvani_comp_graph_node(comp) {
+    if (comp == 0) { return 0; }
+    return dhvani_graph_node_new(&dh_gn_comp_process, comp, 1, 1, 0, 0, 1, 0, "compressor");
+}
+
+# comp_graph_node_keyed(comp) -- a compressor node with a sidechain: input 0 is the signal
+# and input 1 the key its detector follows (dhvani_comp_process_keyed), so connect the
+# signal first. With no key connected the node compresses on the signal itself. Latency 0.
+# 0 for a null compressor.
+#must_use
+fn dhvani_comp_graph_node_keyed(comp) {
+    if (comp == 0) { return 0; }
+    return dhvani_graph_node_new(&dh_gn_comp_keyed_process, comp, 2, 1, 0, 0, 1, 0, "keyed compressor");
+}
+
+# lim_graph_node(lim) -- a node around an envelope limiter: one input, latency 0. 0 for a
+# null limiter.
+#must_use
+fn dhvani_lim_graph_node(lim) {
+    if (lim == 0) { return 0; }
+    return dhvani_graph_node_new(&dh_gn_lim_process, lim, 1, 1, 0, 0, 1, 0, "limiter");
+}
+
+# saturator_graph_node(sat) -- a node around a saturator: one input, latency 0. Run at the
+# base rate it aliases; put it inside an oversampler node instead
+# (dhvani_oversampler_graph_node(os, &dhvani_saturator_process, sat)). 0 for a null
+# saturator.
+#must_use
+fn dhvani_saturator_graph_node(sat) {
+    if (sat == 0) { return 0; }
+    return dhvani_graph_node_new(&dh_gn_sat_process, sat, 1, 1, 0, 0, 1, 0, "saturator");
+}
+
+# ---- convolution ----
+
+# the convolution node's process: input 0 through the reverb in place
+fn dh_gn_conv_process(state, inputs, output) {
+    dh_gn_input(inputs, output);
+    return dhvani_conv_process(state, output);
+}
+
+# conv_graph_node(conv, channels) -- a node around a convolution reverb, for a graph of
+# `channels` channels. Its latency is dhvani_conv_latency_frames(), asked live: one block
+# with an IR loaded, 0 with an empty one, so dhvani_conv_set_ir() can make a plan stale.
+# The constructor makes the per-channel state process() would make on the first block, so
+# no cycle allocates; a channel count different from the reverb's last restarts it from
+# silence, as process() would. 0 for a null reverb, or channels < 1 or too many to
+# allocate.
+#must_use
+fn dhvani_conv_graph_node(conv, channels) {
+    if (conv == 0) { return 0; }
+    if (channels < 1) { return 0; }
+    if (channels > VEC_CAP_MAX / DhConvolutionReverb_fft_size(conv)) { return 0; }
+    dhvani_conv_ensure_channels(conv, channels);
+    var node = dhvani_graph_node_new(&dh_gn_conv_process, conv, 1, 1, 0, 0, 1, dhvani_conv_latency_frames(conv),
+      "convolution");
+    dhvani_graph_node_set_latency_query(node, &dhvani_conv_latency_frames);
+    return node;
+}
+
+# ---- denoiser ----
+
+# the denoiser node's process: input 0 cleaned in place
+fn dh_gn_dn_process(state, inputs, output) {
+    dh_gn_input(inputs, output);
+    return dhvani_denoiser_process(state, output);
+}
+
+# the denoiser's delay now: N - 1, or 0 while its own bypass leaves buffers untouched
+fn dh_gn_dn_latency(dn) {
+    if (dhvani_denoiser_is_bypassed(dn) == 1) { return 0; }
+    return dhvani_denoiser_latency_frames(dn);
+}
+
+# denoiser_graph_node(dn) -- a node around a streaming denoiser. Its latency, asked live,
+# is latency_frames() (window - 1), or 0 while dhvani_denoiser_set_bypass() has it
+# bypassed, since that leaves buffers untouched. The graph's channel count must be the
+# denoiser's. 0 for a null denoiser.
+#must_use
+fn dhvani_denoiser_graph_node(dn) {
+    if (dn == 0) { return 0; }
+    var node = dhvani_graph_node_new(&dh_gn_dn_process, dn, 1, 1, 0, 0, 1, dh_gn_dn_latency(dn), "denoiser");
+    dhvani_graph_node_set_latency_query(node, &dh_gn_dn_latency);
+    return node;
+}
+
+# ---- oversampler with its stage ----
+
+#derive(accessors)
+struct DhOsNode { os; fp; st; }
+
+# the oversampler node's process: input 0 through up, the stage and down, in place
+fn dh_gn_os_process(state, inputs, output) {
+    dh_gn_input(inputs, output);
+    return dhvani_oversampler_process(DhOsNode_os(state), output, DhOsNode_fp(state), DhOsNode_st(state));
+}
+
+# the oversampler node's latency: the chain's latency_frames()
+fn dh_gn_os_latency(state) { return dhvani_oversampler_latency_frames(DhOsNode_os(state)); }
+
+# oversampler_graph_node(os, fp, state) -- a node that runs each block through the
+# oversampler with fp(state, top) in the middle, as dhvani_oversampler_process() does:
+# linear or minimum phase, 2x or 4x, any graph block size. fp has the signature of
+# dhvani_lim_process(self, buf) and runs at factor x the rate; 0 runs the filters alone.
+# Its latency is the oversampler's latency_frames() (for the minimum-phase chain, its DC
+# delay rounded). The graph's channel count must be the oversampler's. 0 for a null
+# oversampler.
+#must_use
+fn dhvani_oversampler_graph_node(os, fp, state) {
+    if (os == 0) { return 0; }
+    var s = alloc(sizeof(DhOsNode));
+    if (s == 0) { return 0; }
+    DhOsNode_set_os(s, os);
+    DhOsNode_set_fp(s, fp);
+    DhOsNode_set_st(s, state);
+    var node = dhvani_graph_node_new(&dh_gn_os_process, s, 1, 1, 0, 0, 1, dh_gn_os_latency(s), "oversampler");
+    dhvani_graph_node_set_latency_query(node, &dh_gn_os_latency);
+    return node;
+}
+
+# ---- real-time pitch shift ----
+
+# Running: prime a fresh stretcher (so the output starts aligned, not with gaps), then
+# process(). After finish(): ignore the input and pull the tail into the output the graph
+# processor zeroed, so silence follows it.
+fn dh_gn_pitch_process(st, inputs, output) {
+    if (dhvani_stretcher_is_finished(st) == 1) { return dhvani_stretcher_pull(st, output); }
+    dh_gn_input(inputs, output);
+    if (dhvani_stretcher_frames_in(st) == 0) { dhvani_stretcher_prime(st); }
+    return dhvani_stretcher_process(st, output);
+}
+
+# the delay the node has built up: frames in - frames out (prime's silence included).
+# Before the first block, the delay priming will give.
+fn dh_gn_pitch_latency(st) {
+    var fin = dhvani_stretcher_frames_in(st);
+    if (fin == 0) { return dhvani_stretcher_latency_frames(st); }
+    return fin - dhvani_stretcher_frames_out(st);
+}
+
+# stretcher_graph_node(st) -- a real-time pitch-shift node around a stretcher at stretch 1
+# (the pitch moves with dhvani_stretcher_set_pitch / set_pitch_semitones).
+# - A fresh or reset stretcher is primed on its first block, so the output is the input
+#   pitch-shifted and delayed by latency_frames() of that moment.
+# - The node's latency, asked live, is that delay as it stands: frames in minus frames out,
+#   which at stretch 1 is exactly how late the output is. Pitch changes keep it, since
+#   latency_frames() is an upper bound and the lookahead priming gave was enough in every
+#   case measured (+24 to -24 semitones). Were a change ever to need more, the next block
+#   would come up short, the gap would be silence, and the lag would grow by it, as the
+#   reported latency would show. A reset re-primes at the latency of that moment.
+# - After dhvani_stretcher_finish() the node ignores its input, pulls the tail and then
+#   silence, and is finished once the tail is drained (dhvani_stretcher_is_drained).
+# - A stretch other than 1, set later, makes process() refuse, so input 0 passes through.
+# 0 for a null stretcher, one not at stretch 1, or one already finished. The graph's
+# channel count must be the stretcher's.
+#must_use
+fn dhvani_stretcher_graph_node(st) {
+    if (st == 0) { return 0; }
+    if (f64_eq(dhvani_stretcher_stretch(st), 1.0) == 0) { return 0; }
+    if (dhvani_stretcher_is_finished(st) == 1) { return 0; }
+    var node = dhvani_graph_node_new(&dh_gn_pitch_process, st, 1, 1, 0, 0, 1, dh_gn_pitch_latency(st),
+      "pitch shift");
+    dhvani_graph_node_set_latency_query(node, &dh_gn_pitch_latency);
+    dhvani_graph_node_set_finished_query(node, &dhvani_stretcher_is_drained);
+    return node;
+}

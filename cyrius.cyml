@@ -80,6 +80,7 @@ modules = [
     "src/sysex.cyr",            # 2.5.2: SysEx framing, UMP SysEx7 / SysEx8 (midi_v2)
     "src/translate.cyr",
     "src/graph.cyr",
+    "src/graph_nodes.cyr",      # 2.8.2: graph-node forms of the streaming processors (graph + each processor)
     # L3/L4
     "src/graphic_eq.cyr",
     "src/key.cyr",

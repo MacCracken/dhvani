@@ -2,7 +2,7 @@
 
 ## Status
 **Accepted** (2026-12-01, 2.6.2). **Amended in 2.8.1:** a minimum-phase (IIR allpass) chain,
-`new_min_phase()`. This is the third item of the 2.6.x "Formats and sample
+`new_min_phase()`. **Amended in 2.8.2:** graph nodes for the oversampler and the saturator. This is the third item of the 2.6.x "Formats and sample
 rates" line (`roadmap.md`): a 2× / 4× oversampling wrapper for the nonlinear stages
 (limiter, saturation). rust-old has no oversampling, so there is no oracle. The filters
 are ADR 017's halfbands; the checks measure what oversampling is for.
@@ -108,7 +108,7 @@ max_block check).
   - minimum-phase (IIR allpass) halfbands for near-zero latency, at the cost of phase
     distortion;
   - 8× and beyond;
-  - a graph-node form of the wrapper.
+  - a graph-node form of the wrapper (built in 2.8.2, below).
 
 ## Amended in 2.6.3 (the 2.6.x close-out sweep)
 
@@ -186,3 +186,15 @@ latency". 2.8.1 builds them, as an item of the 2.8.x live-path line.
 ### Cost
 
 `BENCHMARKS.md`, 2.8.1: the IIR chain costs less than the FIR one at both factors.
+
+## Amended in 2.8.2 (graph nodes)
+
+ADR 019 has the detail.
+- **`dhvani_oversampler_graph_node(os, fp, state)`** runs each block through the
+  oversampler with fp(state, top) in the middle, as `dhvani_oversampler_process()` does.
+  Its latency is the chain's `latency_frames()`, linear or minimum phase.
+- **`dhvani_saturator_graph_node(sat)`** is the saturator alone, latency 0. At the base
+  rate it aliases, so the usual form is the saturator inside the oversampler node.
+- Both are checked against the processors run directly, bit for bit: 2× and 4×, linear
+  and minimum phase, with a saturator inside. Through the 2× linear chain an impulse comes
+  out 79 frames late, the latency the node reports.

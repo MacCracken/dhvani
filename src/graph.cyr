@@ -10,6 +10,11 @@
 #     process() call dispatches via fncall3(process_fp, state, inputs, output).
 #     Concrete node types (Generator/Gain/...) live in the test unit, exactly as
 #     they lived in `mod tests` in Rust.
+#   * Live node state (2.8.2). rust-old asks a node for latency_frames() and
+#     is_finished() each time. Here a node may carry query fn-ptrs for both,
+#     fp(state), asked each time the latency or the finished flag is read; without
+#     them the fixed fields answer. A bypassed node reports latency 0: the processor
+#     then copies input 0 through undelayed (ADR 019).
 #   * NodeId(u32) atomic counter -> module-level `var DH_GRAPH_NEXT_ID`.
 #   * HashMap<NodeId, _> -> parallel vecs (id-vec + value-vec) + linear scan.
 #     Those scans are compile-time / query-time only: compile() also assigns every
@@ -70,7 +75,19 @@ fn dh_graph_vec_insert(v, pos, val) {
 # ---- AudioNode (trait object -> fn-ptr node) ----
 
 #derive(accessors)
-struct DhGraphNode { process_fp; state; ninputs; noutputs; finished; bypassed; supports_byp; latency; name; }
+struct DhGraphNode {
+    process_fp;
+    state;
+    ninputs;
+    noutputs;
+    finished;
+    bypassed;
+    supports_byp;
+    latency;
+    name;
+    lat_fp;
+    fin_fp;
+}
 
 # Construct a node: process fn-ptr, opaque state, port counts, and the flags the
 # trait's default methods encode (finished / initial bypass / supports-bypass /
@@ -86,7 +103,29 @@ fn dhvani_graph_node_new(process_fp, state, ninputs, noutputs, finished, bypasse
     DhGraphNode_set_supports_byp(self, supports_byp);
     DhGraphNode_set_latency(self, latency);
     DhGraphNode_set_name(self, name);
+    DhGraphNode_set_lat_fp(self, 0);
+    DhGraphNode_set_fin_fp(self, 0);
     return self;
+}
+
+# set_latency_query(node, fp) -- report the latency live (2.8.2): fp(state) is asked each
+# time the node's latency is read, in place of the fixed latency given to node_new, as
+# rust-old asks AudioNode::latency_frames(). A negative answer reads as 0. fp 0 goes back to
+# the fixed value. Returns DHVANI_ERR_NONE, or DHVANI_ERR_INVALID_PARAMETER for a null node.
+fn dhvani_graph_node_set_latency_query(node, fp) {
+    if (node == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    DhGraphNode_set_lat_fp(node, fp);
+    return DHVANI_ERR_NONE;
+}
+
+# set_finished_query(node, fp) -- report the finished flag live (2.8.2): fp(state) is asked
+# each time, non-zero meaning finished, in place of the fixed flag given to node_new. fp 0
+# goes back to the fixed flag. Returns DHVANI_ERR_NONE, or DHVANI_ERR_INVALID_PARAMETER for
+# a null node.
+fn dhvani_graph_node_set_finished_query(node, fp) {
+    if (node == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    DhGraphNode_set_fin_fp(node, fp);
+    return DHVANI_ERR_NONE;
 }
 
 # node_name(node) -- the node's name / type identifier (as given to node_new).
@@ -95,14 +134,28 @@ fn dhvani_graph_node_name(node) { return DhGraphNode_name(node); }
 fn dhvani_graph_node_num_inputs(node) { return DhGraphNode_ninputs(node); }
 # node_num_outputs(node) -- number of output ports.
 fn dhvani_graph_node_num_outputs(node) { return DhGraphNode_noutputs(node); }
-# node_is_finished(node) -- 1 if the node has finished producing output (the flag
-# given to node_new), else 0.
-fn dhvani_graph_node_is_finished(node) { return DhGraphNode_finished(node); }
+# node_is_finished(node) -- 1 if the node has finished producing output, else 0: its
+# finished query's answer when it has one, else the flag given to node_new.
+fn dhvani_graph_node_is_finished(node) {
+    var fp = DhGraphNode_fin_fp(node);
+    if (fp == 0) { return DhGraphNode_finished(node); }
+    if (fncall1(fp, DhGraphNode_state(node)) != 0) { return 1; }
+    return 0;
+}
 # node_is_bypassed(node) -- 1 if bypassed (the processor then copies the first input to
 # the output instead of calling process), else 0.
 fn dhvani_graph_node_is_bypassed(node) { return DhGraphNode_bypassed(node); }
-# node_latency(node) -- the node's latency in frames (used for latency compensation).
-fn dhvani_graph_node_latency(node) { return DhGraphNode_latency(node); }
+# node_latency(node) -- the node's latency in frames now (used for latency compensation):
+# its latency query's answer when it has one, else the latency given to node_new, and 0
+# while the node is bypassed, since the processor then copies input 0 through undelayed.
+fn dhvani_graph_node_latency(node) {
+    if (DhGraphNode_bypassed(node) == 1) { return 0; }
+    var fp = DhGraphNode_lat_fp(node);
+    if (fp == 0) { return DhGraphNode_latency(node); }
+    var l = fncall1(fp, DhGraphNode_state(node));
+    if (l < 0) { return 0; }
+    return l;
+}
 
 # process(): dispatch through the stored fn-ptr. inputs = vec of buffer ptrs
 # (read-only -- see NODE INPUT CONTRACT), output = a buffer ptr. The concrete fn
@@ -330,8 +383,10 @@ fn dh_compute_levels(order, im_ids, im_lists) {
 # order/levels/node table/input_map/latency_comp mirror rust-old's fields.
 # Render-path tables, one entry per DENSE SLOT (slot p = order position p):
 #   ord_nodes[p] = node ptr; ord_preds[p] = vec of predecessor SLOTS in
-#   input_map order, or 0 (no input_map entry). total_lat = total_latency(),
-#   computed once here (node latency is a fixed per-node field).
+#   input_map order, or 0 (no input_map entry); ord_lat[p] = that node's latency as
+#   compile read it. total_lat = total_latency(), computed once here from those, so
+#   it and the compensation delays hold until a recompile (dhvani_plan_is_stale says
+#   when a node's latency has moved since).
 #derive(accessors)
 struct DhExecPlan {
     order;
@@ -344,6 +399,7 @@ struct DhExecPlan {
     lc_vals;
     ord_nodes;
     ord_preds;
+    ord_lat;
     total_lat;
 }
 
@@ -400,16 +456,19 @@ fn dhvani_graph_compile(self) {
 
     # path_latency: accumulated latency along the longest input path + own.
     # Its max is total_latency() (rust-old recomputes the same pass per call).
+    # Each node's latency is read once, here, and kept per slot (ord_lat).
     var pl_ids = vec_new();
     var pl_vals = vec_new();
     var total_lat = 0;
     var no = vec_len(order);
+    var ord_lat = dh_vec_zeros(no);
     var oi = 0;
     while (oi < no) {
         var id = vec_get(order, oi);
         var node = dh_plan_node2(node_ids, node_ptrs, id);
         var own = 0;
         if (node != 0) { own = dhvani_graph_node_latency(node); }
+        vec_set(ord_lat, oi, own);
         var input_max = 0;
         var imi = dh_graph_find(im_ids, id);
         if (imi >= 0) {
@@ -508,6 +567,7 @@ fn dhvani_graph_compile(self) {
     DhExecPlan_set_lc_vals(plan, lc_vals);
     DhExecPlan_set_ord_nodes(plan, ord_nodes);
     DhExecPlan_set_ord_preds(plan, ord_preds);
+    DhExecPlan_set_ord_lat(plan, ord_lat);
     DhExecPlan_set_total_lat(plan, total_lat);
     return plan;
 }
@@ -553,7 +613,9 @@ fn dhvani_plan_is_bypassed(plan, id) {
     return dhvani_graph_node_is_bypassed(node);
 }
 
-# latency_frames(plan, id) -- node `id`'s latency in frames; 0 if absent or for a 0 plan.
+# latency_frames(plan, id) -- node `id`'s latency in frames now, asked of the node as
+# rust-old does; 0 if absent or for a 0 plan. total_latency and compensation_delay are the
+# compile-time ones: dhvani_plan_is_stale says when the two disagree.
 fn dhvani_plan_latency_frames(plan, id) {
     if (plan == 0) { return 0; }
     var node = dh_plan_node(plan, id);
@@ -567,6 +629,28 @@ fn dhvani_plan_compensation_delay(plan, id) {
     var idx = dh_graph_find(DhExecPlan_lc_ids(plan), id);
     if (idx < 0) { return 0; }
     return vec_get(DhExecPlan_lc_vals(plan), idx);
+}
+
+# is_stale(plan) -- 1 when some node's latency now differs from the latency compile read
+# (a setting moved it, or the node was bypassed or un-bypassed), so total_latency and the
+# compensation delays no longer match the graph: recompile and swap the new plan in. 0
+# otherwise, and for a 0 plan. It asks every node, so it is a control-rate call, not one
+# for the render path; it allocates nothing.
+#must_use
+fn dhvani_plan_is_stale(plan) {
+    if (plan == 0) { return 0; }
+    var nodes = DhExecPlan_ord_nodes(plan);
+    var lat = DhExecPlan_ord_lat(plan);
+    var n = vec_len(nodes);
+    var p = 0;
+    while (p < n) {
+        var node = vec_get(nodes, p);
+        if (node != 0) {
+            if (dhvani_graph_node_latency(node) != vec_get(lat, p)) { return 1; }
+        }
+        p = p + 1;
+    }
+    return 0;
 }
 
 # total pipeline latency = max accumulated path latency from source to sink.

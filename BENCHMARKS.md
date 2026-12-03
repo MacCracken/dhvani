@@ -132,6 +132,23 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.8.2 — graph-node forms (new rows)
+
+Two new `bench_dsp.bcyr` rows. They do the same work, through the graph and directly, each
+with its own processors. Both come from two full-file audit runs at a load average near 6.
+
+| row | what | 1st run | 2nd run |
+|-----|------|--------:|--------:|
+| `graph 4 nodes st 512` | one graph cycle: a source node, then compressor, limiter, 2× minimum-phase saturator and denoiser nodes, 512 stereo frames | 1.108 ms | 1.026 ms |
+| `direct 4 procs st 512` | the source's copy, then the same four processors called directly | 1.082 ms | 1.013 ms |
+
+- **The graph costs 13–26 µs a cycle over the direct calls**, 1.3–2.4%. That is the node
+  dispatch, each node's copy of input 0 into its output, and the processor zeroing each
+  output first.
+- A cycle allocates nothing (`tests/graph_nodes.tcyr` measures a chain of every node).
+- The four processors dominate: the 2× saturator is about 0.22 ms and the denoiser about
+  0.5 ms of the 1 ms.
+
 ## 2.8.1 — low-latency filter options (new rows)
 
 Five new `bench_dsp.bcyr` rows, each set against the linear-phase row for the same work.

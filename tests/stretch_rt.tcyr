@@ -421,15 +421,21 @@ test_group("finish_and_drain");
 var fd = dhvani_stretcher_new(1, SR, W, 1000);
 dhvani_stretcher_set_stretch(fd, 1.5);
 assert_eq(dhvani_stretcher_push(fd, noise_buf(1001, 1, SR)), 1001, "push 1001 frames");
+assert_eq(dhvani_stretcher_is_drained(fd), 0, "not drained before finish()");
 dhvani_stretcher_finish(fd);
+assert_eq(dhvani_stretcher_is_drained(fd), 0, "finished with the tail still to pull: not drained");
 assert_eq(dhvani_stretcher_is_finished(fd), 1, "finished");
 assert_eq(dhvani_stretcher_push(fd, noise_buf(10, 1, SR)), DHVANI_ERR_INVALID_PARAMETER, "push after finish");
 assert_eq(dhvani_stretcher_set_pitch(fd, 2.0), DHVANI_ERR_INVALID_PARAMETER, "set_pitch after finish");
 var fd_pb = dhvani_buffer_silence(1, 4000, SR);
 assert_eq(dhvani_stretcher_pull(fd, fd_pb), 1502, "drains round(1001 * 1.5) = 1502 frames");
+assert_eq(dhvani_stretcher_is_drained(fd), 1, "every frame pulled: drained (2.8.2)");
 assert_eq(dhvani_stretcher_pull(fd, fd_pb), 0, "then 0");
+dhvani_stretcher_reset(fd);
+assert_eq(dhvani_stretcher_is_drained(fd), 0, "reset: not drained");
 var fd_e = dhvani_stretcher_new(2, SR, W, 64);
 dhvani_stretcher_finish(fd_e);
+assert_eq(dhvani_stretcher_is_drained(fd_e), 1, "an empty stream is drained at finish()");
 assert_eq(dhvani_stretcher_pull(fd_e, dhvani_buffer_silence(2, 64, SR)), 0, "an empty stream drains to nothing");
 
 # ---- backpressure ----

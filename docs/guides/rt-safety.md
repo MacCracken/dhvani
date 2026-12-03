@@ -31,6 +31,7 @@ Cyrius runs a **free-less bump allocator**: an allocation is never reclaimed, so
 | `Oscillator` | `dsp::oscillator` | `sample()` — pure arithmetic |
 | `GainSmoother` | `dsp::gain_smoother` | `next()` — pure arithmetic |
 | `GraphProcessor` | `graph` | `process()`; a plan swap reuses the processor's buffers (2.3.3). `process_parallel` was not ported |
+| Graph nodes | `graph_nodes` (2.8.2) | Compressor (plain, keyed), limiter, saturator, convolution, denoiser, oversampler and pitch-shift nodes: 0 bytes per cycle. Build them off the RT thread; `dhvani_conv_graph_node(conv, channels)` makes the reverb's channel state up front |
 | `LevelMeter` | `meter` | `process()`, fixed state; read it with the scalar getters or `*_into` forms |
 | `Player` | `playback` | `dhvani_player_push()` / `dhvani_player_drain()` — packs into a reusable scratch, writes to a lock-free vani ring, zero bytes/block |
 | `Recorder` | `playback` | `dhvani_recorder_fill()` reads the device into a lock-free vani ring; `dhvani_recorder_read()` / `_read_into()` decode into reused storage (2.3.3). Zero bytes/block on both sides |
@@ -78,6 +79,12 @@ while (running) {
 For a graph render, compile the plan off the RT path (`compile()` allocates)
 and hand it over with the non-blocking swap handle; the RT `process()` is
 allocation-free and returns a reference to the processor's internal buffer.
+
+A compiled plan's total latency and compensation delays hold until a node's latency
+moves: an IR loaded or emptied, the denoiser's bypass, a re-primed pitch shift, or a node
+bypassed in the graph (which then reports 0). Poll `dhvani_plan_is_stale(plan)` at control
+rate (it allocates nothing), and when it says 1, compile again off the RT path and swap
+(2.8.2, ADR 019).
 
 ## Guidelines
 

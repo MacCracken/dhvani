@@ -14,7 +14,8 @@
 # in 2.6.2 (1x, 2x, 4x), the clock-follower, MPE Reset All Controllers and G.711 i16 rows
 # added in 2.7.1, the three streaming-resampler rows added in 2.8.0 and the two
 # minimum-phase oversampler, two low-latency resampler and one low-delay crossover rows
-# added in 2.8.1: drop those to run the file on an older tree. Inputs
+# added in 2.8.1, and the two graph-node rows added in 2.8.2: drop those to run the file
+# on an older tree. Inputs
 # are in-band sines so the in-place, repeated processing stays bounded. Links abaco +
 # the assembled bundle, as a consumer does.
 
@@ -85,6 +86,14 @@ var _os2 = 0;      # 2x oversampler, stereo, 512-frame blocks, GOOD
 var _os4 = 0;      # 4x
 var _om2 = 0;      # 2x minimum-phase (IIR) oversampler, the same shape (2.8.1)
 var _om4 = 0;      # 4x
+var _gsrc = 0;     # a 512-frame stereo sine block the graph rows start from (2.8.2)
+var _gproc = 0;    # a graph: source -> compressor -> limiter -> 2x min-phase saturator -> denoiser
+var _gwork = 0;    # the direct row's work block
+var _gc = 0;       # the direct row's compressor, limiter, oversampler, saturator, denoiser
+var _gl = 0;
+var _go = 0;
+var _gs = 0;
+var _gd = 0;
 
 # row: svf lowpass, 512 stereo
 fn b_svf()  { return dhvani_svf_process(_svf, _st512); }
@@ -240,6 +249,29 @@ fn b_satm2() { return dhvani_oversampler_process(_om2, _st512, &dhvani_saturator
 fn b_satm4() { return dhvani_oversampler_process(_om4, _st512, &dhvani_saturator_process, _sat); }
 # row: noise suppression, 512 stereo
 fn b_dn()   { return dhvani_denoiser_process(_dn, _st512); }
+# the graph rows' source node: the block in `state` copied into the output
+fn gsrc_process(state, inputs, output) {
+    var s = dh_vec_data(dhvani_buffer_samples(state));
+    var os = dhvani_buffer_samples(output);
+    var d = dh_vec_data(os);
+    var end = s + vec_len(os) * 8;
+    while (s < end) { store64(d, load64(s)); s = s + 8; d = d + 8; }
+    return 0;
+}
+# row: one graph cycle, source and four processor nodes, 512 stereo (2.8.2)
+fn b_gr4() { return dhvani_graph_proc_process(_gproc); }
+# row: the same work without the graph: the source's copy, then the four processors
+fn b_gd4() {
+    var s = dh_vec_data(dhvani_buffer_samples(_gsrc));
+    var ws = dhvani_buffer_samples(_gwork);
+    var d = dh_vec_data(ws);
+    var end = s + vec_len(ws) * 8;
+    while (s < end) { store64(d, load64(s)); s = s + 8; d = d + 8; }
+    dhvani_comp_process(_gc, _gwork);
+    dhvani_lim_process(_gl, _gwork);
+    dhvani_oversampler_process(_go, _gwork, &dhvani_saturator_process, _gs);
+    return dhvani_denoiser_process(_gd, _gwork);
+}
 # row: noise suppression, 1 s stereo
 fn b_dn1s() { return dhvani_denoiser_process(_dn, _st1s); }
 
@@ -368,6 +400,24 @@ fn main() {
     _os4 = dhvani_oversampler_new(4, 2, 512, DH_RESAMPLE_GOOD);
     _om2 = dhvani_oversampler_new_min_phase(2, 2, 512, DH_RESAMPLE_GOOD);
     _om4 = dhvani_oversampler_new_min_phase(4, 2, 512, DH_RESAMPLE_GOOD);
+    _gsrc = stereo_sine(512, 48000);
+    var gg = dhvani_graph_new();
+    dhvani_graph_add_node(gg, 1, dhvani_graph_node_new(&gsrc_process, _gsrc, 0, 1, 0, 0, 0, 0, "source"));
+    dhvani_graph_add_node(gg, 2, dhvani_comp_graph_node(dhvani_comp_new(dhvani_compparams_default(), 48000)));
+    dhvani_graph_add_node(gg, 3, dhvani_lim_graph_node(dhvani_lim_new(dhvani_limparams_default(), 48000)));
+    dhvani_graph_add_node(gg, 4, dhvani_oversampler_graph_node(dhvani_oversampler_new_min_phase(2, 2, 512,
+          DH_RESAMPLE_GOOD), &dhvani_saturator_process, dhvani_saturator_new(4.0)));
+    dhvani_graph_add_node(gg, 5, dhvani_denoiser_graph_node(dhvani_denoiser_new(2, 48000, 1024)));
+    var gi = 1;
+    while (gi < 5) { dhvani_graph_connect(gg, gi, gi + 1); gi = gi + 1; }
+    _gproc = dhvani_graph_proc_new(2, 48000, 512);
+    dhvani_swap_handle_swap(dhvani_graph_proc_swap_handle(_gproc), dhvani_graph_compile(gg));
+    _gwork = dhvani_buffer_silence(2, 512, 48000);
+    _gc = dhvani_comp_new(dhvani_compparams_default(), 48000);
+    _gl = dhvani_lim_new(dhvani_limparams_default(), 48000);
+    _go = dhvani_oversampler_new_min_phase(2, 2, 512, DH_RESAMPLE_GOOD);
+    _gs = dhvani_saturator_new(4.0);
+    _gd = dhvani_denoiser_new(2, 48000, 1024);
     var g7i = 0;
     while (g7i < 4096) {
         vec_push(_g7f, f64_mul(0.8, f64_sin(f64_div(f64_mul(F64_TAU, f64_from(g7i * 440)), 8000.0))));
@@ -429,6 +479,8 @@ fn main() {
     bench_block("sat 4x os stereo 512 ", &b_sat4, 2000);
     bench_block("sat 2x mp stereo 512 ", &b_satm2, 2000);
     bench_block("sat 4x mp stereo 512 ", &b_satm4, 2000);
+    bench_block("graph 4 nodes st 512 ", &b_gr4, 2000);
+    bench_block("direct 4 procs st 512", &b_gd4, 2000);
     return 0;
 }
 

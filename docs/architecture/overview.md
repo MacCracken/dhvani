@@ -85,7 +85,8 @@ src/
 ├── routing.cyr        Routing helpers
 ├── translate.cyr      MIDI 1.0 ↔ 2.0 conversion
 │   graph / meter
-├── graph.cyr          AudioNode, Graph, ExecutionPlan, GraphProcessor
+├── graph.cyr          AudioNode, Graph, ExecutionPlan, GraphProcessor; live node state, stale plans (2.8.2)
+├── graph_nodes.cyr    Graph-node forms of the streaming processors (2.8.2, ADR 019)
 ├── meter.cyr          PeakMeter, MeterBank (lock-free)
 │   device I/O layer  (vani/ALSA, no PipeWire)
 ├── capture.cyr        CaptureConfig, OutputConfig, AudioDevice descriptors

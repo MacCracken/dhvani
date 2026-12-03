@@ -27,6 +27,19 @@ Two mechanism details differ from the Rust decision below:
 
 ---
 
+## Amended in 2.8.2 (live node state)
+
+ADR 019 has the detail.
+- **Nodes answer live.** A node may carry latency and finished query functions, asked each
+  time, as rust-old asks its `AudioNode` methods. Without them its fixed fields answer.
+- **A bypassed node reports latency 0**, since the processor copies input 0 through it
+  undelayed.
+- **A plan says when it is stale.** `compile` keeps each node's latency as it read it.
+  `dhvani_plan_is_stale()` is 1 once a node's latency differs. The fix is this ADR's
+  route: compile off the render path and swap the new plan in.
+
+---
+
 ## Historical (Rust 1.x)
 
 ### Context

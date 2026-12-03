@@ -272,7 +272,8 @@ confirm the link.
 | `analysis/stft` | 262 | D | 4 | analysis, buffer, error | 4 per-frame scratch → preallocate. |
 | `analysis/chroma` | 139 | D | 4 | analysis, buffer | chromagram. |
 | `midi/translate` | 210 | E | 10 | midi | note/CC translation; no alloc. Up-scaling is min-center-max, not the oracle's bit replication (ADR 005). |
-| `graph` | 1174 | E | 21 | buffer | RT-safe node graph (largest module); 5 scratch to preallocate. See `docs/decisions/003-rt-safe-graph-design.md`. |
+| `graph` | 1174 | E | 21 | buffer | RT-safe node graph (largest module); 5 scratch to preallocate. See `docs/decisions/003-rt-safe-graph-design.md`. 2.8.2 (ADR 019): latency / finished asked live through optional query fns, a bypassed node reports latency 0 (ADR 005 divergence), `dhvani_plan_is_stale`. |
+| `graph_nodes` (new) | — | 2.8.2 | — | graph, compressor, limiter, oversample, convolution, denoise, stretch_rt | **Not a port**: ADR 019. Node forms of the compressor (plain, keyed), limiter, saturator, convolution, denoiser, oversampler with its stage and the real-time pitch shift; each equals its processor run directly, bit for bit; 0 bytes per cycle. |
 | `acoustics` | 467 | F | 9 | buffer, error, dsp, **goonj** | convolution reverb / FDN / ambisonics over goonj. |
 
 ### L3 — depend on L2

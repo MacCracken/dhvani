@@ -45,6 +45,14 @@ assert(spec != 0, "spectrum built");
 test_group("bundle_graph");
 var g = dhvani_graph_new();
 assert_eq(dhvani_graph_node_count(g), 0, "empty graph");
+var gn_dn = dhvani_denoiser_new(2, 48000, 512);
+dhvani_graph_add_node(g, 1, dhvani_denoiser_graph_node(gn_dn));
+dhvani_graph_add_node(g, 2, dhvani_comp_graph_node(dhvani_comp_new(dhvani_compparams_default(), 48000)));
+dhvani_graph_connect(g, 1, 2);
+var gp = dhvani_graph_compile(g);
+assert_eq(dhvani_plan_total_latency(gp), 511, "denoiser -> compressor nodes: latency 511 (2.8.2)");
+dhvani_denoiser_set_bypass(gn_dn, 1);
+assert_eq(dhvani_plan_is_stale(gp), 1, "the denoiser's bypass makes the plan stale (2.8.2)");
 
 # ---- midi (L0) ----
 test_group("bundle_midi");

@@ -654,6 +654,16 @@ fn dhvani_stretcher_frames_out(self) { return DhStretcher_out_total(self); }
 # is_finished() -- 1 after finish(), until reset().
 #must_use
 fn dhvani_stretcher_is_finished(self) { return DhStretcher_finished(self); }
+# is_drained() -- 1 after finish() once every output frame has been pulled (pull then
+# returns 0), until reset(); else 0. New in 2.8.2, for the graph node's finished flag. The
+# output limit is -1 until finish() sets it, and reset() puts it back.
+#must_use
+fn dhvani_stretcher_is_drained(self) {
+    var lim = DhStretcher_out_limit(self);
+    if (lim < 0) { return 0; }
+    if (DhStretcher_out_total(self) >= lim) { return 1; }
+    return 0;
+}
 
 # ---- the offline API (moved here from stretch.cyr in 2.7.0) ----
 #

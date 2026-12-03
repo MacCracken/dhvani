@@ -28,7 +28,7 @@ dhvani is the **audio processing core** — it owns the audio math so nobody els
 | **Acoustics** | Room IR generation, convolution/FDN reverb, ambisonics decode, room presets (via [goonj](https://github.com/MacCracken/goonj)) |
 | **MIDI** | MIDI 1.0/2.0, voice management, clip operations, routing, translation |
 | **Transport clock** | Sample-accurate position, tempo/beats, PTS timestamps for A/V sync |
-| **Audio graph** | RT-safe graph with topological execution, latency compensation, double-buffered plan swap |
+| **Audio graph** | RT-safe graph with topological execution, latency compensation, double-buffered plan swap; nodes report latency live and a plan says when it is stale; node forms of the compressor, limiter, saturator, convolution, denoiser, oversampler, pitch shift and multiband compressor |
 | **Metering** | Lock-free peak/RMS/LUFS metering via atomics, peak hold with decay |
 | **Device I/O** | ALSA PCM via [vani](https://github.com/MacCracken/vani) (raw `/dev/snd` ioctls, no FFI) — device enumeration, blocking play/record, lock-free RT ring player/recorder |
 
@@ -114,6 +114,7 @@ src/                (flat bundle — one namespace, dhvani_* prefix)
 ├── analysis.cyr …   FFT, STFT, R128 loudness, dynamics, chromagram, onset/beat/key detection
 ├── midi.cyr …       MIDI 1.0/2.0, voice management, routing, translation
 ├── graph.cyr        RT-safe audio graph, topological execution, latency compensation
+├── graph_nodes.cyr  Graph-node forms of the streaming processors (2.8.2)
 ├── meter.cyr        Lock-free peak/RMS/LUFS metering
 ├── playback.cyr     AudioBuffer ↔ vani PCM (S16/S24/S32) play/record + RT ring player/recorder
 ├── device.cyr       ALSA device enumeration + default-open (via vani)

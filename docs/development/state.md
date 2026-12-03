@@ -5,6 +5,19 @@
 
 ## Version
 
+**2.8.2** — **Graph-node forms** (ADR 019; ADRs 003, 005, 009, 010, 011, 018 amended), the
+third release of the 2.8.x line.
+- **Live node state.** A node may answer latency and finished through query functions,
+  asked each time, as rust-old's `AudioNode` methods are. A bypassed node reports latency
+  0. `dhvani_plan_is_stale()` says when a compiled plan's latencies no longer hold.
+- **Node forms** (`src/graph_nodes.cyr`): compressor (plain and keyed), limiter, saturator,
+  convolution, denoiser, the oversampler with its stage, and the real-time pitch shift.
+  Each equals its processor run directly, bit for bit, at 0 bytes a cycle.
+- **The pitch shift's latency** is the delay primed into it (frames in minus frames out).
+  Pitch changes from +24 to −24 semitones kept it; a reset re-primes.
+- +111 assertions; 25 mutants, 24 caught, and the survivor showed a redundant check, now
+  removed.
+
 **2.8.1** — **Low-latency filter options** (ADRs 017, 018 amended), the second release of
 the 2.8.x line.
 - **The oversampler: `new_min_phase()`.** Elliptic IIR allpass halfbands
@@ -385,6 +398,10 @@ externalized from the dist like the Wave F siblings; stdlib gained only `hashmap
 (the dictionary `map_*`) — not `mmap`/`bayan` (unreachable, DCE-prune). Parity `tests/g2p.tcyr` (14 one-for-one) +
 `tests/bundle_g2p.tcyr`. **Full CI suite: 1692 assertions across 64 top-level
 suites, all green on 6.4.12** (+ `tests/hw/device.tcyr`, HW-gated, excluded from CI).
+**As of 2.8.2: 80 suites green on 6.7.18**: 4,634 assertions headless (the CI shape).
+- New since 2.8.1: `tests/graph_nodes.tcyr` (73), +31 `tests/graph.tcyr` (122 -> 153), +5
+  `tests/stretch_rt.tcyr`, +2 bundle.
+
 **As of 2.8.1: 79 suites green on 6.7.18**: 4,523 assertions headless (the CI shape).
 - New since 2.8.0: `tests/resample_mp.tcyr` (45), +36 `tests/oversample.tcyr`, +28
   `tests/resample_rt.tcyr`, +27 `tests/multiband.tcyr` (158 -> 185), +13
@@ -523,9 +540,9 @@ roadmap says why):
 Each feature line closes with a sweep. The 2.7.x debt line is done: 2.7.0 (the vocoder's
 window-sized scratch), 2.7.1 (the untaken refactors and the docs debt) and 2.7.2 (the
 hardening gaps the docs pass found), and `cyrius audit` passes whole. 2.8.0, the streaming
-resampler, opened the 2.8.x live path, and 2.8.1 added the low-latency options: the
-resampler's, the oversampler's and the crossover's. Next is **2.8.2, the graph-node
-forms**.
+resampler, opened the 2.8.x live path, 2.8.1 added the low-latency options (the
+resampler's, the oversampler's and the crossover's), and 2.8.2 the graph-node forms, on
+nodes that report their latency live. Next is **2.8.3, the 2.8.x close-out sweep**.
 
 Waiting on something outside dhvani (2.x.x):
 - `voice_synth/bhava_bridge`, until bhava ports;

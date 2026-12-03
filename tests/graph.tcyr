@@ -733,5 +733,85 @@ while (bsi < 64) {
 }
 assert_eq(bsok, 1, "shorter first input: prefix copied, rest silent, no abort");
 
+# ---- live_node_state (2.8.2) ----
+# A node may answer latency and finished through query fns, asked each time (rust-old's
+# AudioNode methods). A bypassed node reports latency 0. compile keeps what it read, and
+# is_stale says when a node has moved since.
+test_group("live_node_state");
+# latency query: the state's first word
+fn q_lat(state) { return load64(state); }
+# finished query: the state's second word
+fn q_fin(state) { return load64(state + 8); }
+var lvs = alloc(16);
+store64(lvs, 300);
+store64(lvs + 8, 0);
+var lvn = dhvani_graph_node_new(&passthrough_process, lvs, 1, 1, 0, 0, 1, 40, "live");
+assert_eq(dhvani_graph_node_latency(lvn), 40, "no query: the fixed latency");
+assert_eq(dhvani_graph_node_set_latency_query(lvn, &q_lat), DHVANI_ERR_NONE, "set latency query");
+assert_eq(dhvani_graph_node_latency(lvn), 300, "query answers");
+store64(lvs, 0 - 7);
+assert_eq(dhvani_graph_node_latency(lvn), 0, "a negative answer reads as 0");
+store64(lvs, 300);
+assert_eq(dhvani_graph_node_is_finished(lvn), 0, "no finished query: the flag");
+assert_eq(dhvani_graph_node_set_finished_query(lvn, &q_fin), DHVANI_ERR_NONE, "set finished query");
+store64(lvs + 8, 5);
+assert_eq(dhvani_graph_node_is_finished(lvn), 1, "a non-zero answer is finished");
+store64(lvs + 8, 0);
+assert_eq(dhvani_graph_node_is_finished(lvn), 0, "and 0 is not");
+assert_eq(dhvani_graph_node_set_latency_query(0, &q_lat), DHVANI_ERR_INVALID_PARAMETER, "null node refused");
+assert_eq(dhvani_graph_node_set_finished_query(0, &q_fin), DHVANI_ERR_INVALID_PARAMETER, "null node refused (fin)");
+# a source, the live node, and a parallel zero-latency path into a 2-input sink
+var lqg = dhvani_graph_new();
+dhvani_graph_add_node(lqg, 1, gnode(0.5));
+dhvani_graph_add_node(lqg, 2, lvn);
+dhvani_graph_add_node(lqg, 3, dhvani_graph_node_new(&passthrough_process, 0, 1, 1, 0, 0, 0, 0, "dry"));
+dhvani_graph_add_node(lqg, 4, dhvani_graph_node_new(&passthrough_process, 0, 2, 1, 0, 0, 0, 0, "sum"));
+dhvani_graph_connect(lqg, 1, 2);
+dhvani_graph_connect(lqg, 1, 3);
+dhvani_graph_connect(lqg, 2, 4);
+dhvani_graph_connect(lqg, 3, 4);
+var lqp = dhvani_graph_compile(lqg);
+assert_eq(dhvani_plan_total_latency(lqp), 300, "compile reads the query");
+assert_eq(dhvani_plan_compensation_delay(lqp, 3), 300, "the dry path is compensated");
+assert_eq(dhvani_plan_is_stale(lqp), 0, "fresh plan is current");
+store64(lvs, 512);
+assert_eq(dhvani_plan_latency_frames(lqp, 2), 512, "plan latency_frames asks the node now");
+assert_eq(dhvani_plan_total_latency(lqp), 300, "total stays the compiled one");
+assert_eq(dhvani_plan_is_stale(lqp), 1, "a moved latency makes the plan stale");
+var lvp2 = dhvani_graph_compile(lqg);
+assert_eq(dhvani_plan_is_stale(lvp2), 0, "a recompile is current");
+assert_eq(dhvani_plan_compensation_delay(lvp2, 3), 512, "and compensates the new latency");
+assert_eq(dhvani_plan_set_bypass(lvp2, 2, 1), 1, "bypass the live node");
+assert_eq(dhvani_plan_latency_frames(lvp2, 2), 0, "a bypassed node reports 0");
+assert_eq(dhvani_plan_is_stale(lvp2), 1, "so bypassing it makes the plan stale");
+var lvp3 = dhvani_graph_compile(lqg);
+assert_eq(dhvani_plan_total_latency(lvp3), 0, "compiled while bypassed: total 0");
+assert_eq(dhvani_plan_compensation_delay(lvp3, 3), 0, "and no compensation");
+dhvani_plan_set_bypass(lvp3, 2, 0);
+assert_eq(dhvani_plan_is_stale(lvp3), 1, "un-bypassing makes it stale again");
+assert_eq(dhvani_plan_is_stale(0), 0, "is_stale(0)");
+var lvb = dhvani_graph_node_new(&passthrough_process, 0, 1, 1, 0, 1, 1, 64, "fixed");
+assert_eq(dhvani_graph_node_latency(lvb), 0, "a bypassed fixed-latency node reports 0");
+dhvani_graph_node_set_bypass(lvb, 0);
+assert_eq(dhvani_graph_node_latency(lvb), 64, "and its latency when not");
+# the plan's finished flag follows the last node's query
+var lfg = dhvani_graph_new();
+dhvani_graph_add_node(lfg, 1, gnode(0.5));
+dhvani_graph_add_node(lfg, 2, lvn);
+dhvani_graph_connect(lfg, 1, 2);
+var lfp = dhvani_graph_compile(lfg);
+var lfproc = dhvani_graph_proc_new(1, 48000, 64);
+dhvani_swap_handle_swap(dhvani_graph_proc_swap_handle(lfproc), lfp);
+dhvani_graph_proc_process(lfproc);
+assert_eq(dhvani_graph_proc_is_finished(lfproc), 0, "not finished");
+store64(lvs + 8, 1);
+assert_eq(dhvani_graph_proc_is_finished(lfproc), 1, "finished as soon as the node says so");
+var ls0 = alloc_used();
+var lsv = 0;
+var lsi = 0;
+while (lsi < 100) { lsv = lsv + dhvani_plan_is_stale(lqp); lsi = lsi + 1; }
+assert_eq(alloc_used() - ls0, 0, "100 is_stale calls allocate 0 bytes");
+assert_eq(lsv, 100, "and each says stale");
+
 var rc = assert_summary();
 syscall(60, rc);

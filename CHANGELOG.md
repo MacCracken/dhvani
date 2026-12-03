@@ -7,6 +7,87 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.8.2] — graph-node forms
+
+The third release of the 2.8.x live-path line. Graph nodes now report their state live, as
+rust-old's `AudioNode` methods do, and a compiled plan can say when it has gone stale. The
+streaming processors get node forms on top of that: compressor (plain and keyed), limiter,
+saturator, convolution, denoiser, the oversampler with its stage, and the real-time pitch
+shift (ADR 019).
+
+No dependency or toolchain change (cyrius 6.7.18). The graph's existing behaviour is
+unchanged except for a bypassed node's latency, below.
+
+**80 suites, 4,634 assertions, all green headless** (2.8.1: 79 / 4,523).
+
+### Added
+
+- **Live node state** (`src/graph.cyr`, ADR 019; ADRs 003 and 005 amended):
+  - `dhvani_graph_node_set_latency_query(node, fp)` and
+    `dhvani_graph_node_set_finished_query(node, fp)`: fp(state) is asked each time the
+    latency or the finished flag is read. Without a query the fixed fields answer, as
+    before.
+  - `dhvani_plan_is_stale(plan)`: 1 once some node's latency differs from the latency
+    compile read, so `total_latency()` and the compensation delays no longer hold.
+    Recompile and swap. A control-rate call; it allocates nothing.
+- **Node forms** (`src/graph_nodes.cyr`, new). Each wraps a processor the caller keeps,
+  copies input 0 into its output, processes it in place and supports bypass. Each one's
+  output is its processor's, bit for bit, and a cycle allocates nothing.
+  - `dhvani_comp_graph_node(comp)`, and `dhvani_comp_graph_node_keyed(comp)` with input 1
+    as the key; `dhvani_lim_graph_node(lim)`; `dhvani_saturator_graph_node(sat)`. Latency 0.
+  - `dhvani_conv_graph_node(conv, channels)`: latency one block, or 0 with an empty IR,
+    asked live. The constructor makes the channel state the first block would.
+  - `dhvani_denoiser_graph_node(dn)`: window − 1, or 0 under the denoiser's own bypass.
+  - `dhvani_oversampler_graph_node(os, fp, state)`: a stage inside the 2× / 4× chain,
+    linear or minimum phase, at the chain's latency (ADR 018 amended).
+  - `dhvani_stretcher_graph_node(st)`: the real-time pitch shift, a stretcher at stretch 1
+    (ADR 009 amended).
+    - It primes the stretcher on its first block, and on the first after a reset.
+    - Its latency is the delay primed in: frames in minus frames out, exactly how late
+      the output is. Pitch changes from +24 to −24 semitones kept it.
+    - After `finish()` it drains the tail and then reports itself finished.
+- **`dhvani_stretcher_is_drained()`** (`src/stretch_rt.cyr`): 1 after `finish()` once
+  every output frame has been pulled.
+
+### Changed
+
+- **A bypassed node reports latency 0** (ADR 005). The processor copies input 0 through
+  it undelayed; rust-old reported its latency anyway, so the other paths were compensated
+  for a delay that was not there. Bypassing or un-bypassing a latency node now makes a
+  plan stale.
+- **`dhvani_plan_latency_frames(plan, id)` asks the node now**, as rust-old does. It used
+  to read the same fixed field the plan was compiled from.
+
+### Tests (+111)
+
+- **`tests/graph_nodes.tcyr` (73, new):** every node against its processor run
+  directly, bit for bit: the compressor at two block sizes, keyed and unkeyed, the limiter,
+  the saturator, the convolution at 200-frame blocks against a 128-frame partition, the
+  denoiser, the oversampler with a saturator at 2× and 4× in both phase modes, the pitch
+  shift running and draining, and the multiband compressor in its low-delay mode. Then
+  each node's latency, impulses through the oversampler and the pitch shift, the stale
+  plan after each kind of change, a chain of every node (latency the sum, 0 bytes a
+  cycle) and a compensated parallel path.
+- **`tests/graph.tcyr` (+31):** the live queries, a negative latency, the finished
+  flag, staleness after a moved latency, bypass and un-bypass, a recompile, and 0 bytes
+  per `is_stale`.
+- **`tests/stretch_rt.tcyr` (+5):** `is_drained`.
+- **`tests/bundle.tcyr` (+2).**
+- **Mutation check:** 25 mutants, 24 caught. The survivor removed `is_drained`'s check
+  of the finished flag. The output limit already implies it (−1 until `finish()`), so the
+  check is gone.
+
+### Bench
+
+| row | what | 1st run | 2nd run |
+|-----|------|--------:|--------:|
+| `graph 4 nodes st 512` | one graph cycle: a source, then compressor, limiter, 2× minimum-phase saturator and denoiser nodes, 512 stereo frames | 1.108 ms | 1.026 ms |
+| `direct 4 procs st 512` | the same copy and the same four processors called directly | 1.082 ms | 1.013 ms |
+
+The graph costs 13–26 µs a cycle over the direct calls (1.3–2.4%): the dispatch, each
+node's copy of its input, and the output zeroing. Both runs were full-file audit runs at a
+load average near 6.
+
 ## [2.8.1] — low-latency filter options
 
 The second release of the 2.8.x live-path line: low-latency forms of the resampler, the

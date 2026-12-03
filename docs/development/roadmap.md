@@ -2,7 +2,8 @@
 
 > Open work only, in release order. What shipped is in [`CHANGELOG.md`](../../CHANGELOG.md):
 > the 2.4.x, 2.5.x, 2.6.x and 2.7.x lines are done (2.7.0 – 2.7.2 paid the debt), and 2.8.0
-> (the streaming resampler) and 2.8.1 (the low-latency filter options) have shipped. Live
+> (the streaming resampler), 2.8.1 (the low-latency filter options) and 2.8.2 (the
+> graph-node forms) have shipped. Live
 > state is in [`state.md`](state.md), per-module parity in
 > [`port-audit.md`](port-audit.md), and each module's decisions in
 > [`docs/decisions/`](../decisions/).
@@ -43,24 +44,6 @@
 
 ## 2.8.x — The live path
 
-- **2.8.2 — Graph-node forms.** Only the multiband compressor has one (2.4.3). Add a node
-  form, reporting its latency so the graph's delay compensation lines up, for:
-  - the oversampler with its stage;
-  - the denoiser;
-  - convolution;
-  - the real-time pitch shift, with the stretch fixed at 1;
-  - the zero-latency stages: compressor, limiter and saturator.
-
-  Each node wraps its processor's final form and is tested in every phase mode 2.8.1
-  added: the oversampler's minimum-phase chain, and the crossover's low-delay split. Each amends its processor's ADR. The resampler stays outside the
-  graph, which runs at one rate.
-
-  **Nodes must report live state first** (found by the 2.7.1 docs pass). A graph node's
-  `finished` flag and latency are fields fixed when the node is built, where rust-old's
-  `AudioNode` methods are asked each time. The pitch shift's latency moves with its
-  settings, and the denoiser and oversampler differ by mode. So a node needs a way to
-  report a changed latency, and the plan's compensation, fixed at compile time (ADR 005),
-  must follow it by a recompile and swap.
 - **2.8.3 — Close-out sweep.**
 
 ## 2.9.x — MIDI completeness (ADRs 012–015)

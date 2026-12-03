@@ -1,0 +1,502 @@
+# graph_nodes.tcyr -- tests for src/graph_nodes.cyr (new in 2.8.2, ADR 019) and the
+# multiband node's low-delay mode. rust-old has no node forms of these processors: the
+# reference for each node is a twin processor, built the same way and run directly on the
+# same blocks, which the node's output must equal bit for bit. Then the latencies each
+# node reports (asked live), how they move, and the plan's staleness.
+
+include "src/error.cyr"
+include "src/simd.cyr"
+include "src/buffer.cyr"
+include "lib/abaco.cyr"
+include "src/dsp.cyr"
+include "src/biquad.cyr"
+include "src/compressor.cyr"
+include "src/limiter.cyr"
+include "src/analysis.cyr"
+include "src/fft.cyr"
+include "src/resample.cyr"
+include "src/resample_hq.cyr"
+include "src/oversample.cyr"
+include "src/convolution.cyr"
+include "src/stretch.cyr"
+include "src/stretch_rt.cyr"
+include "src/denoise.cyr"
+include "src/graph.cyr"
+include "src/multiband.cyr"
+include "src/graph_nodes.cyr"
+
+alloc_init();
+
+var SR = 48000;
+
+# ---- helpers ----
+
+var _seed = 4242;
+# deterministic noise in [-0.5, 0.5)
+fn rnd() {
+    _seed = (_seed * 1103515245 + 12345) % 2147483648;
+    return f64_sub(f64_div(f64_from(_seed), 2147483648.0), F64_HALF);
+}
+
+# n interleaved samples: a loud swept tone plus noise, so dynamics stages act
+fn mksig(n) {
+    var v = vec_new();
+    var i = 0;
+    while (i < n) {
+        var t = f64_from(i / 2);
+        var s = f64_mul(0.8, f64_sin(f64_mul(0.031, f64_add(t, f64_mul(0.00002, f64_mul(t, t))))));
+        vec_push(v, f64_add(s, f64_mul(0.3, rnd())));
+        i = i + 1;
+    }
+    return v;
+}
+
+# a source node: state = [signal vec, read position]; each cycle writes the next
+# output-length samples (silence past the end)
+fn src_process(state, inputs, output) {
+    var os = dhvani_buffer_samples(output);
+    var n = vec_len(os);
+    var sig = load64(state);
+    var pos = load64(state + 8);
+    var sl = vec_len(sig);
+    var i = 0;
+    while (i < n) {
+        var v = 0;
+        if (pos + i < sl) { v = vec_get(sig, pos + i); }
+        vec_set(os, i, v);
+        i = i + 1;
+    }
+    store64(state + 8, pos + n);
+    return 0;
+}
+# a source node over the signal vec sig, read from its start
+fn src_node(sig) {
+    var s = alloc(16);
+    store64(s, sig);
+    store64(s + 8, 0);
+    return dhvani_graph_node_new(&src_process, s, 0, 1, 0, 0, 0, 0, "source");
+}
+
+# blk <- sig[pos .. pos + len(blk)) (silence past the end)
+fn fill_blk(blk, sig, pos) {
+    var bs = dhvani_buffer_samples(blk);
+    var n = vec_len(bs);
+    var sl = vec_len(sig);
+    var i = 0;
+    while (i < n) {
+        var v = 0;
+        if (pos + i < sl) { v = vec_get(sig, pos + i); }
+        vec_set(bs, i, v);
+        i = i + 1;
+    }
+    return 0;
+}
+
+# 1 if the two buffers' samples are the same bits
+fn same_bits(a, b) {
+    var x = dhvani_buffer_samples(a);
+    var y = dhvani_buffer_samples(b);
+    if (vec_len(x) != vec_len(y)) { return 0; }
+    var i = 0;
+    while (i < vec_len(x)) {
+        if (vec_get(x, i) != vec_get(y, i)) { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+
+# a processor with the graph's channel count and block size: source -> node
+fn chain_proc(node, sig, ch, bf) {
+    var g = dhvani_graph_new();
+    dhvani_graph_add_node(g, 1, src_node(sig));
+    dhvani_graph_add_node(g, 2, node);
+    dhvani_graph_connect(g, 1, 2);
+    var proc = dhvani_graph_proc_new(ch, SR, bf);
+    dhvani_swap_handle_swap(dhvani_graph_proc_swap_handle(proc), dhvani_graph_compile(g));
+    return proc;
+}
+
+# run `cycles` cycles of source -> node and the twin fp(twin, blk) on the same blocks;
+# 1 if every block matches bit for bit
+fn cmp_node(node, twin_fp, twin, sig, ch, bf, cycles) {
+    var proc = chain_proc(node, sig, ch, bf);
+    var blk = dhvani_buffer_silence(ch, bf, SR);
+    var ok = 1;
+    var c = 0;
+    while (c < cycles) {
+        var out = dhvani_graph_proc_process(proc);
+        fill_blk(blk, sig, c * bf * ch);
+        fncall2(twin_fp, twin, blk);
+        if (same_bits(out, blk) == 0) { ok = 0; }
+        c = c + 1;
+    }
+    return ok;
+}
+
+# frame of the largest |sample| on channel 0 of a run of `cycles` blocks (mono graphs)
+fn peak_frame(proc, cycles, bf) {
+    var best = 0;
+    var at = 0 - 1;
+    var c = 0;
+    while (c < cycles) {
+        var os = dhvani_buffer_samples(dhvani_graph_proc_process(proc));
+        var i = 0;
+        while (i < bf) {
+            var a = f64_abs(vec_get(os, i));
+            if (f64_gt(a, best) == 1) { best = a; at = c * bf + i; }
+            i = i + 1;
+        }
+        c = c + 1;
+    }
+    return at;
+}
+
+# an impulse at frame 0, mono, n frames
+fn impulse(n) {
+    var v = dh_vec_zeros(n);
+    vec_set(v, 0, 1.0);
+    return v;
+}
+
+var SIG = mksig(2 * 256 * 40);
+
+# ---- zero_latency_nodes ----
+test_group("zero_latency_nodes");
+# compressor settings that act on the test signal
+fn cparams() { return dhvani_compparams_new(f64_neg(30.0), 4.0, 5.0, 50.0, 2.0, 6.0, 1.0); }
+# limiter settings: a -6 dB ceiling
+fn lparams() { return dhvani_limparams_new(f64_neg(6.0), 50.0, 0, 1.0); }
+var cn = dhvani_comp_graph_node(dhvani_comp_new(cparams(), SR));
+assert_eq(dhvani_graph_node_latency(cn), 0, "compressor latency 0");
+assert_eq(dhvani_graph_node_num_inputs(cn), 1, "compressor: 1 input");
+assert_eq(cmp_node(cn, &dhvani_comp_process, dhvani_comp_new(cparams(), SR), SIG, 2, 256, 40), 1,
+  "compressor node = the compressor, bit for bit");
+var ln = dhvani_lim_graph_node(dhvani_lim_new(lparams(), SR));
+assert_eq(dhvani_graph_node_latency(ln), 0, "limiter latency 0");
+assert_eq(cmp_node(ln, &dhvani_lim_process, dhvani_lim_new(lparams(), SR), SIG, 2, 256, 40), 1,
+  "limiter node = the limiter");
+var sn = dhvani_saturator_graph_node(dhvani_saturator_new(4.0));
+assert_eq(dhvani_graph_node_latency(sn), 0, "saturator latency 0");
+assert_eq(cmp_node(sn, &dhvani_saturator_process, dhvani_saturator_new(4.0), SIG, 2, 256, 40), 1,
+  "saturator node = the saturator");
+assert_eq(dhvani_comp_graph_node(0), 0, "null compressor refused");
+assert_eq(dhvani_comp_graph_node_keyed(0), 0, "null keyed compressor refused");
+assert_eq(dhvani_lim_graph_node(0), 0, "null limiter refused");
+assert_eq(dhvani_saturator_graph_node(0), 0, "null saturator refused");
+# the node runs at any graph block size; block sizes do not matter to these processors
+assert_eq(cmp_node(dhvani_comp_graph_node(dhvani_comp_new(cparams(), SR)), &dhvani_comp_process,
+    dhvani_comp_new(cparams(), SR), SIG, 2, 37, 50), 1, "compressor node, 37-frame blocks");
+
+# ---- keyed_compressor_node ----
+test_group("keyed_compressor_node");
+var KEY = mksig(2 * 256 * 20);
+var kc = dhvani_comp_new(cparams(), SR);
+var kn = dhvani_comp_graph_node_keyed(kc);
+assert_eq(dhvani_graph_node_num_inputs(kn), 2, "keyed: 2 inputs");
+var kg = dhvani_graph_new();
+dhvani_graph_add_node(kg, 1, src_node(SIG));
+dhvani_graph_add_node(kg, 2, src_node(KEY));
+dhvani_graph_add_node(kg, 3, kn);
+dhvani_graph_connect(kg, 1, 3);
+dhvani_graph_connect(kg, 2, 3);
+var kproc = dhvani_graph_proc_new(2, SR, 256);
+dhvani_swap_handle_swap(dhvani_graph_proc_swap_handle(kproc), dhvani_graph_compile(kg));
+var ktw = dhvani_comp_new(cparams(), SR);
+var kb = dhvani_buffer_silence(2, 256, SR);
+var kk = dhvani_buffer_silence(2, 256, SR);
+var kok = 1;
+var kq = 0;
+while (kq < 20) {
+    var ko = dhvani_graph_proc_process(kproc);
+    fill_blk(kb, SIG, kq * 512);
+    fill_blk(kk, KEY, kq * 512);
+    dhvani_comp_process_keyed(ktw, kb, kk);
+    if (same_bits(ko, kb) == 0) { kok = 0; }
+    kq = kq + 1;
+}
+assert_eq(kok, 1, "keyed node = process_keyed on the key input, bit for bit");
+assert(f64_lt(dhvani_comp_gain_reduction_db(kc), 0) == 1 || f64_gt(dhvani_comp_gain_reduction_db(kc), 0) == 1,
+  "and the key drove the detector");
+assert_eq(cmp_node(dhvani_comp_graph_node_keyed(dhvani_comp_new(cparams(), SR)), &dhvani_comp_process,
+    dhvani_comp_new(cparams(), SR), SIG, 2, 256, 20), 1, "no key connected: plain compression");
+
+# ---- convolution_node ----
+test_group("convolution_node");
+# an n-sample decaying noise IR
+fn mkir(n) {
+    var v = vec_new();
+    var i = 0;
+    while (i < n) {
+        vec_push(v, f64_mul(rnd(), f64_exp(f64_div(f64_from(0 - i), 400.0))));
+        i = i + 1;
+    }
+    return v;
+}
+var IR = mkir(1500);
+var cv = dhvani_conv_with_block_size(IR, 128, 0.7, SR);
+assert_eq(dhvani_conv_graph_node(0, 2), 0, "null reverb refused");
+assert_eq(dhvani_conv_graph_node(cv, 0), 0, "0 channels refused");
+assert_eq(dhvani_conv_graph_node(cv, VEC_CAP_MAX), 0, "too many channels refused");
+var cvn = dhvani_conv_graph_node(cv, 2);
+assert_eq(dhvani_graph_node_latency(cvn), 128, "latency = the block");
+# the constructor made the channel state: the node's first block allocates nothing
+var cvi = vec_new();
+var cvin = dhvani_buffer_silence(2, 256, SR);
+fill_blk(cvin, SIG, 0);
+vec_push(cvi, cvin);
+var cvo = dhvani_buffer_silence(2, 256, SR);
+var cv0 = alloc_used();
+dhvani_graph_node_process(cvn, cvi, cvo);
+assert_eq(alloc_used() - cv0, 0, "first block: 0 bytes");
+dhvani_conv_reset(cv);
+assert_eq(cmp_node(cvn, &dhvani_conv_process, dhvani_conv_with_block_size(IR, 128, 0.7, SR), SIG, 2, 200, 30), 1,
+  "convolution node = the reverb, bit for bit (200-frame blocks against a 128 block)");
+var cvg = dhvani_graph_new();
+dhvani_graph_add_node(cvg, 1, src_node(SIG));
+dhvani_graph_add_node(cvg, 2, cvn);
+dhvani_graph_connect(cvg, 1, 2);
+var cvp = dhvani_graph_compile(cvg);
+assert_eq(dhvani_plan_total_latency(cvp), 128, "plan total 128");
+dhvani_conv_set_ir(cv, vec_new());
+assert_eq(dhvani_plan_latency_frames(cvp, 2), 0, "an empty IR: latency 0, asked live");
+assert_eq(dhvani_plan_is_stale(cvp), 1, "so the plan is stale");
+dhvani_conv_set_ir(cv, IR);
+assert_eq(dhvani_plan_is_stale(cvp), 0, "the IR back: current again");
+
+# ---- denoiser_node ----
+test_group("denoiser_node");
+var dn = dhvani_denoiser_new(2, SR, 512);
+var dnn = dhvani_denoiser_graph_node(dn);
+assert_eq(dhvani_denoiser_graph_node(0), 0, "null denoiser refused");
+assert_eq(dhvani_graph_node_latency(dnn), 511, "latency = window - 1");
+assert_eq(cmp_node(dnn, &dhvani_denoiser_process, dhvani_denoiser_new(2, SR, 512), SIG, 2, 256, 40), 1,
+  "denoiser node = the denoiser, bit for bit");
+var dng = dhvani_graph_new();
+dhvani_graph_add_node(dng, 1, src_node(SIG));
+dhvani_graph_add_node(dng, 2, dnn);
+dhvani_graph_connect(dng, 1, 2);
+var dnp = dhvani_graph_compile(dng);
+assert_eq(dhvani_plan_total_latency(dnp), 511, "plan total 511");
+dhvani_denoiser_set_bypass(dn, 1);
+assert_eq(dhvani_graph_node_latency(dnn), 0, "the denoiser's own bypass: latency 0");
+assert_eq(dhvani_plan_is_stale(dnp), 1, "so the plan is stale");
+dhvani_denoiser_set_bypass(dn, 0);
+assert_eq(dhvani_plan_is_stale(dnp), 0, "un-bypassed: current");
+
+# ---- oversampler_node (linear and minimum phase) ----
+test_group("oversampler_node");
+# the oversampler run directly, from a DhOsNode-shaped state
+fn os_twin(st, buf) {
+    return dhvani_oversampler_process(DhOsNode_os(st), buf, DhOsNode_fp(st), DhOsNode_st(st));
+}
+# a DhOsNode-shaped state for os_twin
+fn os_state(os, fp, state) {
+    var s = alloc(sizeof(DhOsNode));
+    DhOsNode_set_os(s, os);
+    DhOsNode_set_fp(s, fp);
+    DhOsNode_set_st(s, state);
+    return s;
+}
+# a stereo GOOD oversampler, minimum phase when mp is 1, 100-frame max block
+fn mkos(mp, factor) {
+    if (mp == 1) { return dhvani_oversampler_new_min_phase(factor, 2, 100, DH_RESAMPLE_GOOD); }
+    return dhvani_oversampler_new(factor, 2, 100, DH_RESAMPLE_GOOD);
+}
+assert_eq(dhvani_oversampler_graph_node(0, 0, 0), 0, "null oversampler refused");
+var om = 0;
+while (om < 2) {
+    var of = 2;
+    while (of <= 4) {
+        var oo = mkos(om, of);
+        var on = dhvani_oversampler_graph_node(oo, &dhvani_saturator_process, dhvani_saturator_new(6.0));
+        assert_eq(dhvani_graph_node_latency(on), dhvani_oversampler_latency_frames(oo), "latency = the chain's");
+        var otw = os_state(mkos(om, of), &dhvani_saturator_process, dhvani_saturator_new(6.0));
+        assert_eq(cmp_node(on, &os_twin, otw, SIG, 2, 256, 30), 1,
+          "saturator inside the oversampler node = the oversampler run directly");
+        of = of + 2;
+    }
+    om = om + 1;
+}
+assert_eq(dhvani_graph_node_latency(dhvani_oversampler_graph_node(mkos(0, 2), 0, 0)), 79, "2x GOOD linear: 79");
+assert_eq(dhvani_graph_node_latency(dhvani_oversampler_graph_node(mkos(1, 2), 0, 0)), 4, "2x GOOD min phase: 4");
+# filters alone, linear phase, mono: an impulse comes out latency_frames() late
+var oim = dhvani_oversampler_new(2, 1, 64, DH_RESAMPLE_GOOD);
+var oip = chain_proc(dhvani_oversampler_graph_node(oim, 0, 0), impulse(256), 1, 64);
+assert_eq(peak_frame(oip, 4, 64), 79, "an impulse peaks 79 frames late");
+
+# ---- pitch_shift_node ----
+test_group("pitch_shift_node");
+# the stretcher run directly (primed by the caller)
+fn pitch_twin(st, buf) { return dhvani_stretcher_process(st, buf); }
+var ps = dhvani_stretcher_new(2, SR, 1024, 256);
+dhvani_stretcher_set_pitch_semitones(ps, 3.0);
+var psn = dhvani_stretcher_graph_node(ps);
+var ps_l = dhvani_stretcher_latency_frames(ps);
+assert_eq(dhvani_graph_node_latency(psn), ps_l, "before a block: the latency priming gives");
+var pst = dhvani_stretcher_new(2, SR, 1024, 256);
+dhvani_stretcher_set_pitch_semitones(pst, 3.0);
+dhvani_stretcher_prime(pst);
+assert_eq(cmp_node(psn, &pitch_twin, pst, SIG, 2, 256, 30), 1,
+  "pitch node = a primed stretcher's process(), bit for bit");
+assert_eq(dhvani_graph_node_latency(psn), ps_l, "running: the same lag");
+assert_eq(dhvani_stretcher_frames_in(ps) - dhvani_stretcher_frames_out(ps), ps_l, "which is frames in - out");
+assert_eq(dhvani_stretcher_graph_node(0), 0, "null stretcher refused");
+var psx = dhvani_stretcher_new(2, SR, 1024, 256);
+dhvani_stretcher_set_stretch(psx, 1.25);
+assert_eq(dhvani_stretcher_graph_node(psx), 0, "stretch 1.25 refused");
+dhvani_stretcher_set_stretch(psx, 1.0);
+dhvani_stretcher_finish(psx);
+assert_eq(dhvani_stretcher_graph_node(psx), 0, "a finished stretcher refused");
+# pitch 1 copies: an impulse comes out exactly the reported latency late, unchanged
+var p1 = dhvani_stretcher_new(1, SR, 1024, 64);
+var p1n = dhvani_stretcher_graph_node(p1);
+var p1l = dhvani_graph_node_latency(p1n);
+var p1p = chain_proc(p1n, impulse(64), 1, 64);
+assert_eq(peak_frame(p1p, 40, 64), p1l, "pitch 1: the impulse peaks at the reported latency");
+# the lag is set when the node primes the stretcher. A pitch change keeps it (the stretcher
+# needs no more lookahead than priming gave, measured to -24 semitones); a reset re-primes
+# at the latency of that moment, which makes the plan stale.
+var pc = dhvani_stretcher_new(2, SR, 1024, 256);
+dhvani_stretcher_set_pitch_semitones(pc, 24.0);
+var pcn = dhvani_stretcher_graph_node(pc);
+var pcg = dhvani_graph_new();
+dhvani_graph_add_node(pcg, 1, src_node(SIG));
+dhvani_graph_add_node(pcg, 2, pcn);
+dhvani_graph_connect(pcg, 1, 2);
+var pcp = dhvani_graph_compile(pcg);
+var pcproc = dhvani_graph_proc_new(2, SR, 256);
+dhvani_swap_handle_swap(dhvani_graph_proc_swap_handle(pcproc), pcp);
+var pc_l0 = dhvani_graph_node_latency(pcn);
+assert_eq(pc_l0, dhvani_stretcher_latency_frames(pc), "+24: the latency priming gives");
+dhvani_graph_proc_process(pcproc);
+dhvani_stretcher_set_pitch_semitones(pc, f64_neg(24.0));
+assert(dhvani_stretcher_latency_frames(pc) > pc_l0, "-24: the stretcher's bound rises");
+var pcq = 0;
+var pcok = 1;
+while (pcq < 8) {
+    var pco = dhvani_buffer_samples(dhvani_graph_proc_process(pcproc));
+    if (dhvani_graph_node_latency(pcn) != pc_l0) { pcok = 0; }
+    if (dhvani_stretcher_frames_in(pc) - dhvani_stretcher_frames_out(pc) != pc_l0) { pcok = 0; }
+    pcq = pcq + 1;
+}
+assert_eq(pcok, 1, "but the lag, frames in - out, holds: no block came up short");
+assert_eq(dhvani_plan_is_stale(pcp), 0, "so the plan stays current");
+dhvani_stretcher_reset(pc);
+assert_eq(dhvani_graph_node_latency(pcn), dhvani_stretcher_latency_frames(pc), "reset: the latency re-priming gives");
+dhvani_graph_proc_process(pcproc);
+assert_eq(dhvani_graph_node_latency(pcn), dhvani_stretcher_latency_frames(pc), "re-primed at -24");
+assert_eq(dhvani_plan_is_stale(pcp), 1, "which makes the plan stale");
+# finish(): the node drains the tail, then is finished
+var pf = dhvani_stretcher_new(2, SR, 1024, 256);
+dhvani_stretcher_set_pitch_semitones(pf, f64_neg(2.0));
+var pfn = dhvani_stretcher_graph_node(pf);
+var pfproc = chain_proc(pfn, SIG, 2, 256);
+var pft = dhvani_stretcher_new(2, SR, 1024, 256);
+dhvani_stretcher_set_pitch_semitones(pft, f64_neg(2.0));
+dhvani_stretcher_prime(pft);
+var pfb = dhvani_buffer_silence(2, 256, SR);
+var pfok = 1;
+var pq = 0;
+while (pq < 10) {
+    var pfo = dhvani_graph_proc_process(pfproc);
+    fill_blk(pfb, SIG, pq * 512);
+    dhvani_stretcher_process(pft, pfb);
+    if (same_bits(pfo, pfb) == 0) { pfok = 0; }
+    pq = pq + 1;
+}
+dhvani_stretcher_finish(pf);
+dhvani_stretcher_finish(pft);
+assert_eq(dhvani_graph_proc_is_finished(pfproc), 0, "finish(): not finished while the tail remains");
+var pfz = dhvani_buffer_samples(pfb);
+var pfcy = 0;
+while (pfcy < 40) {
+    if (dhvani_graph_proc_is_finished(pfproc) == 1) { break; }
+    var pfo2 = dhvani_graph_proc_process(pfproc);
+    var zi = 0;
+    while (zi < vec_len(pfz)) { vec_set(pfz, zi, 0); zi = zi + 1; }
+    dhvani_stretcher_pull(pft, pfb);
+    if (same_bits(pfo2, pfb) == 0) { pfok = 0; }
+    pfcy = pfcy + 1;
+}
+assert_eq(pfok, 1, "running and draining = the stretcher's process() then pull(), bit for bit");
+assert_eq(dhvani_graph_proc_is_finished(pfproc), 1, "finished once drained");
+assert(pfcy > 1, "the tail took more than one block");
+var pfo3 = dhvani_buffer_samples(dhvani_graph_proc_process(pfproc));
+var pfs = 1;
+var pz = 0;
+while (pz < vec_len(pfo3)) { if (vec_get(pfo3, pz) != 0) { pfs = 0; } pz = pz + 1; }
+assert_eq(pfs, 1, "drained: silence");
+
+# ---- multiband_node_low_delay ----
+test_group("multiband_node_low_delay");
+var mbx = vec_new();
+vec_push(mbx, f64_from(300));
+vec_push(mbx, f64_from(3000));
+# band settings for the multiband compressor
+fn mbparams() { return dhvani_compparams_new(f64_neg(30.0), 4.0, 5.0, 50.0, 0, 0, 1.0); }
+# a low-delay multiband compressor (1023 taps, delay 127) with every band set
+fn mkmb(xs) {
+    var m = dhvani_mbcomp_new_low_delay(xs, SR, 2, 1023, 127);
+    var b = 0;
+    while (b < 3) { dhvani_mbcomp_set_band_params(m, b, mbparams()); b = b + 1; }
+    return m;
+}
+var mb = mkmb(mbx);
+var mbn = dhvani_mbcomp_graph_node(mb);
+assert_eq(dhvani_graph_node_latency(mbn), 383, "low delay 127: latency 256 + 127");
+assert_eq(cmp_node(mbn, &dhvani_mbcomp_process, mkmb(mbx), SIG, 2, 256, 30), 1,
+  "low-delay multiband node = the compressor, bit for bit");
+
+# ---- chain_latency_and_alloc ----
+# every node in one chain: the plan adds their latencies, a parallel dry path is
+# compensated by all of it, and a cycle allocates nothing.
+test_group("chain_latency_and_alloc");
+var xg = dhvani_graph_new();
+var x_os = dhvani_oversampler_new_min_phase(2, 2, 256, DH_RESAMPLE_GOOD);
+var x_cv = dhvani_conv_with_block_size(IR, 128, 0.5, SR);
+var x_dn = dhvani_denoiser_new(2, SR, 512);
+var x_ps = dhvani_stretcher_new(2, SR, 1024, 256);
+dhvani_stretcher_set_pitch_semitones(x_ps, 2.0);
+var x_mb = mkmb(mbx);
+dhvani_graph_add_node(xg, 1, src_node(SIG));
+dhvani_graph_add_node(xg, 2, dhvani_comp_graph_node(dhvani_comp_new(cparams(), SR)));
+dhvani_graph_add_node(xg, 3, dhvani_lim_graph_node(dhvani_lim_new(lparams(), SR)));
+dhvani_graph_add_node(xg, 4, dhvani_oversampler_graph_node(x_os, &dhvani_saturator_process, dhvani_saturator_new(3.0)));
+dhvani_graph_add_node(xg, 5, dhvani_conv_graph_node(x_cv, 2));
+dhvani_graph_add_node(xg, 6, dhvani_denoiser_graph_node(x_dn));
+dhvani_graph_add_node(xg, 7, dhvani_stretcher_graph_node(x_ps));
+dhvani_graph_add_node(xg, 8, dhvani_mbcomp_graph_node(x_mb));
+var xi = 1;
+while (xi < 8) { dhvani_graph_connect(xg, xi, xi + 1); xi = xi + 1; }
+var xp = dhvani_graph_compile(xg);
+var x_sum = dhvani_oversampler_latency_frames(x_os) + 128 + 511 + dhvani_stretcher_latency_frames(x_ps) + 383;
+assert_eq(dhvani_plan_total_latency(xp), x_sum, "the plan adds every node's latency");
+var xg2 = dhvani_graph_new();
+dhvani_graph_add_node(xg2, 1, src_node(SIG));
+dhvani_graph_add_node(xg2, 2, dhvani_conv_graph_node(dhvani_conv_with_block_size(IR, 128, 0.5, SR), 2));
+dhvani_graph_add_node(xg2, 3, dhvani_denoiser_graph_node(dhvani_denoiser_new(2, SR, 512)));
+dhvani_graph_add_node(xg2, 4, dhvani_comp_graph_node(dhvani_comp_new(cparams(), SR)));
+dhvani_graph_add_node(xg2, 5, dhvani_graph_node_new(&dh_gn_sat_process, dhvani_saturator_new(1.0), 2, 1, 0, 0, 0, 0,
+    "sum"));
+dhvani_graph_connect(xg2, 1, 2);
+dhvani_graph_connect(xg2, 2, 3);
+dhvani_graph_connect(xg2, 1, 4);
+dhvani_graph_connect(xg2, 3, 5);
+dhvani_graph_connect(xg2, 4, 5);
+var xp2 = dhvani_graph_compile(xg2);
+assert_eq(dhvani_plan_compensation_delay(xp2, 4), 639, "the dry path is compensated by 128 + 511");
+var xproc = dhvani_graph_proc_new(2, SR, 256);
+dhvani_swap_handle_swap(dhvani_graph_proc_swap_handle(xproc), xp);
+dhvani_graph_proc_process(xproc);
+dhvani_graph_proc_process(xproc);
+var xa = alloc_used();
+var xc = 0;
+while (xc < 20) { dhvani_graph_proc_process(xproc); xc = xc + 1; }
+assert_eq(alloc_used() - xa, 0, "20 cycles through every node: 0 bytes");
+assert_eq(dhvani_plan_is_stale(xp), 0, "nothing moved: current");
+dhvani_plan_set_bypass(xp, 5, 1);
+assert_eq(dhvani_plan_is_stale(xp), 1, "bypassing the convolution node makes it stale");
+assert_eq(dhvani_plan_total_latency(dhvani_graph_compile(xg)), x_sum - 128, "and a recompile drops its 128");
+
+var rc = assert_summary();
+syscall(60, rc);

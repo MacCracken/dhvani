@@ -142,7 +142,12 @@ the CHANGELOG `[2.3.3]` section.
     objects are still shared.
   - An edge to a node that was never added always fails `compile`. The oracle let one
     through when an edge to a missing node and an edge from one appeared together.
-  - Total latency is fixed at compile time.
+  - Total latency is fixed at compile time. Since 2.8.2 (ADR 019) the compensation
+    delays are computed from each node's latency as compile read it, and
+    `dhvani_plan_is_stale()` says when a node's latency has moved since.
+  - A bypassed node reports latency 0 (2.8.2). The oracle reports its latency while the
+    processor copies input 0 through it undelayed, so it compensated the other paths for
+    a delay that was not there.
 - **Level meter:** `dhvani_meter_level_new` takes an integer sample rate, like every
   other constructor, and refuses a window under one frame or a rate past 768 kHz.
 
@@ -280,7 +285,9 @@ the ones reported. Each fix has a regression test that fails without it.
   - For calls that do end on block boundaries, the output is the oracle's, bit for bit,
     one block later.
 - **The latency is reported** by `dhvani_conv_latency_frames` (`block_size`, or 0 for an
-  empty IR), for the graph's latency compensation.
+  empty IR), for the graph's latency compensation. The graph node
+  `dhvani_conv_graph_node(conv, channels)` (2.8.2, ADR 019) asks it live, so loading or
+  emptying the IR makes a compiled plan stale.
 - **`dhvani_conv_render`** is the aligned, offline form. `acoustics_convolve_multiband`
   uses it.
 
