@@ -20,14 +20,18 @@
 #     ;00 and ;01 at every minute but each tenth) and to samples with integer arithmetic.
 #     Quarter-frame messages: QF q is on the first sample at or after q quarter frames;
 #     the eight of a cycle carry the timecode of the frame at its first QF. Reverse play
-#     (2.9.1) walks the same grid down: QF q on the first sample at or before q quarter
-#     frames, pieces 7..0, so piece 0 is still on the coded frame. A follower assembles
-#     either direction. Full-frame SysEx: F0 7F dev 01 01 hr mn sc fr F7.
+#     (2.9.1) walks the same grid down: QF q on the greatest sample at or before q quarter
+#     frames (the first one reverse play reaches), pieces 7..0, so piece 0 is still on the
+#     coded frame. A follower assembles either direction. Full-frame SysEx:
+#     F0 7F dev 01 01 hr mn sc fr F7. The MTC functions take sample rates of 1 ..
+#     DH_MSYNC_MAX_RATE (2.9.5).
 #   - MTC user bits (F0 7F dev 01 02 u1..u9 F7) and cueing set-up messages, non-real-time
 #     (F0 7E dev 04 ...) and real-time (F0 7F dev 05 ...), written and read (2.9.1).
 #   - MIDI 2.0 (2.9.2): the system messages as UMP words (message type 1), followers that
 #     take them, and the SysEx readers' payload forms, for what a SysEx assembler gives.
-# All of it allocates nothing per call (the *_into forms refill the caller's vecs).
+# Allocation: the constructors (clockfollow_new, mtc_follow_new, mtc_cue_new) allocate, and
+# a cue's information vec grows to the longest message read into it, then never again.
+# Nothing allocates per message or per block: the *_into forms refill the caller's vecs.
 
 var DH_MIDISYNC_PPQN = 24;            # MIDI clocks per quarter note
 var DH_MIDISYNC_WINDOW = 24;          # tick intervals averaged by the follower (one beat)
@@ -40,7 +44,12 @@ var DH_MTC_DF_MIN = 1798;             # ... per dropped minute (1800 - 2)
 # 2^45 samples (1.45 years at 768 kHz): below it the MTC sample-position arithmetic
 # (x 4 x 30000) stays inside i64
 var DH_MTC_MAX_SAMPLES = 0x200000000000;
-var DH_MTC_FORWARD = 1;               # quarter-frame directions (2.9.1)
+# the highest sample rate the MTC functions take (2.9.5): buffer.cyr's DH_MAX_SAMPLE_RATE,
+# which comes later in the bundle and which tests/midi_sync.tcyr does not include. Up to it
+# every MTC product stays inside i64 (the largest, a cue at the end of a 29.97 day:
+# 2.6e11 x 768,000 = 2.0e17); past it some wrapped (a sample rate of 2^62 divided by zero)
+var DH_MSYNC_MAX_RATE = 768000;
+var DH_MTC_FORWARD = 1;              # quarter-frame directions (2.9.1)
 var DH_MTC_REVERSE = (0 - 1);
 # MTC cueing set-up types (sub-ID #2), the same codes in both forms; the real-time form
 # has no deletes (03, 04, 09, 0A, 0D are reserved there)
@@ -59,7 +68,8 @@ var DH_MTC_CUE_POINT = 0x0B;
 var DH_MTC_CUE_POINT_INFO = 0x0C;
 var DH_MTC_CUE_DEL_POINT = 0x0D;
 var DH_MTC_CUE_EVENT_NAME = 0x0E;
-# the event numbers of a Special set-up message
+# the event numbers of a Special set-up message (6..16383 are reserved: not written, and
+# read as sent)
 var DH_MTC_SPECIAL_OFFSET = 0;        # time code offset
 var DH_MTC_SPECIAL_ENABLE = 1;        # enable event list
 var DH_MTC_SPECIAL_DISABLE = 2;       # disable event list
@@ -87,7 +97,8 @@ fn dh_msync_tick_at(k, len) {
 # each tick's offset into the block (0 .. frames - 1), in order. Returns the count. No ticks
 # at a tempo <= 0, a clock rate < 1, a tick shorter than one sample (a tempo past
 # rate x 60 / 24 BPM: 120000 BPM at 48 kHz) or for frames < 1, so a call yields at most
-# one tick a sample. The clock is read, not advanced.
+# one tick a sample. None either for a block of more than VEC_CAP_MAX ticks (2.9.5: 2^28,
+# past which vec_push aborts). The clock is read, not advanced.
 fn dhvani_midisync_clock_ticks_into(clock, frames, out) {
     vec_truncate(out, 0);
     if (frames < 1) { return 0; }
@@ -106,6 +117,15 @@ fn dhvani_midisync_clock_ticks_into(clock, frames, out) {
     }
     while (dh_msync_tick_at(k, len) < pos) { k = k + 1; }
     var end = pos + frames;
+    # a block holds at most one tick a sample, so only one longer than VEC_CAP_MAX frames
+    # can pass it: count those, from the last tick's estimate (the up step only when
+    # rounding put the estimate low), ticks k .. k1 (2.9.5)
+    if (frames > VEC_CAP_MAX) {
+        var k1 = f64_to(f64_floor(f64_div(f64_from(end), len)));
+        while (dh_msync_tick_at(k1, len) >= end) { k1 = k1 - 1; }
+        while (dh_msync_tick_at(k1 + 1, len) < end) { k1 = k1 + 1; }
+        if (k1 - k + 1 > VEC_CAP_MAX) { return 0; }
+    }
     var s = dh_msync_tick_at(k, len);
     while (s < end) {
         vec_push(out, s - pos);
@@ -146,10 +166,13 @@ fn dhvani_midisync_spp_write(p, pos) {
 fn dhvani_midisync_spp_decode(lsb, msb) { return ((msb & 0x7F) << 7) | (lsb & 0x7F); }
 
 # spp_to_samples(pos, sample_rate, bpm) -- the sample position of song position pos (pos / 4
-# beats), rounded half away from zero; 0 at a tempo <= 0.
+# beats), rounded half away from zero; 0 at a tempo <= 0 or a sample rate outside
+# 1 .. DH_MSYNC_MAX_RATE (2.9.5: -48000 gave a negative position). A position past i64 (a
+# tempo near 0) saturates at the i64 limit.
 #must_use
 fn dhvani_midisync_spp_to_samples(pos, sample_rate, bpm) {
     if (f64_gt(bpm, 0) == 0) { return 0; }
+    if (dh_msync_rate_ok(sample_rate) == 0) { return 0; }
     var x = f64_mul(f64_from(pos), f64_mul(dh_msync_tick_len(sample_rate, bpm), 6.0));
     return f64_to(f64_floor(f64_add(x, F64_HALF)));
 }
@@ -437,31 +460,42 @@ fn dhvani_mtc_to_count(tc, rate) {
     return n;
 }
 
+# 1 iff sample_rate is one the MTC functions take: 1 .. DH_MSYNC_MAX_RATE (2.9.5).
+fn dh_msync_rate_ok(sample_rate) {
+    if (sample_rate < 1) { return 0; }
+    if (sample_rate > DH_MSYNC_MAX_RATE) { return 0; }
+    return 1;
+}
+
 # mtc_count_from_samples(samples, sample_rate, rate) -- the frame holding sample `samples`:
-# floor(samples x fps / sample_rate), in integers (exact at 29.97). -1 on bad arguments.
+# floor(samples x fps / sample_rate), in integers (exact at 29.97). -1 on bad arguments,
+# among them a sample rate outside 1 .. DH_MSYNC_MAX_RATE.
 #must_use
 fn dhvani_mtc_count_from_samples(samples, sample_rate, rate) {
     if (dh_mtc_nominal(rate) == 0) { return 0 - 1; }
-    if (sample_rate < 1) { return 0 - 1; }
+    if (dh_msync_rate_ok(sample_rate) == 0) { return 0 - 1; }
     if (samples < 0) { return 0 - 1; }
     if (samples > DH_MTC_MAX_SAMPLES) { return 0 - 1; }   # past it, samples x num overflows
     return (samples * dh_mtc_num(rate)) / (sample_rate * dh_mtc_den(rate));
 }
 
 # mtc_count_to_samples(n, sample_rate, rate) -- the first sample of frame n:
-# ceil(n x sample_rate / fps), in integers. -1 on bad arguments.
+# ceil(n x sample_rate / fps), in integers. -1 on bad arguments: a sample rate outside
+# 1 .. DH_MSYNC_MAX_RATE (2.9.5: at 2^62 the overflow check divided by zero), n < 0, or
+# an n whose sample would overflow.
 #must_use
 fn dhvani_mtc_count_to_samples(n, sample_rate, rate) {
     var num = dh_mtc_num(rate);
     if (num == 0) { return 0 - 1; }
-    if (sample_rate < 1) { return 0 - 1; }
+    if (dh_msync_rate_ok(sample_rate) == 0) { return 0 - 1; }
     if (n < 0) { return 0 - 1; }
     if (n > 0x7FFFFFFFFFFFFFFF / (4 * sample_rate * dh_mtc_den(rate))) { return 0 - 1; }   # overflow
     return (n * sample_rate * dh_mtc_den(rate) + num - 1) / num;
 }
 
 # mtc_from_samples(samples, sample_rate, rate) -- the timecode of the frame holding a sample;
-# -1 on bad arguments (2.6.3: it returned 0, which is the timecode 00:00:00:00).
+# -1 on bad arguments, as mtc_count_from_samples (2.6.3: it returned 0, which is the
+# timecode 00:00:00:00).
 #must_use
 fn dhvani_mtc_from_samples(samples, sample_rate, rate) {
     var n = dhvani_mtc_count_from_samples(samples, sample_rate, rate);
@@ -470,7 +504,7 @@ fn dhvani_mtc_from_samples(samples, sample_rate, rate) {
 }
 
 # mtc_to_samples(tc, sample_rate, rate) -- the first sample of tc's frame; -1 for a timecode
-# not valid at that rate.
+# not valid at that rate or a sample rate outside 1 .. DH_MSYNC_MAX_RATE.
 #must_use
 fn dhvani_mtc_to_samples(tc, sample_rate, rate) {
     var n = dhvani_mtc_to_count(tc, rate);
@@ -509,12 +543,14 @@ fn dh_mtc_qf_at(q, sample_rate, rate) {
 # (F1 dd) inside samples [start, start + frames): offsets gets each one's offset into the
 # block, bytes its data byte. QF q is on the first sample at or after q quarter frames; it
 # is piece q % 8 of the cycle whose timecode is the frame at the cycle's first QF. Returns
-# the count (0 on bad arguments).
+# the count, or 0 on bad arguments (a sample rate outside 1 .. DH_MSYNC_MAX_RATE, a block
+# reaching past DH_MTC_MAX_SAMPLES) and for a block of more than VEC_CAP_MAX messages
+# (2.9.5: 2^28, past which vec_push aborts).
 fn dhvani_mtc_qf_into(start, frames, sample_rate, rate, offsets, bytes) {
     vec_truncate(offsets, 0);
     vec_truncate(bytes, 0);
     if (dh_mtc_nominal(rate) == 0) { return 0; }
-    if (sample_rate < 1) { return 0; }
+    if (dh_msync_rate_ok(sample_rate) == 0) { return 0; }
     if (frames < 1) { return 0; }
     if (start < 0) { return 0; }
     if (start > DH_MTC_MAX_SAMPLES) { return 0; }          # 2.6.3: past it the walk never ended
@@ -526,6 +562,13 @@ fn dhvani_mtc_qf_into(start, frames, sample_rate, rate, offsets, bytes) {
     }
     while (dh_mtc_qf_at(q, sample_rate, rate) < start) { q = q + 1; }
     var end = start + frames;
+    # a sample holds at most 120 QFs (4 x 30 fps at 1 Hz), so a block of VEC_CAP_MAX / 128
+    # frames or fewer cannot pass VEC_CAP_MAX; count a longer one: QFs q .. q1, q1 the last
+    # with q1 x sr x den <= (end - 1) x 4 x num (2.9.5)
+    if (frames > (VEC_CAP_MAX >> 7)) {
+        var q1 = ((end - 1) * 4 * dh_mtc_num(rate)) / (sample_rate * dh_mtc_den(rate));
+        if (q1 - q + 1 > VEC_CAP_MAX) { return 0; }
+    }
     var s = dh_mtc_qf_at(q, sample_rate, rate);
     while (s < end) {
         var piece = q % 8;
@@ -538,7 +581,8 @@ fn dhvani_mtc_qf_into(start, frames, sample_rate, rate, offsets, bytes) {
     return vec_len(offsets);
 }
 
-# the first sample at or before quarter frame q (reverse play)
+# the sample of quarter frame q in reverse play: the greatest sample at or before its exact
+# time, the first one reverse play reaches
 #must_use
 fn dh_mtc_qf_rev_at(q, sample_rate, rate) {
     return (q * sample_rate * dh_mtc_den(rate)) / (4 * dh_mtc_num(rate));
@@ -546,16 +590,18 @@ fn dh_mtc_qf_rev_at(q, sample_rate, rate) {
 
 # mtc_qf_reverse_into(start, frames, sample_rate, rate, offsets, bytes) -- the quarter-frame
 # messages of a block played in reverse: block offset i plays sample start - i, for i in
-# 0..frames - 1. QF q is on the first sample at or before q quarter frames, so a block
-# lists them from high q to low, pieces 7..0; QF q carries the same byte as in forward play
-# (piece q % 8 of the cycle that began at frame (q - piece) / 4), so piece 0 still marks
-# the frame its cycle codes. Samples below 0 hold none. Returns the count (0 on bad
-# arguments).
+# 0..frames - 1. QF q is on the greatest sample at or before q quarter frames (the first
+# one reverse play reaches), so a block lists them from high q to low, pieces 7..0; QF q
+# carries the same byte as in forward play (piece q % 8 of the cycle that began at frame
+# (q - piece) / 4), so piece 0 still marks the frame its cycle codes. Samples below 0 hold
+# none. Returns the count, or 0 on bad arguments (a sample rate outside
+# 1 .. DH_MSYNC_MAX_RATE, a start past DH_MTC_MAX_SAMPLES) and for a block of more than
+# VEC_CAP_MAX messages (2.9.5: 2^28, past which vec_push aborts).
 fn dhvani_mtc_qf_reverse_into(start, frames, sample_rate, rate, offsets, bytes) {
     vec_truncate(offsets, 0);
     vec_truncate(bytes, 0);
     if (dh_mtc_nominal(rate) == 0) { return 0; }
-    if (sample_rate < 1) { return 0; }
+    if (dh_msync_rate_ok(sample_rate) == 0) { return 0; }
     if (frames < 1) { return 0; }
     if (start < 0) { return 0; }
     if (start > DH_MTC_MAX_SAMPLES) { return 0; }
@@ -563,8 +609,15 @@ fn dhvani_mtc_qf_reverse_into(start, frames, sample_rate, rate, offsets, bytes) 
     var sd = sample_rate * dh_mtc_den(rate);
     var q = ((start + 1) * num4 - 1) / sd;    # the last QF at or before `start`
     var lo = start - frames + 1;              # the block's lowest sample
+    # as in the forward form, only a block longer than VEC_CAP_MAX / 128 frames can pass
+    # VEC_CAP_MAX: QFs q0 .. q, q0 the first with q0 x sr x den >= lo x 4 x num (2.9.5)
+    if (frames > (VEC_CAP_MAX >> 7)) {
+        var q0 = 0;
+        if (lo > 0) { q0 = (lo * num4 + sd - 1) / sd; }
+        if (q - q0 + 1 > VEC_CAP_MAX) { return 0; }
+    }
     while (q >= 0) {
-        var s = (q * sd) / num4;
+        var s = (q * sd) / num4;   # dh_mtc_qf_rev_at, with its products hoisted
         if (s < lo) { break; }
         var piece = q % 8;
         var tc = dhvani_mtc_from_count((q - piece) / 4, rate);
@@ -602,11 +655,13 @@ fn dhvani_mtc_follow_new() {
 # 2.9.1): a piece 0 that does not complete a reverse cycle starts a forward one, a piece 7
 # that does not complete a forward one starts a reverse one, and any other piece out of
 # order drops the cycle. The eighth completes a timecode: 1 when that timecode is valid at
-# its rate code (it is then mtc_follow_timecode, with its direction), else 0.
+# its rate code (it is then mtc_follow_timecode, with its direction), else 0. A byte
+# outside 0..127 is not a data byte: 0, and nothing changes (2.9.5: it was masked into a
+# piece, so an EOX F7 completed a timecode and a clock F8 started a reverse cycle).
 fn dhvani_mtc_follow_qf(f, data, at_sample) {
-    var d = data & 0x7F;
-    var piece = d >> 4;
-    var nib = d & 0x0F;
+    if (dh_mtc_data_ok(data) == 0) { return 0; }
+    var piece = data >> 4;
+    var nib = data & 0x0F;
     var cyc = DhMtcFollow_cyc(f);
     if (cyc != 0) {
         if (piece == DhMtcFollow_expect(f)) {
@@ -673,12 +728,13 @@ fn dhvani_mtc_follow_is_valid(f) { return DhMtcFollow_valid(f); }
 
 # mtc_follow_position_samples(sample_rate) -- the sender's position when it sent the last
 # piece, on this sample rate: in forward play the timecode's frame plus seven quarter
-# frames (piece 7), in reverse play the frame itself (piece 0, the first sample at or
-# before it); -1 before a valid timecode.
+# frames (piece 7), in reverse play the frame itself (piece 0, on the greatest sample at
+# or before the frame's start); -1 before a valid timecode or for a sample rate outside
+# 1 .. DH_MSYNC_MAX_RATE (2.9.5: past it the position wrapped negative).
 #must_use
 fn dhvani_mtc_follow_position_samples(f, sample_rate) {
     if (DhMtcFollow_valid(f) == 0) { return 0 - 1; }
-    if (sample_rate < 1) { return 0 - 1; }   # 2.6.3: 0 / a negative position
+    if (dh_msync_rate_ok(sample_rate) == 0) { return 0 - 1; }   # 2.6.3: 0 / a negative position
     var rate = DhMtcFollow_rate(f);
     var n = dhvani_mtc_to_count(DhMtcFollow_tc(f), rate);
     if (DhMtcFollow_dir(f) == DH_MTC_REVERSE) { return dh_mtc_qf_rev_at(n * 4, sample_rate, rate); }
@@ -881,12 +937,31 @@ fn dh_mtc_cue_rt_type_ok(t) {
     return 1;
 }
 
-# 1 iff the time of a set-up message of type t and event number e is a time code: every
-# type but Special, and the Special Event List Request. The other Specials ignore it.
-fn dh_mtc_cue_timed(t, e) {
-    if (t != DH_MTC_CUE_SPECIAL) { return 1; }
-    if (e == DH_MTC_SPECIAL_REQUEST) { return 1; }
+# what the time of a set-up message of type t and event number e is: 2, a time code (every
+# type but Special, and the Special Event List Request); 1, a duration (the Special Time
+# Code Offset, 2.9.5: its time is the offset); 0, ignored (the Specials Enable, Disable
+# and Clear Event List and System Stop, and the reserved Specials 6..16383).
+fn dh_mtc_cue_time_kind(t, e) {
+    if (t != DH_MTC_CUE_SPECIAL) { return 2; }
+    if (e == DH_MTC_SPECIAL_REQUEST) { return 2; }
+    if (e == DH_MTC_SPECIAL_OFFSET) { return 1; }
     return 0;
+}
+
+# 1 iff the time tc, rate, fraction suits a set-up message whose time is of kind `kind`
+# (dh_mtc_cue_time_kind): a time code valid at the rate, or for a duration fields in range
+# (a duration need not be a frame label: 00:01:00;00 is one minute at 29.97 DF), and a
+# fraction 0..99; for an ignored time, anything.
+fn dh_mtc_cue_time_ok(kind, tc, rate, fraction) {
+    if (kind == 0) { return 1; }
+    if (kind == 2) {
+        if (dhvani_mtc_valid(tc, rate) == 0) { return 0; }
+    } elif (dh_mtc_fields_ok(tc, rate) == 0) {
+        return 0;
+    }
+    if (fraction < 0) { return 0; }
+    if (fraction > 99) { return 0; }
+    return 1;
 }
 
 # 1 iff ninfo bytes of additional information at info may go with set-up type t.
@@ -909,24 +984,29 @@ fn dh_mtc_cue_info_put(p, info, ninfo) {
     return 0;
 }
 
+# 1 iff a writer may send event number e with set-up type t: 0..16383, and for a Special
+# one of the six defined, 0..5 (2.9.5).
+fn dh_mtc_cue_event_ok(t, e) {
+    if (e < 0) { return 0; }
+    if (e > 16383) { return 0; }
+    if (t == DH_MTC_CUE_SPECIAL) { if (e > DH_MTC_SPECIAL_REQUEST) { return 0; } }
+    return 1;
+}
+
 # mtc_cue_write(p, type, tc, rate, fraction, event, info, ninfo, device) -- a non-real-time
 # set-up message at p: F0 7E dev 04 type hr mn sc fr ff sl sm, ninfo bytes of additional
 # information at info as 2 x ninfo nibbles, F7. Returns its length, 13 + 2 x ninfo, or -1
-# for a bad argument: type outside 0x00..0x0E; a time not valid at the rate (for the
-# Specials that ignore it, fields out of range; write 0 there); fraction outside 0..99;
-# event outside 0..16383; information with a type that carries none; device outside
-# 0..127.
+# for a bad argument: type outside 0x00..0x0E; event outside 0..16383, or for a Special
+# outside 0..5 (2.9.5: 6..16383 are reserved); a time not valid at the rate (a Time Code
+# Offset's is a duration: fields out of range; for the Specials that ignore their time,
+# fields out of range too, so write 0 there); fraction outside 0..99; information with a
+# type that carries none; device outside 0..127.
 fn dhvani_mtc_cue_write(p, type, tc, rate, fraction, event, info, ninfo, device) {
     if (dh_mtc_cue_type_ok(type) == 0) { return 0 - 1; }
-    if (event < 0) { return 0 - 1; }
-    if (event > 16383) { return 0 - 1; }
-    if (dh_mtc_cue_timed(type, event) == 1) {
-        if (dhvani_mtc_valid(tc, rate) == 0) { return 0 - 1; }
-    } else {
-        if (dh_mtc_fields_ok(tc, rate) == 0) { return 0 - 1; }
-    }
-    if (fraction < 0) { return 0 - 1; }
-    if (fraction > 99) { return 0 - 1; }
+    if (dh_mtc_cue_event_ok(type, event) == 0) { return 0 - 1; }
+    var kind = dh_mtc_cue_time_kind(type, event);
+    if (kind == 0) { kind = 1; }   # an ignored time is still written in range
+    if (dh_mtc_cue_time_ok(kind, tc, rate, fraction) == 0) { return 0 - 1; }
     if (dh_mtc_cue_info_ok(type, info, ninfo) == 0) { return 0 - 1; }
     if (dh_mtc_data_ok(device) == 0) { return 0 - 1; }
     store8(p, 0xF0);
@@ -949,12 +1029,11 @@ fn dhvani_mtc_cue_write(p, type, tc, rate, fraction, event, info, ninfo, device)
 # mtc_cue_rt_write(p, type, event, info, ninfo, device) -- a real-time cueing message at p:
 # F0 7F dev 05 type sl sm, the information as nibbles, F7. Returns its length,
 # 8 + 2 x ninfo, or -1 for a bad argument: a type that is not one of the real-time form
-# (deletes are reserved there), event outside 0..16383, information with a type that
-# carries none, device outside 0..127.
+# (deletes are reserved there), event outside 0..16383 (for a Special, outside 0..5;
+# 2.9.5), information with a type that carries none, device outside 0..127.
 fn dhvani_mtc_cue_rt_write(p, type, event, info, ninfo, device) {
     if (dh_mtc_cue_rt_type_ok(type) == 0) { return 0 - 1; }
-    if (event < 0) { return 0 - 1; }
-    if (event > 16383) { return 0 - 1; }
+    if (dh_mtc_cue_event_ok(type, event) == 0) { return 0 - 1; }
     if (dh_mtc_cue_info_ok(type, info, ninfo) == 0) { return 0 - 1; }
     if (dh_mtc_data_ok(device) == 0) { return 0 - 1; }
     store8(p, 0xF0);
@@ -973,9 +1052,12 @@ fn dhvani_mtc_cue_rt_write(p, type, event, info, ninfo, device) {
 # (from mtc_cue_new): 0, or -1 when the bytes are not one, with cue unchanged. Refused:
 # wrong framing or sub-IDs; a data byte >= 0x80; an unknown type (or a delete in the
 # real-time form); information with a type that carries none, an odd number of nibbles,
-# or a nibble above 0x0F; and, where the time is a time code (mtc_cue_timed), a time not
-# valid at its rate or a fraction above 99. A Special that ignores its time is read with
-# the time as sent. The real-time form has no time: tc, rate and fraction read -1.
+# or a nibble above 0x0F; and a time the writer would refuse, where it is used: a time
+# code (every type but Special, and the Event List Request) not valid at its rate, a Time
+# Code Offset (a duration) with a field out of range (2.9.5: it was read unchecked), or
+# either with a fraction above 99. A Special that ignores its time (Enable, Disable and
+# Clear Event List, System Stop, and the reserved 6..16383) is read with the time as sent.
+# The real-time form has no time: tc, rate and fraction read -1.
 #must_use
 fn dhvani_mtc_cue_read(p, n, cue) {
     if (dh_mtc_framed_ok(p, n) == 0) { return 0 - 1; }
@@ -1024,10 +1106,7 @@ fn dhvani_mtc_cue_read_payload(p, n, cue) {
         rate = (hr >> 5) & 0x03;
         tc = dhvani_mtc_pack(hr & 0x1F, load8(p + 5) & 0x7F, load8(p + 6) & 0x7F, load8(p + 7) & 0x7F);
         fr = load8(p + 8) & 0x7F;
-        if (dh_mtc_cue_timed(type, event) == 1) {
-            if (dhvani_mtc_valid(tc, rate) == 0) { return 0 - 1; }
-            if (fr > 99) { return 0 - 1; }
-        }
+        if (dh_mtc_cue_time_ok(dh_mtc_cue_time_kind(type, event), tc, rate, fr) == 0) { return 0 - 1; }
     }
     DhMtcCue_set_realtime(cue, rt);
     DhMtcCue_set_device(cue, load8(p + 1) & 0x7F);
@@ -1055,7 +1134,8 @@ fn dhvani_mtc_cue_device(c) { return DhMtcCue_device(c); }
 # mtc_cue_type(cue) -- the set-up type, a DH_MTC_CUE_* code.
 #must_use
 fn dhvani_mtc_cue_type(c) { return DhMtcCue_type(c); }
-# mtc_cue_event(cue) -- the event number 0..16383 (for a Special, a DH_MTC_SPECIAL_* code).
+# mtc_cue_event(cue) -- the event number 0..16383. For a Special, a DH_MTC_SPECIAL_* code,
+# or a reserved 6..16383 read as sent (its time unchecked), which a caller can ignore.
 #must_use
 fn dhvani_mtc_cue_event(c) { return DhMtcCue_event(c); }
 # mtc_cue_timecode(cue) -- the time as a packed timecode; -1 in the real-time form.
@@ -1076,17 +1156,18 @@ fn dhvani_mtc_cue_info(c) { return DhMtcCue_info(c); }
 # mtc_cue_to_samples(tc, fraction, sample_rate, rate) -- the first sample at or after a cue
 # time: frame tc plus fraction hundredths of a frame, ceil((100 n + fraction) x sample_rate
 # / (100 fps)) in integers. -1 for a timecode not valid at the rate, a fraction outside
-# 0..99, a sample rate below 1, or a result past i64.
+# 0..99, or a sample rate outside 1 .. DH_MSYNC_MAX_RATE (2.9.5: it took any rate and
+# refused a product past i64, so some results that fit were refused).
 #must_use
 fn dhvani_mtc_cue_to_samples(tc, fraction, sample_rate, rate) {
     var n = dhvani_mtc_to_count(tc, rate);
     if (n < 0) { return 0 - 1; }
     if (fraction < 0) { return 0 - 1; }
     if (fraction > 99) { return 0 - 1; }
-    if (sample_rate < 1) { return 0 - 1; }
-    var k = (100 * n + fraction) * dh_mtc_den(rate);   # under 2^39: n is under a day
+    if (dh_msync_rate_ok(sample_rate) == 0) { return 0 - 1; }
+    # k is under 2^39 (n is under a day), so k x sample_rate stays under 2^59
+    var k = (100 * n + fraction) * dh_mtc_den(rate);
     var d = 100 * dh_mtc_num(rate);
-    if (k > 0) { if (sample_rate > (0x7FFFFFFFFFFFFFFF - d) / k) { return 0 - 1; } }
     return (k * sample_rate + d - 1) / d;
 }
 

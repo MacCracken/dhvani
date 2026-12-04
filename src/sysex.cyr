@@ -261,17 +261,20 @@ fn dhvani_ump_sysex8_encode_into(group, stream, data, n, out) {
 # Per slot (vecs): kind, group, stream (the SysEx8 stream ID, or a data set's MDS ID),
 # state, length, buffer; for a Mixed Data Set also its header's manufacturer, device and
 # sub-IDs, its chunk number and count, the payload packets left in the chunk, the data
-# bytes in the chunk's last packet, and 1 when the chunk is the set's last (2.9.3).
+# bytes in the chunk's last packet, and 1 when the chunk is the set's last (2.9.3). g7: bit g
+# set when group g may have a SysEx7 message in progress (set at its start, cleared when a
+# look finds none), so most packets skip the search for one to end (2.9.5).
 struct DhUmpSysexRx {
     cap; nslots; skind; sgroup; sstream; sstate; slen; sbuf;
     smfr; sdev; ssub1; ssub2; schunk; snch; sleft; slastn; sfinal;
     msg; msg_len; msg_kind; msg_group; msg_stream; dropped;
-    msg_mfr; msg_dev; msg_sub1; msg_sub2;
+    msg_mfr; msg_dev; msg_sub1; msg_sub2; g7;
 }
 
 # ump_sysex_rx_new(max_len, slots) -- an assembler for messages of up to max_len bytes (1 ..
 # 16777216) with `slots` messages in progress at once (1 .. 256): one per group for SysEx7,
-# one per (group, stream) for SysEx8. 0 on bad arguments.
+# one per (group, stream) for SysEx8, one per (group, MDS ID) for a Mixed Data Set. 0 on
+# bad arguments.
 #must_use
 fn dhvani_ump_sysex_rx_new(max_len, slots) {
     if (max_len < 1) { return 0; }
@@ -326,6 +329,7 @@ fn dhvani_ump_sysex_rx_new(max_len, slots) {
     DhUmpSysexRx_set_msg_dev(r, 0);
     DhUmpSysexRx_set_msg_sub1(r, 0);
     DhUmpSysexRx_set_msg_sub2(r, 0);
+    DhUmpSysexRx_set_g7(r, 0);
     return r;
 }
 
@@ -412,23 +416,27 @@ var _dh_ump_pk[16];
 #     msg_stream, until the next packet; for a Mixed Data Set also ump_mds_msg_*);
 #   DH_SYSEX_ERR_PACKET: not a SysEx7 / SysEx8 / Mixed Data Set packet, a SysEx status
 #     past 3 (and not 8 or 9 in message type 5), a byte count past 6 (SysEx7) or outside
-#     1 .. 14 (SysEx8), a SysEx7 data byte >= 0x80, or a malformed data set header (see
-#     dh_ump_mds_packet);
-#   DH_SYSEX_ERR_ABORTED: a data set its sender ended as invalid (chunk number 0) is
-#     dropped, at the end of that chunk;
-#   DH_SYSEX_ERR_SEQUENCE: a continue / end with nothing started for its group (and stream);
+#     1 .. 14 (SysEx8; an end's 15 is an abort), a SysEx7 data byte >= 0x80, or a malformed
+#     data set header (see dh_ump_mds_packet);
+#   DH_SYSEX_ERR_ABORTED: its sender aborted the message, which is dropped: a SysEx8 end
+#     whose byte count is 15 (UMP 7.8.1, 2.9.5), or a data set chunk numbered 0, at the end
+#     of that chunk;
+#   DH_SYSEX_ERR_SEQUENCE: a continue / end (or abort) with nothing started for its group
+#     (and stream), or a data set chunk out of order (see dh_ump_mds_packet);
 #   DH_SYSEX_ERR_NO_SLOT: a start with every slot busy;
 #   DH_SYSEX_ERR_OVERFLOW: the message passed max_len and is dropped (its later packets are
 #     swallowed);
 #   DH_SYSEX_NONE otherwise.
 # A start (or a complete) on a group / stream that has a message in progress abandons that
-# message (counted by dropped()).
+# message (counted by dropped()). A SysEx8 or data set packet on a group also ends the
+# SysEx7 message in progress there, which is dropped (UMP 7.7.1, 2.9.5; see rx_other).
 fn dhvani_ump_sysex_rx_packet(r, w0, w1, w2, w3) {
     var mt = (w0 >> 28) & 0xF;
     var group = (w0 >> 24) & 0xF;
     var status = (w0 >> 20) & 0xF;
     var nb = (w0 >> 16) & 0xF;
     if (mt == DH_UMP_DATA128) {
+        dh_ump_sysex7_cut(r, group);
         if (status == 8) { return dh_ump_mds_packet(r, w0, w1, w2, w3); }
         if (status == 9) { return dh_ump_mds_packet(r, w0, w1, w2, w3); }
     }
@@ -450,6 +458,7 @@ fn dhvani_ump_sysex_rx_packet(r, w0, w1, w2, w3) {
         var i = 0;
         while (i < nd) { if ((load8(pk + i) & 0xFF) >= 0x80) { return DH_SYSEX_ERR_PACKET; } i = i + 1; }
     } elif (mt == DH_UMP_DATA128) {
+        if (status == 3) { if (nb == 15) { return dh_ump_sysex8_abort(r, group, (w0 >> 8) & 0xFF); } }
         if (nb < 1) { return DH_SYSEX_ERR_PACKET; }
         if (nb > 14) { return DH_SYSEX_ERR_PACKET; }
         kind = DH_SYSEX8;
@@ -486,6 +495,7 @@ fn dhvani_ump_sysex_rx_packet(r, w0, w1, w2, w3) {
         vec_set(DhUmpSysexRx_skind(r), s, kind);
         vec_set(DhUmpSysexRx_sgroup(r), s, group);
         vec_set(DhUmpSysexRx_sstream(r), s, stream);
+        if (kind == DH_SYSEX7) { DhUmpSysexRx_set_g7(r, DhUmpSysexRx_g7(r) | (1 << group)); }
         vec_set(DhUmpSysexRx_slen(r), s, 0);
         dh_ump_mds_fields(r, s, 0, 0, 0, 0);
         var rc = dh_ump_append(r, s, pk, nd);
@@ -509,6 +519,51 @@ fn dhvani_ump_sysex_rx_packet(r, w0, w1, w2, w3) {
     }
     if (status == 3) { return dh_ump_finish(r, s); }
     return DH_SYSEX_NONE;
+}
+
+# A UMP other than a SysEx7 continue or end on group g ends the SysEx7 message in progress
+# there (UMP 7.7.1): it is dropped. 1 iff there was one. Only a group whose g7 bit is set
+# is searched, and after the search it has none, so the bit is cleared.
+fn dh_ump_sysex7_cut(r, group) {
+    var bit = 1 << group;
+    var g7 = DhUmpSysexRx_g7(r);
+    if ((g7 & bit) == 0) { return 0; }
+    DhUmpSysexRx_set_g7(r, g7 & (0xFFFF - bit));
+    var s = dh_ump_find(r, DH_SYSEX7, group, 0);
+    if (s < 0) { return 0; }
+    dh_ump_lose(r, s);
+    return 1;
+}
+
+# ump_sysex_rx_other(r, w0) -- tell the assembler of a UMP that is not a SysEx7, SysEx8 or
+# Mixed Data Set packet (those go to rx_packet), by its first word. A message on a group
+# (message types 1, 2, 4 and 0xD), other than a System Real Time message (F8..FF), ends
+# the SysEx7 message in progress on that group: UMP 7.7.1 lets nothing else in between
+# its start and end on its group. Returns DH_SYSEX_ERR_ABORTED when it ended one (dropped),
+# DH_SYSEX_NONE otherwise (groupless and reserved message types included), or
+# DH_SYSEX_ERR_PACKET for a SysEx packet (message type 3 or 5). (2.9.5)
+fn dhvani_ump_sysex_rx_other(r, w0) {
+    var mt = (w0 >> 28) & 0xF;
+    if (mt == DH_UMP_DATA64) { return DH_SYSEX_ERR_PACKET; }
+    if (mt == DH_UMP_DATA128) { return DH_SYSEX_ERR_PACKET; }
+    var grouped = 0;
+    if (mt == DH_UMP_SYSTEM_COMMON) { if (((w0 >> 16) & 0xFF) < 0xF8) { grouped = 1; } }
+    if (mt == DH_UMP_MIDI1_CHANNEL_VOICE) { grouped = 1; }
+    if (mt == DH_UMP_MIDI2_CHANNEL_VOICE) { grouped = 1; }
+    if (mt == 0xD) { grouped = 1; }   # Flex Data
+    if (grouped == 0) { return DH_SYSEX_NONE; }
+    if (dh_ump_sysex7_cut(r, (w0 >> 24) & 0xF) == 1) { return DH_SYSEX_ERR_ABORTED; }
+    return DH_SYSEX_NONE;
+}
+
+# an end with byte count 15 (UMP 7.8.1): the sender aborted the SysEx8 message on (group,
+# stream). DH_SYSEX_ERR_ABORTED, the message dropped and its slot freed; or
+# DH_SYSEX_ERR_SEQUENCE when none is in progress.
+fn dh_ump_sysex8_abort(r, group, stream) {
+    var s = dh_ump_find(r, DH_SYSEX8, group, stream);
+    if (s < 0) { return DH_SYSEX_ERR_SEQUENCE; }
+    dh_ump_lose(r, s);
+    return DH_SYSEX_ERR_ABORTED;
 }
 
 # ump_sysex_rx_words(words, i) -- feed the packet at words[i .. ]: two words for SysEx7,
@@ -549,16 +604,17 @@ fn dhvani_ump_sysex_msg_at(r, i) {
 # msg_data() -- its bytes (msg_len of them), valid until the next packet.
 #must_use
 fn dhvani_ump_sysex_msg_data(r) { return DhUmpSysexRx_msg(r); }
-# msg_kind() -- DH_SYSEX7 or DH_SYSEX8.
+# msg_kind() -- DH_SYSEX7, DH_SYSEX8 or DH_SYSEX_MDS.
 #must_use
 fn dhvani_ump_sysex_msg_kind(r) { return DhUmpSysexRx_msg_kind(r); }
 # msg_group() -- its group (0 .. 15).
 #must_use
 fn dhvani_ump_sysex_msg_group(r) { return DhUmpSysexRx_msg_group(r); }
-# msg_stream() -- its SysEx8 stream ID (0 for SysEx7).
+# msg_stream() -- its SysEx8 stream ID, or a data set's MDS ID (0 for SysEx7).
 #must_use
 fn dhvani_ump_sysex_msg_stream(r) { return DhUmpSysexRx_msg_stream(r); }
-# dropped() -- messages lost so far: abandoned by a new start, or past max_len.
+# dropped() -- messages lost so far: abandoned by a new start, past max_len, aborted by
+# their sender, or (a data set) cut short or out of order.
 #must_use
 fn dhvani_ump_sysex_dropped(r) { return DhUmpSysexRx_dropped(r); }
 # ump_sysex_rx_reset() -- every slot free; the dropped count kept.
@@ -584,10 +640,11 @@ fn dhvani_ump_sysex_rx_reset(r) {
 
 # ump_mds_packets(n) -- 128-bit packets ump_mds_encode_into writes for n bytes: a header
 # for each chunk of up to DH_UMP_MDS_CHUNK_MAX bytes (one at least), and a payload packet
-# for each 14 bytes. -1 for n < 0.
+# for each 14 bytes. -1 for an n the encoder refuses: negative, or past 65535 chunks.
 #must_use
 fn dhvani_ump_mds_packets(n) {
     if (n < 0) { return 0 - 1; }
+    if (n > 65535 * DH_UMP_MDS_CHUNK_MAX) { return 0 - 1; }
     var chunks = (n + DH_UMP_MDS_CHUNK_MAX - 1) / DH_UMP_MDS_CHUNK_MAX;
     if (chunks < 1) { chunks = 1; }
     return chunks + (n + 13) / 14;
@@ -672,9 +729,10 @@ fn dh_ump_mds_chunk_end(r, s) {
     return DH_SYSEX_NONE;
 }
 
-# slot s, in progress, is lost (a chunk out of order, or cut short): counted once (a set
-# that overflowed or was aborted was counted then) and freed
-fn dh_ump_mds_lose(r, s) {
+# slot s, in progress, is lost (a data set chunk out of order or cut short, a SysEx8
+# message its sender aborted): counted once (a message that overflowed, or a set aborted
+# by chunk 0, was counted then) and freed
+fn dh_ump_lose(r, s) {
     if (vec_get(DhUmpSysexRx_sstate(r), s) == 1) { DhUmpSysexRx_set_dropped(r, DhUmpSysexRx_dropped(r) + 1); }
     vec_set(DhUmpSysexRx_sstate(r), s, 0);
     return 0;
@@ -709,7 +767,7 @@ fn dh_ump_mds_packet(r, w0, w1, w2, w3) {
         var pk = (body + 15) / 16;
         var d = body - 2 * pk;
         if (cur == 1) {
-            if (s >= 0) { dh_ump_mds_lose(r, s); }
+            if (s >= 0) { dh_ump_lose(r, s); }
             s = dh_ump_free_slot(r);
             if (s < 0) { return DH_SYSEX_ERR_NO_SLOT; }
             vec_set(DhUmpSysexRx_sstate(r), s, 1);
@@ -724,7 +782,7 @@ fn dh_ump_mds_packet(r, w0, w1, w2, w3) {
             if (vec_get(DhUmpSysexRx_sleft(r), s) != 0) { ok = 0; }
             if (cur != 0) { if (cur != vec_get(DhUmpSysexRx_schunk(r), s) + 1) { ok = 0; } }
             if (ok == 0) {
-                dh_ump_mds_lose(r, s);
+                dh_ump_lose(r, s);
                 return DH_SYSEX_ERR_SEQUENCE;
             }
             if (cur == 0) {

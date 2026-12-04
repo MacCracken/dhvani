@@ -1200,5 +1200,212 @@ assert_eq(le_strict, 0, "every mutant the strict reader takes reads the same, wi
 assert_eq(le_bad, 0, "every salvaged mutant writes a file the strict reader takes");
 assert_gt(le_more, 500, "and many mutants the strict reader refuses are salvaged");
 
+# ---- sweep_2_9_5 (the 2.9.x close-out sweep) ----
+test_group("sweep_2_9_5");
+# from_clip refuses what has no SMF form instead of masking it to 7 or 4 bits, or writing a
+# note-off before its note-on (250 frames per tick: 48 kHz, 96 ppq, 120 BPM)
+# from_clip of a clip holding one note (position, duration, key, velocity, channel)
+fn a95_note(pos, dur, key, vel, ch) {
+    var c = dhvani_midi_clip_new("n", 0, 0);
+    dhvani_midi_clip_add_note(c, pos, dur, key, vel, ch);
+    return dhvani_smf_from_clip(c, 48000, 96, 500000);
+}
+# from_clip of a clip holding one control change (position, controller, value, channel)
+fn a95_cc(pos, ctl, val, ch) {
+    var c = dhvani_midi_clip_new("c", 0, 0);
+    dhvani_midi_clip_add_cc(c, pos, ctl, val, ch);
+    return dhvani_smf_from_clip(c, 48000, 96, 500000);
+}
+assert_eq(a95_note(0, 250, 60, 200, 0), 0, "velocity 200 refused (2.9.4 wrote 72)");
+assert_eq(a95_note(0, 250, 60, 128, 0), 0, "velocity 128 refused (2.9.4 wrote 1)");
+assert_eq(a95_note(0, 250, 60, 0 - 1, 0), 0, "velocity -1 refused (2.9.4 wrote 127)");
+assert_eq(a95_note(0, 250, 128, 100, 0), 0, "key 128 refused (2.9.4 wrote key 0)");
+assert_eq(a95_note(0, 250, 0 - 1, 100, 0), 0, "key -1 refused");
+assert_eq(a95_note(0, 250, 60, 100, 16), 0, "note channel 16 refused (2.9.4 wrote channel 0)");
+assert_eq(a95_note(0, 250, 60, 100, 0 - 1), 0, "note channel -1 refused");
+assert_eq(a95_cc(0, 128, 5, 0), 0, "controller 128 refused (2.9.4 wrote a bank select, CC 0)");
+assert_eq(a95_cc(0, 7, 200, 0), 0, "CC value 200 refused (2.9.4 wrote 72)");
+assert_eq(a95_cc(0, 7, 0 - 1, 0), 0, "CC value -1 refused");
+assert_eq(a95_cc(0, 7, 100, 16), 0, "CC channel 16 refused");
+var a95_edge = a95_note(0, 250, 127, 127, 15);
+assert_neq(a95_edge, 0, "key 127, velocity 127, channel 15: written");
+assert_eq(dhvani_smf_event_status(dhvani_smf_event(a95_edge, 0, 1)) * 1000000
+  + dhvani_smf_event_data1(dhvani_smf_event(a95_edge, 0, 1)) * 1000
+  + dhvani_smf_event_data2(dhvani_smf_event(a95_edge, 0, 1)), 0x9F * 1000000 + 127127, "as 9F 7F 7F");
+var a95_v0 = a95_note(0, 250, 60, 0, 0);
+assert_eq(dhvani_smf_event_data2(dhvani_smf_event(a95_v0, 0, 1)), 1, "velocity 0 is still written as 1");
+assert_neq(a95_cc(0, 127, 127, 15), 0, "controller 127, value 127, channel 15: written");
+assert_eq(a95_note(24000, 0 - 12000, 60, 100, 0), 0, "a negative duration refused (2.9.4: off at 48, on at 96)");
+assert_eq(a95_note(24000, 0 - 1, 60, 100, 0), 0, "a duration of -1 refused");
+assert_eq(a95_note(1000, 0x7FFFFFFFFFFFFFFF, 60, 100, 0), 0,
+  "a duration whose end passes the i64 range refused (2.9.4: the end wrapped to tick 0)");
+assert_eq(a95_note(0 - 1, 250, 60, 100, 0), 0, "a note at a negative position refused (2.9.4 moved it to 0)");
+assert_eq(a95_cc(0 - 1, 7, 100, 0), 0, "a control change at a negative position refused");
+var a95_mc = dhvani_midi_clip_new("m", 0, 0);
+dhvani_midi_clip_add_pitch_bend(a95_mc, 0 - 1, 8192, 0);
+assert_eq(dhvani_smf_from_clip(a95_mc, 48000, 96, 500000), 0, "a message at a negative position refused");
+assert_neq(a95_note(0, 0, 60, 100, 0), 0, "a zero-length note at 0 is still written");
+# the event cap counts the events write() emits: one end of track per track, present or
+# not, so write(parse(x)) parses for any x that parses. At cap 4, a track of four events
+# and no end of track used to parse, then write five.
+var a95_cap = DH_SMF_MAX_EVENTS;
+DH_SMF_MAX_EVENTS = 4;
+var a95_x4 = trk("00 C0 05 00 05 00 05 00 05");
+assert_eq(dhvani_smf_check(a95_x4), DH_SMF_ERR_LIMIT, "4 events and the end of track to write: past cap 4");
+assert_eq(dhvani_smf_check_lenient(a95_x4), DH_SMF_ERR_LIMIT, "in both readers");
+assert_eq(dhvani_smf_check(trk("00 C0 05 00 05 00 05")), DH_SMF_OK, "3 events and the end to write: 4");
+assert_eq(dhvani_smf_check(trk("00 C0 05 00 05 00 05 00 FF2F00")), DH_SMF_OK, "3 events and their end: 4");
+assert_eq(dhvani_smf_check(trk("00 C0 05 00 05 00 05 00 05 00 FF2F00")), DH_SMF_ERR_LIMIT, "4 and their end: 5");
+assert_eq(dhvani_smf_check(trk("00 C0 05 00 05 00 05 00 F0 01 F7")), DH_SMF_ERR_LIMIT, "3 and a sysex, the end: 5");
+assert_eq(dhvani_smf_check(trk("00 C0 05 00 05 00 F0 01 F7")), DH_SMF_OK, "2 and a sysex, the end: 4");
+assert_eq(dhvani_smf_check(cat(hdr(1, 2, 96), cat(hx("4D54726B 00000009 00 C0 05 00 05 00 FF2F00"), hx(TRK_EOT)))),
+  DH_SMF_OK, "2 events and their end, then an empty track (its end the 4th): 4");
+assert_eq(dhvani_smf_check_lenient(trk("00 C0 05 00 05 00 05 00 F7 01 05")), DH_SMF_ERR_LIMIT,
+  "3 and an escape, the end, leniently: 5");
+var a95_l4 = dhvani_smf_parse_lenient(trk("00 C0 05 00 05 00 05 00 05 00"));
+assert(a95_l4 == 0 || dhvani_smf_check(dhvani_smf_write(a95_l4)) == DH_SMF_OK,
+  "a salvage cut after 4 events: refused, not written as 5 (2.9.4 salvaged and wrote an unreadable file)");
+# a dropped event takes no slot: at cap 4, 3 events and a real-time byte (or a short tempo)
+# to drop, with the end to write, salvage
+assert_eq(dhvani_smf_check_lenient(trk("00 C0 05 00 05 00 05 00 F8")), DH_SMF_OK, "an F8 dropped at the cap");
+assert_eq(dhvani_smf_check_lenient(trk("00 C0 05 00 05 00 05 00 FF5102 07A1")), DH_SMF_OK,
+  "a short tempo dropped at the cap");
+# write(parse(x)) parses and is a fixed point for every x of k events (with or without an end
+# of track) in one or two tracks, strict or lenient
+# a format-1, 96-ppq file of nt tracks, each k running-status program changes, ending with
+# an end of track when eot is 1 (a lone delta, which lenient reading cuts, when it is 2)
+fn a95_file(nt, k, eot) {
+    var out = hdr(1, nt, 96);
+    var t = 0;
+    while (t < nt) {
+        var body = vec_new();
+        var i = 0;
+        while (i < k) {
+            vec_push(body, 0);
+            if (i == 0) { vec_push(body, 0xC0); }
+            vec_push(body, 5);
+            i = i + 1;
+        }
+        if (eot == 1) { vec_push(body, 0); vec_push(body, 0xFF); vec_push(body, 0x2F); vec_push(body, 0); }
+        if (eot == 2) { vec_push(body, 0); }
+        var n = vec_len(body);
+        var b = alloc(n + 8);
+        store8(b, 0x4D); store8(b + 1, 0x54); store8(b + 2, 0x72); store8(b + 3, 0x6B);
+        store8(b + 4, 0); store8(b + 5, 0); store8(b + 6, 0); store8(b + 7, n);
+        i = 0;
+        while (i < n) { store8(b + 8 + i, vec_get(body, i)); i = i + 1; }
+        out = cat(out, str_new(b, n + 8));
+        t = t + 1;
+    }
+    return out;
+}
+# 1 unless x parses (strictly, or leniently when lenient is 1) to a file whose bytes do not
+# re-read as the same bytes
+fn a95_fixed_bad(x, lenient) {
+    var q = dhvani_smf_parse(x);
+    if (lenient == 1) { q = dhvani_smf_parse_lenient(x); }
+    if (q == 0) { return 0; }
+    var w = dhvani_smf_write(q);
+    if (w == 0) { return 1; }
+    var q2 = dhvani_smf_parse(w);
+    if (q2 == 0) { return 1; }
+    if (same_bytes(dhvani_smf_write(q2), w) == 0) { return 1; }
+    return 0;
+}
+var a95_fx = 0;
+var a95_nt = 1;
+while (a95_nt <= 2) {
+    var a95_k = 0;
+    while (a95_k <= 5) {
+        var a95_e = 0;
+        while (a95_e <= 2) {
+            a95_fx = a95_fx + a95_fixed_bad(a95_file(a95_nt, a95_k, a95_e), 0);
+            a95_fx = a95_fx + a95_fixed_bad(a95_file(a95_nt, a95_k, a95_e), 1);
+            a95_e = a95_e + 1;
+        }
+        a95_k = a95_k + 1;
+    }
+    a95_nt = a95_nt + 1;
+}
+assert_eq(a95_fx, 0, "cap 4: whatever parses writes a file that parses, a fixed point (2.9.4: 5 did not)");
+DH_SMF_MAX_EVENTS = a95_cap;
+# the running-status repair counts only for an event that is read: a carried status whose
+# event is then cut short is not one (2.9.4 reported RUNNING | CUT, two repairs)
+var a95_rc = dhvani_smf_parse_lenient(trk("00 90 3C 40 00 FF0100 00 3C"));
+assert_eq(dhvani_smf_repairs(a95_rc) * 10 + dhvani_smf_repair_count(a95_rc), DH_SMF_FIX_CUT * 10 + 1,
+  "a cut event after a meta: CUT, once");
+# tempo_at past every tick: the last tempo (2.9.4: tick + 1 wrapped, 500000)
+var a95_t1 = dhvani_smf_parse(trk("00 FF5103 03D090 00 FF2F00"));
+assert_eq(dhvani_smf_tempo_at(a95_t1, 0x7FFFFFFFFFFFFFFF), 250000, "tempo_at(i64 max): 250000");
+assert_eq(dhvani_smf_track_tempo_at(a95_t1, 0, 0x7FFFFFFFFFFFFFFF), 250000, "track_tempo_at too");
+assert_eq(dhvani_smf_tempo_at(a95_t1, DH_SMF_MAX_TICK), 250000, "and at DH_SMF_MAX_TICK");
+# frame_to_tick saturates instead of wrapping onto the error codes (2.9.4: negative)
+var a95_t2 = dhvani_smf_parse(trk("00 FF5103 000001 64 FF5103 000001 00 FF2F00"));
+assert_eq(dhvani_smf_frame_to_tick(a95_t2, 0x4000000000000000, 1), 0x7FFFFFFFFFFFFFFF,
+  "frame 2^62 at 1 Hz, 1 us a quarter: saturated (2.9.4: -9223372036854775709)");
+assert_eq(dhvani_smf_track_frame_to_tick(a95_t2, 0, 0x4000000000000000, 1), 0x7FFFFFFFFFFFFFFF, "track form too");
+assert_eq(dhvani_smf_frame_to_tick(a95_t2, 48000, 48000), 96000000, "an ordinary frame is unchanged");
+# the merged tempo map builds in O(T log T): two tracks of 12000 tempos each, the second's all
+# before the first's (2.9.4 inserted each in place: about 3.6 s)
+var a95_ts = dhvani_smf_new(1, 96);
+dhvani_smf_add_track(a95_ts);
+dhvani_smf_add_track(a95_ts);
+var a95_i = 0;
+while (a95_i < 12000) {
+    dhvani_smf_add_tempo(a95_ts, 0, 12000 + a95_i, 400000 + a95_i);
+    dhvani_smf_add_tempo(a95_ts, 1, a95_i, 600000 + a95_i);
+    a95_i = a95_i + 1;
+}
+var a95_t0 = now_us();
+var a95_tm = dhvani_smf_tempo_at(a95_ts, 11999);
+assert(now_us() - a95_t0 < 1000000, "24000 tempos in two interleaved tracks: the map in under 1 s (2.9.4: ~3.6 s)");
+assert_eq(a95_tm * 1000 + dhvani_smf_tempo_at(a95_ts, 12000) % 1000, 611999000, "in tick order: 611999 then 400000");
+# an equal tick keeps the later one: later in its track, or in a later track
+var a95_eq = dhvani_smf_new(1, 96);
+dhvani_smf_add_track(a95_eq);
+dhvani_smf_add_track(a95_eq);
+dhvani_smf_add_tempo(a95_eq, 1, 0, 300000);
+dhvani_smf_add_tempo(a95_eq, 0, 96, 700000);
+dhvani_smf_add_tempo(a95_eq, 0, 0, 100000);
+dhvani_smf_add_tempo(a95_eq, 0, 0, 200000);
+dhvani_smf_add_tempo(a95_eq, 1, 96, 800000);
+dhvani_smf_add_tempo(a95_eq, 1, 48, 400000);
+assert_eq(dhvani_smf_tempo_at(a95_eq, 0) * 1000 + dhvani_smf_tempo_at(a95_eq, 50) / 1000, 300000400,
+  "tick 0: track 1's (the later track); 48: 400000");
+assert_eq(dhvani_smf_tempo_at(a95_eq, 96), 800000, "tick 96: track 1's");
+assert_eq(vec_len(DhSmfTempo_ticks(DhSmf_tmap(a95_eq))), 3, "three changes");
+# to_clip's key tables are the file's, kept across conversions: a track converted after the
+# first costs only its clip (2.9.4: 48 KiB a call, so a lane per track of a file of many
+# empty tracks cost 48 KiB a track)
+var a95_kt = hx("4D54726B 00000014 00 90 3C 40 00 90 3C 50 60 80 3C 00 60 80 3C 00 00 FF2F00");
+var a95_kf = dhvani_smf_parse(cat(hdr(1, 3, 96), cat(hx(TRK_EOT), cat(hx(TRK_EOT), a95_kt))));
+var a95_w = dhvani_smf_track_to_clip(a95_kf, 0, 48000, "w");
+var a95_a0 = alloc_used();
+var a95_c1 = dhvani_smf_track_to_clip(a95_kf, 1, 48000, "x");
+assert_lt(alloc_used() - a95_a0, 8192, "an empty track's clip: under 8 KiB (2.9.4: 51184 bytes)");
+var a95_kf2 = dhvani_smf_parse(dhvani_smf_write(a95_kf));
+var a95_a1 = alloc_used();
+var a95_wc = dhvani_smf_to_clip(a95_kf2, 48000, "all");
+var a95_a2 = alloc_used();
+var a95_wc2 = dhvani_smf_to_clip(a95_kf2, 48000, "all");
+assert_lt(alloc_used() - a95_a2, a95_a2 - a95_a1 - 40000,
+  "whole-file to_clip: the first allocates the tables, a second does not (2.9.4: 48 KiB each time)");
+# the reused tables stay correct: the overlapping notes on track 2 pair first in, first out
+# after other conversions of the file, as on a fresh parse
+var a95_n1 = dhvani_midi_clip_notes(dhvani_smf_track_to_clip(a95_kf, 2, 48000, "y"));
+assert_eq(vec_len(a95_n1), 2, "two notes");
+assert_eq(DhNoteEvent_velocity(vec_get(a95_n1, 0)) * 100000 + DhNoteEvent_duration(vec_get(a95_n1, 0)), 6424000,
+  "the first (vel 64) closed by the first off: 96 ticks");
+assert_eq(DhNoteEvent_duration(vec_get(a95_n1, 1)), 48000, "the second by the second: 192 ticks");
+# a note left open on one track does not pair with the next track's off on its key: each
+# track of a conversion is a generation of the tables of its own
+var a95_ta = hx("4D54726B 00000008 00 90 3C 40 00 FF2F00");
+var a95_tb = hx("4D54726B 0000000C 00 90 3C 50 30 80 3C 00 00 FF2F00");
+var a95_gf = dhvani_smf_parse(cat(hdr(1, 2, 96), cat(a95_ta, a95_tb)));
+var a95_gn = dhvani_midi_clip_notes(dhvani_smf_to_clip(a95_gf, 48000, "g"));
+assert_eq(vec_len(a95_gn), 2, "two notes, one a track");
+assert_eq(DhNoteEvent_duration(vec_get(a95_gn, 0)) + DhNoteEvent_duration(vec_get(a95_gn, 1)), 12000,
+  "track 1's open note ends with its track (0); track 2's off ends track 2's note (48 ticks)");
+
 var rc = assert_summary();
 syscall(60, rc);

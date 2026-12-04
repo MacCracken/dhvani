@@ -440,14 +440,16 @@ fn dhvani_ci_profile_reply_write(p, device, src, dst, on, off) {
 
 # ci_set_profile_write(p, on, device, src, dst, profile, channels) -- Set Profile On (on 1,
 # 0x22) or Off (on 0, 0x23). For On, channels is the number requested, manager included
-# (0..16383; 0 when the address is a group or function block, whose width decides); for
-# Off the field is reserved and written 0 (channels must be 0). 20 bytes.
+# (0..16383; it must be 0 when the address is a group or function block, whose width
+# decides: M2-101 7.8); for Off the field is reserved and written 0 (channels must be 0).
+# 20 bytes.
 fn dhvani_ci_set_profile_write(p, on, device, src, dst, profile, channels) {
     if (dh_ci_head_ok(device, src, dst) == 0) { return DH_CI_ERR_ARG; }
     if (dst == DH_CI_BROADCAST) { return DH_CI_ERR_ARG; }
     if (dh_ci_profile_ok(profile) == 0) { return DH_CI_ERR_ARG; }
     if (channels < 0) { return DH_CI_ERR_ARG; }
     if (channels > 16383) { return DH_CI_ERR_ARG; }
+    if (device > 0x0F) { if (channels != 0) { return DH_CI_ERR_ARG; } }
     var t = DH_CI_SET_PROFILE_ON;
     if (on == 0) {
         t = DH_CI_SET_PROFILE_OFF;
@@ -463,13 +465,14 @@ fn dhvani_ci_set_profile_write(p, on, device, src, dst, profile, channels) {
 
 # ci_profile_report_write(p, type, device, src, profile, channels) -- a profile report,
 # broadcast: DH_CI_PROFILE_ENABLED or _DISABLED (with the channels enabled or disabled,
-# manager included; 0 for a group or function block address), 20 bytes; or
-# DH_CI_PROFILE_ADDED or _REMOVED (channels must be 0), 18 bytes.
+# manager included; it must be 0 for a group or function block address, M2-101 7.10 /
+# 7.11), 20 bytes; or DH_CI_PROFILE_ADDED or _REMOVED (channels must be 0), 18 bytes.
 fn dhvani_ci_profile_report_write(p, type, device, src, profile, channels) {
     if (dh_ci_head_ok(device, src, DH_CI_BROADCAST) == 0) { return DH_CI_ERR_ARG; }
     if (dh_ci_profile_ok(profile) == 0) { return DH_CI_ERR_ARG; }
     if (channels < 0) { return DH_CI_ERR_ARG; }
     if (channels > 16383) { return DH_CI_ERR_ARG; }
+    if (device > 0x0F) { if (channels != 0) { return DH_CI_ERR_ARG; } }
     var with = 0;
     if (type == DH_CI_PROFILE_ENABLED) { with = 1; }
     elif (type == DH_CI_PROFILE_DISABLED) { with = 1; }
@@ -607,9 +610,10 @@ fn dh_ci_fits(n, need, v) {
 # does not use, a source MUID that is not a device's, a destination that is neither one
 # nor broadcast) or is malformed for its type and version (a length that does not fit its
 # fields); DH_CI_ERR_VERSION for a reserved version bit or version 0. The header (device,
-# type, version, src, dst) is read whenever its 13 bytes are there, so a NAK can answer
-# even a refused message. A type outside discovery and profile configuration reads its
-# header, with the rest as off / len.
+# type, version, src, dst) is read whenever its 13 bytes are there, data bytes beginning
+# 7E dev 0D, so a NAK can answer even a refused message (a bad byte in the body included,
+# 2.9.5). A type outside discovery and profile configuration reads its header, with the
+# rest as off / len.
 #must_use
 fn dhvani_ci_read(data, n, msg) {
     dh_ci_msg_clear(msg);
@@ -622,7 +626,7 @@ fn dhvani_ci_read(data, n, msg) {
     DhCiMsg_set_dst(msg, 0 - 1);
     if (data == 0) { return DH_CI_ERR_MESSAGE; }
     if (n < 13) { return DH_CI_ERR_MESSAGE; }
-    if (dh_ci_bytes_ok(data, n) == 0) { return DH_CI_ERR_MESSAGE; }
+    if (dh_ci_bytes_ok(data, 13) == 0) { return DH_CI_ERR_MESSAGE; }
     if ((load8(data) & 0xFF) != 0x7E) { return DH_CI_ERR_MESSAGE; }
     if ((load8(data + 2) & 0xFF) != 0x0D) { return DH_CI_ERR_MESSAGE; }
     var dev = load8(data + 1) & 0x7F;
@@ -638,6 +642,7 @@ fn dhvani_ci_read(data, n, msg) {
     if (dh_ci_device_ok(dev) == 0) { return DH_CI_ERR_MESSAGE; }
     if (dhvani_ci_muid_valid(src) == 0) { return DH_CI_ERR_MESSAGE; }
     if (dh_ci_dst_ok(dst) == 0) { return DH_CI_ERR_MESSAGE; }
+    if (dh_ci_bytes_ok(data + 13, n - 13) == 0) { return DH_CI_ERR_MESSAGE; }
     if ((v & 0x70) != 0) { return DH_CI_ERR_VERSION; }
     if (v == 0) { return DH_CI_ERR_VERSION; }
     return dh_ci_read_body(data, n, msg, t, v);
@@ -926,11 +931,16 @@ fn dh_ci_emit(lens, k) {
 #     is a NAK (status 0x00); another profile or channel a NAK 0x04.
 #   - Set Profile On for it on channel 00: 2..16 channels (0, or a version 1 message without
 #     the field, is 16) enables it (rx_profile_on) and is answered with a Profile Enabled
-#     Report; any other count leaves it as it is, answered with its state. Set Profile Off
-#     disables it, answered with a Profile Disabled Report. Another profile or channel: a
-#     NAK 0x04.
-#   - A message with a reserved version bit, or version 0: a NAK 0x02; one malformed: a
-#     NAK 0x41.
+#     Report. When it is already on, it is disabled first, answered with a Profile Disabled
+#     Report for the channels it had, then enabled (M2-120 3.4, 2.9.5): two replies. Any
+#     other count leaves it as it is, answered with its state. Set Profile Off disables it,
+#     answered with a Profile Disabled Report. Another profile or channel: a NAK 0x04.
+#   - The MPE Profile is 7E 31 00 01 at level 01 or 7F, the level a Set Profile On may use
+#     for "the highest the receiver supports" (M2-102 3.2, 2.9.5). The replies name it at
+#     level 01.
+#   - Any message to muid with a reserved version bit, or version 0: a NAK 0x02; one to
+#     muid that is malformed: a NAK 0x41 (M2-101 5.3; discovery and endpoint messages
+#     included, so a caller answering those does not NAK them again).
 # Nothing else is answered (0): discovery, endpoint, property exchange and the rest are the
 # caller's; so is a message not addressed to muid (or broadcast), or from muid itself.
 fn dhvani_ci_mpe_respond(rx, muid, data, n, out, lens) {
@@ -961,7 +971,7 @@ fn dhvani_ci_mpe_respond(rx, muid, data, n, out, lens) {
     if (dst == DH_CI_BROADCAST) { return 0; }   # profile inquiries come to a MUID
     if (t == DH_CI_PROFILE_INQUIRY) { return dh_ci_mpe_inquiry(rx, muid, src, dev, out, lens); }
     var is_ours = 0;
-    if (prof == DH_CI_PROFILE_MPE) { if (dev == 0) { is_ours = 1; } }
+    if (dh_ci_mpe_is(prof) == 1) { if (dev == 0) { is_ours = 1; } }
     if (t == DH_CI_DETAILS_INQUIRY) {
         if (is_ours == 0) { return dh_ci_mpe_nak(out, lens, dev, muid, src, t, DH_CI_NAK_PROFILE, prof); }
         var tg = DhCiMsg_target(m);
@@ -983,8 +993,20 @@ fn dhvani_ci_mpe_respond(rx, muid, data, n, out, lens) {
         if (is_ours == 0) { return dh_ci_mpe_nak(out, lens, dev, muid, src, t, DH_CI_NAK_PROFILE, prof); }
         var ch = DhCiMsg_channels(m);
         if (ch <= 0) { ch = 16; }
-        dhvani_mpe_rx_profile_on(rx, ch);   # refuses a count outside 2..16, changing nothing
-        return dh_ci_mpe_state(rx, muid, out, lens);
+        if (ch < 2) { return dh_ci_mpe_state(rx, muid, out, lens); }
+        if (ch > 16) { return dh_ci_mpe_state(rx, muid, out, lens); }
+        # over an enabled profile, report it disabled; rx_profile_on then starts the zone
+        # fresh, which is what disabling and enabling again does (M2-120 3.3, 3.4)
+        var at = 0;
+        var was = dhvani_mpe_rx_profile(rx);
+        if (was > 0) {
+            at = dh_ci_emit(lens, dhvani_ci_profile_report_write(out, DH_CI_PROFILE_DISABLED, 0, muid,
+                DH_CI_PROFILE_MPE, was));
+        }
+        dhvani_mpe_rx_profile_on(rx, ch);
+        dh_ci_emit(lens, dhvani_ci_profile_report_write(out + at, DH_CI_PROFILE_ENABLED, 0, muid,
+            DH_CI_PROFILE_MPE, ch));
+        return vec_len(lens);
     }
     if (t == DH_CI_SET_PROFILE_OFF) {
         if (is_ours == 0) { return dh_ci_mpe_nak(out, lens, dev, muid, src, t, DH_CI_NAK_PROFILE, prof); }
@@ -992,6 +1014,16 @@ fn dhvani_ci_mpe_respond(rx, muid, data, n, out, lens) {
         dh_ci_emit(lens, dhvani_ci_profile_report_write(out, DH_CI_PROFILE_DISABLED, 0, muid, DH_CI_PROFILE_MPE, had));
         return 1;
     }
+    return 0;
+}
+
+# 1 iff profile ID prof is the MPE Profile at level 01 or 0x7F (highest possible, M2-102
+# 3.2)
+fn dh_ci_mpe_is(prof) {
+    if ((prof >> 8) != (DH_CI_PROFILE_MPE >> 8)) { return 0; }
+    var level = prof & 0xFF;
+    if (level == 0x01) { return 1; }
+    if (level == 0x7F) { return 1; }
     return 0;
 }
 
@@ -1017,7 +1049,6 @@ fn dh_ci_mpe_inquiry(rx, muid, src, dev, out, lens) {
     elif (dev == DH_CI_TO_FBLOCK) {
         at = dh_ci_mpe_list(rx, muid, src, out, lens);
         dh_ci_emit(lens, dhvani_ci_profile_reply_write(out + at, DH_CI_TO_FBLOCK, muid, src, 0, 0));
-        return 2;
     } else {
         dh_ci_emit(lens, dhvani_ci_profile_reply_write(out, dev, muid, src, 0, 0));
     }

@@ -1,10 +1,9 @@
 # dhvani — Roadmap
 
 > Open work only, in release order. What shipped is in [`CHANGELOG.md`](../../CHANGELOG.md):
-> the 2.4.x, 2.5.x, 2.6.x, 2.7.x and 2.8.x lines are done (2.7.0 – 2.7.2 paid the debt;
-> 2.8.3 closed the live path with its sweep). In the MIDI line, 2.9.0 (SMF extras), 2.9.1
-> (the MIDI 1.0 gaps), 2.9.2 (UMP system messages), 2.9.3 (SysEx content) and 2.9.4 (MIDI-CI)
-> are done. Live state is in [`state.md`](state.md), per-module parity in
+> the 2.4.x through 2.9.x lines are done (2.7.0 – 2.7.2 paid the debt; 2.8.3 closed the
+> live path and 2.9.5 the MIDI line, each with its sweep). Live state is in
+> [`state.md`](state.md), per-module parity in
 > [`port-audit.md`](port-audit.md), and each module's decisions in
 > [`docs/decisions/`](../decisions/).
 >
@@ -41,10 +40,6 @@
    - new formats, which no consumer has asked for.
 2. **Within a line, foundations before what builds on them.** Each line says which item
    waits on which.
-
-## 2.9.x — MIDI completeness (ADRs 012–015)
-
-- **2.9.5 — Close-out sweep.**
 
 ## 2.10.x — Phase-vocoder quality (ADRs 008, 009)
 
@@ -83,6 +78,14 @@ says who would ask.
   - a sidechain input;
   - band solo / mute for metering UIs;
   - a stereo-linked key from a different channel count.
+- **MIDI extras** (ADRs 012–015, 020), for a DAW (shruti) or an instrument (kiran); each
+  ADR's "Not done" list says why it waits:
+  - MIDI-CI property exchange and process inquiry, and a discovery state machine
+    (timeouts, MUID collisions);
+  - the MPE Profile on manager channels other than 1, and its 14-bit bipolar controllers;
+  - the other universal SysEx codecs: sample dump, tuning, General MIDI, MMC, MSC;
+  - UMP JR timestamps, and Flex Data tempo and time signature;
+  - RIFF RMID unwrapping in the SMF reader.
 - **Variable-ratio resampling,** to follow the clock drift between two devices (capture
   into playback). It builds on 2.8.0, for a consumer that runs two clocks at once.
 - **8× oversampling and beyond** (ADR 018), for a stage whose harmonics 4× cannot hold.

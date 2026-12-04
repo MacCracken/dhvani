@@ -273,8 +273,8 @@ dhvani_ump_sysex8_encode_into(4, 1, il_pa, 40, ila);
 dhvani_ump_sysex8_encode_into(4, 2, il_pb, 23, ilb);
 assert_eq(interleave_ok(il, ila, ilb, il_pa, 40, il_pb, 23), 2, "SysEx8 streams 1 and 2 on group 4: both whole");
 dhvani_ump_sysex7_encode_into(6, il_pa, 40, ila);
-dhvani_ump_sysex8_encode_into(6, 0, il_pb, 23, ilb);
-assert_eq(interleave_ok(il, ila, ilb, il_pa, 40, il_pb, 23), 2, "a SysEx7 and a SysEx8 message on group 6: both whole");
+dhvani_ump_sysex8_encode_into(7, 0, il_pb, 23, ilb);
+assert_eq(interleave_ok(il, ila, ilb, il_pa, 40, il_pb, 23), 2, "a SysEx7 on group 6, a SysEx8 on 7: both whole");
 
 # ---- errors ----
 test_group("errors");
@@ -564,10 +564,10 @@ assert_eq(mds_feed(mo_r3, mo_w3), DH_SYSEX_ERR_OVERFLOW, "101 bytes into 100: OV
 dhvani_ump_mds_encode_into(0, 5, 0, 0, 0, 0, md_d, 50, mo_w);
 assert_eq(mds_feed(mo_r, mo_w), DH_SYSEX_DONE, "the slot is free again: a 50-byte set on another MDS ID assembles");
 var mo_s7 = vec_new();
-dhvani_ump_sysex7_encode_into(0, md_s, 20, mo_s7);
+dhvani_ump_sysex7_encode_into(1, md_s, 20, mo_s7);
 dhvani_ump_sysex_rx_words(mo_r, mo_s7, 0);
 assert_eq(dhvani_ump_sysex_rx_packet(mo_r, 0x50830013, 0x00010001, 0, 0), DH_SYSEX_ERR_NO_SLOT,
-  "the one slot busy with SysEx7: a data set has none");
+  "the one slot busy with SysEx7 on group 1: a data set has none");
 # encoder refusals
 assert_eq(dhvani_ump_mds_encode_into(16, 0, 0, 0, 0, 0, md_d, 10, md_w), DH_SYSEX_ERR_ARG, "group 16");
 assert_eq(vec_len(md_w), 0, "out left empty");
@@ -844,6 +844,101 @@ dhvani_sysex_identity_request_write(id_b, 3);
 assert_eq(dhvani_sysex_identity_reply_read(id_b, 4, id_r), 0 - 1, "a request is not a reply");
 assert_eq(dhvani_sysex_identity_device(id_r) * 1000 + dhvani_sysex_identity_family(id_r) * 10
   + dhvani_sysex_identity_member(id_r), 34056, "the identity still holds device 22, family 5, member 6");
+
+# ---- sweep_2_9_5 (the 2.9.x close-out sweep) ----
+test_group("sweep_2_9_5");
+# one SysEx8 packet (group 2): status, byte count, stream; data bytes 0x11..
+fn s95_s8(r, status, nb, stream) {
+    var w0 = (5 << 28) | (2 << 24) | (status << 20) | (nb << 16) | (stream << 8) | 0x11;
+    return dhvani_ump_sysex_rx_packet(r, w0, 0x22334455, 0x66778899, 0xAABBCCDD);
+}
+# UMP 7.8.1: an end whose byte count is 0xF aborts the SysEx8 message (it was malformed)
+var s95_r = dhvani_ump_sysex_rx_new(256, 2);
+assert_eq(s95_s8(s95_r, 1, 14, 1), DH_SYSEX_NONE, "start stream 1");
+assert_eq(s95_s8(s95_r, 3, 15, 1), DH_SYSEX_ERR_ABORTED, "an end with byte count 15 aborts it");
+assert_eq(dhvani_ump_sysex_dropped(s95_r), 1, "the aborted message is dropped");
+assert_eq(s95_s8(s95_r, 1, 14, 2), DH_SYSEX_NONE, "start stream 2");
+assert_eq(s95_s8(s95_r, 1, 14, 3), DH_SYSEX_NONE, "stream 3 takes the slot the abort freed");
+assert_eq(s95_s8(s95_r, 3, 2, 1), DH_SYSEX_ERR_SEQUENCE, "an end on stream 1 is not spliced onto it");
+assert_eq(s95_s8(s95_r, 3, 15, 4), DH_SYSEX_ERR_SEQUENCE, "an abort with nothing in progress");
+assert_eq(s95_s8(s95_r, 3, 15, 2), DH_SYSEX_ERR_ABORTED, "stream 2 aborted");
+assert_eq(s95_s8(s95_r, 3, 2, 3), DH_SYSEX_DONE, "stream 3 completes, untouched");
+assert_eq(dhvani_ump_sysex_msg_len(s95_r), 14, "with its own 13 + 1 bytes");
+assert_eq(dhvani_ump_sysex_dropped(s95_r), 2, "two aborts, two dropped");
+assert_eq(s95_s8(s95_r, 1, 15, 5), DH_SYSEX_ERR_PACKET, "a start with byte count 15 is malformed");
+assert_eq(s95_s8(s95_r, 2, 15, 5), DH_SYSEX_ERR_PACKET, "so is a continue");
+assert_eq(s95_s8(s95_r, 0, 15, 5), DH_SYSEX_ERR_PACKET, "and a complete");
+# an abort after an overflow: counted once, at the overflow
+var s95_o = dhvani_ump_sysex_rx_new(20, 1);
+assert_eq(s95_s8(s95_o, 1, 14, 0), DH_SYSEX_NONE, "13 bytes of 20");
+assert_eq(s95_s8(s95_o, 2, 14, 0), DH_SYSEX_ERR_OVERFLOW, "26 bytes overflow");
+assert_eq(s95_s8(s95_o, 3, 15, 0), DH_SYSEX_ERR_ABORTED, "the sender aborts it");
+assert_eq(dhvani_ump_sysex_dropped(s95_o), 1, "counted once");
+assert_eq(s95_s8(s95_o, 1, 14, 0), DH_SYSEX_NONE, "the slot is free again");
+# ump_mds_packets agrees with the encoder's refusal past 65535 chunks
+assert_eq(dhvani_ump_mds_packets(65535 * 57316), 65535 + (65535 * 57316 + 13) / 14, "65535 full chunks");
+assert_eq(dhvani_ump_mds_packets(65535 * 57316 + 1), 0 - 1, "one byte more: -1, as the encoder refuses");
+assert_eq(dhvani_ump_mds_packets(0x7FFFFFFFFFFFFFFF), 0 - 1, "INT64_MAX: -1, no overflow");
+
+# UMP 7.7.1: another UMP on a SysEx7 message's group ends it
+var s95_7 = vec_new();
+dhvani_ump_sysex7_encode_into(3, md_s, 20, s95_7);
+var s95_g = dhvani_ump_sysex_rx_new(256, 4);
+var s95_d0 = dhvani_ump_sysex_dropped(s95_g);
+dhvani_ump_sysex_rx_words(s95_g, s95_7, 0);
+assert_eq(s95_s8(s95_g, 0, 3, 0), DH_SYSEX_DONE, "a SysEx8 on group 2 completes");
+assert_eq(dhvani_ump_sysex_rx_words(s95_g, s95_7, 2), DH_SYSEX_NONE, "the group-3 SysEx7 goes on");
+var s95_w = (5 << 28) | (3 << 24) | (0 << 20) | (3 << 16);
+assert_eq(dhvani_ump_sysex_rx_packet(s95_g, s95_w, 0, 0, 0), DH_SYSEX_DONE, "a SysEx8 on group 3 completes");
+assert_eq(dhvani_ump_sysex_dropped(s95_g) - s95_d0, 1, "and ends the SysEx7 there: dropped");
+assert_eq(dhvani_ump_sysex_rx_words(s95_g, s95_7, 4), DH_SYSEX_ERR_SEQUENCE, "its next packet has no message");
+dhvani_ump_sysex_rx_words(s95_g, s95_7, 0);
+dhvani_ump_sysex_rx_packet(s95_g, 0x53830010, 0x00010001, 0, 0);
+assert_eq(dhvani_ump_sysex_rx_words(s95_g, s95_7, 2), DH_SYSEX_ERR_SEQUENCE, "a data set header ends it too");
+# rx_other, for the UMPs the assembler does not see. 1 iff UMP word w0 ends the SysEx7 in
+# progress on group 3 (ABORTED, dropped, its next packet out of sequence)
+fn s95_other_ends(w0) {
+    var r = dhvani_ump_sysex_rx_new(64, 2);
+    dhvani_ump_sysex_rx_words(r, s95_7, 0);
+    var rc = dhvani_ump_sysex_rx_other(r, w0);
+    if (rc != DH_SYSEX_ERR_ABORTED) { return 0; }
+    if (dhvani_ump_sysex_dropped(r) != 1) { return 0; }
+    if (dhvani_ump_sysex_rx_words(r, s95_7, 2) != DH_SYSEX_ERR_SEQUENCE) { return 0; }
+    return 1;
+}
+# 1 iff UMP word w0 through rx_other leaves the SysEx7 whole
+fn s95_other_keeps(w0) {
+    var r = dhvani_ump_sysex_rx_new(64, 2);
+    dhvani_ump_sysex_rx_words(r, s95_7, 0);
+    if (dhvani_ump_sysex_rx_other(r, w0) != DH_SYSEX_NONE) { return 0; }
+    var i = 2;
+    var rc = 0;
+    while (i < vec_len(s95_7)) { rc = dhvani_ump_sysex_rx_words(r, s95_7, i); i = i + 2; }
+    if (rc != DH_SYSEX_DONE) { return 0; }
+    return dhvani_ump_sysex_msg_len(r) == 20;
+}
+assert_eq(s95_other_ends(0x23903C40), 1, "a MIDI 1.0 note on, group 3: ends it");
+assert_eq(s95_other_ends(0x43903C00), 1, "a MIDI 2.0 note on: ends it");
+assert_eq(s95_other_ends(0x13F10000), 1, "a quarter frame (system common): ends it");
+assert_eq(s95_other_ends(0xD3000000), 1, "flex data: ends it");
+assert_eq(s95_other_keeps(0x13F80000), 1, "a timing clock (real time): it goes on");
+assert_eq(s95_other_keeps(0x13FF0000), 1, "a system reset (real time): it goes on");
+assert_eq(s95_other_keeps(0x22903C40), 1, "a note on group 2: it goes on");
+assert_eq(s95_other_keeps(0x03000000), 1, "a utility message, groupless: it goes on");
+assert_eq(s95_other_keeps(0xF3000000), 1, "a stream message, groupless: it goes on");
+assert_eq(s95_other_keeps(0x63000000), 1, "a reserved type: it goes on");
+assert_eq(dhvani_ump_sysex_rx_other(s95_g, 0x33000000), DH_SYSEX_ERR_PACKET, "a SysEx7 packet: rx_packet's");
+assert_eq(dhvani_ump_sysex_rx_other(s95_g, 0x53000000), DH_SYSEX_ERR_PACKET, "a SysEx8 packet: rx_packet's");
+assert_eq(dhvani_ump_sysex_rx_other(s95_g, 0x23903C40), DH_SYSEX_NONE, "with nothing in progress: none");
+# SysEx7 messages on two groups: ending one leaves the other to be ended
+var s95_7b = vec_new();
+dhvani_ump_sysex7_encode_into(5, md_s, 20, s95_7b);
+var s95_two = dhvani_ump_sysex_rx_new(64, 4);
+dhvani_ump_sysex_rx_words(s95_two, s95_7, 0);
+dhvani_ump_sysex_rx_words(s95_two, s95_7b, 0);
+assert_eq(dhvani_ump_sysex_rx_other(s95_two, 0x23903C40), DH_SYSEX_ERR_ABORTED, "a note on group 3 ends its SysEx7");
+assert_eq(dhvani_ump_sysex_rx_other(s95_two, 0x25903C40), DH_SYSEX_ERR_ABORTED, "one on group 5 ends that one");
+assert_eq(dhvani_ump_sysex_rx_other(s95_two, 0x23903C40), DH_SYSEX_NONE, "group 3 has none left");
 
 var rc = assert_summary();
 syscall(60, rc);

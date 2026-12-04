@@ -22,15 +22,18 @@
 # (CC126) and Poly Mode On (CC127) count on an instrument's basic channel: a zone's lowest
 # member channel (on its manager or another member they are ignored), or a non-MPE channel,
 # which is an instrument of its own. A note-on on a Mode 4 (mono) channel stops the note
-# held there: it is released and the new note gets a voice, or with rx_set_legato the
-# sounding voice takes the new note.
+# held there: it is released and the new note gets a voice (an idle one, or with none idle
+# the held note's own, never another channel's), or with rx_set_legato the sounding voice
+# takes the new note.
 #
 # The MIDI-CI MPE Profile (2.9.4, M2-120-UM v2.0.3): rx_profile_on(rx, channels) enables the
 # profile's zone, manager channel 1 (0-based 0, the lowest channel, as the profile has it)
-# and channels - 1 members. In it, pitch-bend sensitivity starts at 48 on every channel and
-# is set on the manager only, for the whole zone (RPN 0 on a member is ignored); the MCM
-# and the mode messages (CC124..127) are ignored; the device chooses mono or poly response
-# (rx_set_mono). midi_ci.cyr answers MIDI-CI profile messages for it.
+# and channels - 1 members. Its channels start fresh: notes stopped, controls at rest,
+# polyphonic, pitch-bend sensitivity 48 on every channel. The sensitivity is set on the
+# manager only, for the whole zone (RPN 0 on a member is ignored); the MCM and the mode
+# messages (CC124..127) are ignored in its zone; the device chooses mono or poly response
+# (rx_set_mono). An upper zone beside it keeps the MPE 1.x rules, its MCM included while
+# that leaves the profile's channels alone. midi_ci.cyr answers MIDI-CI profile messages.
 #
 # Allocation: new() allocates everything. The message path, the allocator and the writers
 # allocate nothing.
@@ -59,6 +62,9 @@ var DH_MPE_ERR_ARG     = (0 - 307);   # a bad argument (nothing changed or writt
 var DH_MPE_ROLE_NONE    = 0;
 var DH_MPE_ROLE_MANAGER = 1;
 var DH_MPE_ROLE_MEMBER  = 2;
+
+# the lowest-index idle voice the last dh_mpe_rx_mono_take walk saw, or -1 (2.9.5)
+var _dh_mpe_idle = (0 - 1);
 
 # The role of channel ch for the given member counts: lower zone first. The zone rules keep
 # the two zones apart, so at most one test can match.
@@ -252,15 +258,32 @@ fn dh_mpe_rx_timbre_f(rx, ch) { return f64_div(f64_from(vec_get(DhMpeRx_timbre(r
 #   - The configured zone's manager range becomes 2 semitones and its members' 48 (2.4),
 #     even when the layout did not change.
 # Returns DH_MPE_RX_ZONES, or DH_MPE_ERR_ARG for a bad zone or a count outside 0..15.
-# Configuring the lower zone, or shrinking it, ends the MPE Profile (2.9.4): the zone is
-# then an MPE 1.x zone, with its ranges.
+# Configuring the lower zone, or shrinking it, ends the MPE Profile (2.9.4): every channel
+# the profile had stops its notes, rests its controls and goes back to Mode 3 (M2-120 3.3,
+# 2.9.5), and what is left of the zone is an MPE 1.x zone, with its ranges. rx_profile
+# then reads 0, and the caller owes a Profile Disabled Report (M2-102 2.7).
 fn dhvani_mpe_rx_set_zone(rx, zone, members) {
     var lo = DhMpeRx_lower(rx);
+    var prof = DhMpeRx_profile(rx);
     var rc = dh_mpe_rx_zone_set(rx, zone, members);
     if (rc != DH_MPE_RX_ZONES) { return rc; }
     if (zone == DH_MPE_ZONE_LOWER) { DhMpeRx_set_profile(rx, 0); }
     if (DhMpeRx_lower(rx) != lo) { DhMpeRx_set_profile(rx, 0); }
+    if (DhMpeRx_profile(rx) == 0) { dh_mpe_rx_clear(rx, prof); }
     return rc;
+}
+
+# The first n channels (0 .. n - 1) enter or leave MPE control: their notes stop, their
+# controls rest and they go back to Mode 3 (M2-120 3.3). n 0 does nothing.
+fn dh_mpe_rx_clear(rx, n) {
+    var c = 0;
+    while (c < n) {
+        dh_mpe_rx_release_channel(rx, c);
+        dh_mpe_rx_rest(rx, c);
+        vec_set(DhMpeRx_mono(rx), c, 0);
+        c = c + 1;
+    }
+    return 0;
 }
 
 # the zone configuration of rx_set_zone (and of the MCM), leaving the profile flag alone
@@ -453,14 +476,21 @@ fn dh_mpe_rx_mode(rx, ch, r, cc, value) {
 
 # A note-on on a Mode 4 channel ch: the note held there stops. Walks the pool once and
 # releases every ACTIVE voice on ch, except the first one when keep is 1. Returns the slot
-# of that first one (kept or released), or -1 when ch holds no note.
+# of that first one (kept or released), or -1 when ch holds no note. For a retrigger
+# (keep 0) the same walk leaves the lowest-index idle voice in _dh_mpe_idle (-1 for none):
+# the slot note_on would take. Legato needs none, so it looks for none.
 fn dh_mpe_rx_mono_take(rx, ch, keep) {
     var voices = DhVoiceManager_voices(DhMpeRx_vm(rx));
     var n = vec_len(voices);
     var held = 0 - 1;
+    var idle = 0 - 1;
+    var look = 1 - keep;   # 1 while an idle voice is wanted and not yet found
     var i = 0;
     while (i < n) {
         var v = vec_get(voices, i);
+        if (look == 1) {
+            if (DhVoice_state(v) == DH_VOICE_STATE_IDLE) { idle = i; look = 0; }
+        }
         if (DhVoice_channel(v) == ch) {
             if (DhVoice_state(v) == DH_VOICE_STATE_ACTIVE) {
                 var stop = 1;
@@ -473,6 +503,7 @@ fn dh_mpe_rx_mono_take(rx, ch, keep) {
         }
         i = i + 1;
     }
+    _dh_mpe_idle = idle;
     return held;
 }
 
@@ -486,6 +517,9 @@ fn dh_mpe_rx_cc(rx, ch, r, cc, value) {
         return DH_MPE_RX_DONE;
     }
     if (cc >= 124) { return dh_mpe_rx_mode(rx, ch, r, cc, value); }
+    # All Sounds Off: a profile receiver responds on the manager and the members (M2-120
+    # 4.7), so on a profile member it is the caller's too (2.9.5)
+    if (cc == 120) { if (dh_mpe_rx_in_profile(rx, ch) == 1) { return DH_MPE_RX_PASS; } }
     # every other answer for a member channel is "ignore" (spec 2.3.1, table 1), except
     # bank select on a Mode 4 member, which goes with program change (spec 2.3.3)
     var other = DH_MPE_RX_PASS;
@@ -505,10 +539,19 @@ fn dh_mpe_rx_cc(rx, ch, r, cc, value) {
             var lsb = vec_get(DhMpeRx_rpn_lsb(rx), ch);
             if (lsb == 0) { return dh_mpe_rx_range_entry(rx, ch, value, 0 - 1); }
             if (lsb == 6) {
-                if (DhMpeRx_profile(rx) > 0) { return DH_MPE_RX_IGNORED; }   # the profile governs
                 # the MCM: valid on channels 1 and 16 only, with 0..15 members (spec 2.1.1)
-                if (ch == 0) { if (value <= 15) { return dhvani_mpe_rx_set_zone(rx, DH_MPE_ZONE_LOWER, value); } }
-                if (ch == 15) { if (value <= 15) { return dhvani_mpe_rx_set_zone(rx, DH_MPE_ZONE_UPPER, value); } }
+                if (value > 15) { return DH_MPE_RX_IGNORED; }
+                var prof = DhMpeRx_profile(rx);
+                if (prof > 0) {
+                    # the profile governs its zone; an upper zone beside it keeps the MPE 1.x
+                    # rules, so its MCM is taken when it leaves the profile's channels alone
+                    # (2.9.5)
+                    if (ch != 15) { return DH_MPE_RX_IGNORED; }
+                    if (value > 15 - prof) { return DH_MPE_RX_IGNORED; }   # 16 channels: all
+                    return dh_mpe_rx_zone_set(rx, DH_MPE_ZONE_UPPER, value);
+                }
+                if (ch == 0) { return dhvani_mpe_rx_set_zone(rx, DH_MPE_ZONE_LOWER, value); }
+                if (ch == 15) { return dhvani_mpe_rx_set_zone(rx, DH_MPE_ZONE_UPPER, value); }
                 return DH_MPE_RX_IGNORED;
             }
         }
@@ -550,7 +593,8 @@ fn dh_mpe_rx_cc(rx, ch, r, cc, value) {
 # note-on that got a voice, or one of the DH_MPE_RX_* codes:
 #   - note on / off: to the voice manager, keyed by (note, channel); velocity 0 is a
 #     note-off. A new voice starts from its channel's bend, pressure and timbre. On a Mode 4
-#     channel the note held there stops first (see the header).
+#     channel the note held there stops first, and the new note never takes another
+#     channel's voice (see the header).
 #   - pitch bend (14-bit), channel pressure and CC74: stored for the channel and written
 #     into its voices (see the header for which ones).
 #   - RPN 0 (pitch-bend range: data entry MSB = semitones, LSB = cents, and since 2.9.1
@@ -560,7 +604,10 @@ fn dh_mpe_rx_cc(rx, ch, r, cc, value) {
 #   - CC124..127, the Channel Mode messages (2.9.1): see dh_mpe_rx_mode.
 #   - On a member channel, anything else (other CCs, program change, poly pressure) is
 #     DH_MPE_RX_IGNORED, as the spec directs; elsewhere it is DH_MPE_RX_PASS. In Mode 4,
-#     a member's program change and bank select (CC0 / 32) are DH_MPE_RX_PASS (spec 2.3.3).
+#     a member's program change and bank select (CC0 / 32) are DH_MPE_RX_PASS (spec 2.3.3);
+#     in the MPE Profile's zone, so is All Sounds Off (CC120, M2-120 4.7).
+#   - A manager channel's PASS messages (pedals, CC120 / 123, program change) are zone data
+#     (spec 2.3): the caller applies them to the zone's notes (rx_zone_of, rx_manager_of).
 #   - A system message (status >= 0xF0) is DH_MPE_RX_PASS.
 # DH_MPE_ERR_MESSAGE for a status below 0x80, or a data byte outside 0..127 (d2 is not
 # checked for program change and channel pressure, which have none).
@@ -587,6 +634,7 @@ fn dhvani_mpe_rx_short(rx, status, d1, d2) {
     if (kind == 0x90) {
         if (d2 > 0) {
             if (vm == 0) { return DH_MPE_RX_DONE; }
+            var slot = 0 - 1;
             if (vec_get(DhMpeRx_mono(rx), ch) == 1) {
                 # Mode 4: the note held on this channel stops (spec 2.2.2); with legato on,
                 # its voice goes on sounding as the new note
@@ -600,8 +648,14 @@ fn dhvani_mpe_rx_short(rx, status, d1, d2) {
                         return held;
                     }
                 }
+                # the new note takes the idle voice note_on would (found by the same walk),
+                # or, with none idle, the held note's own voice: never another channel's
+                # (2.9.5)
+                slot = _dh_mpe_idle;
+                if (slot < 0) { slot = held; }
+                if (slot >= 0) { dh_voice_activate(vm, slot, d1, d2, ch); }
             }
-            var slot = dhvani_voice_manager_note_on(vm, d1, d2, ch);
+            if (slot < 0) { slot = dhvani_voice_manager_note_on(vm, d1, d2, ch); }
             if (slot < 0) { return DH_MPE_RX_FULL; }
             var v = dhvani_voice_manager_voice(vm, slot);
             DhVoice_set_pitch_bend(v, dh_mpe_rx_bend_f(rx, ch));
@@ -735,14 +789,17 @@ fn dh_mpe_rx_in_profile(rx, ch) {
 
 # rx_profile_on(rx, channels) -- enable the MPE Profile (M2-120-UM) on manager channel 1
 # (0-based 0) with `channels` channels, manager included: 2..16, so 1..15 members. It is
-# the lower zone, configured as rx_set_zone would (channels entering or leaving MPE stop
-# their notes and rest their controls; an overlapping upper zone shrinks), then every
-# channel of the zone gets a pitch-bend range of 48 (M2-120 3.5). Enabling it again with
-# another count reconfigures it. Returns 0, or DH_MPE_ERR_ARG for a count outside 2..16.
+# the lower zone, configured as rx_set_zone would (an overlapping upper zone shrinks, and
+# channels leaving MPE stop their notes and rest their controls). Every channel of the
+# zone enters MPE control as new (M2-120 3.3, 2.9.5): its notes stop, its controls rest,
+# it is polyphonic (3.6) and its pitch-bend range is 48 (3.5). Enabling it again does the
+# same (the responder disables it first, 3.4). Returns 0, or DH_MPE_ERR_ARG for a count
+# outside 2..16.
 fn dhvani_mpe_rx_profile_on(rx, channels) {
     if (channels < 2) { return DH_MPE_ERR_ARG; }
     if (channels > 16) { return DH_MPE_ERR_ARG; }
     dh_mpe_rx_zone_set(rx, DH_MPE_ZONE_LOWER, channels - 1);
+    dh_mpe_rx_clear(rx, channels);
     var c = 0;
     while (c < channels) { dh_mpe_rx_range_set(rx, c, DH_MPE_MEMBER_RANGE, 0); c = c + 1; }
     DhMpeRx_set_profile(rx, channels);
@@ -766,12 +823,19 @@ fn dhvani_mpe_rx_profile(rx) { return DhMpeRx_profile(rx); }
 
 # rx_set_mono(rx, mono) -- the MPE Profile zone's channel response, which the device
 # chooses with its sound (M2-120 3.6): 1 monophonic (every member in Mode 4), 0 polyphonic.
-# Notes keep sounding. Returns 0, or DH_MPE_ERR_ARG with the profile off or mono not 0/1.
+# A change acts as All Notes Off on the zone, manager included, as the mode messages do
+# (2.9.5): a mono channel never holds two notes. Setting the response it has changes
+# nothing. Returns 0, or DH_MPE_ERR_ARG with the profile off or mono not 0/1.
 fn dhvani_mpe_rx_set_mono(rx, mono) {
     if (DhMpeRx_profile(rx) == 0) { return DH_MPE_ERR_ARG; }
     if (mono != 0) { if (mono != 1) { return DH_MPE_ERR_ARG; } }
-    var c = 1;
-    while (c <= DhMpeRx_lower(rx)) { vec_set(DhMpeRx_mono(rx), c, mono); c = c + 1; }
+    if (vec_get(DhMpeRx_mono(rx), 1) == mono) { return 0; }
+    var c = 0;
+    while (c <= DhMpeRx_lower(rx)) {
+        dh_mpe_rx_release_channel(rx, c);
+        if (c > 0) { vec_set(DhMpeRx_mono(rx), c, mono); }
+        c = c + 1;
+    }
     return 0;
 }
 
@@ -1102,17 +1166,17 @@ fn dhvani_mpe_note_on_write(p, ch, note, velocity, bend, pressure, timbre) {
 }
 
 # mode_write(p, ch, mono, m) -- a mode message on channel ch: Mono Mode On, Bn 7E m (m
-# channels, 0 = all), when mono is 1, or Poly Mode On, Bn 7F 00, when mono is 0. For an MPE
-# zone send it on tx_basic. m 0..16. 3 bytes.
+# channels, 0 = all), when mono is 1, or Poly Mode On, Bn 7F 00, when mono is 0 (m is not
+# written). For an MPE zone send it on tx_basic. m 0..16 either way. 3 bytes.
 fn dhvani_mpe_mode_write(p, ch, mono, m) {
     if (dh_mpe_ch_ok(ch) == 0) { return DH_MPE_ERR_ARG; }
+    if (m < 0) { return DH_MPE_ERR_ARG; }
+    if (m > 16) { return DH_MPE_ERR_ARG; }
     if (mono == 0) {
         store8(p, 0xB0 | ch); store8(p + 1, 127); store8(p + 2, 0);
         return 3;
     }
     if (mono != 1) { return DH_MPE_ERR_ARG; }
-    if (m < 0) { return DH_MPE_ERR_ARG; }
-    if (m > 16) { return DH_MPE_ERR_ARG; }
     store8(p, 0xB0 | ch); store8(p + 1, 126); store8(p + 2, m);
     return 3;
 }

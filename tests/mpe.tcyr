@@ -1064,10 +1064,15 @@ dhvani_mpe_rx_short(pf, 0xE2, 0x7F, 0x7F);
 assert_eq(dhvani_mpe_rx_voice_semitones(pf, pf_v), 50.0, "+1 x 25 on each: 50 semitones");
 # the MCM and the mode messages
 assert_eq(rpn(pf, 0, 0, 6, 3), DH_MPE_RX_IGNORED, "an MCM on channel 1: ignored");
-assert_eq(rpn(pf, 15, 0, 6, 3), DH_MPE_RX_IGNORED, "an MCM on channel 16: ignored too");
+# an upper zone beside the profile keeps the MPE 1.x rules: its MCM is taken while it
+# leaves the profile's channels (1..6) alone (2.9.5)
+assert_eq(rpn(pf, 15, 0, 6, 10), DH_MPE_RX_IGNORED, "an MCM on channel 16 for 10 members: overlaps, ignored");
+assert_eq(rpn(pf, 15, 0, 6, 9), DH_MPE_RX_ZONES, "one for 9 members, clear of the profile: taken");
 var pf_z = dhvani_mpe_rx_zone_members(pf, DH_MPE_ZONE_LOWER) * 100;
-assert_eq(pf_z + dhvani_mpe_rx_zone_members(pf, DH_MPE_ZONE_UPPER), 500,
-  "the zones as they were");
+assert_eq(pf_z + dhvani_mpe_rx_zone_members(pf, DH_MPE_ZONE_UPPER), 509,
+  "the profile's zone as it was, the upper zone at 9");
+assert_eq(rpn(pf, 15, 0, 6, 0), DH_MPE_RX_ZONES, "an MCM for 0 turns the upper zone off again");
+assert_eq(dhvani_mpe_rx_profile(pf), 6, "the profile still on, 6 channels");
 assert_eq(dhvani_mpe_rx_short(pf, 0xB1, 126, 0), DH_MPE_RX_IGNORED, "Mono On on channel 2: ignored");
 assert_eq(dhvani_mpe_rx_is_mono(pf, 1), 0, "channel 2 stays poly");
 assert_eq(dhvani_mpe_rx_short(pf, 0xB1, 127, 0), DH_MPE_RX_IGNORED, "Poly On: ignored");
@@ -1078,10 +1083,13 @@ assert_eq(dhvani_mpe_rx_set_mono(pf, 2), DH_MPE_ERR_ARG, "mono 2");
 assert_eq(dhvani_mpe_rx_set_mono(pf, 1), 0, "monophonic");
 assert_eq(dhvani_mpe_rx_is_mono(pf, 1) + dhvani_mpe_rx_is_mono(pf, 5), 2, "members 2 and 6 mono");
 assert_eq(dhvani_mpe_rx_is_mono(pf, 0), 0, "the manager is not");
-assert_eq(dhvani_voice_state(pf_v), DH_VOICE_STATE_ACTIVE, "the note keeps sounding");
+assert_eq(dhvani_voice_state(pf_v), DH_VOICE_STATE_RELEASING, "a change of response stops the notes (2.9.5)");
 var pf_s2 = dhvani_mpe_rx_short(pf, 0x92, 62, 100);
-assert_eq(dhvani_voice_state(pf_v), DH_VOICE_STATE_RELEASING, "a new note on its channel stops it");
-assert(pf_s2 >= 0, "and sounds");
+assert(pf_s2 >= 0, "a note in mono");
+var pf_s3 = dhvani_mpe_rx_short(pf, 0x92, 64, 100);
+assert_eq(dhvani_voice_state(dhvani_voice_manager_voice(pf_vm, pf_s2)), DH_VOICE_STATE_RELEASING,
+  "a new note on its channel stops it");
+assert(pf_s3 >= 0, "and sounds");
 assert_eq(dhvani_mpe_rx_short(pf, 0xC2, 9, 0), DH_MPE_RX_PASS, "a member's program change in mono: the caller's");
 dhvani_mpe_rx_set_mono(pf, 0);
 assert_eq(dhvani_mpe_rx_short(pf, 0xC2, 9, 0), DH_MPE_RX_IGNORED, "in poly: ignored (M2-120 4.6)");
@@ -1120,6 +1128,119 @@ assert_eq(dhvani_mpe_rx_bend_range(pu, 0), 2.0, "its manager at 2, as an MCM set
 dhvani_mpe_rx_profile_on(pu, 6);
 dhvani_mpe_rx_reset(pu);
 assert_eq(dhvani_mpe_rx_profile(pu), 0, "reset: off");
+
+# ---- sweep_2_9_5 (the 2.9.x close-out sweep) ----
+test_group("sweep_2_9_5");
+# enabling the profile starts every channel of its zone fresh (M2-120 3.3, 3.5, 3.6)
+var m95_vm = dhvani_voice_manager_new(16, DH_STEAL_OLDEST);
+var m95 = dhvani_mpe_rx_new(m95_vm);
+dhvani_mpe_rx_set_zone(m95, DH_MPE_ZONE_LOWER, 5);
+dhvani_mpe_rx_short(m95, 0xB1, 126, 2);
+assert_eq(dhvani_mpe_rx_is_mono(m95, 1) + dhvani_mpe_rx_is_mono(m95, 2), 2, "MPE 1.x: members 2 and 3 mono");
+var m95_v = dhvani_voice_manager_voice(m95_vm, dhvani_mpe_rx_short(m95, 0x93, 60, 100));
+dhvani_mpe_rx_short(m95, 0xE0, 0, 0x60);
+dhvani_mpe_rx_short(m95, 0xD3, 90, 0);
+dhvani_mpe_rx_profile_on(m95, 6);
+assert_eq(dhvani_mpe_rx_is_mono(m95, 1) + dhvani_mpe_rx_is_mono(m95, 2), 0, "the profile: polyphonic");
+assert_eq(dhvani_voice_state(m95_v), DH_VOICE_STATE_RELEASING, "the held note stopped");
+assert_eq(dhvani_mpe_rx_bend_raw(m95, 0), 8192, "the manager's bend at rest");
+assert(near(dhvani_mpe_rx_pressure(m95, 3), 0, TINY), "the member's pressure at rest");
+var m95_n = dhvani_voice_manager_voice(m95_vm, dhvani_mpe_rx_short(m95, 0x92, 60, 100));
+assert(near(dhvani_mpe_rx_voice_semitones(m95, m95_n), 0, TINY), "a new note plays unbent");
+dhvani_mpe_rx_set_mono(m95, 1);
+dhvani_mpe_rx_profile_on(m95, 9);
+assert_eq(dhvani_mpe_rx_is_mono(m95, 1) + dhvani_mpe_rx_is_mono(m95, 7), 0, "enabled again: polyphonic, no mix");
+# the zone's last channel starts fresh too
+var m95_lv = dhvani_voice_manager_new(8, DH_STEAL_OLDEST);
+var m95_l = dhvani_mpe_rx_new(m95_lv);
+dhvani_mpe_rx_set_zone(m95_l, DH_MPE_ZONE_LOWER, 5);
+dhvani_mpe_rx_short(m95_l, 0xB1, 126, 0);
+var m95_lo = dhvani_voice_manager_voice(m95_lv, dhvani_mpe_rx_short(m95_l, 0x95, 60, 100));
+dhvani_mpe_rx_short(m95_l, 0xD5, 90, 0);
+dhvani_mpe_rx_profile_on(m95_l, 6);
+assert_eq(dhvani_mpe_rx_is_mono(m95_l, 5), 0, "the zone's last channel (6): polyphonic");
+assert_eq(dhvani_voice_state(m95_lo), DH_VOICE_STATE_RELEASING, "its note stopped");
+assert(near(dhvani_mpe_rx_pressure(m95_l, 5), 0, TINY), "its pressure at rest");
+# All Sounds Off: the caller's on a profile member and manager (M2-120 4.7), not on an MPE 1.x member
+assert_eq(dhvani_mpe_rx_short(m95, 0xB4, 120, 0), DH_MPE_RX_PASS, "CC120 on a profile member: the caller's");
+assert_eq(dhvani_mpe_rx_short(m95, 0xB0, 120, 0), DH_MPE_RX_PASS, "on its manager too");
+assert_eq(dhvani_mpe_rx_short(m95, 0xB4, 121, 0), DH_MPE_RX_IGNORED, "CC121 on a member: still ignored");
+var m95_x = dhvani_mpe_rx_new(0);
+dhvani_mpe_rx_set_zone(m95_x, DH_MPE_ZONE_LOWER, 5);
+assert_eq(dhvani_mpe_rx_short(m95_x, 0xB4, 120, 0), DH_MPE_RX_IGNORED, "on an MPE 1.x member: ignored");
+# a change of channel response stops the zone's notes; the same response changes nothing
+var m95_a = dhvani_voice_manager_voice(m95_vm, dhvani_mpe_rx_short(m95, 0x94, 64, 100));
+var m95_m = dhvani_voice_manager_voice(m95_vm, dhvani_mpe_rx_short(m95, 0x90, 36, 100));
+dhvani_mpe_rx_set_mono(m95, 0);
+assert_eq(dhvani_voice_state(m95_a), DH_VOICE_STATE_ACTIVE, "poly to poly: the note sounds on");
+dhvani_mpe_rx_set_mono(m95, 1);
+assert_eq(dhvani_voice_state(m95_a), DH_VOICE_STATE_RELEASING, "poly to mono: a member's note stops");
+assert_eq(dhvani_voice_state(m95_m), DH_VOICE_STATE_RELEASING, "and the manager's");
+var m95_b = dhvani_voice_manager_voice(m95_vm, dhvani_mpe_rx_short(m95, 0x94, 65, 100));
+dhvani_mpe_rx_set_mono(m95, 1);
+assert_eq(dhvani_voice_state(m95_b), DH_VOICE_STATE_ACTIVE, "mono to mono: the note sounds on");
+dhvani_mpe_rx_set_mono(m95, 0);
+assert_eq(dhvani_voice_state(m95_b), DH_VOICE_STATE_RELEASING, "mono to poly: it stops");
+# set_zone ending the profile stops its channels and rests them (M2-120 3.3)
+dhvani_mpe_rx_short(m95, 0xE2, 0, 0x70);
+dhvani_mpe_rx_set_mono(m95, 1);
+var m95_d = dhvani_voice_manager_voice(m95_vm, dhvani_mpe_rx_short(m95, 0x92, 69, 100));
+assert_eq(dhvani_mpe_rx_set_zone(m95, DH_MPE_ZONE_UPPER, 6), DH_MPE_RX_ZONES, "an upper zone clear of the profile");
+assert_eq(dhvani_mpe_rx_profile(m95), 9, "the profile stays");
+assert_eq(dhvani_voice_state(m95_d), DH_VOICE_STATE_ACTIVE, "its note sounds on");
+assert_eq(dhvani_mpe_rx_set_zone(m95, DH_MPE_ZONE_UPPER, 12), DH_MPE_RX_ZONES, "one that takes its channels");
+assert_eq(dhvani_mpe_rx_profile(m95), 0, "ends the profile");
+assert_eq(dhvani_voice_state(m95_d), DH_VOICE_STATE_RELEASING, "the profile's notes stop");
+assert_eq(dhvani_mpe_rx_bend_raw(m95, 2), 8192, "its controls rest");
+assert_eq(dhvani_mpe_rx_is_mono(m95, 1), 0, "and it is back in Mode 3");
+# Mode 4 with no idle voice: the new note takes the held note's own voice, never another
+# channel's (stealing off or on)
+var m95_f = dhvani_voice_manager_new(3, DH_STEAL_NONE);
+var m95_r = dhvani_mpe_rx_new(m95_f);
+dhvani_mpe_rx_set_zone(m95_r, DH_MPE_ZONE_LOWER, 5);
+dhvani_mpe_rx_short(m95_r, 0xB1, 126, 1);
+var m95_h = dhvani_mpe_rx_short(m95_r, 0x91, 60, 100);
+var m95_o1 = dhvani_mpe_rx_short(m95_r, 0x92, 62, 100);
+var m95_o2 = dhvani_mpe_rx_short(m95_r, 0x93, 64, 100);
+assert_eq(dhvani_mpe_rx_short(m95_r, 0x91, 61, 90), m95_h, "a hammer-on, pool full, stealing off: its own voice");
+assert_eq(DhVoice_note(dhvani_voice_manager_voice(m95_f, m95_h)), 61, "playing the new note");
+assert_eq(dhvani_voice_state(dhvani_voice_manager_voice(m95_f, m95_h)), DH_VOICE_STATE_ACTIVE, "sounding");
+assert_eq(dhvani_voice_state(dhvani_voice_manager_voice(m95_f, m95_o1)), DH_VOICE_STATE_ACTIVE, "string 2 sounds on");
+var m95_g = dhvani_voice_manager_new(3, DH_STEAL_OLDEST);
+var m95_q = dhvani_mpe_rx_new(m95_g);
+dhvani_mpe_rx_set_zone(m95_q, DH_MPE_ZONE_LOWER, 5);
+dhvani_mpe_rx_short(m95_q, 0xB1, 126, 1);
+var m95_p1 = dhvani_mpe_rx_short(m95_q, 0x92, 62, 100);
+dhvani_voice_manager_tick_age(m95_g);
+var m95_h2 = dhvani_mpe_rx_short(m95_q, 0x91, 60, 100);
+var m95_p2 = dhvani_mpe_rx_short(m95_q, 0x93, 64, 100);
+dhvani_voice_manager_tick_age(m95_g);
+assert_eq(dhvani_mpe_rx_short(m95_q, 0x91, 61, 90), m95_h2, "stealing on: still its own voice");
+var m95_k1 = DhVoice_note(dhvani_voice_manager_voice(m95_g, m95_p1));
+var m95_k2 = DhVoice_note(dhvani_voice_manager_voice(m95_g, m95_p2));
+assert_eq(m95_k1 * 1000 + m95_k2, 62064, "no other string stolen");
+# with a voice idle the new note takes the lowest idle one, as note_on would
+dhvani_voice_manager_free_voice(m95_g, m95_p1);
+assert_eq(dhvani_mpe_rx_short(m95_q, 0x91, 62, 90), m95_p1, "a voice idle: the new note takes it");
+assert_eq(dhvani_voice_state(dhvani_voice_manager_voice(m95_g, m95_h2)), DH_VOICE_STATE_RELEASING,
+  "the held note releasing");
+# with several voices idle, the retriggered note takes the lowest, as note_on would
+var m95_i = dhvani_voice_manager_new(4, DH_STEAL_NONE);
+var m95_ir = dhvani_mpe_rx_new(m95_i);
+dhvani_mpe_rx_set_zone(m95_ir, DH_MPE_ZONE_LOWER, 5);
+dhvani_mpe_rx_short(m95_ir, 0xB1, 126, 1);
+assert_eq(dhvani_mpe_rx_short(m95_ir, 0x92, 62, 100), 0, "a poly note on channel 3: slot 0");
+assert_eq(dhvani_mpe_rx_short(m95_ir, 0x91, 60, 100), 1, "a mono note on channel 2: slot 1");
+assert_eq(dhvani_mpe_rx_short(m95_ir, 0x91, 61, 100), 2, "its retrigger: slot 2, the lowest of 2 and 3 idle");
+# mode_write checks m for both messages
+var m95_w = alloc(8);
+store8(m95_w, 0x55);
+assert_eq(dhvani_mpe_mode_write(m95_w, 0, 0, 999), DH_MPE_ERR_ARG, "Poly On with m 999: refused");
+assert_eq(dhvani_mpe_mode_write(m95_w, 0, 0, 17), DH_MPE_ERR_ARG, "with m 17: refused");
+assert_eq(dhvani_mpe_mode_write(m95_w, 0, 0, 0 - 1), DH_MPE_ERR_ARG, "with m -1: refused");
+assert_eq(load8(m95_w) & 0xFF, 0x55, "nothing written");
+assert_eq(dhvani_mpe_mode_write(m95_w, 0, 0, 16), 3, "with m 16: written");
+assert_eq(load8(m95_w + 2) & 0xFF, 0, "as Bn 7F 00");
 
 var rc = assert_summary();
 syscall(60, rc);

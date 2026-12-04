@@ -1,7 +1,7 @@
 # ADR 020: MIDI-CI is a payload codec, with the MPE Profile answered for an MPE receiver
 
 ## Status
-**Accepted** (2026-12-03, 2.9.4). This is the 2.9.4 item of the 2.9.x "MIDI completeness"
+**Accepted** (2026-12-03, 2.9.4). Amended in 2.9.5 (the 2.9.x close-out sweep). This is the 2.9.4 item of the 2.9.x "MIDI completeness"
 line (`roadmap.md`). rust-old has no MIDI-CI, so there is no oracle. The references are the
 MIDI Association / AMEI specifications, read from their published PDFs:
 - M2-101-UM v1.2, MIDI Capability Inquiry (MIDI-CI);
@@ -75,13 +75,19 @@ payloads, as 2.9.3's device inquiry does.
      - Another target is NAK 0x00, and another profile or channel NAK 0x04.
    - **Set Profile On:** 2–16 channels enable it, answered with an Enabled Report.
      - 0 channels, or a version 1 message without the field, means 16.
+     - Over an enabled profile it disables that one first, with a Disabled Report, then
+       enables (2.9.5, M2-120 §3.4): two replies.
      - Any other count leaves it as it is, answered with its state, as M2-102 §2.6 has a
        device that cannot comply do.
+   - **The profile ID** is 7E 31 00 01 at level 01 or 7F (2.9.5, M2-102 §3.2). The
+     replies name it at level 01.
    - **Set Profile Off** disables it, answered with a Disabled Report.
    - **What is not answered:** discovery, endpoint, property exchange and process inquiry
      are the caller's. So is a message for another MUID or from the responder's own, and
      a profile inquiry to broadcast.
-   - **Refusals:** a malformed message to the responder gets NAK 0x41, but a malformed
+   - **Refusals:** any message to the responder that is malformed gets NAK 0x41, and one
+     with a version it cannot read NAK 0x02, discovery and endpoint messages included
+     (M2-101 §5.3); a caller answering those must not NAK them again. A malformed
      broadcast gets no NAK to everyone.
 6. **The negotiated controllers are reported truthfully.** The MPE Profile lets a
    receiver take 14-bit bipolar alternatives to channel pressure and CC74 (RPN 0x20 0x20
@@ -119,3 +125,43 @@ payloads, as 2.9.3's device inquiry does.
   - The bipolar controllers.
   - A discovery state machine: timeouts and MUID collisions (M2-101 §5.9). The messages
     are here; the policy is the caller's.
+
+## Amended in 2.9.5 (the 2.9.x close-out sweep)
+
+- **The MPE Profile at level 7F is the MPE Profile.** A profile ID's fifth byte is its
+  level (M2-102 Table 13), and "A Sender uses the value 0x7F for the Profile Level Support
+  field when sending a Set Profile On message. When a Receiver receives a Set Profile On
+  message with Highest Possible Level value set, the Receiver should enable all features
+  of the Profile that it supports" (§3.2).
+  - 2.9.4 matched all five bytes. A Set Profile On at level 7F, the one the Common Rules
+    tell a sender to use, was NAKed 0x04, and MPE was never enabled. Set Profile Off at
+    7F was NAKed too. M2-120's appendix A example uses level 01, which is why the suite
+    missed it.
+  - The responder now takes 7E 31 00 01 at level 01 or 7F for every message, and names
+    the profile at level 01 in its replies. Level 00 and 02–7E, which the MPE Profile
+    does not define, are still NAKed 0x04.
+- **Set Profile On over the enabled profile disables it first.** M2-120 §3.4: the device
+  "shall either refuse the new Profile request (reply with a Profile Disabled Message for
+  the new Profile) or disable the prior existing MPE Profile (and reply with a Profile
+  Disabled Message for the prior Profile) before enabling the new MPE Profile."
+  - The responder takes the second way: a Disabled Report for the channels it had, then
+    an Enabled Report, 40 bytes. The receiver starts the zone fresh (ADR 015, 2.9.5).
+  - 2.9.4 reconfigured the zone in place with one report. Held notes kept sounding, and a
+    range set by RPN 0 snapped back to 48 under them.
+  - A count it cannot take (1, or past 16) still leaves the profile as it is, answered
+    with its state.
+- **`ci_read` reads the header before checking the body's bytes.** A byte ≥ 0x80 in the
+  body still gives the message's source and type, so the responder NAKs it 0x41. 2.9.4
+  checked every byte first, which left the header at −1 although its doc said otherwise.
+  A bad byte in the header still means it is not a MIDI-CI message.
+- **The channel field is 0 for a group or function block address.** Set Profile On and
+  the Enabled and Disabled Reports refuse another count for device 7E / 7F: "set the
+  Number of Channels Requested field to a value of 0x0000" (M2-101 §7.8; §7.10 and §7.11
+  likewise). It was decision 1's one gap: the sweep checked every other writer's fields
+  against M2-101 Tables 6–28, and 20 refusals for writing nothing.
+- **Docs:** the responder's NAKs of discovery and endpoint messages (decision 5).
+- **Checked by the sweep and found sound:** every strict prefix of every message type at
+  versions 2 and 3, read with the rest of the message past n; 200k fuzzed reads kept
+  every field and list inside n; the responder's largest reply set (39 bytes, under the
+  64 documented); two receivers with two responders interleaved; 0 bytes allocated per
+  message.

@@ -466,5 +466,192 @@ assert_eq(dhvani_midi_event_position(vec_get(mzm, 0)), 0, "90 -> 0");
 assert_eq(dhvani_midi_event_position(vec_get(mzm, 1)), 200, "110 -> 200");
 assert_eq(dhvani_midi_event_position(vec_get(mzm, 2)), 400, "400 -> 400");
 
+# ---- sweep_2_9_5 (the 2.9.x close-out sweep) ----
+test_group("sweep_2_9_5");
+var a95_seed = 777;
+# the next pseudo-random value in 0 .. n - 1
+fn a95_rn(n) {
+    a95_seed = (a95_seed * 1103515245 + 12345) & 0x7FFFFFFF;
+    return a95_seed % n;
+}
+# a new vec holding the handles of vec v (a snapshot: adding to the clip does not move it)
+fn a95_snap(v) {
+    var out = vec_new();
+    var i = 0;
+    while (i < vec_len(v)) { vec_push(out, vec_get(v, i)); i = i + 1; }
+    return out;
+}
+# add copies of src's notes, CCs and messages to dst one by one through the adders, each of
+# which inserts after the entries at an equal position: the order 2.9.4's merge gave
+fn a95_add_all(dst, src) {
+    var ns = a95_snap(dhvani_midi_clip_notes(src));
+    var cs = a95_snap(dhvani_midi_clip_control_changes(src));
+    var ms = a95_snap(dhvani_midi_clip_messages(src));
+    var i = 0;
+    i = 0;
+    while (i < vec_len(ns)) {
+        var n = vec_get(ns, i);
+        dhvani_midi_clip_add_note(dst, dhvani_note_event_position(n), dhvani_note_event_duration(n),
+          dhvani_note_event_note(n), dhvani_note_event_velocity(n), dhvani_note_event_channel(n));
+        i = i + 1;
+    }
+    i = 0;
+    while (i < vec_len(cs)) {
+        var c = vec_get(cs, i);
+        dhvani_midi_clip_add_cc(dst, dhvani_cc_position(c), dhvani_cc_controller(c), dhvani_cc_value(c),
+          dhvani_cc_channel(c));
+        i = i + 1;
+    }
+    i = 0;
+    while (i < vec_len(ms)) {
+        var m = vec_get(ms, i);
+        var k = dhvani_midi_event_kind(m);
+        var mp = dhvani_midi_event_position(m);
+        var ch = dhvani_midi_event_channel(m);
+        if (k == DH_MIDI_PITCH_BEND) { dhvani_midi_clip_add_pitch_bend(dst, mp, dhvani_midi_event_value(m), ch); }
+        if (k == DH_MIDI_AFTERTOUCH) { dhvani_midi_clip_add_aftertouch(dst, mp, dhvani_midi_event_pressure(m), ch); }
+        if (k == DH_MIDI_POLY_AFTERTOUCH) {
+            dhvani_midi_clip_add_poly_aftertouch(dst, mp, dhvani_midi_event_note(m), dhvani_midi_event_pressure(m), ch);
+        }
+        if (k == DH_MIDI_PROGRAM_CHANGE) {
+            dhvani_midi_clip_add_program_change(dst, mp, dhvani_midi_event_program(m), ch);
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+# a clip of n random notes, CCs and messages at positions 0 .. 39 (so many share one)
+fn a95_clip(n) {
+    var c = dhvani_midi_clip_new("r", 0, a95_rn(60));
+    var i = 0;
+    while (i < n) {
+        var p = a95_rn(40);
+        var w = a95_rn(5);
+        if (w == 0) { dhvani_midi_clip_add_note(c, p, a95_rn(30), a95_rn(128), a95_rn(128), a95_rn(16)); }
+        if (w == 1) { dhvani_midi_clip_add_cc(c, p, a95_rn(128), a95_rn(128), a95_rn(16)); }
+        if (w == 2) { dhvani_midi_clip_add_pitch_bend(c, p, a95_rn(16384), a95_rn(16)); }
+        if (w == 3) { dhvani_midi_clip_add_poly_aftertouch(c, p, a95_rn(128), a95_rn(128), a95_rn(16)); }
+        if (w == 4) { dhvani_midi_clip_add_program_change(c, p, a95_rn(128), a95_rn(16)); }
+        i = i + 1;
+    }
+    return c;
+}
+# 1 iff clips a and b hold the same entries in the same order, field by field, with the same
+# duration and max note duration
+fn a95_same(a, b) {
+    var x = dhvani_midi_clip_notes(a);
+    var y = dhvani_midi_clip_notes(b);
+    if (vec_len(x) != vec_len(y)) { return 0; }
+    var i = 0;
+    while (i < vec_len(x)) {
+        var p = vec_get(x, i);
+        var q = vec_get(y, i);
+        if (dhvani_note_event_position(p) != dhvani_note_event_position(q)) { return 0; }
+        if (dhvani_note_event_duration(p) != dhvani_note_event_duration(q)) { return 0; }
+        if (dhvani_note_event_note(p) * 100000 + dhvani_note_event_velocity(p) * 100 + dhvani_note_event_channel(p)
+          != dhvani_note_event_note(q) * 100000 + dhvani_note_event_velocity(q) * 100 + dhvani_note_event_channel(q)) {
+            return 0;
+        }
+        i = i + 1;
+    }
+    x = dhvani_midi_clip_control_changes(a);
+    y = dhvani_midi_clip_control_changes(b);
+    if (vec_len(x) != vec_len(y)) { return 0; }
+    i = 0;
+    while (i < vec_len(x)) {
+        var c = vec_get(x, i);
+        var d = vec_get(y, i);
+        if (dhvani_cc_position(c) != dhvani_cc_position(d)) { return 0; }
+        if (dhvani_cc_controller(c) * 100000 + dhvani_cc_value(c) * 100 + dhvani_cc_channel(c)
+          != dhvani_cc_controller(d) * 100000 + dhvani_cc_value(d) * 100 + dhvani_cc_channel(d)) {
+            return 0;
+        }
+        i = i + 1;
+    }
+    x = dhvani_midi_clip_messages(a);
+    y = dhvani_midi_clip_messages(b);
+    if (vec_len(x) != vec_len(y)) { return 0; }
+    i = 0;
+    while (i < vec_len(x)) {
+        var m = vec_get(x, i);
+        var o = vec_get(y, i);
+        if (dhvani_midi_event_kind(m) != dhvani_midi_event_kind(o)) { return 0; }
+        if (dhvani_midi_event_position(m) != dhvani_midi_event_position(o)) { return 0; }
+        if (dhvani_midi_event_channel(m) != dhvani_midi_event_channel(o)) { return 0; }
+        if (dhvani_midi_event_value(m) != dhvani_midi_event_value(o)) { return 0; }
+        if (dhvani_midi_event_note(m) * 1000 + dhvani_midi_event_pressure(m)
+          != dhvani_midi_event_note(o) * 1000 + dhvani_midi_event_pressure(o)) {
+            return 0;
+        }
+        if (dhvani_midi_event_program(m) != dhvani_midi_event_program(o)) { return 0; }
+        i = i + 1;
+    }
+    if (dhvani_midi_clip_duration(a) != dhvani_midi_clip_duration(b)) { return 0; }
+    if (DhMidiClip_max_note_duration(a) != DhMidiClip_max_note_duration(b)) { return 0; }
+    return 1;
+}
+# the duration merge(a, b) gives: a's, raised to the end of b's latest-ending note
+fn a95_dur(a, b) {
+    var d = dhvani_midi_clip_duration(a);
+    var ns = dhvani_midi_clip_notes(b);
+    var i = 0;
+    while (i < vec_len(ns)) {
+        var e = dhvani_note_event_position(vec_get(ns, i)) + dhvani_note_event_duration(vec_get(ns, i));
+        if (e > d) { d = e; }
+        i = i + 1;
+    }
+    return d;
+}
+# merge is one linear pass now, with the order the per-entry insert gave: self's entries
+# first at an equal position, then other's in their order (merge(c, c) included)
+var a95_bad = 0;
+var a95_it = 0;
+while (a95_it < 120) {
+    var a95_a = a95_clip(a95_rn(30));
+    var a95_b = a95_clip(a95_rn(30));
+    if (a95_it % 10 == 0) { a95_b = a95_a; }
+    var a95_ref = dhvani_midi_clip_new("ref", 0, a95_dur(a95_a, a95_b));
+    a95_add_all(a95_ref, a95_a);
+    a95_add_all(a95_ref, a95_b);
+    dhvani_midi_clip_merge(a95_a, a95_b);
+    if (a95_same(a95_a, a95_ref) == 0) { a95_bad = a95_bad + 1; }
+    a95_it = a95_it + 1;
+}
+assert_eq(a95_bad, 0, "120 random merges (12 of a clip into itself) equal adding each entry in turn");
+# the clip keeps its vecs (a view taken before a merge still reads the clip)
+var a95_h = dhvani_midi_clip_new("h", 0, 0);
+dhvani_midi_clip_add_pitch_bend(a95_h, 10, 1, 0);
+var a95_hv = dhvani_midi_clip_messages(a95_h);
+dhvani_midi_clip_merge(a95_h, a95_h);
+assert_eq(vec_len(a95_hv), 2, "the messages vec taken before the merge holds both");
+# CCs and messages leave the duration alone, as their adders do; a merged note extends it
+var a95_d = dhvani_midi_clip_new("d", 0, 48000);
+var a95_bend = dhvani_midi_clip_new("b", 0, 96000);
+dhvani_midi_clip_add_pitch_bend(a95_bend, 96000, 16383, 0);
+dhvani_midi_clip_add_cc(a95_bend, 96000, 7, 0, 0);
+dhvani_midi_clip_merge(a95_d, a95_bend);
+assert_eq(dhvani_midi_clip_duration(a95_d), 48000, "a bend and a CC at 96000 merged: the duration stays 48000");
+dhvani_midi_clip_add_pitch_bend(a95_d, 120000, 0, 0);
+assert_eq(dhvani_midi_clip_duration(a95_d), 48000, "as add_pitch_bend leaves it");
+# two clips of 16000 pitch bends interleaved in time merge in one pass (2.9.4 inserted each
+# copy in place: about 2.2 s)
+var a95_ts[16];
+# microseconds of CLOCK_MONOTONIC
+fn a95_now_us() { syscall(228, 1, &a95_ts); return load64(&a95_ts) * 1000000 + load64(&a95_ts + 8) / 1000; }
+var a95_p = dhvani_midi_clip_new("p", 0, 0);
+var a95_q = dhvani_midi_clip_new("q", 0, 0);
+var a95_i = 0;
+while (a95_i < 16000) {
+    dhvani_midi_clip_add_pitch_bend(a95_p, a95_i * 2, 8192, 0);
+    dhvani_midi_clip_add_pitch_bend(a95_q, a95_i * 2 + 1, 8000, 0);
+    a95_i = a95_i + 1;
+}
+var a95_t0 = a95_now_us();
+dhvani_midi_clip_merge(a95_p, a95_q);
+assert(a95_now_us() - a95_t0 < 500000, "two interleaved clips of 16000 bends merge in under 0.5 s (2.9.4: ~2.2 s)");
+var a95_pm = dhvani_midi_clip_messages(a95_p);
+assert_eq(dhvani_midi_event_position(vec_get(a95_pm, 31999)) * 100000 + dhvani_midi_event_value(vec_get(a95_pm, 1)),
+  31999 * 100000 + 8000, "32000 in position order, interleaved");
+
 var rc = assert_summary();
 syscall(60, rc);

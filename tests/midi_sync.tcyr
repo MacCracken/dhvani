@@ -977,7 +977,7 @@ assert_eq(cs_bad, 0, "2,000 times: fraction 0 is to_samples, fraction 99 still i
 assert_eq(dhvani_mtc_cue_to_samples(cq_tc, 100, 48000, DH_MTC_25), 0 - 1, "fraction 100 refused");
 assert_eq(dhvani_mtc_cue_to_samples(dhvani_mtc_pack(0, 1, 0, 0), 0, 48000, DH_MTC_2997DF), 0 - 1, "a dropped label");
 assert_eq(dhvani_mtc_cue_to_samples(cq_tc, 0, 0, DH_MTC_25), 0 - 1, "sample rate 0");
-assert_eq(dhvani_mtc_cue_to_samples(cq_tc, 0, 0x7FFFFFFFFFFF, DH_MTC_25), 0 - 1, "a result past i64");
+assert_eq(dhvani_mtc_cue_to_samples(cq_tc, 0, 0x7FFFFFFFFFFF, DH_MTC_25), 0 - 1, "a sample rate of 2^47 - 1");
 dhvani_mtc_cue_write(cq, DH_MTC_CUE_POINT_INFO, cq_tc, DH_MTC_25, 0, 1, cq_inf, 4, 3);
 assert_eq(dhvani_mtc_cue_read(cq, 21, cu), 0, "4 bytes of information");
 var cq_u = alloc_used();
@@ -1280,6 +1280,161 @@ while (ua_k < 1000) {
 }
 dhvani_mtc_qf_to_ump(0, ua_v);
 assert_eq(alloc_used() - ua_u, 0, "1,000 UMP clocks and quarter frames, and a conversion: 0 bytes");
+
+# ---- sweep_2_9_5 ----
+test_group("sweep_2_9_5");
+# The MTC functions take sample rates of 1 .. 768,000, buffer.cyr's DH_MAX_SAMPLE_RATE.
+# Past it the arithmetic left i64: count_to_samples' overflow check wrapped (at 2^62 it
+# divided by zero), and a position at 1 GHz came out negative.
+var b95_o = vec_new();
+var b95_b = vec_new();
+var b95_f = dhvani_mtc_follow_new();
+var b95_i = 0;
+while (b95_i < 8) {
+    dhvani_mtc_follow_qf(b95_f, dhvani_mtc_qf_byte(tc1, DH_MTC_30, b95_i), 0);
+    b95_i = b95_i + 1;
+}
+# 1 iff MTC function `which` takes sample rate sr: 0 count_from_samples, 1 count_to_samples,
+# 2 from_samples, 3 to_samples, 4 qf_into, 5 qf_reverse_into, 6 follow_position_samples,
+# 7 cue_to_samples
+fn b95_takes(which, sr) {
+    var tc = dhvani_mtc_pack(1, 2, 3, 4);
+    var r = 0;
+    if (which == 0) { r = dhvani_mtc_count_from_samples(480000, sr, DH_MTC_25); }
+    if (which == 1) { r = dhvani_mtc_count_to_samples(1000, sr, DH_MTC_25); }
+    if (which == 2) { r = dhvani_mtc_from_samples(480000, sr, DH_MTC_25); }
+    if (which == 3) { r = dhvani_mtc_to_samples(tc, sr, DH_MTC_25); }
+    if (which == 4) { r = dhvani_mtc_qf_into(0, 48000, sr, DH_MTC_25, b95_o, b95_b) - 1; }
+    if (which == 5) { r = dhvani_mtc_qf_reverse_into(48000, 48000, sr, DH_MTC_25, b95_o, b95_b) - 1; }
+    if (which == 6) { r = dhvani_mtc_follow_position_samples(b95_f, sr); }
+    if (which == 7) { r = dhvani_mtc_cue_to_samples(tc, 50, sr, DH_MTC_25); }
+    if (r < 0) { return 0; }
+    return 1;
+}
+# 1 iff MTC function `which` takes a sample rate of 768,000 and refuses 768,001
+fn b95_edge(which) {
+    if (b95_takes(which, 768000) == 0) { return 0; }
+    return 1 - b95_takes(which, 768001);
+}
+assert_eq(b95_edge(0), 1, "count_from_samples: a rate of 768,000 taken, 768,001 refused");
+assert_eq(b95_edge(1), 1, "count_to_samples: 768,000 taken, 768,001 refused");
+assert_eq(b95_edge(2), 1, "from_samples: 768,000 taken, 768,001 refused");
+assert_eq(b95_edge(3), 1, "to_samples: 768,000 taken, 768,001 refused");
+assert_eq(b95_edge(4), 1, "qf_into: 768,000 taken, 768,001 refused");
+assert_eq(b95_edge(5), 1, "qf_reverse_into: 768,000 taken, 768,001 refused");
+assert_eq(vec_len(b95_o) + vec_len(b95_b), 0, "and a refused generator leaves its vecs empty");
+assert_eq(b95_edge(6), 1, "follow_position_samples: 768,000 taken, 768,001 refused");
+assert_eq(b95_edge(7), 1, "cue_to_samples: 768,000 taken, 768,001 refused");
+assert_eq(dhvani_mtc_count_to_samples(25, 0x4000000000000001, DH_MTC_25), 0 - 1,
+  "count_to_samples at 2^62 + 1: refused (2.9.4 returned 184467440737095518)");
+var b95_g = dhvani_mtc_follow_new();
+var b95_gtc = dhvani_mtc_from_count(dhvani_mtc_frames_per_day(DH_MTC_2997DF) - 2, DH_MTC_2997DF);
+b95_i = 7;
+while (b95_i >= 0) {
+    dhvani_mtc_follow_qf(b95_g, dhvani_mtc_qf_byte(b95_gtc, DH_MTC_2997DF, b95_i), 0);
+    b95_i = b95_i - 1;
+}
+assert_eq(dhvani_mtc_follow_position_samples(b95_g, 1000000000), 0 - 1,
+  "23:59:59;28 in reverse at 1 GHz: refused (2.9.4: -67323020414246)");
+# The MTC follower takes data bytes 0..127 only. A status byte was masked into a piece: an
+# EOX F7 where piece 7 belongs completed 17:02:03:04, and a clock F8 started a reverse cycle.
+var b95_m = dhvani_mtc_follow_new();
+var b95_tc = dhvani_mtc_pack(1, 2, 3, 4);
+b95_i = 0;
+while (b95_i < 7) {
+    dhvani_mtc_follow_qf(b95_m, dhvani_mtc_qf_byte(b95_tc, DH_MTC_30, b95_i), 0);
+    b95_i = b95_i + 1;
+}
+assert_eq(dhvani_mtc_follow_qf(b95_m, 0xF7, 0), 0, "pieces 0..6 of 01:02:03:04, then F7: no timecode");
+assert_eq(dhvani_mtc_follow_is_valid(b95_m), 0, "the follower has none");
+var b95_r = dhvani_mtc_follow_qf(b95_m, 0xF8, 0) * 1000;
+b95_r = b95_r + dhvani_mtc_follow_qf(b95_m, 0 - 1, 0) * 100;
+b95_r = b95_r + dhvani_mtc_follow_qf(b95_m, 0x100 | dhvani_mtc_qf_byte(b95_tc, DH_MTC_30, 7), 0) * 10;
+b95_r = b95_r + dhvani_mtc_follow_qf(b95_m, dhvani_mtc_qf_byte(b95_tc, DH_MTC_30, 7), 0);
+assert_eq(b95_r, 1, "F8, -1 and 0x17x change nothing: the real piece 7 completes the cycle");
+assert_eq(dhvani_mtc_follow_timecode(b95_m), b95_tc, "01:02:03:04");
+# A Time Code Offset's time is the offset, a duration: read with the writer's checks (fields
+# in range, a fraction 0..99; no frame-label rule). 2.9.4 read it unchecked.
+var b95_p = alloc(32);
+var b95_c = dhvani_mtc_cue_new();
+dhvani_mtc_cue_write(b95_p, DH_MTC_CUE_SPECIAL, dhvani_mtc_pack(0, 1, 0, 0), DH_MTC_2997DF, 0,
+  DH_MTC_SPECIAL_OFFSET, 0, 0, 1);
+store8(b95_p + 6, 60);
+assert_eq(dhvani_mtc_cue_read(b95_p, 13, b95_c), 0 - 1, "a Time Code Offset of 00:60:00:00: refused");
+store8(b95_p + 6, 1);
+store8(b95_p + 9, 100);
+assert_eq(dhvani_mtc_cue_read(b95_p, 13, b95_c), 0 - 1, "a Time Code Offset with a fraction of 100: refused");
+# The writers send only the six Specials (00 00 .. 05 00); 6..16383 are reserved.
+var b95_w = dhvani_mtc_cue_write(b95_p, DH_MTC_CUE_SPECIAL, 0, DH_MTC_25, 0, DH_MTC_SPECIAL_REQUEST, 0, 0, 1) * 100;
+b95_w = b95_w + dhvani_mtc_cue_write(b95_p, DH_MTC_CUE_SPECIAL, 0, DH_MTC_25, 0, 6, 0, 0, 1);
+assert_eq(b95_w, 1299, "set-up Special: event 5 written (13 bytes), 6 refused");
+b95_w = dhvani_mtc_cue_rt_write(b95_p, DH_MTC_CUE_SPECIAL, DH_MTC_SPECIAL_REQUEST, 0, 0, 1) * 100;
+b95_w = b95_w + dhvani_mtc_cue_rt_write(b95_p, DH_MTC_CUE_SPECIAL, 16383, 0, 0, 1);
+assert_eq(b95_w, 799, "real-time Special: event 5 written (8 bytes), 16383 refused");
+# spp_to_samples refuses a sample rate outside 1 .. 768,000 with 0, as it does a tempo <= 0
+# (2.9.4 gave -600,000 for SPP 100 at -48,000)
+var b95_s = dhvani_midisync_spp_to_samples(100, 0 - 48000, 120.0) * 1000000000000;
+b95_s = b95_s + dhvani_midisync_spp_to_samples(100, 768001, 120.0) * 100000000;
+b95_s = b95_s + dhvani_midisync_spp_to_samples(100, 768000, 120.0);
+assert_eq(b95_s, 9600000, "spp_to_samples: rates -48,000 and 768,001 give 0, 768,000 gives 9,600,000");
+# No generator call lists more than VEC_CAP_MAX messages, past which vec_push aborts.
+# VEC_CAP_MAX is lowered to 1,024 here, so the bound shows at 1,024 / 1,025 messages
+# (block sizes worked out with Python's integers and doubles). 2.9.4 aborted.
+var b95_cap = VEC_CAP_MAX;
+var b95_n = 0;
+var b95_v1 = vec_new();
+var b95_v2 = vec_new();
+VEC_CAP_MAX = 1024;
+b95_n = dhvani_mtc_qf_into(12345, 410077, 48000, DH_MTC_2997DF, b95_v1, b95_v2) * 10000;
+b95_n = b95_n + dhvani_mtc_qf_into(12345, 410078, 48000, DH_MTC_2997DF, b95_v1, b95_v2);
+VEC_CAP_MAX = b95_cap;
+assert_eq(b95_n, 10240000, "forward at 29.97 from 12,345: 410,077 frames list 1,024 QFs, 410,078 are refused");
+assert_eq(vec_len(b95_v1) + vec_len(b95_v2), 0, "the refused block leaves its vecs empty");
+var b95_v3 = vec_new();
+var b95_v4 = vec_new();
+VEC_CAP_MAX = 1024;
+b95_n = dhvani_mtc_qf_reverse_into(900000, 410311, 48000, DH_MTC_2997DF, b95_v3, b95_v4) * 10000;
+b95_n = b95_n + dhvani_mtc_qf_reverse_into(900000, 410312, 48000, DH_MTC_2997DF, b95_v3, b95_v4);
+VEC_CAP_MAX = b95_cap;
+assert_eq(b95_n, 10240000, "reverse at 29.97 from 900,000: 410,311 frames list 1,024 QFs, 410,312 are refused");
+var b95_clk = dhvani_clock_with_tempo(48000, 133.0);
+DhAudioClock_set_position_samples(b95_clk, 777777);
+var b95_v5 = vec_new();
+VEC_CAP_MAX = 1024;
+b95_n = dhvani_midisync_clock_ticks_into(b95_clk, 924780, b95_v5) * 10000;
+b95_n = b95_n + dhvani_midisync_clock_ticks_into(b95_clk, 924781, b95_v5);
+VEC_CAP_MAX = b95_cap;
+assert_eq(b95_n, 10240000, "clock ticks at 133 BPM from 777,777: 924,780 frames list 1,024, 924,781 are refused");
+assert_eq(vec_len(b95_v5), 0, "the refused block leaves its vec empty");
+# a tick of one sample (120,000 BPM at 48 kHz): at a cap of 1,024, 1,024 frames fit, 1,025 not
+var b95_ck1 = dhvani_clock_with_tempo(48000, 120000.0);
+var b95_v6 = vec_new();
+VEC_CAP_MAX = 1024;
+b95_n = dhvani_midisync_clock_ticks_into(b95_ck1, 1024, b95_v6) * 10000;
+b95_n = b95_n + dhvani_midisync_clock_ticks_into(b95_ck1, 1025, b95_v6);
+VEC_CAP_MAX = b95_cap;
+assert_eq(b95_n, 10240000, "one tick a sample: 1,024 frames list 1,024 ticks, 1,025 are refused");
+# a sample holds up to 120 QFs (1 Hz, 30 fps): at a cap of 1,024, 8 frames fit and 9 do not
+VEC_CAP_MAX = 1024;
+b95_n = dhvani_mtc_qf_into(100, 8, 1, DH_MTC_30, b95_v1, b95_v2) * 10000;
+b95_n = b95_n + dhvani_mtc_qf_into(100, 9, 1, DH_MTC_30, b95_v1, b95_v2);
+var b95_r9 = dhvani_mtc_qf_reverse_into(100, 8, 1, DH_MTC_30, b95_v3, b95_v4) * 10000;
+b95_r9 = b95_r9 + dhvani_mtc_qf_reverse_into(100, 9, 1, DH_MTC_30, b95_v3, b95_v4);
+VEC_CAP_MAX = b95_cap;
+assert_eq(b95_n, 9600000, "at 1 Hz, 30 fps: 8 frames list 960 QFs, 9 frames (1,080) are refused");
+assert_eq(b95_r9, 9600000, "in reverse too");
+# a negative fraction is refused by the writer, for a time code and for a duration
+var b95_q = alloc(32);
+store8(b95_q, 0x55);
+assert_eq(dhvani_mtc_cue_write(b95_q, 1, cq_tc, DH_MTC_25, 0 - 1, 0, 0, 0, 0), 0 - 1,
+  "a cue with fraction -1: refused");
+assert_eq(dhvani_mtc_cue_write(b95_q, 0, 0, DH_MTC_25, 0 - 1, 0, 0, 0, 0), 0 - 1,
+  "a Time Code Offset with fraction -1: refused");
+assert_eq(load8(b95_q) & 0xFF, 0x55, "nothing written");
+# Last, since 2.9.4 died here (SIGFPE): at 2^62 count_to_samples' overflow check divided by 0
+assert_eq(dhvani_mtc_count_to_samples(25, 0x4000000000000000, DH_MTC_25), 0 - 1,
+  "count_to_samples at a sample rate of 2^62: refused");
+assert_eq(dhvani_mtc_to_samples(tc1, 0x4000000000000000, DH_MTC_30), 0 - 1, "to_samples at 2^62: refused");
 
 var rc = assert_summary();
 syscall(60, rc);

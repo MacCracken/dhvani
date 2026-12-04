@@ -132,6 +132,70 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.9.5 — the 2.9.x close-out sweep (A/B, no new rows)
+
+The sweep changed paths that eight existing rows take: the SMF reader's event count, the
+quarter-frame and clock generators' message count, the UMP assembler's SysEx7 interruption
+rule, and the MPE receiver's Mode 4 note-on. The A/B runs 2.9.4's bench file on the 2.9.4
+bundle (the release) and on 2.9.5's, alternating which goes first each round.
+
+**The first full-file A/B found four costs, and each was removed before release:**
+- the new block-count checks in the clock (+21%) and reverse quarter-frame (+15%)
+  generators ran on every block. They now run only for a block long enough to pass the
+  cap, and the reverse walk keeps its hoisted products;
+- the SysEx7 interruption search walked the slots for every 128-bit packet (+11% SysEx8,
+  +5% data set). A group mask now skips it unless that group may have a SysEx7 open;
+- the Mode 4 walk looked for an idle voice during legato too (+12%), which needs none;
+- the SMF reader's new count nested a call per event (+8%); it is inline now.
+
+**After the fixes,** the MIDI rows were run alone, six rounds, at a load average of 11–17
+(other jobs on the box). Each cell is the minimum over the rounds; the last column is the
+median of the per-round ratios.
+
+| row | 2.9.4 | 2.9.5 | min ratio | median ratio |
+|-----|------:|------:|------:|------:|
+| `midi clock ticks 512` | 82 ns | 78 ns | 0.95 | 0.99 |
+| `mtc qf 512 (29.97df)` | 176 ns | 173 ns | 0.98 | 1.01 |
+| `mtc qf rev 512 29.97` | 126 ns | 124 ns | 0.98 | 1.00 |
+| `mtc qf 512 ump 29.97` | 219 ns | 207 ns | 0.95 | 1.01 |
+| `ump sysex8 1 KB rt` | 24.282 µs | 23.442 µs | 0.97 | (noisy) |
+| `ump mds 64 KB rt` | 1.499 ms | 1.453 ms | 0.97 | 1.00 |
+| `ci discovery read` | 206 ns | 206 ns | 1.00 | 1.01 |
+| `ci mpe respond` | 374 ns | 370 ns | 0.99 | 1.00 |
+| `mpe mode 4 64 notes` | 23.337 µs | 13.344 µs | **0.57** | **0.61** |
+| `mpe legato 64 notes` | 9.002 µs | 8.887 µs | 0.99 | (noisy) |
+| `sysex 1.0 rx 1 KB` (untouched) | 10.404 µs | 9.962 µs | 0.96 | 0.99 |
+
+The SMF rows, alone with an untouched control, eight rounds (load 16 falling to 6):
+
+| row | 2.9.4 | 2.9.5 | min ratio | median ratio |
+|-----|------:|------:|------:|------:|
+| `smf parse 10k events` | 785.7 µs | 803.3 µs | 1.02 | 1.02 |
+| `smf write 10k events` | 590.2 µs | 585.5 µs | 0.99 | 0.99 |
+| `smf to_clip 10k ev` | 1.792 ms | 1.765 ms | 0.98 | 0.96 |
+| `smf lenient 10k ev` | 795.1 µs | 806.6 µs | 1.01 | 1.01 |
+| `smf salvage 10k ev` | 794.6 µs | 810.1 µs | 1.02 | 1.01 |
+| `sysex 1.0 rx 1 KB` (untouched) | 9.613 µs | 9.383 µs | 0.98 | 0.98 |
+
+- **A Mode 4 note-on is about 40% cheaper:** about 210 ns where it was 365. The idle
+  voice comes from the walk that stops the held note, instead of a second walk in
+  `note_on`.
+- **Strict SMF parsing costs about 2% more** (1.8 ns an event): the reader counts the
+  events `write()` will emit, which makes every file that parses also write.
+- **Everything else is within noise.** Full-file runs at this load moved every row
+  together, by −1.5% in one and +2.2% in the next: drift, as in 2.9.4.
+
+**What the sweep's fixes remove** (auditor probes, not bench rows):
+
+| case | 2.9.4 | 2.9.5 |
+|------|------:|------:|
+| merged tempo map, 2 interleaved tracks × 16,000 tempos | 6.49 s | 16 ms |
+| first `to_clip` of a tempo map copied into 8 tracks (1.09 MB) | 1.24 s | 93 ms |
+| `track_to_clip` of an empty track (allocated) | 51,184 B | 2,032 B |
+| lane-per-track import of 4,096 tracks (allocated) | 209.6 MB | 8.3 MB |
+| `clip_merge` of 2 × 16,000 interleaved bends | 2.24 s | 2.1 ms |
+| `clip_merge` of 2 × 16,000 appended bends | 1.1 ms | 1.5 ms |
+
 ## 2.9.4 — MIDI-CI (A/B, two new rows)
 
 The MPE receiver gained the profile's checks on its RPN, MCM and mode-message paths, which

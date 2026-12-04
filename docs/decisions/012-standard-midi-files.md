@@ -4,8 +4,9 @@
 **Accepted** (2026-12-01, 2.5.0). This is the first item of the 2.5.x "MIDI advanced" line
 (`roadmap.md`). rust-old has no SMF code, so there is no oracle. The reference is the
 MMA's "Standard MIDI Files 1.0" specification, which `src/smf.cyr` and `tests/smf.tcyr`
-hold to. Amended in 2.6.3 (the close-out sweep) and 2.9.0 (lenient reading, per-track
-tempo maps, a clip with bend, pressure and program changes).
+hold to. Amended in 2.6.3 (the close-out sweep), 2.9.0 (lenient reading, per-track
+tempo maps, a clip with bend, pressure and program changes) and 2.9.5 (the 2.9.x
+close-out sweep).
 
 ## Context
 
@@ -37,7 +38,8 @@ itself has to make every out-of-range access impossible.
      - a known meta at a length other than the spec's (tempo 3, end of track 0, time
        signature 4, …);
      - a tempo of 0;
-     - more than 2^22 events or 2^40 ticks.
+     - more than 2^22 events or 2^40 ticks. Since 2.9.5 the events are counted as
+       `write()` emits them, one end of track per track whether the file has it or not.
    - **Tolerant where the spec says to ignore, or real files commonly differ:**
      - a header longer than 6 (the extra bytes are skipped);
      - unknown chunks (skipped);
@@ -91,7 +93,8 @@ itself has to make every out-of-range access impossible.
      - Each note becomes a note-on and a note-off (0x80, velocity 64), with the offs before
        the ons at a shared tick, so back-to-back notes on one key survive.
      - Frames land on the tick grid. A clip on that grid survives clip → SMF → bytes →
-       SMF → clip exactly.
+       SMF → clip exactly, except overlapping notes on one channel and key, which pair
+       first in, first out (see the 2.9.5 amendment).
 
 ## Consequences
 
@@ -124,7 +127,8 @@ itself has to make every out-of-range access impossible.
   - **Duration:** the clip's duration is written as the track's end of track, so a grid
     clip's duration round-trips.
   - **Failure:** a tick past `DH_SMF_MAX_TICK`, or more than `DH_SMF_MAX_EVENTS` events,
-    makes it return 0. It used to drop the event silently.
+    makes it return 0. It used to drop the event silently. (2.9.5 adds a field out of
+    range and a negative position or duration.)
   - **Speed:** the events are placed by one sort on (tick, pass order), which gives the
     same order the per-event insert did. 20,000 notes take milliseconds; they took about
     11 s.
@@ -265,6 +269,7 @@ Building them turned up two more changes, to the reader's meta rule and the clip
   - Getters on `DhMidiEvent`: `note`, `velocity`, `controller`, `value`, `pressure`,
     `program`.
   - `merge` copies the messages, `quantize` moves them, and `event_count` counts them.
+    (2.9.5: `merge` is linear, and only merged notes extend the duration.)
   - `transpose` moves a poly pressure's key with the notes, so it still addresses the key
     it was played on.
 - **`to_clip` keeps them,** and `from_clip` writes them.
@@ -283,7 +288,10 @@ Building them turned up two more changes, to the reader's meta rule and the clip
 - **`to_clip` orders events at one position by file order, notes by their note-ons.**
   - 2.5.0 inserted each note as it closed, so simultaneous notes came back from a round
     trip in close order. A grid clip now survives clip → SMF → clip exactly, note order
-    included.
+    included, except overlapping notes on one channel and key: an off ends the earliest
+    open note on its key, so A at 0..750 and B at 250..500 come back as A 0..500 and B
+    250..750 (found in the 2.9.5 sweep; the first-in, first-out rule is the reader's
+    documented one).
   - Messages at one position come back grouped as the writer orders them, poly pressure
     last; each kind keeps its own order.
 - **`to_clip` builds the clip by one stable merge sort per kind.**
@@ -293,3 +301,68 @@ Building them turned up two more changes, to the reader's meta rule and the clip
     already-ordered list costs one pass.
   - On one track it costs about 8% more than 2.5.0's direct insert (`BENCHMARKS.md`,
     2.9.0): a second pass over the gathered events, the price of staying linear.
+
+## Amended in 2.9.5 (the 2.9.x close-out sweep)
+
+### What parses also writes
+
+- **The event cap counts the events as `write()` emits them,** in both readers: each track
+  reserves its one end of track as it starts, whether the file has it or not, and an
+  end-of-track meta takes that slot. A strict file of 2^22 events with no end of track
+  used to parse, and its `write()` added the end of track: 2^22 + 1 events, which
+  neither reader took back. So decision 2's "a fixed point for any file that parses" held
+  only below the cap; now it holds everywhere, as does the lenient reader's "`write()` of
+  it reads back strictly" (with the 2^28-tick gap as the one exception).
+  - Only kept events count. The lenient reader counted an event, then uncounted it when it
+    dropped or cut it; under the reservation that is never observable, and the count now
+    happens where an event is kept.
+  - A builder add stays gated on its own count, and `from_clip` goes through the builder,
+    so `write()` needs no check of its own.
+  - A malformed event past the cap now reports its own fault, not `DH_SMF_ERR_LIMIT`.
+- **`DH_SMF_FIX_RUNNING` is recorded for a kept event only.** A carried status whose event
+  was then cut short reported RUNNING and CUT, two repairs, for one.
+
+### `from_clip` refuses what does not fit, instead of masking it
+
+- **A note key or velocity, a controller or a CC value outside 0..127, or a channel outside
+  0..15** makes it return 0. They were masked to 7 and 4 bits: controller 128 became a
+  bank select (CC 0), key 200 became key 72, velocity 128 became 1. A velocity of 0 is
+  still written as 1, since a note-on at 0 is a note-off. A message's fields need no
+  check: the clip's adders refuse any out of range.
+- **A negative position or duration, or a note whose end passes the i64 range,** makes it
+  return 0. A negative duration wrote the note-off before its note-on, so the note hung
+  to the end of the track; a negative position was moved to tick 0.
+
+### Nothing quadratic left in the tempo map or `merge`
+
+- **The merged tempo map (formats 0 and 1) is gathered in track order, sorted once and
+  deduplicated** (equal ticks keep the last change, later tracks after earlier ones). Each
+  change was inserted in place, O(T²) when tracks interleave: 2 × 16,000 tempos took 6.5 s
+  and take 16 ms; a tempo map copied into 8 tracks (1.09 MB file) made the first
+  `to_clip` take 1.24 s, and it takes 93 ms. The maps are the old ones bit for bit
+  (712 random maps, formats 0, 1 and 2, compared against a copy of the 2.9.4 build). The
+  sort's scratch belongs to the map and is reused.
+- **`clip_merge` is one linear merge from the back,** self's entries first at an equal
+  position: the order the one-at-a-time insert gave (checked on 120 random merges, a clip
+  into itself among them). 2 × 16,000 interleaved bends took 2.2 s and take 2 ms. Merged
+  CCs and messages leave the duration alone, as their adders do; merged notes extend it,
+  as before.
+- **`to_clip`'s key tables belong to the file:** allocated once, then reused through a
+  generation stamp. Each call allocated 48 KiB, so a lane-per-track import of 4,096
+  tracks allocated 210 MB; it allocates 8.3 MB.
+
+### Limits
+
+- **`tempo_at` past every tick** answers with the last tempo: `tick + 1` wrapped at the i64
+  maximum, and gave the default.
+- **`frame_to_tick` saturates** at the i64 maximum; the sum wrapped negative, onto the
+  `DH_SMF_ERR_*` codes.
+
+### Checked by the sweep and found sound
+
+- 6,000 generated broken files (bad chunk lengths, 5-byte VLQs, stray data bytes, F1–FE,
+  bad metas, truncation): no crash; check and parse agree in both modes; every strictly
+  valid one reads the same leniently with 0 repairs and writes as a fixed point; every
+  salvage but the 2^28-gap ones writes a strictly valid file.
+- Per-track and merged tempo maps against a naive walk, with duplicate ticks.
+- midly's and mido's behaviour as ADR 012 cites it, from their sources.

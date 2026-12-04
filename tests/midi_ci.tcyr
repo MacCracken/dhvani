@@ -516,5 +516,95 @@ while (ra_i < 200) {
 }
 assert_eq(alloc_used() - ra_u, 0, "200 details inquiries answered: 0 bytes");
 
+# ---- sweep_2_9_5 (the 2.9.x close-out sweep) ----
+test_group("sweep_2_9_5");
+var c95_vm = dhvani_voice_manager_new(16, DH_STEAL_OLDEST);
+var c95_rx = dhvani_mpe_rx_new(c95_vm);
+var c95_id = DH_CI_PROFILE_MPE >> 8;    # 7E 31 00 01, the MPE Profile without its level
+# reply_type(i), or -1 when there is no reply i (so a short answer cannot stop the suite)
+fn c95_type(i) {
+    if (i >= vec_len(rl)) { return 0 - 1; }
+    return reply_type(i);
+}
+# the length of reply i, or -1 when there is none
+fn c95_len(i) {
+    if (i >= vec_len(rl)) { return 0 - 1; }
+    return vec_get(rl, i);
+}
+# level 7F, "highest possible", is what a Set Profile On may carry (M2-102 3.2)
+var c95_n = dhvani_ci_set_profile_write(cb, 1, 0, A, B, c95_id * 0x100 + 0x7F, 4);
+assert_eq(dhvani_ci_mpe_respond(c95_rx, B, cb, c95_n, ro, rl), 1, "Set Profile On at level 7F: one reply");
+assert_eq(c95_type(0) * 0x100 + dhvani_ci_msg_channels(rm), 0x2404, "an Enabled Report, 4 channels");
+assert_eq(dhvani_ci_msg_profile(rm), DH_CI_PROFILE_MPE, "naming the profile at level 01");
+assert_eq(dhvani_mpe_rx_profile(c95_rx), 4, "the profile on, 4 channels");
+c95_n = dhvani_ci_details_inquiry_write(cb, 0, A, B, c95_id * 0x100 + 0x7F, DH_CI_TARGET_CHANNELS);
+dhvani_ci_mpe_respond(c95_rx, B, cb, c95_n, ro, rl);
+assert_eq(c95_type(0), DH_CI_DETAILS_REPLY, "a Details Inquiry at level 7F: answered");
+c95_n = dhvani_ci_set_profile_write(cb, 1, 0, A, B, c95_id * 0x100 + 0x02, 4);
+dhvani_ci_mpe_respond(c95_rx, B, cb, c95_n, ro, rl);
+assert_eq(c95_type(0) * 0x100 + dhvani_ci_msg_code(rm), 0x7F04, "level 02, which MPE does not define: NAK 04");
+c95_n = dhvani_ci_set_profile_write(cb, 1, 0, A, B, c95_id * 0x100, 4);
+dhvani_ci_mpe_respond(c95_rx, B, cb, c95_n, ro, rl);
+assert_eq(c95_type(0) * 0x100 + dhvani_ci_msg_code(rm), 0x7F04, "level 00: NAK 04");
+c95_n = dhvani_ci_set_profile_write(cb, 1, 0, A, B, (c95_id + 1) * 0x100 + 0x7F, 4);
+dhvani_ci_mpe_respond(c95_rx, B, cb, c95_n, ro, rl);
+assert_eq(c95_type(0) * 0x100 + dhvani_ci_msg_code(rm), 0x7F04, "profile version 02 at level 7F: NAK 04");
+assert_eq(dhvani_mpe_rx_profile(c95_rx), 4, "none of them changed it");
+c95_n = dhvani_ci_set_profile_write(cb, 0, 0, A, B, c95_id * 0x100 + 0x7F, 0);
+dhvani_ci_mpe_respond(c95_rx, B, cb, c95_n, ro, rl);
+assert_eq(c95_type(0) * 0x100 + dhvani_ci_msg_channels(rm), 0x2504, "Set Profile Off at level 7F: Disabled, 4");
+assert_eq(dhvani_mpe_rx_profile(c95_rx), 0, "the profile off");
+# Set Profile On over the profile disables it first (M2-120 3.4): two reports
+c95_n = dhvani_ci_set_profile_write(cb, 1, 0, A, B, DH_CI_PROFILE_MPE, 6);
+assert_eq(dhvani_ci_mpe_respond(c95_rx, B, cb, c95_n, ro, rl), 1, "On, 6 channels, from off: one reply");
+var c95_s = dhvani_mpe_rx_short(c95_rx, 0x92, 60, 100);
+var c95_v = dhvani_voice_manager_voice(c95_vm, c95_s);
+dhvani_mpe_rx_short(c95_rx, 0xB0, 101, 0);
+dhvani_mpe_rx_short(c95_rx, 0xB0, 100, 0);
+dhvani_mpe_rx_short(c95_rx, 0xB0, 6, 12);
+assert_eq(dhvani_mpe_rx_bend_range(c95_rx, 2), 12.0, "the zone at 12 semitones");
+assert_eq(dhvani_ci_mpe_respond(c95_rx, B, cb, c95_n, ro, rl), 2, "On again, 6 channels: two replies");
+assert_eq(c95_type(0) * 0x100 + dhvani_ci_msg_channels(rm), 0x2506, "first Disabled, the 6 it had");
+assert_eq(c95_type(1) * 0x100 + dhvani_ci_msg_channels(rm), 0x2406, "then Enabled, 6");
+assert_eq(c95_len(0) + c95_len(1), 40, "40 bytes");
+assert_eq(dhvani_voice_state(c95_v), DH_VOICE_STATE_RELEASING, "the held note stopped (M2-120 3.3)");
+assert_eq(dhvani_mpe_rx_bend_range(c95_rx, 2), 48.0, "the zone back at 48 (3.5)");
+c95_n = dhvani_ci_set_profile_write(cb, 1, 0, A, B, DH_CI_PROFILE_MPE, 8);
+assert_eq(dhvani_ci_mpe_respond(c95_rx, B, cb, c95_n, ro, rl), 2, "On, 8 channels: two replies");
+assert_eq(c95_type(1) * 0x100 + dhvani_ci_msg_channels(rm), 0x2408, "Enabled, 8");
+c95_n = dhvani_ci_set_profile_write(cb, 1, 0, A, B, DH_CI_PROFILE_MPE, 17);
+assert_eq(dhvani_ci_mpe_respond(c95_rx, B, cb, c95_n, ro, rl), 1, "17 channels: one reply");
+assert_eq(c95_type(0) * 0x100 + dhvani_ci_msg_channels(rm), 0x2408, "its state, still on with 8");
+c95_n = dhvani_ci_set_profile_write(cb, 1, 0, A, B, DH_CI_PROFILE_MPE, 1);
+dhvani_ci_mpe_respond(c95_rx, B, cb, c95_n, ro, rl);
+assert_eq(dhvani_mpe_rx_profile(c95_rx) * 10 + vec_len(rl), 81, "1 channel: still on with 8, one reply");
+# a bad byte in the body: the header is still read, so it can be NAKed
+c95_n = dhvani_ci_set_profile_write(cb, 1, 0, A, B, DH_CI_PROFILE_MPE, 6);
+store8(cb + 19, 0x80);
+assert_eq(dhvani_ci_read(cb, c95_n, cm), DH_CI_ERR_MESSAGE, "a body byte 80: refused");
+assert_eq(dhvani_ci_msg_src(cm) * 0x100 + dhvani_ci_msg_type(cm), A * 0x100 + 0x22, "with its header read");
+assert_eq(dhvani_ci_mpe_respond(c95_rx, B, cb, c95_n, ro, rl), 1, "the responder answers it");
+assert_eq(c95_type(0) * 0x100 + dhvani_ci_msg_code(rm), 0x7F41, "NAK 41, malformed");
+assert_eq(dhvani_mpe_rx_profile(c95_rx), 8, "the profile as it was");
+store8(cb + 19, 0);
+store8(cb + 6, 0x80);
+assert_eq(dhvani_ci_read(cb, c95_n, cm), DH_CI_ERR_MESSAGE, "a header byte 80: refused");
+assert_eq(dhvani_ci_msg_src(cm), 0 - 1, "with no header: not a MIDI-CI message");
+# a group or function block address carries 0 channels (M2-101 7.8, 7.10, 7.11)
+store8(cb, 0x55);
+assert_eq(dhvani_ci_set_profile_write(cb, 1, 0x7E, A, B, DH_CI_PROFILE_MPE, 2), DH_CI_ERR_ARG, "On to a group, 2");
+assert_eq(dhvani_ci_set_profile_write(cb, 1, 0x7F, A, B, DH_CI_PROFILE_MPE, 2), DH_CI_ERR_ARG, "to a block, 2");
+assert_eq(dhvani_ci_profile_report_write(cb, DH_CI_PROFILE_ENABLED, 0x7F, A, DH_CI_PROFILE_MPE, 3), DH_CI_ERR_ARG,
+  "an Enabled Report for a block, 3");
+assert_eq(dhvani_ci_profile_report_write(cb, DH_CI_PROFILE_DISABLED, 0x7E, A, DH_CI_PROFILE_MPE, 1), DH_CI_ERR_ARG,
+  "a Disabled Report for a group, 1");
+assert_eq(load8(cb) & 0xFF, 0x55, "nothing written");
+assert_eq(dhvani_ci_set_profile_write(cb, 1, 0x7E, A, B, DH_CI_PROFILE_MPE, 0), 20, "On to a group, 0: written");
+assert_eq(dhvani_ci_set_profile_write(cb, 1, 0x0F, A, B, DH_CI_PROFILE_MPE, 2), 20, "On to channel 16, 2: written");
+assert_eq(dhvani_ci_profile_report_write(cb, DH_CI_PROFILE_ENABLED, 0x7F, A, DH_CI_PROFILE_MPE, 0), 20,
+  "an Enabled Report for a block, 0: written");
+assert_eq(dhvani_ci_profile_report_write(cb, DH_CI_PROFILE_DISABLED, 0x0F, A, DH_CI_PROFILE_MPE, 3), 20,
+  "a Disabled Report for channel 16, 3: written");
+
 var rc = assert_summary();
 syscall(60, rc);

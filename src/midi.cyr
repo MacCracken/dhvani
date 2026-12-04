@@ -5,9 +5,10 @@
 # (u64) and the u8 fields -> i64 slots. serde dropped. Names are string handles.
 #
 # Allocation (free-less bump allocator): every constructor and every allocating
-# clip query (notes_at, note_ons_at, note_offs_at, events_in_range) returns a
-# FRESH handle/vec that is never reclaimed. Real-time callers use the zero-alloc
-# forms instead: `*_init(e, ...)` reinitialises a caller-owned event handle, and
+# clip query (notes_at, note_ons_at, note_offs_at, events_in_range,
+# messages_in_range) returns a FRESH handle/vec that is never reclaimed.
+# Real-time callers use the zero-alloc forms instead: `*_init(e, ...)`
+# reinitialises a caller-owned event handle, and
 # the clip queries' `*_into(..., out)` forms truncate + refill a caller-owned vec
 # (0 bytes per call once `out` has grown to the result size).
 
@@ -606,9 +607,60 @@ fn dh_midi_event_copy(e) {
     return c;
 }
 
-# merge another clip's notes, CCs and messages (kept sorted); extend duration if needed.
+# the position of a clip entry of kind k: 0 a DhNoteEvent, 1 a DhControlChange, 2 a
+# DhMidiEvent (a message)
+#must_use
+fn dh_midi_entry_pos(k, e) {
+    if (k == 0) { return DhNoteEvent_position(e); }
+    if (k == 1) { return DhControlChange_position(e); }
+    return DhMidiEvent_position(e);
+}
+
+# a new handle with every field of clip entry e of kind k (see dh_midi_entry_pos)
+#must_use
+fn dh_midi_entry_copy(k, e) {
+    if (k == 0) {
+        return dhvani_note_event_new(DhNoteEvent_position(e), DhNoteEvent_duration(e), DhNoteEvent_note(e),
+          DhNoteEvent_velocity(e), DhNoteEvent_channel(e));
+    }
+    if (k == 1) {
+        return dhvani_cc_new(DhControlChange_position(e), DhControlChange_controller(e), DhControlChange_value(e),
+          DhControlChange_channel(e));
+    }
+    return dh_midi_event_copy(e);
+}
+
+# merge copies of the entries of src (kind k, sorted by position) into dst (sorted too), in
+# place: one linear pass from the back, so the result is the stable merge with dst's
+# entries first at an equal position, the order inserting each copy after its equals gave
+# (2.9.5: that insert was O(n) per entry, O(n * m) for clips interleaved in time). dst
+# keeps its handle. src must not be dst (merge passes a snapshot then).
+fn dh_midi_merge_sorted(dst, src, k) {
+    var n = vec_len(dst);
+    var m = vec_len(src);
+    var q = 0;
+    while (q < m) { vec_push(dst, 0); q = q + 1; }
+    var i = n - 1;
+    var j = m - 1;
+    var w = n + m - 1;
+    while (j >= 0) {
+        var take_dst = 0;
+        if (i >= 0) {
+            if (dh_midi_entry_pos(k, vec_get(dst, i)) > dh_midi_entry_pos(k, vec_get(src, j))) { take_dst = 1; }
+        }
+        if (take_dst == 1) { vec_set(dst, w, vec_get(dst, i)); i = i - 1; }
+        else { vec_set(dst, w, dh_midi_entry_copy(k, vec_get(src, j))); j = j - 1; }
+        w = w - 1;
+    }
+    return 0;
+}
+
+# merge another clip's notes, CCs and messages (kept sorted, copies of other's handles);
+# at an equal position self's come first. The duration extends to the end of the latest
+# merged note; CCs and messages leave it alone, as add_cc and the message adders do (and
+# as add_note does for a note: only merge extends it).
 # merge(c, c) is legal here (Rust's borrow checker forbids it): when `other` IS
-# `self`, iterate a snapshot of the handles so the inserts don't shift the
+# `self`, iterate a snapshot of the handles so the merge doesn't shift the
 # source under the loop.
 # DIVERGES from rust-old (mod.rs:374), which extends to `other.notes.last()`'s
 # end -- the note that STARTS last, not the one that ENDS last. This extends to
@@ -640,32 +692,14 @@ fn dhvani_midi_clip_merge(self, other) {
         var end_i = DhNoteEvent_position(e) + DhNoteEvent_duration(e);
         if (have_end == 0) { other_end = end_i; have_end = 1; }
         if (end_i > other_end) { other_end = end_i; }
-        dh_midi_clip_insert_note(self,
-          dhvani_note_event_new(
-            DhNoteEvent_position(e),
-            DhNoteEvent_duration(e),
-            DhNoteEvent_note(e),
-            DhNoteEvent_velocity(e),
-            DhNoteEvent_channel(e)));
+        if (DhNoteEvent_duration(e) > DhMidiClip_max_note_duration(self)) {
+            DhMidiClip_set_max_note_duration(self, DhNoteEvent_duration(e));
+        }
         i = i + 1;
     }
-    var nc = vec_len(occs);
-    var j = 0;
-    while (j < nc) {
-        var c = vec_get(occs, j);
-        dhvani_midi_clip_add_cc(
-          self,
-          DhControlChange_position(c),
-          DhControlChange_controller(c),
-          DhControlChange_value(c),
-          DhControlChange_channel(c));
-        j = j + 1;
-    }
-    var k = 0;
-    while (k < vec_len(omsgs)) {
-        dh_midi_clip_insert_msg(self, dh_midi_event_copy(vec_get(omsgs, k)));
-        k = k + 1;
-    }
+    dh_midi_merge_sorted(DhMidiClip_notes(self), onotes, 0);
+    dh_midi_merge_sorted(DhMidiClip_control_changes(self), occs, 1);
+    dh_midi_merge_sorted(DhMidiClip_messages(self), omsgs, 2);
     if (have_end == 1) {
         if (other_end > DhMidiClip_duration(self)) { DhMidiClip_set_duration(self, other_end); }
     }

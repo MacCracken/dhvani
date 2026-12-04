@@ -6,7 +6,8 @@ line (`roadmap.md`). rust-old has no sync code, so there is no oracle. The refer
 the MIDI 1.0 specification (Timing Clock, Start / Continue / Stop, Song Position Pointer,
 MIDI Time Code quarter-frame and full-frame messages), the SMPTE drop-frame rule, and
 `DhAudioClock` itself. Amended in 2.6.3 (the close-out sweep), 2.9.1 (reverse-play
-quarter frames, MTC user bits and cueing) and 2.9.2 (the system messages as UMP).
+quarter frames, MTC user bits and cueing), 2.9.2 (the system messages as UMP) and 2.9.5
+(the 2.9.x close-out sweep).
 
 ## Context
 
@@ -131,8 +132,8 @@ copies of it, each named below, cross-checked against one another.
   - "If the MIDI data stream is being rewound, the piece numbers count backward. Again,
     piece 0 is transmitted at the coded moment" (Wikipedia, "MIDI timecode");
   - a transport rocked by hand turns the order with the tape (Teragon, "Cue Mode").
-- **Reverse play walks the forward grid down.** QF q is on the first sample at or before
-  q quarter frames, the forward rule mirrored, and carries the byte it carries in forward
+- **Reverse play walks the forward grid down.** QF q is on the greatest sample at or
+  before q quarter frames, the first one reverse play reaches: the forward rule mirrored, and carries the byte it carries in forward
   play. That satisfies every statement above at once:
   - a cycle's pieces go out 7..0;
   - piece 0 is on the frame its cycle codes, the coded moment;
@@ -144,7 +145,8 @@ copies of it, each named below, cross-checked against one another.
   - pieces 0..7 complete a forward timecode, and 7..0 a reverse one;
   - a piece 0 that does not complete a reverse cycle starts a forward one, and a piece 7
     that does not complete a forward one starts a reverse one;
-  - any other piece out of order drops the cycle.
+  - any other piece out of order drops the cycle;
+  - a byte outside 0..127 is not a quarter frame's data: it changes nothing (2.9.5).
   - At a turn the quarter frame on the turning point can go out twice, once each way. A
     cycle cut by a turn gives nothing, since neither direction's eight pieces arrive in
     order.
@@ -182,22 +184,28 @@ copies of it, each named below, cross-checked against one another.
     of a frame, 0..99.
   - `sl sm` is the 14-bit event number, LSB first. For the Special type (00) it names the
     action: time code offset 0, enable event list 1, disable 2, clear 3, system stop 4,
-    event list request 5.
+    event list request 5. Events 6..16383 are reserved there: the writers refuse them,
+    and the readers read them as sent, time unchecked, for a caller to ignore (2.9.5).
   - **Additional information** goes only with types 07, 08, 0C and 0E: MIDI data, or ASCII
     for an event name, each byte as two nibbles, the low one first.
-- **The Specials' time.** The spec text says that every Special except Event List Request
-  ignores the time field.
-  - The reader checks the time only where it is a time code: every other type, and the
-    request. Other Specials are read with the time as sent.
-  - The writer asks only that the fields be in range there. A time code offset is a
-    duration, not a frame label: at 29.97 DF, 00:01:00;00 is a valid one-minute offset
-    though not a frame.
+- **The Specials' time.** Corrected in 2.9.5. Teragon's copy says the first five Specials
+  ignore the time field, but the Time Code Offset's time is the offset itself, and the
+  midi-msg crate (citing MMA0001) gives it a time code too. Only Enable, Disable and
+  Clear Event List and System Stop (01..04) ignore it.
+  - **A time code** (every other type, and the Event List Request): the writer and reader
+    both need it valid at its rate, with a fraction 0..99.
+  - **A duration** (the Time Code Offset): both need its fields in range, with a fraction
+    0..99, but not a frame label: at 29.97 DF, 00:01:00;00 is a valid one-minute offset
+    though not a frame. 2.9.1's reader took any offset, 31:127:127:127.127 included.
+  - **Ignored:** the reader reads it as sent; the writer still asks for fields in range,
+    so write 0 there.
 - **`mtc_cue_write`, `mtc_cue_rt_write` and `mtc_cue_read`** (into a `DhMtcCue` from
   `mtc_cue_new`, whose information is a vec refilled by each read). A refused read leaves
   the cue as it was.
 - **`mtc_cue_to_samples(tc, fraction, sample_rate, rate)`** is a cue's first sample,
   ceil((100 n + fraction) × sample_rate / (100 fps)) in integers. With fraction 0 it is
-  `mtc_to_samples`.
+  `mtc_to_samples` (at every sample rate either takes since 2.9.5; before, it refused
+  results that fit above about 35.6 MHz).
 - **No event list is kept.** A slave's list of cues, and acting on them, belong to the
   consumer, a DAW's transport. dhvani reads and writes the messages and gives the sample.
 
@@ -278,3 +286,41 @@ Packets, so `midi_sync` speaks UMP as well as bytes.
 - **Cost** (`BENCHMARKS.md`, 2.9.2): a UMP clock word takes 55 ns through the follower,
   against 39 ns for the byte, and a 512-frame block's quarter frames as words 195 ns,
   against 162 ns as bytes. No existing path changed.
+
+## Amended in 2.9.5 (the 2.9.x close-out sweep)
+
+- **The MTC functions take sample rates of 1..768,000** (`DH_MSYNC_MAX_RATE`, buffer.cyr's
+  `DH_MAX_SAMPLE_RATE`, named here since buffer.cyr comes later in the bundle). Up to it every
+  product stays inside i64. Past it, some wrapped:
+  - the overflow check in `mtc_count_to_samples` and `mtc_to_samples` overflowed its own
+    divisor: at a rate of 2^62 it divided by zero (SIGFPE), and at 2^62 + 1 it passed a
+    wrong value;
+  - `mtc_follow_position_samples` came out negative above about 8.9e8 Hz at 29.97;
+  - `mtc_cue_to_samples` checked an intermediate product rather than its result, so it
+    refused answers that fit above about 35.6 MHz. Under the ceiling no product passes
+    2^59, and that check is gone.
+
+  `spp_to_samples` refuses the same rates, with 0 as for a tempo ≤ 0; a result past i64
+  at a tiny tempo still saturates. The clock follower and the clock tick generator are
+  f64 throughout, and nothing there wraps.
+- **The MTC follower refuses a byte outside 0..127.** It masked the byte into a piece, so
+  an EOX (F7) after pieces 0..6 completed a timecode (01:02:03:04 read as 17:02:03:04),
+  and a clock (F8) started a reverse cycle. The UMP path already refused them; one
+  behaviour on both transports again.
+- **The cue messages' time and events** (see "The Specials' time" and "The fields" above).
+- **No generator lists more messages than a vec holds.** The quarter-frame generators, both
+  directions, and the clock tick generator count a block's messages before they push any,
+  and refuse a block of more than `VEC_CAP_MAX` (2^28), where `vec_push` aborts: at a
+  rate of 1 Hz and 30 fps that is about 2.3 M frames.
+- **Docs:** the reverse grid's "first sample at or before" now says the greatest such
+  sample, the first one reverse play reaches; the allocation sentence names the
+  constructors and the cue's information vec.
+- **Checked by the sweep and found sound:**
+  - both generators against an exact model at 4 frame rates and 7 sample rates, from
+    starts near 2^45, with several quarter frames a sample;
+  - the day wrap both ways;
+  - the follower at every turn: no completion mixes two cycles without a jump;
+  - 20,000 cue round trips; the framed and payload readers agreeing on 60,000 mutated
+    messages;
+  - 200,000 UMP words, and a UMP follower twinned with a byte follower over 50,000;
+  - 0 bytes allocated over 5,000 warmed rounds of every 2.9.1 / 2.9.2 entry point.

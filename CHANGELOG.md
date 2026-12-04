@@ -7,6 +7,169 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.9.5] — the 2.9.x close-out: a P(-1) sweep; the MPE Profile at level 7F, a SysEx8 abort
+
+The last release of the 2.9.x MIDI line. It is a P(-1) sweep of everything the line added:
+the six source files changed since 2.8.3, about 3,800 new lines (SMF extras, the MIDI 1.0
+gaps, UMP system messages, SysEx content and MIDI-CI).
+
+The method is 2.8.3's. Four parallel audits, one per area, proved each claim with a probe
+before it was fixed, and every behaviour fix has a `sweep_2_9_5` test that fails on the
+2.9.4 sources. They found one P-1: the MPE Profile responder refused a Set Profile On at level
+7F, the level the Common Rules tell a sender to use, so MPE was never enabled (2.9.4).
+They also found 13 P-2s and 26 P-3s. Most were refusals, limits and docs; four were
+quadratic or unbounded costs in the SMF and clip code.
+
+No dependency or toolchain change (cyrius 6.7.18).
+
+**81 suites, 6,031 assertions, all green headless** (2.9.4: 81 / 5,806).
+
+### Fixed — the MPE Profile and MIDI-CI (ADRs 015, 020)
+
+- **A Set Profile On at level 7F enables the MPE Profile.** The profile ID's fifth byte is
+  its level, and M2-102 §3.2 has a sender use 0x7F, "highest possible", in Set Profile On.
+  2.9.4 matched all five bytes, so it NAKed that request 0x04 and never enabled MPE; Set
+  Profile Off at 7F was NAKed too. The responder now takes level 01 or 7F, and its replies
+  name level 01.
+- **Enabling the profile starts its zone fresh** (M2-120 §3.3, §3.5, §3.6). 2.9.4 reset
+  only the channels whose zone or role changed. A channel already in the lower zone kept
+  its held notes, a Mode 4 set by CC126 (which the profile then ignores), and the
+  manager's stored bend: at the profile's range of 48, a stored +1 semitone became +24.
+- **Set Profile On over the enabled profile** answers with a Disabled Report for the
+  channels it had, then an Enabled Report (M2-120 §3.4). 2.9.4 reconfigured in place with
+  one report, under held notes.
+- **In the profile's zone:**
+  - All Sounds Off (CC120) on a member is `DH_MPE_RX_PASS`, as §4.7 asks; it was
+    ignored.
+  - An upper zone's MCM is taken while it leaves the profile's channels alone. 2.9.4
+    ignored it, so an MPE 1.x upper zone beside the profile could not be changed by MIDI.
+  - `rx_set_mono` stops the zone's notes when the response changes, as the mode messages
+    do. 2.9.4 kept them sounding, so a mono channel could hold two.
+  - `rx_set_zone` ending the profile stops its channels' notes and rests their controls.
+- **A Mode 4 note-on with no idle voice takes the held note's own voice** (since 2.9.1).
+  With stealing off, a full pool refused the note after stopping the held one, so the
+  string went silent; with stealing on, it could take another channel's sounding note.
+- **`ci_read` reads the header before checking the body,** so a message with a bad byte in
+  its body can still be NAKed 0x41. Its doc said so; the code left the header at −1.
+- **Set Profile On and the Enabled / Disabled Reports refuse a channel count other than 0**
+  for a group or function block address (M2-101 §7.8, §7.10, §7.11).
+- **`mpe_mode_write` checks `m` for Poly On** as it does for Mono On.
+
+### Fixed — SysEx (ADR 014)
+
+- **A SysEx8 end with byte count 15 aborts its message** (UMP §7.8.1):
+  `DH_SYSEX_ERR_ABORTED`, the message dropped and its slot freed. Since 2.5.2 it was refused
+  as malformed. The message kept its slot, and a later packet on its stream was joined to
+  the aborted bytes and completed as a message.
+- **Another UMP on a SysEx7 message's group ends it** (UMP §7.7.1). A SysEx8 or Mixed Data
+  Set packet on the group does so in `ump_sysex_rx_packet`. The new
+  `dhvani_ump_sysex_rx_other(r, w0)` takes the first word of any other UMP the caller
+  receives: a message on a group that is not System Real Time ends the SysEx7 there.
+- **`ump_mds_packets(n)` is −1 for any size the encoder refuses;** it gave a count, and
+  overflowed near INT64_MAX.
+
+### Fixed — MIDI sync (ADR 013)
+
+- **The MTC functions take sample rates of 1 .. 768,000,** the library's ceiling.
+  - At a rate of 2^62 the overflow check in `mtc_count_to_samples` divided by zero
+    (SIGFPE); at 2^62 + 1 it passed a wrong value.
+  - Reverse positions went negative above about 8.9e8 Hz.
+  - `mtc_cue_to_samples` refused results that fit above about 35.6 MHz.
+  - `midisync_spp_to_samples` refuses the same rates.
+- **The MTC follower refuses a byte outside 0..127.** It masked it into a piece, so an EOX
+  after pieces 0..6 completed a wrong timecode, and a clock byte started a reverse cycle.
+- **A Time Code Offset's time is checked when read,** as the writer checks it. Only the
+  Enable, Disable and Clear Event List and System Stop Specials ignore their time; 2.9.1
+  read the offset unchecked. The writers refuse a Special event past 5, which is reserved;
+  the readers read one as sent.
+- **No generator lists more messages than a vec holds.** The quarter-frame generators,
+  both directions, and the clock tick generator refuse a block of more than
+  `VEC_CAP_MAX` messages instead of reaching `vec_push`'s abort.
+
+### Fixed — Standard MIDI Files and clips (ADR 012)
+
+- **What parses also writes.** The event cap counts the events `write()` emits, one end of
+  track per track whether the file has one or not, in both readers. A file of 2^22 events
+  with no end of track used to parse, then write one event more than either reader takes.
+- **`from_clip` refuses what has no SMF form instead of masking it:**
+  - a key, velocity, controller or CC value outside 0..127, or a channel outside 0..15:
+    controller 128 was written as a bank select, velocity 200 as 72;
+  - a negative position or duration, or a note whose end passes the i64 range. A
+    negative duration wrote the note-off before its note-on, so the note hung.
+- **Nothing quadratic left in the tempo map or `merge`:**
+  - the merged tempo map of a format 0 / 1 file is built by one stable sort; 2 tracks ×
+    16,000 interleaved tempos took 6.5 s, now 16 ms;
+  - `clip_merge` is one linear merge; 2 × 16,000 interleaved bends took 2.2 s, now 2 ms.
+  Both give the same results as before, bit for bit.
+- **`to_clip`'s key tables belong to the file.** Each call allocated 48 KiB, so a
+  lane-per-track import of 4,096 tracks allocated 210 MB; it now allocates 8.3 MB.
+- **Limits:** `tempo_at` past every tick answers with the last tempo (`tick + 1` wrapped);
+  `frame_to_tick` saturates at the i64 maximum (it wrapped onto the error codes).
+- **A running-status repair is recorded only for an event that is kept.**
+
+### Changed
+
+- **Behaviour a caller can see,** each in the Fixed sections above:
+  - the profile changes (fresh zone, CC120, the upper MCM, `rx_set_mono`, `rx_set_zone`);
+  - a SysEx8 or data set packet on a group ends its SysEx7;
+  - the MTC sample-rate ceiling, and the Special event check;
+  - `from_clip`'s refusals;
+  - a strict file of exactly 2^22 events with no end of track is now `DH_SMF_ERR_LIMIT`.
+- **Four tests that pinned 2.9.x behaviour now pin the specs':** a SysEx7 and a SysEx8
+  message on one group moved to two groups (two tests); an MCM on channel 16 beside the
+  profile; notes sounding on across `rx_set_mono`.
+
+### Added
+
+- **`dhvani_ump_sysex_rx_other(r, w0)`,** for the UMPs the SysEx assembler does not see.
+
+### Docs
+
+- **ADRs 012, 013, 014, 015 and 020** each have a 2.9.5 section, and their 2.9.x statements
+  the sweep proved wrong are corrected in place.
+- **The roadmap:** the 2.9.x line is done. Its open items (MIDI-CI property exchange, the
+  other universal SysEx codecs, JR timestamps and others) moved to the demand-gated list.
+
+### Tests
+
+- **+225 assertions** in `sweep_2_9_5` groups: smf +54, midi +6, midi_sync +33,
+  sysex +44, midi_ci +40, mpe +48.
+- **Every behaviour the sweep changed fails its test on the 2.9.4 sources.** The pins,
+  which hold what the fixes had to keep, pass there too. Suites that call new API ran there
+  with a stub. A test that aborts on 2.9.4 (a vec overflow, a SIGFPE) was proved in a copy
+  of its own.
+- **Mutation check:** 149 mutants, all caught but 8 equivalents (161 runs in three
+  batches: the later two re-checked what the A/B fixes and the earlier survivors changed).
+  - **Seven test gaps closed:**
+    - a negative fraction in the cue writer;
+    - the lowest of two idle voices for a retrigger;
+    - the zone's last channel when the profile is enabled;
+    - a SysEx event at the event cap;
+    - a note left open across tracks (the key tables' generation);
+    - a track that starts with one slot left;
+    - a negative note position that only the end-overflow check refused, by wrapping. That
+      check now subtracts the duration, known to be non-negative, so it cannot wrap.
+  - **Redundant code removed:**
+    - the responder's disable before it re-enables: `rx_profile_on` starts the zone fresh;
+    - `from_clip`'s checks of key, velocity, controller and value, which `add_channel`
+      makes.
+  - **Eight equivalents kept:**
+    - six performance guards whose removal or tightening changes no result: the SysEx7
+      group mask's three, the clock count's guard, legato's idle search, and the tempo
+      map's in-order shortcut;
+    - a boundary that gives the same quarter frame either way (`lo > 0` or `>= 0`);
+    - a rounding step in the clock count that cannot run below about 1e16 samples.
+
+### Bench
+
+- **A Mode 4 note-on is about 40% cheaper:** about 210 ns where it was 365. The idle voice
+  comes from the walk that stops the held note.
+- **Strict SMF parsing costs about 2% more** (1.8 ns an event), for the count of the events
+  `write()` will emit.
+- **Everything else is within noise of 2.9.4.** The first A/B found four costs in the new
+  checks (clock and reverse quarter-frame generators, the SysEx7 search, the Mode 4
+  idle search under legato); each was removed before release (`BENCHMARKS.md`, 2.9.5).
+
 ## [2.9.4] — MIDI-CI: discovery and profile configuration, and the MPE Profile
 
 The fifth release of the 2.9.x MIDI line (ADR 020, new; ADR 015 amended). Devices can

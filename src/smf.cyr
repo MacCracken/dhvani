@@ -14,7 +14,9 @@
 #     real-time status bytes (F1-F6, F8-FE: not allowed in a file), and the known metas at
 #     their spec lengths (tempo 3, end of track 0, time signature 4, ...); a tempo of 0 is
 #     refused. End of track stops the track; a track without one ends at its chunk end.
-#   - caps: at most DH_SMF_MAX_EVENTS events in all and ticks below DH_SMF_MAX_TICK.
+#   - caps: at most DH_SMF_MAX_EVENTS events in all and ticks below DH_SMF_MAX_TICK. The event
+#     cap counts the events as write() emits them (2.9.5): one end of track per track,
+#     present or not, so any file that parses also writes.
 # Any fault refuses the whole file with a DH_SMF_ERR_* code (dhvani_smf_check_bytes) and
 # no handle (dhvani_smf_parse_bytes returns 0). Payloads are copied: a parsed file does not
 # point into the caller's bytes. A known meta longer than its defined length is read (the
@@ -51,7 +53,7 @@ var DH_SMF_ERR_VLQ = (0 - 105);        # a variable-length quantity longer than 
 var DH_SMF_ERR_STATUS = (0 - 106);     # a data byte with no running status, or an F1-F6 / F8-FE status
 var DH_SMF_ERR_DATA = (0 - 107);       # a data byte >= 0x80 inside a channel message
 var DH_SMF_ERR_META = (0 - 108);       # a known meta at the wrong length, or a tempo of 0
-var DH_SMF_ERR_LIMIT = (0 - 109);      # past DH_SMF_MAX_EVENTS events or DH_SMF_MAX_TICK ticks
+var DH_SMF_ERR_LIMIT = (0 - 109);      # past DH_SMF_MAX_EVENTS events (as written) or DH_SMF_MAX_TICK ticks
 var DH_SMF_ERR_ARG = (0 - 110);        # a builder / writer argument out of range
 
 # lenient reading (2.9.0): what dhvani_smf_repairs reports, one bit per kind of repair
@@ -64,20 +66,22 @@ var DH_SMF_FIX_DATA = 32;      # a data byte >= 0x80 in a channel message read a
 var DH_SMF_FIX_SYSTEM = 64;    # a system-common or real-time message in a track dropped
 var DH_SMF_FIX_META = 128;     # a meta dropped: a known type shorter than its spec, tempo 0, type >= 0x80
 
-var DH_SMF_MAX_EVENTS = 4194304;       # 2^22 events per file
+var DH_SMF_MAX_EVENTS = 4194304;       # 2^22 events per file, each track's one end of track included
 var DH_SMF_MAX_TICK = 0x10000000000;   # 2^40 ticks
 var DH_SMF_DEFAULT_TEMPO = 500000;     # us per quarter note before the first tempo meta
 
 #derive(accessors)
 struct DhSmfEvent { tick; kind; status; data1; data2; meta; payload; plen; }
 
+# keys / kgen: to_clip's per-key tables, allocated on first use and kept (dh_smf_keys)
 #derive(accessors)
-struct DhSmf { format; division; tracks; nevents; tmap; tmaps; tempo_dirty; repairs; nrepairs; }
+struct DhSmf { format; division; tracks; nevents; tmap; tmaps; tempo_dirty; repairs; nrepairs; keys; kgen; }
 
 # a tempo map: the tempo changes (tick, us per quarter) in tick order, and the seconds at
-# each change (metrical divisions)
+# each change (metrical divisions); sa, sb, ct, cu are the scratch vecs of a rebuild whose
+# changes came out of tick order (0 until the first such rebuild, then reused)
 #derive(accessors)
-struct DhSmfTempo { ticks; us; sec; }
+struct DhSmfTempo { ticks; us; sec; sa; sb; ct; cu; }
 
 # ---- small byte helpers ----
 
@@ -146,11 +150,12 @@ fn dh_smf_ndata(status) {
 
 # ---- the reader ----
 
-# the reader's position: bytes p[0 .. n), next byte at `at`; the running event count;
-# lenient = 1 salvages instead of refusing, recording each repair in repairs (bits) and
-# nrep (a count)
+# the reader's position: bytes p[0 .. n), next byte at `at`; the events kept so far
+# (events) and the events write() would emit for them (written: one end of track per track,
+# held against the cap); lenient = 1 salvages instead of refusing, recording each repair in
+# repairs (bits) and nrep (a count)
 #derive(accessors)
-struct DhSmfCur { p; n; at; events; lenient; repairs; nrep; }
+struct DhSmfCur { p; n; at; events; written; lenient; repairs; nrep; }
 
 # record one repair of kind flag (a DH_SMF_FIX_* bit)
 fn dh_smf_fix(c, flag) {
@@ -165,13 +170,6 @@ fn dh_smf_fix(c, flag) {
 fn dh_smf_cut(c) {
     dh_smf_fix(c, DH_SMF_FIX_CUT);
     return DH_SMF_OK;
-}
-
-# dh_smf_cut for an event already counted against the cap: it is not kept, so uncount it
-#must_use
-fn dh_smf_cut_counted(c) {
-    DhSmfCur_set_events(c, DhSmfCur_events(c) - 1);
-    return dh_smf_cut(c);
 }
 
 # data bytes after a system status byte, as MIDI 1.0 defines them: F1 and F3 one, F2 two,
@@ -228,21 +226,39 @@ fn dh_smf_event_new(tick, kind, status, d1, d2, meta, payload, plen) {
     return e;
 }
 
-# count one more event against the cap: DH_SMF_OK or DH_SMF_ERR_LIMIT
+# take one more of the events write() emits against the cap: DH_SMF_OK or DH_SMF_ERR_LIMIT
 #must_use
-fn dh_smf_count(c) {
-    var n = DhSmfCur_events(c) + 1;
-    if (n > DH_SMF_MAX_EVENTS) { return DH_SMF_ERR_LIMIT; }
-    DhSmfCur_set_events(c, n);
+fn dh_smf_take(c) {
+    var w = DhSmfCur_written(c) + 1;
+    if (w > DH_SMF_MAX_EVENTS) { return DH_SMF_ERR_LIMIT; }
+    DhSmfCur_set_written(c, w);
+    return DH_SMF_OK;
+}
+
+# count one kept event: DH_SMF_OK or DH_SMF_ERR_LIMIT. The cap counts the events as write()
+# emits them (2.9.5): dh_smf_read reserves each track's one end of track when the track
+# starts, so an end-of-track meta (eot = 1) takes that slot and no new one. Only kept events
+# count: an event dropped or cut is never counted (2.9.5; it was counted, then uncounted, so
+# a salvage at the cap could be refused by an event it drops).
+#must_use
+fn dh_smf_keep(c, eot) {
+    if (eot == 0) {
+        # dh_smf_take, inline: this runs once an event
+        var w = DhSmfCur_written(c) + 1;
+        if (w > DH_SMF_MAX_EVENTS) { return DH_SMF_ERR_LIMIT; }
+        DhSmfCur_set_written(c, w);
+    }
+    DhSmfCur_set_events(c, DhSmfCur_events(c) + 1);
     return DH_SMF_OK;
 }
 
 # read one MTrk body (the cursor bounded to the chunk); appends events to `out` when it is
-# not 0. DH_SMF_OK or an error code. Lenient (2.9.0), each fault the strict reader refuses
-# is repaired instead (see dh_smf_read), and only DH_SMF_ERR_LIMIT on the event count still
-# refuses: an unreadable event ends the track (dh_smf_cut); a meta the reader refuses and a
-# system message are dropped; running status carries over a meta, sysex or system-common
-# event; a data byte >= 0x80 reads as 127.
+# not 0. DH_SMF_OK or an error code. Each kept event counts against the cap (dh_smf_keep).
+# Lenient (2.9.0), each fault the strict reader refuses is repaired instead (see
+# dh_smf_read), and only DH_SMF_ERR_LIMIT on the event count still refuses: an unreadable
+# event ends the track (dh_smf_cut); a meta the reader refuses and a system message are
+# dropped; running status carries over a meta, sysex or system-common event; a data byte
+# >= 0x80 reads as 127.
 #must_use
 fn dh_smf_read_track(c, out) {
     var p = DhSmfCur_p(c);
@@ -267,55 +283,58 @@ fn dh_smf_read_track(c, out) {
             return DH_SMF_ERR_TRUNCATED;
         }
         var b = dh_smf_b(p, at);
-        var rc = dh_smf_count(c);
-        if (rc != DH_SMF_OK) { return rc; }
         if (b == 0xFF) {
             # meta: FF type len data
             if (at + 1 >= DhSmfCur_n(c)) {
-                if (len == 1) { return dh_smf_cut_counted(c); }
+                if (len == 1) { return dh_smf_cut(c); }
                 return DH_SMF_ERR_TRUNCATED;
             }
             var mt = dh_smf_b(p, at + 1);
             DhSmfCur_set_at(c, at + 2);
             var ml = dh_smf_vlq(c);
             if (ml < 0) {
-                if (len == 1) { return dh_smf_cut_counted(c); }
+                if (len == 1) { return dh_smf_cut(c); }
                 return ml;
             }
             var mp = DhSmfCur_at(c);
             if (ml > DhSmfCur_n(c) - mp) {
-                if (len == 1) { return dh_smf_cut_counted(c); }
+                if (len == 1) { return dh_smf_cut(c); }
                 return DH_SMF_ERR_TRUNCATED;
             }
             var mrc = dh_smf_meta_ok(mt, p + mp, ml, 0);
             if (mrc != DH_SMF_OK) {
                 if (len == 0) { return mrc; }
-                DhSmfCur_set_events(c, DhSmfCur_events(c) - 1);
                 dh_smf_fix(c, DH_SMF_FIX_META);
             }
             DhSmfCur_set_at(c, mp + ml);
             running = 0;
             if (mrc == DH_SMF_OK) {
+                var eot = 0;
+                if (mt == 0x2F) { eot = 1; }
+                var krc = dh_smf_keep(c, eot);
+                if (krc != DH_SMF_OK) { return krc; }
                 if (out != 0) {
                     vec_push(out, dh_smf_event_new(tick, DH_SMF_EV_META, 0xFF, 0, 0, mt, dh_smf_copy(p + mp, ml), ml));
                 }
-                if (mt == 0x2F) { return DH_SMF_OK; }
+                if (eot == 1) { return DH_SMF_OK; }
             }
         } elif (b == 0xF0 || b == 0xF7) {
             # sysex (F0) or escape (F7): len data
             DhSmfCur_set_at(c, at + 1);
             var sl = dh_smf_vlq(c);
             if (sl < 0) {
-                if (len == 1) { return dh_smf_cut_counted(c); }
+                if (len == 1) { return dh_smf_cut(c); }
                 return sl;
             }
             var sp = DhSmfCur_at(c);
             if (sl > DhSmfCur_n(c) - sp) {
-                if (len == 1) { return dh_smf_cut_counted(c); }
+                if (len == 1) { return dh_smf_cut(c); }
                 return DH_SMF_ERR_TRUNCATED;
             }
             DhSmfCur_set_at(c, sp + sl);
             running = 0;
+            var src = dh_smf_keep(c, 0);
+            if (src != DH_SMF_OK) { return src; }
             if (out != 0) {
                 var kind = DH_SMF_EV_SYSEX;
                 if (b == 0xF7) { kind = DH_SMF_EV_ESCAPE; }
@@ -326,10 +345,9 @@ fn dh_smf_read_track(c, out) {
             # lenient: drop a system message with its data bytes; system common cancels
             # running status, real time does not (MIDI 1.0)
             var nsd = dh_smf_sys_len(b);
-            if (nsd < 0) { return dh_smf_cut_counted(c); }
-            if (nsd > DhSmfCur_n(c) - (at + 1)) { return dh_smf_cut_counted(c); }
+            if (nsd < 0) { return dh_smf_cut(c); }
+            if (nsd > DhSmfCur_n(c) - (at + 1)) { return dh_smf_cut(c); }
             DhSmfCur_set_at(c, at + 1 + nsd);
-            DhSmfCur_set_events(c, DhSmfCur_events(c) - 1);
             dh_smf_fix(c, DH_SMF_FIX_SYSTEM);
             if (b < 0xF8) { running = 0; }
         } else {
@@ -338,20 +356,24 @@ fn dh_smf_read_track(c, out) {
                 status = b;
                 DhSmfCur_set_at(c, at + 1);
             }
+            var carried = 0;   # lenient: the status carried past a meta, sysex or system event
             if (status == 0) {
                 if (len == 0) { return DH_SMF_ERR_STATUS; }
-                if (held == 0) { return dh_smf_cut_counted(c); }
+                if (held == 0) { return dh_smf_cut(c); }
                 status = held;
-                dh_smf_fix(c, DH_SMF_FIX_RUNNING);
+                carried = 1;
             }
             running = status;
             held = status;
             var nd = dh_smf_ndata(status);
             var d = DhSmfCur_at(c);
             if (nd > DhSmfCur_n(c) - d) {
-                if (len == 1) { return dh_smf_cut_counted(c); }
+                if (len == 1) { return dh_smf_cut(c); }
                 return DH_SMF_ERR_TRUNCATED;
             }
+            # the event is read from here on: only now is the carried status a repair (2.9.5:
+            # it was counted for an event then cut)
+            if (carried == 1) { dh_smf_fix(c, DH_SMF_FIX_RUNNING); }
             var d1 = dh_smf_b(p, d);
             var d2 = 0;
             if (d1 >= 0x80) {
@@ -368,6 +390,8 @@ fn dh_smf_read_track(c, out) {
                 }
             }
             DhSmfCur_set_at(c, d + nd);
+            var crc = dh_smf_keep(c, 0);
+            if (crc != DH_SMF_OK) { return crc; }
             if (out != 0) { vec_push(out, dh_smf_event_new(tick, DH_SMF_EV_CHANNEL, status, d1, d2, 0, 0, 0)); }
         }
     }
@@ -385,6 +409,9 @@ fn dh_smf_read_track(c, out) {
 #   - an MTrk chunk whose length runs past the end is the rest of the bytes;
 #   - inside a track, see dh_smf_read_track.
 # The repairs land in the file (dhvani_smf_repairs / _repair_count).
+# The event cap (both modes, 2.9.5) counts the events write() emits: each track's one end of
+# track is reserved as the track starts, read or not, so a file that parses also writes (a
+# track without one, at the cap, used to read and then write one event too many).
 #must_use
 fn dh_smf_read(p, n, smf, lenient) {
     if (p == 0) { return DH_SMF_ERR_TRUNCATED; }
@@ -415,6 +442,7 @@ fn dh_smf_read(p, n, smf, lenient) {
     var c = alloc(sizeof(DhSmfCur));
     DhSmfCur_set_p(c, p);
     DhSmfCur_set_events(c, 0);
+    DhSmfCur_set_written(c, 0);
     DhSmfCur_set_lenient(c, lenient);
     DhSmfCur_set_repairs(c, 0);
     DhSmfCur_set_nrep(c, 0);
@@ -441,6 +469,8 @@ fn dh_smf_read(p, n, smf, lenient) {
                 if (smf != 0) { out = vec_new(); }
                 DhSmfCur_set_n(c, pos + 8 + clen);
                 DhSmfCur_set_at(c, pos + 8);
+                var trc = dh_smf_take(c);   # the end of track write() gives this track
+                if (trc != DH_SMF_OK) { return trc; }
                 var rc = dh_smf_read_track(c, out);
                 if (rc != DH_SMF_OK) { return rc; }
                 if (smf != 0) { vec_push(DhSmf_tracks(smf), out); }
@@ -482,6 +512,8 @@ fn dh_smf_alloc(format, division) {
     DhSmf_set_tempo_dirty(s, 1);
     DhSmf_set_repairs(s, 0);
     DhSmf_set_nrepairs(s, 0);
+    DhSmf_set_keys(s, 0);
+    DhSmf_set_kgen(s, 0);
     return s;
 }
 
@@ -492,6 +524,10 @@ fn dh_smf_map_new() {
     DhSmfTempo_set_ticks(m, vec_new());
     DhSmfTempo_set_us(m, vec_new());
     DhSmfTempo_set_sec(m, vec_new());
+    DhSmfTempo_set_sa(m, 0);
+    DhSmfTempo_set_sb(m, 0);
+    DhSmfTempo_set_ct(m, 0);
+    DhSmfTempo_set_cu(m, 0);
     return m;
 }
 
@@ -767,7 +803,9 @@ fn dhvani_smf_add_channel(s, t, tick, status, d1, d2) {
 }
 
 # add_meta(t, tick, type, p, n) -- a meta event (type 0 .. 127) with n payload bytes from p,
-# checked as the reader checks them. DH_SMF_OK, DH_SMF_ERR_ARG or DH_SMF_ERR_META.
+# checked as the reader checks them, except that a known type must have exactly its defined
+# length (the reader also takes a longer one: SMF 1.0 tells writers to add nothing).
+# DH_SMF_OK, DH_SMF_ERR_ARG or DH_SMF_ERR_META.
 fn dhvani_smf_add_meta(s, t, tick, type, p, n) {
     var rc = dh_smf_slot_ok(s, t, tick);
     if (rc != DH_SMF_OK) { return rc; }
@@ -960,21 +998,74 @@ fn dhvani_smf_write(s) {
 
 # ---- the tempo map ----
 
-# put every tempo meta of track tr into map m (in tick order; a tempo at the same tick as
-# an earlier one replaces it)
-fn dh_smf_map_add(m, tr) {
-    var i = 0;
-    while (i < vec_len(tr)) {
-        var e = vec_get(tr, i);
-        if (DhSmfEvent_kind(e) == DH_SMF_EV_META) {
-            if (DhSmfEvent_meta(e) == 0x51) {
-                var p = DhSmfEvent_payload(e);
-                var us = (dh_smf_b(p, 0) << 16) | (dh_smf_b(p, 1) << 8) | dh_smf_b(p, 2);
-                dh_smf_tempo_put(DhSmfTempo_ticks(m), DhSmfTempo_us(m), DhSmfEvent_tick(e), us);
+# put every tempo meta of tracks t0 .. t1 - 1 into map m, in tick order; a later one at an
+# equal tick (later in its track, or in a later track) replaces an earlier one. The changes
+# are gathered in track order and put in tick order by one stable sort, then each run of
+# equal ticks keeps its last: O(T log T) for T changes (2.9.5: each was inserted in place,
+# O(T^2) when the tracks' changes interleave). One track's changes are already in order,
+# which costs one pass and no sort.
+fn dh_smf_map_fill(m, tracks, t0, t1) {
+    var tt = DhSmfTempo_ticks(m);
+    var tu = DhSmfTempo_us(m);
+    vec_truncate(tt, 0);
+    vec_truncate(tu, 0);
+    var t = t0;
+    while (t < t1) {
+        var tr = vec_get(tracks, t);
+        var i = 0;
+        while (i < vec_len(tr)) {
+            var e = vec_get(tr, i);
+            if (DhSmfEvent_kind(e) == DH_SMF_EV_META) {
+                if (DhSmfEvent_meta(e) == 0x51) {
+                    var p = DhSmfEvent_payload(e);
+                    vec_push(tt, DhSmfEvent_tick(e));
+                    vec_push(tu, (dh_smf_b(p, 0) << 16) | (dh_smf_b(p, 1) << 8) | dh_smf_b(p, 2));
+                }
             }
+            i = i + 1;
         }
-        i = i + 1;
+        t = t + 1;
     }
+    var n = vec_len(tt);
+    if (dh_smf_in_order(tt) == 0) {
+        if (DhSmfTempo_sa(m) == 0) {
+            DhSmfTempo_set_sa(m, vec_new());
+            DhSmfTempo_set_sb(m, vec_new());
+            DhSmfTempo_set_ct(m, vec_new());
+            DhSmfTempo_set_cu(m, vec_new());
+        }
+        var ord = dh_smf_order_into(tt, DhSmfTempo_sa(m), DhSmfTempo_sb(m));
+        var ct = DhSmfTempo_ct(m);
+        var cu = DhSmfTempo_cu(m);
+        vec_truncate(ct, 0);
+        vec_truncate(cu, 0);
+        var k = 0;
+        while (k < n) { vec_push(ct, vec_get(tt, k)); vec_push(cu, vec_get(tu, k)); k = k + 1; }
+        k = 0;
+        while (k < n) {
+            var x = vec_get(ord, k);
+            vec_set(tt, k, vec_get(ct, x));
+            vec_set(tu, k, vec_get(cu, x));
+            k = k + 1;
+        }
+    }
+    # each run of equal ticks keeps its last change
+    var w = 0;
+    var r = 0;
+    while (r < n) {
+        var last = 1;
+        if (r + 1 < n) { if (vec_get(tt, r + 1) == vec_get(tt, r)) { last = 0; } }
+        if (last == 1) {
+            if (w < r) {
+                vec_set(tt, w, vec_get(tt, r));
+                vec_set(tu, w, vec_get(tu, r));
+            }
+            w = w + 1;
+        }
+        r = r + 1;
+    }
+    vec_truncate(tt, w);
+    vec_truncate(tu, w);
     return 0;
 }
 
@@ -1018,18 +1109,13 @@ fn dh_smf_tempo_build(s) {
         var t = 0;
         while (t < vec_len(tracks)) {
             var m = vec_get(maps, t);
-            vec_truncate(DhSmfTempo_ticks(m), 0);
-            vec_truncate(DhSmfTempo_us(m), 0);
-            dh_smf_map_add(m, vec_get(tracks, t));
+            dh_smf_map_fill(m, tracks, t, t + 1);
             dh_smf_map_sums(s, m);
             t = t + 1;
         }
     } else {
         var fm = DhSmf_tmap(s);
-        vec_truncate(DhSmfTempo_ticks(fm), 0);
-        vec_truncate(DhSmfTempo_us(fm), 0);
-        var u = 0;
-        while (u < vec_len(tracks)) { dh_smf_map_add(fm, vec_get(tracks, u)); u = u + 1; }
+        dh_smf_map_fill(fm, tracks, 0, vec_len(tracks));
         dh_smf_map_sums(s, fm);
     }
     DhSmf_set_tempo_dirty(s, 0);
@@ -1082,26 +1168,6 @@ fn dh_smf_count_lt(tt, tick) {
     return lo;
 }
 
-# put (tick, us) into the sorted tempo lists: after earlier ticks, replacing an equal tick
-fn dh_smf_tempo_put(tt, tu, tick, us) {
-    var n = vec_len(tt);
-    var i = n;
-    while (i > 0) {
-        if (vec_get(tt, i - 1) <= tick) { break; }
-        i = i - 1;
-    }
-    if (i > 0) {
-        if (vec_get(tt, i - 1) == tick) { vec_set(tu, i - 1, us); return 0; }
-    }
-    vec_push(tt, 0);
-    vec_push(tu, 0);
-    var j = vec_len(tt) - 1;
-    while (j > i) { vec_set(tt, j, vec_get(tt, j - 1)); vec_set(tu, j, vec_get(tu, j - 1)); j = j - 1; }
-    vec_set(tt, i, tick);
-    vec_set(tu, i, us);
-    return 0;
-}
-
 # SMPTE ticks per second (fps 29 is 30000/1001)
 #must_use
 fn dh_smf_smpte_tps(s) {
@@ -1114,7 +1180,11 @@ fn dh_smf_smpte_tps(s) {
 #must_use
 fn dh_smf_m_tempo_at(s, m, tick) {
     if (dhvani_smf_ppq(s) == 0) { return DH_SMF_DEFAULT_TEMPO; }
-    var i = dh_smf_count_lt(DhSmfTempo_ticks(m), tick + 1);   # the changes at or before tick
+    # every change is below DH_SMF_MAX_TICK, so a later tick reads as it (2.9.5: tick + 1
+    # wrapped at the i64 maximum, and the answer was the default tempo)
+    var at = tick;
+    if (at > DH_SMF_MAX_TICK) { at = DH_SMF_MAX_TICK; }
+    var i = dh_smf_count_lt(DhSmfTempo_ticks(m), at + 1);   # the changes at or before tick
     if (i == 0) { return DH_SMF_DEFAULT_TEMPO; }
     return vec_get(DhSmfTempo_us(m), i - 1);
 }
@@ -1173,7 +1243,10 @@ fn dh_smf_m_f2t(s, m, frame, sample_rate) {
         us = vec_get(DhSmfTempo_us(m), lo - 1);
     }
     var rest = f64_div(f64_mul(f64_sub(target, sec), qn), f64_from(us));
-    return at + f64_to(f64_floor(f64_add(rest, F64_HALF)));
+    var r = f64_to(f64_floor(f64_add(rest, F64_HALF)));   # f64_to saturates
+    # saturate the sum too: it wrapped negative, onto the DH_SMF_ERR_* codes (2.9.5)
+    if (r > 0x7FFFFFFFFFFFFFFF - at) { return 0x7FFFFFFFFFFFFFFF; }
+    return at + r;
 }
 
 # tempo_at(tick) -- us per quarter note in force at tick (500000 before any tempo meta, and
@@ -1205,9 +1278,9 @@ fn dhvani_smf_tick_to_frame(s, tick, sample_rate) {
 }
 
 # frame_to_tick(frame, sample_rate) -- the tick of a sample frame (the inverse of
-# tick_to_frame through the tempo map), rounded half away from zero; DH_SMF_ERR_ARG for a
-# sample rate below 1, DH_SMF_ERR_FORMAT for a format-2 file with a metrical division (use
-# track_frame_to_tick).
+# tick_to_frame through the tempo map), rounded half away from zero, and held at the i64
+# maximum past it (2.9.5); DH_SMF_ERR_ARG for a sample rate below 1, DH_SMF_ERR_FORMAT for a
+# format-2 file with a metrical division (use track_frame_to_tick).
 #must_use
 fn dhvani_smf_frame_to_tick(s, frame, sample_rate) {
     if (sample_rate < 1) { return DH_SMF_ERR_ARG; }
@@ -1251,26 +1324,28 @@ fn dhvani_smf_track_frame_to_tick(s, t, frame, sample_rate) {
 
 # ---- clips ----
 
-# indices 0 .. n - 1 of pos (a vec of n integers) ordered by pos, ties in index order: a
-# stable bottom-up merge sort (vec_sort_by is an introsort, not stable). 0 when pos is
-# already in order (one track's events), which the caller reads as 0 .. n - 1: that costs
-# one pass and no allocation.
+# 1 when the integers of vec pos never decrease
 #must_use
-fn dh_smf_order(pos) {
-    var n = vec_len(pos);
-    var sorted = 1;
+fn dh_smf_in_order(pos) {
     var i = 1;
-    while (i < n) {
-        if (vec_get(pos, i - 1) > vec_get(pos, i)) { sorted = 0; break; }
+    while (i < vec_len(pos)) {
+        if (vec_get(pos, i - 1) > vec_get(pos, i)) { return 0; }
         i = i + 1;
     }
-    if (sorted == 1) { return 0; }
-    var a = vec_new();
-    i = 0;
-    while (i < n) { vec_push(a, i); i = i + 1; }
-    var b = vec_new();
-    i = 0;
-    while (i < n) { vec_push(b, 0); i = i + 1; }
+    return 1;
+}
+
+# indices 0 .. n - 1 of pos (a vec of n integers) ordered by pos, ties in index order: a
+# stable bottom-up merge sort (vec_sort_by is an introsort, not stable). a and b are the
+# caller's vecs, refilled (no allocation once they have room); the result is whichever of
+# the two holds the order.
+#must_use
+fn dh_smf_order_into(pos, a, b) {
+    var n = vec_len(pos);
+    vec_truncate(a, 0);
+    vec_truncate(b, 0);
+    var i = 0;
+    while (i < n) { vec_push(a, i); vec_push(b, 0); i = i + 1; }
     var width = 1;
     while (width < n) {
         var lo = 0;
@@ -1302,6 +1377,14 @@ fn dh_smf_order(pos) {
     return a;
 }
 
+# dh_smf_order_into on new vecs, or 0 when pos is already in order (one track's events),
+# which the caller reads as 0 .. n - 1: that costs one pass and no allocation.
+#must_use
+fn dh_smf_order(pos) {
+    if (dh_smf_in_order(pos) == 1) { return 0; }
+    return dh_smf_order_into(pos, vec_new(), vec_new());
+}
+
 # a control change or message (status st, data d1 d2) at frame f into the clip; the data
 # bytes are 0 .. 127, so every adder accepts them
 fn dh_smf_clip_put(clip, f, st, d1, d2) {
@@ -1313,6 +1396,23 @@ fn dh_smf_clip_put(clip, f, st, d1, d2) {
     if (hi == 0xA0) { dhvani_midi_clip_add_poly_aftertouch(clip, f, d1, d2, ch); }
     if (hi == 0xC0) { dhvani_midi_clip_add_program_change(clip, f, d1, ch); }
     return 0;
+}
+
+# the file's to_clip key tables: head, tail and stamp, 2048 slots each (one per channel and
+# key), allocated and zeroed on first use and reused by every later conversion of the file.
+# A stamp is a generation from kgen, bumped per track per conversion, so tables left by an
+# earlier track or call never read as current (2.9.5: each call allocated 48 KiB, so a
+# lane-per-track import of a file of many empty tracks allocated 48 KiB per track).
+#must_use
+fn dh_smf_keys(s) {
+    var keys = DhSmf_keys(s);
+    if (keys == 0) {
+        keys = alloc(3 * 2048 * 8);
+        var k = 0;
+        while (k < 2048) { store64(keys + 4096 * 8 + k * 8, 0); k = k + 1; }
+        DhSmf_set_keys(s, keys);
+    }
+    return keys;
 }
 
 # tracks t0 .. t1 - 1 as a new DhMidiClip at sample_rate (see to_clip)
@@ -1327,11 +1427,10 @@ fn dh_smf_clip_build(s, t0, t1, sample_rate, name) {
     var nvel = vec_new();
     var nnext = vec_new();
     var nopen = vec_new();
-    var head = alloc(2048 * 8);   # per key: the earliest open entry
-    var tail = alloc(2048 * 8);   # per key: the latest open entry
-    var stamp = alloc(2048 * 8);  # per key: t + 1 when head / tail belong to track t
-    var k = 0;
-    while (k < 2048) { store64(stamp + k * 8, 0); k = k + 1; }
+    var keys = dh_smf_keys(s);
+    var head = keys;                # per key: the earliest open entry
+    var tail = keys + 2048 * 8;     # per key: the latest open entry
+    var stamp = keys + 4096 * 8;    # per key: the generation of the track head / tail belong to
     # control changes and messages, in file order across the tracks
     var epos = vec_new();
     var est = vec_new();
@@ -1343,6 +1442,8 @@ fn dh_smf_clip_build(s, t0, t1, sample_rate, name) {
     while (t < t1) {
         var tr = vec_get(tracks, t);
         var tm = dh_smf_map(s, t);   # the map that times track t, fetched once
+        var gen = DhSmf_kgen(s) + 1;   # this track of this call: no stamp holds it yet
+        DhSmf_set_kgen(s, gen);
         var base = vec_len(nkey);
         var end_tick = 0;
         var i = 0;
@@ -1369,17 +1470,17 @@ fn dh_smf_clip_build(s, t0, t1, sample_rate, name) {
                     vec_push(nnext, 0 - 1);
                     vec_push(nopen, 1);
                     var hd = 0 - 1;
-                    if (load64(stamp + key * 8) == t + 1) { hd = load64(head + key * 8); }
+                    if (load64(stamp + key * 8) == gen) { hd = load64(head + key * 8); }
                     if (hd < 0) {
                         store64(head + key * 8, ne);
-                        store64(stamp + key * 8, t + 1);
+                        store64(stamp + key * 8, gen);
                     } else {
                         vec_set(nnext, load64(tail + key * 8), ne);
                     }
                     store64(tail + key * 8, ne);
                 }
                 if (off == 1) {
-                    if (load64(stamp + key * 8) == t + 1) {
+                    if (load64(stamp + key * 8) == gen) {
                         var h = load64(head + key * 8);
                         if (h >= 0) {
                             vec_set(nf1, h, dh_smf_m_t2f(s, tm, tick, sample_rate));
@@ -1445,7 +1546,8 @@ fn dh_smf_clip_build(s, t0, t1, sample_rate, name) {
 #     notes came back reordered from from_clip).
 # The clip is built by one stable sort per kind (2.9.0), and open notes are kept per key
 # in lists threaded through arrays (2.6.3), so neither many tracks nor many open notes
-# make it quadratic.
+# make it quadratic; nor do tempo metas in several tracks (2.9.5, dh_smf_map_fill). The key
+# tables are the file's, allocated by its first conversion (2.9.5, dh_smf_keys).
 #must_use
 fn dhvani_smf_to_clip(s, sample_rate, name) {
     if (sample_rate < 1) { return 0; }
@@ -1470,7 +1572,8 @@ fn dh_smf_cmp_key(a, b) {
     return 0;
 }
 
-# the status byte of a clip message, or 0 for a kind a clip's messages do not hold
+# the status byte of a clip message, or 0 for a kind a clip's messages do not hold (the
+# clip's adders keep the channel in 0 .. 15)
 #must_use
 fn dh_smf_msg_status(e) {
     var k = DhMidiEvent_kind(e);
@@ -1493,10 +1596,16 @@ fn dh_smf_msg_status(e) {
 #   5. poly pressure, after the note-on of the key it addresses;
 #   6. the note-offs of notes that rounded to 0 ticks (each after its own note-on).
 # Before 2.9.0 the control changes came after the note-ons. The clip's duration is the
-# track's end. 0 on a bad ppq, tempo or rate, or when an event does not fit the file (a
-# tick past DH_SMF_MAX_TICK, or more than DH_SMF_MAX_EVENTS events). The tick range needs no
-# check of its own: add_channel and add_meta refuse a tick outside it, and that fails the
-# conversion (2.9.0 removed upfront checks that repeated theirs).
+# track's end. 0 on a bad ppq, tempo or rate, or when an event does not fit the file:
+#   - a tick past DH_SMF_MAX_TICK, or more than DH_SMF_MAX_EVENTS events (add_channel and
+#     add_meta refuse a tick outside the range, and that fails the conversion);
+#   - a negative position, a negative note duration, or one whose end passes the i64 range
+#     (2.9.5: a negative duration wrote the note-off before its note-on, a note that hung);
+#   - a note key or velocity, a controller or a CC value outside 0 .. 127, or a channel
+#     outside 0 .. 15 (2.9.5: they were masked to 7 and 4 bits, so controller 128 became a
+#     bank select and velocity 200 became 72). A velocity of 0 is written as 1, since a
+#     note-on at velocity 0 is a note-off. A message's fields are in range already: the
+#     clip's adders refuse any other.
 # The events are placed by one sort on (tick, order of the passes above), the order the
 # per-event insert gave, instead of inserting each (2.6.3: O(n log n), was O(n^2)).
 #must_use
@@ -1521,8 +1630,16 @@ fn dhvani_smf_from_clip(clip, sample_rate, ppq, us_per_quarter) {
     var i = 0;
     while (i < n) {
         var e = vec_get(notes, i);
-        var t0 = dhvani_smf_frame_to_tick(s, DhNoteEvent_position(e), sample_rate);
-        var t1 = dhvani_smf_frame_to_tick(s, DhNoteEvent_position(e) + DhNoteEvent_duration(e), sample_rate);
+        var np = DhNoteEvent_position(e);
+        var nd = DhNoteEvent_duration(e);
+        if (np < 0) { return 0; }
+        if (nd < 0) { return 0; }
+        if (np > 0x7FFFFFFFFFFFFFFF - nd) { return 0; }   # the end passes the i64 range
+        # a key or velocity out of range is refused by add_channel (a data byte); a channel
+        # out of range would make another status, so it is checked here
+        if (dh_midi_is_ch(DhNoteEvent_channel(e)) == 0) { return 0; }
+        var t0 = dhvani_smf_frame_to_tick(s, np, sample_rate);
+        var t1 = dhvani_smf_frame_to_tick(s, np + nd, sample_rate);
         vec_push(on_t, t0);
         vec_push(off_t, t1);
         i = i + 1;
@@ -1530,14 +1647,19 @@ fn dhvani_smf_from_clip(clip, sample_rate, ppq, us_per_quarter) {
     var cc_t = vec_new();
     i = 0;
     while (i < m) {
-        var ct = dhvani_smf_frame_to_tick(s, DhControlChange_position(vec_get(ccs, i)), sample_rate);
+        var ce = vec_get(ccs, i);
+        if (DhControlChange_position(ce) < 0) { return 0; }
+        if (dh_midi_is_ch(DhControlChange_channel(ce)) == 0) { return 0; }   # data: add_channel's
+        var ct = dhvani_smf_frame_to_tick(s, DhControlChange_position(ce), sample_rate);
         vec_push(cc_t, ct);
         i = i + 1;
     }
     var msg_t = vec_new();
     i = 0;
     while (i < nm) {
-        var mt = dhvani_smf_frame_to_tick(s, DhMidiEvent_position(vec_get(msgs, i)), sample_rate);
+        var mpos = DhMidiEvent_position(vec_get(msgs, i));
+        if (mpos < 0) { return 0; }
+        var mt = dhvani_smf_frame_to_tick(s, mpos, sample_rate);
         vec_push(msg_t, mt);
         i = i + 1;
     }
@@ -1553,9 +1675,9 @@ fn dhvani_smf_from_clip(clip, sample_rate, ppq, us_per_quarter) {
             while (i < m) {
                 var c = vec_get(ccs, i);
                 vec_push(ev_tick, vec_get(cc_t, i));
-                vec_push(ev_st, 0xB0 | (DhControlChange_channel(c) & 0x0F));
-                vec_push(ev_d1, DhControlChange_controller(c) & 0x7F);
-                vec_push(ev_d2, DhControlChange_value(c) & 0x7F);
+                vec_push(ev_st, 0xB0 | DhControlChange_channel(c));
+                vec_push(ev_d1, DhControlChange_controller(c));
+                vec_push(ev_d2, DhControlChange_value(c));
                 i = i + 1;
             }
         } elif (pass == 2 || pass == 4) {
@@ -1566,16 +1688,16 @@ fn dhvani_smf_from_clip(clip, sample_rate, ppq, us_per_quarter) {
                 var poly = 0;
                 if ((mst & 0xF0) == 0xA0) { poly = 1; }
                 if (mst != 0 && poly == pass / 4) {
-                    var md1 = DhMidiEvent_program(me) & 0x7F;
+                    var md1 = DhMidiEvent_program(me);
                     var md2 = 0;
                     if ((mst & 0xF0) == 0xE0) {
-                        md1 = DhMidiEvent_value(me) & 0x7F;
-                        md2 = (DhMidiEvent_value(me) >> 7) & 0x7F;
+                        md1 = DhMidiEvent_value(me) & 0x7F;   # the 14-bit value: low 7 bits, then high
+                        md2 = DhMidiEvent_value(me) >> 7;
                     }
-                    if ((mst & 0xF0) == 0xD0) { md1 = DhMidiEvent_pressure(me) & 0x7F; }
+                    if ((mst & 0xF0) == 0xD0) { md1 = DhMidiEvent_pressure(me); }
                     if (poly == 1) {
-                        md1 = DhMidiEvent_note(me) & 0x7F;
-                        md2 = DhMidiEvent_pressure(me) & 0x7F;
+                        md1 = DhMidiEvent_note(me);
+                        md2 = DhMidiEvent_pressure(me);
                     }
                     vec_push(ev_tick, vec_get(msg_t, i));
                     vec_push(ev_st, mst);
@@ -1588,12 +1710,12 @@ fn dhvani_smf_from_clip(clip, sample_rate, ppq, us_per_quarter) {
             i = 0;
             while (i < n) {
                 var ne = vec_get(notes, i);
-                var ch = DhNoteEvent_channel(ne) & 0x0F;
-                var key = DhNoteEvent_note(ne) & 0x7F;
+                var ch = DhNoteEvent_channel(ne);
+                var key = DhNoteEvent_note(ne);
                 var zero = 0;
                 if (vec_get(off_t, i) == vec_get(on_t, i)) { zero = 1; }
                 if (pass == 3) {
-                    var vel = DhNoteEvent_velocity(ne) & 0x7F;
+                    var vel = DhNoteEvent_velocity(ne);
                     if (vel == 0) { vel = 1; }
                     vec_push(ev_tick, vec_get(on_t, i));
                     vec_push(ev_st, 0x90 | ch);

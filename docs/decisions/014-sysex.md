@@ -5,8 +5,9 @@
 (`roadmap.md`). rust-old has no SysEx code, so there is no oracle. The references are the
 MIDI 1.0 specification (SysEx framing, realtime bytes inside a message, manufacturer IDs)
 and the Universal MIDI Packet specification (SysEx7 in 64-bit Data messages, message
-type 3; SysEx8 in 128-bit ones, message type 5). Amended in 2.6.3 (the close-out sweep)
-and 2.9.3 (the Mixed Data Set, the universal SysEx catalogue, device inquiry).
+type 3; SysEx8 in 128-bit ones, message type 5). Amended in 2.6.3 (the close-out sweep),
+2.9.3 (the Mixed Data Set, the universal SysEx catalogue, device inquiry) and 2.9.5 (the
+2.9.x close-out sweep: the SysEx8 abort, a SysEx7 ended by another UMP on its group).
 
 ## Context
 
@@ -57,7 +58,8 @@ A receiver must not grow without bound, and must not allocate on the MIDI input 
      swallowed until its end, and it is counted as dropped.
    - A malformed packet is `DH_SYSEX_ERR_PACKET`: another message type, a status past 3
      (the SysEx8 mixed-data-set statuses 8 and 9 included), a byte count past 6 (SysEx7)
-     or outside 1–14 (SysEx8), or SysEx7 data ≥ 0x80.
+     or outside 1–14 (SysEx8; an end's 15 is an abort since 2.9.5), or SysEx7 data
+     ≥ 0x80.
 4. **No allocation per byte or packet.** Every buffer is sized at `new()`. The suite
    asserts 0 bytes for a 1000-byte 1.0 message and a 4000-byte SysEx8 message.
 
@@ -188,3 +190,39 @@ A receiver must not grow without bound, and must not allocate on the MIDI input 
   - a 64 KB data set encodes and reassembles in 1.37 ms, about 21 ns a byte, as SysEx8;
   - an Identity Reply is written and read in 101 ns;
   - the SysEx paths are within noise of 2.9.2.
+
+## Amended in 2.9.5 (the 2.9.x close-out sweep)
+
+- **A SysEx8 abort ends its message.** "The special value 0xF is used in an End UMP to
+  abort a System Exclusive 8 message" (UMP §7.8; §7.8.1 has a sender use it when "the
+  previous data is an incomplete message").
+  - An end packet with byte count 15 returns `DH_SYSEX_ERR_ABORTED`. The message on its
+    group and stream is counted by `dropped()` (once: an overflowed one was counted then)
+    and its slot is freed. With none in progress it is `DH_SYSEX_ERR_SEQUENCE`.
+  - Decision 3 read a SysEx8 byte count outside 1–14 as malformed, which is right for
+    every packet but an end. Since 2.5.2 the abort was `DH_SYSEX_ERR_PACKET`. The message
+    kept its slot, so with every slot busy a new start was refused. A later continue or
+    end on its stream was joined to the aborted bytes and completed as a message.
+- **Another UMP on a SysEx7 message's group ends it** (UMP §7.7.1): "If any Message or UMP
+  on the same Group, other than a System Exclusive Continue UMP or a System Real Time
+  Message, is sent after a System Exclusive Start UMP and before the associated System
+  Exclusive End UMP, then that UMP shall terminate the System Exclusive Message."
+  - A SysEx8 or Mixed Data Set packet on the group does this inside `rx_packet`. 2.5.2's
+    interleaving test, a SysEx7 and a SysEx8 message on one group with both whole, broke
+    that rule; it now puts them on two groups.
+  - The assembler sees no other UMP, so the new `ump_sysex_rx_other(r, w0)` takes the
+    first word of every other one the caller receives. A message on a group (types 1, 2,
+    4 and 0xD) that is not System Real Time (F8–FF) ends the SysEx7 there:
+    `DH_SYSEX_ERR_ABORTED`. Groupless types (0, 0xF) and reserved ones do not.
+  - The message is dropped and counted, as the 1.0 receiver drops one a status byte
+    aborts: this is that rule on UMP.
+- **`ump_mds_packets(n)` is −1 for any n the encoder refuses.** Past 65,535 chunks it gave
+  a count, and near INT64_MAX the sum overflowed.
+- **Docs:** the assembler's docs now cover the Mixed Data Set: the slots `rx_new` keys,
+  `msg_kind` and `msg_stream`, what `dropped()` counts and what `DH_SYSEX_ERR_SEQUENCE`
+  covers.
+- **Checked by the sweep and found sound:** the Mixed Data Set encoder at every chunk
+  boundary from 0 to 3 × 57,316 bytes; the assembler with interleaved IDs, chunks out of
+  order, duplicate and missing chunks, slot exhaustion, streaming counts and aborts; 200k
+  random MDS / SysEx8 / SysEx7 packets on 3 slots (no crash, lengths in range, 0 bytes
+  allocated); every MfrID round trip; device inquiry at every field's limits.
