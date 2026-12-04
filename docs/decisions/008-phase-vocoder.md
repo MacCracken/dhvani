@@ -4,7 +4,8 @@
 **Accepted** (2026-11-20, 2.4.0). **Amended by ADR 009** (2.4.1): the per-frame code is
 shared with the real-time stretcher, and the pitch read-back reads its kernel from a table.
 Amended in 2.6.3, 2.7.0, 2.7.1, 2.10.0 (an opt-in lock of the channels' phases), 2.10.1
-(transients, ADR 009) and 2.10.2 (opt-in formant preservation). This is the first item of the 2.4.x "Advanced DSP" line
+(transients, ADR 009), 2.10.2 (opt-in formant preservation) and 2.10.3 (the close-out
+sweep: the transient frame code, and real-input transforms). This is the first item of the 2.4.x "Advanced DSP" line
 (`roadmap.md`). rust-old has no time stretch or pitch shift, so there is no oracle. This
 ADR is the reference that `src/stretch.cyr` and `tests/stretch.tcyr` hold to.
 
@@ -362,3 +363,36 @@ at the frequencies they land on, and on the moved envelope to 0.01 dB.
   three tests were added first for what it cannot see: a vowel beside noise (each
   channel's own envelope), bursts beside silence locked with transients (the magnitudes
   summed again), and an infinite bin at Nyquist.
+
+## Amended in 2.10.3 (the 2.10.x close-out sweep)
+
+ADR 009's 2.10.3 section has the sweep and the transient engine. The frame code:
+
+- **The phase step's transient mode** (`dh_pv_lock`, `dh_pv_lock_all`, `dh_pv_phase_step`):
+  0 with transients off, the 2.10.2 arithmetic bit for bit; 1 keeps each bin's region
+  frequency (`wfreq`) and each channel's magnitudes (`mprev`) for the next frame; 2, a
+  transient's frame, resets the regions whose peak rose and carries the rest on at the
+  frequency the last frame gave them; 3, a held frame, resets what rose and propagates the
+  rest as usual. A frame-0 or silent frame's bins take their own centre frequency.
+- **The rise tests** (`dh_pv_peak_rose`, `dh_pv_sum_rose`, and the detector `dh_pv_onset`)
+  compare a bin with the largest bin of the other frame within a glide's reach
+  (`dh_pv_row_max`, `dh_pv_rise_width`: 3000 Hz a second over the distance between the
+  frames, at least 1 bin, at most N / 16). `dh_pv_onset` takes the frame to compare with
+  and that width, and no longer updates it; a bin that is not finite counts as silent.
+- **The formant envelope** (`dh_pv_formant_env`) refuses a frame with a bin that is not
+  finite, or whose floor underflows (2.10.2 gave 1 and an envelope of NaN there, which only
+  the gain's fallback kept out of the output).
+- **Real-input transforms** (`dh_fft_real_fwd` / `dh_fft_real_inv` in fft.cyr; a user
+  decision, 2026-12-03): every frame is real, so the analysis, the synthesis, the onset
+  search's inverse and the formant envelope's two transforms run n real points through one
+  complex transform of n / 2 and a separating pass, half the butterflies (196 → 104 µs at
+  2048). The output moves by rounding only: at most 1.5e-13 of the peak (−257 dB) over a
+  stretch, a pitch shift, the lock, transients and formants. The engine still equals the
+  whole-buffer loop bit for bit, since both run this frame code.
+- **Corrections:** the 2.10.0 text said a locked output's downmix is `time_stretch_win`'s
+  output of the input's downmix. It is not: a channel that is a mix of the others comes out
+  as that mix of their outputs, to rounding, and the downmix keeps its level (within
+  0.012 dB a 4096-sample block). Two equal channels locked with formants differ from the
+  mono shift by about 1e-15 (ln 2m is not ln 2 + ln m in floating point); without formants
+  they are the mono result bit for bit. The 2.10.2 CHANGELOG's "beside silence or noise ...
+  alone or locked" holds beside noise for channels alone only.

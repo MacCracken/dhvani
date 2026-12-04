@@ -7,6 +7,142 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.10.3] — the 2.10.x close-out: a P(-1) sweep; transients rebuilt, real-input transforms
+
+The last release of the 2.10.x phase-vocoder line. A P(-1) sweep of everything the line
+added: the channel lock (2.10.0), transients (2.10.1) and formants (2.10.2), about 1,000
+lines in `src/stretch.cyr` and `src/stretch_rt.cyr`. Four audits, each claim proved with a
+probe on the 2.10.2 bundle, found the lock and formants sound, doc wording aside. They found
+2.10.1's opt-in transients sound only where its tests looked (sparse bursts, stretches
+1.25–2, window 2048, 44.1 kHz): five P-1s, among them an endless re-take that silenced a
+stream and made an offline call return 0, debts never paid back, attacks off the grid by up
+to 25 ms, and a reset of every bin that dipped steady tones by up to 18 dB. The transient
+engine is rebuilt to fix them, and its reset and detector redesigned (a user decision,
+2026-12-03). Every frame's transforms now take real input: half the butterflies, with the
+output moved by rounding only (also a user decision, 2026-12-03).
+
+No dependency or toolchain change (cyrius 6.7.18).
+
+**81 suites, 6,342 assertions, all green headless** (2.10.2: 81 / 6,266).
+
+### Fixed — transients (ADR 009)
+
+- **One attack, one transient.** The gap to the next transient counted from the moved frame.
+  At pv > 1 a frame can move back before its attack, and the held frames found the same
+  attack again, and again: one burst at 16 kHz and 3× (or at window 8192 and 44.1 kHz) gave
+  hundreds of transients, a silent stream that dropped its input, and an offline call that
+  returned 0. The gap now runs between attacks, from each one's rough position.
+- **Every move is paid back.** A move with no hold was never paid, and a move during a
+  payback was snapped away by its last step in one hop over a window. At 0.25–0.4× the debt
+  grew to tens of thousands of samples, until the input FIFO overflowed. Every move and
+  every change of stretch or pitch now plans the payback again, and the debt stays within
+  its bounds (a window ahead; behind, 1.5 windows or what two whole-window hops repay).
+- **Attacks land on the grid during a hold or a payback.** The move left out the deviation,
+  so attacks there played off the grid by pv × tdev: bursts every 54 ms up to 1100 samples
+  out, 16ths at 120 bpm at 0.5× 9–14 ms late. Within 13 samples now.
+- **Past a stretch of 2** a frame may move 1.5 windows back (the input FIFO keeps two windows
+  behind the next frame; its size is unchanged), and the hold lasts while the held frames
+  still hold the attack. Attacks at 3× and 4× landed up to 25 ms early, worse than with
+  transients off; within 30 samples now.
+- **The end of the input plays.** A transient after `finish()` started a hold the frames left
+  could not end. None is taken after `finish()`.
+- **A change of stretch or pitch in a hold** plans the hold and payback again. 2.10.2 kept
+  both: hops past a window, or under half the new one, and at a 4× speed-up a payback of
+  INT64_MAX steps (a division by 0). At exactly 4×, a debt behind the grid left by such a
+  change is paid in eighth-hop steps that skip that input; there is no other way to catch up.
+- **Switched on mid-stream,** a moved frame no longer reads zeros where input had been: the
+  FIFO keeps its margin whether transients are on or off.
+- **An attack in the stream's first half window is taken** (the first frame may take a
+  transient).
+- **`process()` feeds its whole block:** it pulls only into the part already fed, where 2.10.2
+  ignored `dh_str_feed`'s count (the long-standing `#must_use` warning) and could lose input.
+- **The least gap** rounds up without wrapping near INT64_MAX.
+- **A locked transient's frame** sums the channels' magnitudes again before the lock finds its
+  peaks (the onset search reuses that row).
+
+### Changed — the reset and the detector (ADRs 008, 009)
+
+- **Only what rose is reset.** At a transient's frame, a region whose peak rose keeps its
+  analysis phases, and every other region carries on at the frequency the last frame gave it.
+  The held frames reset what rose too. A steady tone through attacks, or through false ones,
+  keeps its level: 330 Hz beside bursts in the other channel at 1.5×, 0.310 → 0.477 (0.477
+  with transients off); 400 Hz in noise at 0.75×, 0.058 → 0.475.
+- **The detector** scores a frame against one a synthesis hop back at least, and a bin rises
+  only over the largest bin of that frame within a glide's reach (3000 Hz a second, the
+  SuperFlux maximum filter). False transients in 2 s: white noise at windows 512–2048 and
+  0.25–1×, 4–32 → 0; a 3% vibrato at windows 2048–8192, 10–35 → 0; at window 256 and
+  0.25–0.5×, 32–34 → 3–5. Bursts, kicks and tone bursts are all still found, including
+  150 Hz kicks at 4× and window 8192, which a quarter-hop comparison missed. A bin that is
+  not finite counts as silent.
+
+### Changed — real-input transforms (ADR 008)
+
+- **`dh_fft_real_fwd` / `dh_fft_real_inv`** (fft.cyr, not a port): n real points through one
+  complex transform of n / 2 and a separating pass, 1.9× faster than the complex transform of
+  the same frame (196 → 104 µs at 2048). The vocoder's analysis, synthesis, onset search and
+  formant envelope use them. **The output moves by rounding only:** at most 1.5e-13 of the
+  peak (−257 dB) over a stretch, a pitch shift, the lock, transients and formants. The engine
+  still equals the whole-buffer loop, and streams the offline calls, bit for bit.
+
+### Fixed — formants and docs
+
+- **The formant envelope** refuses a frame with a NaN bin or a floor that underflows (2.10.2
+  returned an envelope of NaN, which only the gain's fallback kept out).
+- **Docs that were wrong:**
+  - the locked calls said the output's downmix is `time_stretch_win`'s of the input's downmix
+    (it is a stretch of it at its level; a channel that is a mix of the others comes out as
+    that mix of their outputs);
+  - "unlocked runs each channel alone" (with transients on, the channels share the frames'
+    timing);
+  - `set_formants` said only a raise's glide read frames made for the old pitch (any change
+    does, about three quarters of a window);
+  - `set_transients` now says that switching it on in a primed stream comes up short once,
+    by up to the 1.5 windows its latency grows;
+  - 2.10.1's "0 on white noise" held at 1.5× and window 2048 only, and the steady tone's one
+    transient was its end, not its start;
+  - the 2.10.2 tests' "beside silence or noise, alone or locked" holds beside noise for
+    channels alone only.
+
+### Kept (decided, documented)
+
+- **A slow attack's onset** is its first 16 samples holding a quarter of the peak energy
+  (−6 dB), within the 6–15 dB under the peak where Vos and Rasch (1981) put a sound's
+  perceived onset. It is the perceived attack that lands on the grid; a 150 Hz kick's
+  physical start is (r − 1) × 0.9 ms late.
+- **Strong vibrato at large windows** (6% on 880 Hz with its harmonics, at window 4096) still
+  fires false transients: a wider glide would hide tonal onsets near the partials sounding.
+
+### Tests
+
+- **+76 assertions:** `tests/stretch_rt.tcyr` +55 (245), `sweep_2_10_3`; `tests/stretch.tcyr`
+  +2 (246); `tests/fft.tcyr` +19 (38), `real_transforms_2_10_3`. Every sweep check
+  fails on the 2.10.2 sources (21 of 26 there; the rest are the setup's own checks, and the
+  streamed re-take aborts the run).
+- **2.10.1's tests rewritten:** over the steady bed the attack is measured on the first
+  differences (with the bed's phase carried on, |bed + burst| first passes a level at the
+  stretch's phase, not the input's); the payback's least count is a window of input.
+- **Mutation check:** 63 mutants of the engine, the frame code and the real-input transforms:
+  58 caught, 4 equivalent, and 1 that showed a redundant check (`dh_fft_real_prepare`'s
+  n < 4: the table for n / 2 refuses n = 2), now removed.
+  - **The first run left 16.** Eleven were test gaps, closed: the gap's rounding up, a burst
+    reached only after `finish()`, two bursts 40 ms apart, switching off and on over a louder
+    tone, both bounds of the move, the hold and payback right after a change of stretch or
+    pitch, and a steady tone's level within 2% (5% let a wrong carried frequency through).
+  - **The equivalents:** the cheap score check before the rough onset (`dh_pv_transient`
+    checks it again), `process()`'s pull into the fed part (the FIFO never refuses input in
+    the bounded engine), the first frame's bin-centre frequencies (only a transient at frame
+    1 reads them, which the start's gap blocks), and the rise width's floor of 1 (`ceil` of a
+    positive width is at least 1).
+
+### Bench
+
+An interleaved A/B against the 2.10.2 bundle (six rounds, load 2.6–4.1; BENCHMARKS.md):
+- **The vocoder is 22–33% faster:** a 1 s stereo stretch 138.6 → 93.7 ms, +3 semitones
+  173.6 → 135.2 ms, the real-time stretch 1.289 → 0.868 ms a 512-frame block. The controls
+  moved −0.9% and −0.5%.
+- **Transients on** cost 3.6–6.8% on steady input (0.4–2.4% in 2.10.1); **formants on**, 39%
+  over the plain pitch shift (58% in 2.10.2).
+
 ## [2.10.2] — formant preservation for pitch shift: an opt-in cepstral envelope kept in place
 
 The third release of the 2.10.x phase-vocoder line (ADRs 008, 009 amended). A pitch shift

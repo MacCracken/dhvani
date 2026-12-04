@@ -407,3 +407,122 @@ meant reworking its frame positions (a user decision, 2026-12-03: "build it prop
   - The engine is unchanged. `tests/stretch.tcyr` corrects the grid and two bounds (the
     noise bursts' envelope 0.25, the kick's 0.7), and the transients group seeds its own
     noise, so that tests added before it no longer change its realization.
+
+## Amended in 2.10.3 (the 2.10.x close-out sweep)
+
+### What the sweep found
+
+Four audits of the line, each claim proved with a probe on the 2.10.2 bundle, covered the
+channel lock, the transient detector, the transient engine, and formants with the offline
+options. The lock and formants held, doc wording aside. The transients of 2.10.1 held
+only where their tests looked: sparse bursts at stretches 1.25–2, window 2048, 44.1 kHz.
+- **An endless re-take (P-1).** The gap to the next transient counted from the moved frame.
+  At pv > 1 a frame can move back before its attack; the held frames then met the same
+  attack again, and again. At 16 kHz with window 2048 and stretch 3 (or 44.1 kHz with
+  window 8192), one burst gave hundreds of transients, the stream fell silent and dropped
+  its input, and the offline call returned 0.
+- **Debts never paid (P-1).** A move with no hold (at strong speed-ups none fits) was never
+  paid back, and a move during a payback was snapped away in one hop over a window by the
+  payback's last step. At 0.25–0.4× the deviation grew to tens of thousands of samples,
+  the input FIFO overflowed and `process()` dropped input without a word (it ignored
+  `dh_str_feed`'s count: the long-standing `#must_use` warning).
+- **Attacks off the grid (P-1).** The move left out the deviation: an attack during a hold
+  or a payback played off the grid by pv × tdev. Bursts every 54 ms landed up to 1100
+  samples out; 16ths at 120 bpm at 0.5× were 9–14 ms late.
+- **The end lost (P-1).** A transient after `finish()` started a hold the frames left could
+  not end.
+- **Settings changed in a hold (P-2)** kept the old hold and payback (hops past a window,
+  or under half the new one); at a 4× speed-up the payback divided by 0.
+- **Every bin reset (P-1).** A transient reset the whole spectrum, so a steady tone under an
+  attack, or beside it in another channel, dipped (−4.3 dB); and false transients (vibrato
+  at large windows, noise at speed-ups or small windows) dipped steady tones by up to
+  18 dB.
+- **Smaller:** an attack in the first half window was never taken; switched on mid-stream, a
+  moved frame could read zeros where input had been (the FIFO kept the extra margin only
+  while transients were on); the least gap wrapped near INT64_MAX; past a stretch of 2 the
+  half-window clamp left attacks up to 22 ms early, worse than with transients off.
+
+### Decision (a user decision, 2026-12-03: "redesign the reset, harden the detector")
+
+- **One attack, one transient.** The gap runs between attacks, from each one's rough
+  position (the frame's centre plus the centre of its new energy, which costs no FFT).
+- **The move counts the deviation:** mv = −(pv − 1)·d − pv·tdev, which leaves tdev at
+  −(pv − 1)(d + tdev). It is held so that tdev stays within its bounds (a window ahead;
+  behind, min(1.5 N, 2 (N − ha))), and the frame within the input the pump keeps: half a
+  window on, 1.5 windows back. The input FIFO keeps two windows behind the next frame,
+  transients on or off (its size, four windows and a block, is unchanged).
+- **The hold** lasts while the held frames still hold the attack, ⌈(d − mv + N/2) / hs⌉
+  frames (4 before), within the bounds.
+- **The payback** is planned again after every move and every change of stretch or pitch,
+  and spans a window of input at least (N / ha frames; 8 before, which at a speed-up
+  outlasted the gap to the next attack). At a 4× speed-up, where the nominal hop is
+  already a window, a debt behind the grid left by a change of settings is paid in steps
+  of an eighth of the hop, skipping that much input.
+- **No transient after `finish()`**; the stream's first frame may take one.
+- **`process()`** pulls only into the part of its block already fed, and feeds the rest.
+- **What rose is reset, the rest carries on.** At a transient's frame a region whose peak
+  rose since the last frame keeps its analysis phases; every other region goes on at the
+  frequency the last frame gave it, ψ = ψ_prev + ω_prev · hs (the frame moved, so its hop
+  from the last one is no measure). The held frames reset what rose too. Locked, the
+  decision is made on the summed magnitudes, and the relation between channels holds.
+- **The detector** scores a frame against one at least a synthesis hop back (a ring of the
+  last 4), and a bin rises only over the largest bin of that frame within a glide's reach:
+  3000 Hz a second over the distance between them (Böck and Widmer's SuperFlux maximum
+  filter). A bin that is not finite counts as silent.
+
+### Rejected
+
+- **An adaptive threshold** (a running mean plus k deviations): in a rhythm of 54 ms it rose
+  with the attacks and missed most of them (2–10 of 68).
+- **A twin frame a hop back at speed-ups:** frames a window apart can hold an attack anywhere,
+  and against a frame a short hop back most attacks had already risen.
+- **A wider glide** (6000 Hz/s and more): it would also hide tonal onsets near the partials
+  sounding. A 6% vibrato on 880 Hz with its harmonics (upper partials gliding near
+  10 kHz/s) still fires at window 4096: a known limit.
+- **Placing the physical start of a slow attack on the grid:** the onset found, the first
+  16 samples holding a quarter of the peak energy (−6 dB), is within the 6–15 dB under the
+  peak where Vos and Rasch (1981) put a sound's perceived onset, so it is the perceived
+  attack that plays on the grid. A 150 Hz kick's physical start is (r − 1) × 0.9 ms late.
+
+### Consequences (measured; 44.1 kHz, window 2048 unless noted)
+
+| Placement, worst over the bursts | 2.10.2 | 2.10.3 |
+| --- | ---: | ---: |
+| 1.5×, bursts every 54 ms | 858 samples | 4 |
+| 0.75×, bursts every 54 ms | 1101 | 13 |
+| 0.5×, 16ths at 120 bpm | 383–622 late | 3 |
+| 1.5×, every 75 ms | 241 early | 4 |
+| 3×, sparse | 969 early | 11 |
+| 4×, sparse | 1102 early | 30 |
+| 2×, window 8192 / 16384 / 65536 | 64.5 / 110.7 / 1672 ms late | ≤ 0.16 ms |
+| 16 kHz, 3× and 4× | an endless re-take | ≤ 0.75 ms |
+
+| Steady tones through transients (least 10 ms level) | 2.10.2 | 2.10.3 | off |
+| --- | ---: | ---: | ---: |
+| 330 Hz beside bursts in the other channel, 1.5× | 0.310 | 0.477 | 0.477 |
+| 400 Hz in noise, 0.75× | 0.058 | 0.475 | 0.473 |
+| The same, pitch 0.5 | 0.091 | 0.462 | 0.464 |
+| A 3% vibrato, window 4096, 1.5× | 0.069 | 0.346 | 0.346 |
+
+| False transients in 2 s (the signal's start not counted) | 2.10.2 | 2.10.3 |
+| --- | ---: | ---: |
+| White noise, window 2048, 0.25–1× | 4–10 | 0 |
+| White noise, window 512, 0.25–1× | 18–32 | 0 |
+| White noise, window 256, 0.25× / 0.5× | 32 / 34 | 5 / 3 |
+| 440 Hz, 3% vibrato, windows 2048–8192 | 10–35 | 0 |
+| 440 Hz at 0.5 in noise at ±0.25, 0.5× / 0.75× / pitch 0.5 | 8 / 2 / 8 | 0 |
+
+- Every stream ends on the grid; streams equal the offline calls bit for bit for any blocks,
+  with transients on and switched on mid-stream; no allocation per block.
+- **Corrections to the 2.10.1 text:** "0 on white noise" held at 1.5× and window 2048 only;
+  the steady tone's one transient was its end (a hard cut), not its start (2.10.3 takes the
+  start, as the first frame, and none after `finish()`); "every channel keeps its analysis
+  phases" is now the regions that rose.
+- **The real-input transform** (`dh_fft_real_fwd` / `_inv`, ADR 008's 2.10.3 section) runs
+  every frame's transforms; the stream's output moves by rounding only (−257 dB), and the
+  vocoder is 22–33% faster. Transients on cost 3.6–6.8% on steady input.
+- **Verification** (`tests/stretch_rt.tcyr`, `sweep_2_10_3`): every check fails on the 2.10.2
+  sources. **Mutation:** 63 mutants, 58 caught, 4 equivalent (the cheap score check before
+  the rough onset, `process()`'s pull into the fed part, the first frame's bin-centre
+  frequencies, the rise width's floor), 1 redundant check removed. The first run left 16;
+  eleven were test gaps, closed.

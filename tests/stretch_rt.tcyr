@@ -956,34 +956,36 @@ var th = dhvani_stretcher_new(1, SR, 2048, 512);
 dhvani_stretcher_set_transients(th, 1);
 dhvani_stretcher_set_stretch(th, 1.5);
 assert_eq(dh_str_place(th, 800.0), 0 - 400, "an attack 800 past the centre: the frame reads 400 back");
-assert_eq(dh_str_place(th, 3000.0), 0 - 1024, "at most half a window back");
-assert_eq(dh_str_place(th, f64_neg(3000.0)), 1024, "or on");
-assert_eq(dh_str_hold_len(th), 4, "on the grid: a 4-frame hold");
+assert_eq(dh_str_place(th, 3000.0), 0 - 1500, "3000 past: 1500 back (2.10.3: past half a window)");
+assert_eq(dh_str_place(th, 8000.0), 0 - 3072, "at most 1.5 windows back");
+assert_eq(dh_str_place(th, f64_neg(3000.0)), 1024, "and half a window on");
+assert_eq(dh_str_hold_len(th, 4), 4, "on the grid: a 4-frame hold");
 DhStretcher_set_tdev(th, 1500.0);
-assert_eq(dh_str_hold_len(th), 3, "1500 ahead: 3 frames, so it stays within a window ahead");
+assert_eq(dh_str_hold_len(th, 4), 3, "1500 ahead: 3 frames, so it stays within a window ahead");
 dhvani_stretcher_set_stretch(th, 0.4);
 DhStretcher_set_tdev(th, f64_neg(200.0));
-assert_eq(dh_str_hold_len(th), 1, "stretch 0.4, 200 behind: 1 frame (a held frame takes 768, the bound is 1536)");
-# a third of 1000 ahead: 8 equal steps (the least), the last onto the grid exactly
+assert_eq(dh_str_hold_len(th, 4), 1, "stretch 0.4, 200 behind: 1 frame (a held frame takes 768, the bound is 1536)");
+# a third of 1000 ahead: 6 equal steps (the least: a window of input, 2048 / 341.3; 8 frames
+# before 2.10.3), the last onto the grid exactly
 dhvani_stretcher_set_stretch(th, 1.5);
 var th_t = f64_div(1000.0, 3.0);
 DhStretcher_set_tdev(th, th_t);
 dh_str_repay(th);
-assert_eq(DhStretcher_trep(th), 8, "paid back over 8 frames");
-assert(f64_eq(DhStretcher_tstep(th), f64_div(th_t, 8.0)) == 1, "in steps of an eighth");
+assert_eq(DhStretcher_trep(th), 6, "paid back over 6 frames, a window of input");
+assert(f64_eq(DhStretcher_tstep(th), f64_div(th_t, 6.0)) == 1, "in steps of a sixth");
 var th_k = 0;
-while (th_k < 7) { dh_str_tstep(th); th_k = th_k + 1; }
-assert(f64_lt(f64_abs(f64_sub(DhStretcher_tdev(th), f64_div(th_t, 8.0))), 0.000001) == 1,
-  "7 frames on: an eighth left");
+while (th_k < 5) { dh_str_tstep(th); th_k = th_k + 1; }
+assert(f64_lt(f64_abs(f64_sub(DhStretcher_tdev(th), f64_div(th_t, 6.0))), 0.000001) == 1,
+  "5 frames on: a sixth left");
 dh_str_tstep(th);
-assert_eq(DhStretcher_tdev(th), 0, "the 8th lands on the grid, bit for bit (7 subtractions leave 1.4e-14)");
+assert_eq(DhStretcher_tdev(th), 0, "the 6th lands on the grid, bit for bit");
 assert_eq(DhStretcher_trep(th), 0, "and the payback is done");
 # the last held frame adds its 170.7 and starts the payback
 DhStretcher_set_thold(th, 1);
 dh_str_tstep(th);
 assert(f64_lt(f64_abs(f64_sub(DhStretcher_tdev(th), f64_sub(512.0, f64_div(512.0, 1.5)))), 0.000001) == 1,
   "a held frame adds hs - hs / pv");
-assert_eq(DhStretcher_trep(th), 8, "and the hold's end starts the payback");
+assert_eq(DhStretcher_trep(th), 6, "and the hold's end starts the payback");
 # behind the grid, a step is at most a whole window's hop (here N - ha = 341.3 < ha / 2)
 dhvani_stretcher_set_stretch(th, 0.3);
 DhStretcher_set_tdev(th, f64_neg(3000.0));
@@ -1110,6 +1112,444 @@ while (fa_k < 100) {
 }
 assert_eq(alloc_used() - fa_u, 0, "the formants on, locked, through pitch changes and switching: 0 bytes a block");
 assert_eq(fa_fin, 1, "and finite");
+
+# ---- sweep_2_10_3 ----
+test_group("sweep_2_10_3");
+# The 2.10.x close-out sweep (ADR 009's 2.10.3 section): each check below failed on the
+# 2.10.2 sources. Bursts here are mono noise decaying over 5 ms; an attack's place is the
+# first sample past 0.3, and the grid puts the burst's start at start x stretch.
+# 0.8 x e^(-k / dk): a burst's envelope k frames in, decaying over dk
+fn sw_env(k, dk) { return f64_mul(0.8, f64_exp(f64_neg(f64_div(f64_from(k), f64_from(dk))))); }
+# sin(2 pi freq i / SR)
+fn sw_sin(freq, i) { return f64_sin(f64_div(f64_mul(f64_mul(F64_TAU, freq), f64_from(i)), f64_from(SR))); }
+# n mono frames at rate sr: 5 ms noise bursts every `period` from `start`
+fn sw_sharp(n, sr, start, period) {
+    var v = dh_vec_zeros(n);
+    var i = start;
+    while (i < n) {
+        var k = (i - start) % period;
+        vec_set(v, i, f64_mul(sw_env(k, sr / 200), f64_mul(2.0, noise())));
+        i = i + 1;
+    }
+    return dhvani_buffer_from_interleaved(v, 1, sr);
+}
+# the first sample of mono b in [from, from + span) past 0.3; -1 if none
+fn sw_over(b, from, span) {
+    var sp = dhvani_buffer_samples(b);
+    var i = from;
+    if (i < 0) { i = 0; }
+    while (i < from + span && i < DhAudioBuffer_frames(b)) {
+        if (f64_gt(f64_abs(vec_get(sp, i)), 0.3) == 1) { return i; }
+        i = i + 1;
+    }
+    return 0 - 1;
+}
+# the worst distance (samples) of nb bursts' attacks from the grid, stretched by r at window
+# nw with transients on; 99999 for an attack not within 25 ms
+fn sw_place(sr, r, start, period, nb, nw) {
+    var src = sw_sharp(start + period * nb + sr / 10, sr, start, period);
+    var o = dhvani_time_stretch_opts(src, r, nw, DH_PV_OPT_TRANSIENTS);
+    var worst = 0;
+    var q = 0;
+    while (q < nb) {
+        var s0 = start + q * period;
+        var ia = sw_over(src, s0, 200);
+        var grid = ia + f64_to(f64_floor(f64_add(f64_mul(f64_from(s0), f64_sub(r, 1.0)), F64_HALF)));
+        var ib = sw_over(o, grid - sr / 40, sr / 20);
+        var off = 99999;
+        if (ib >= 0) { off = ib - grid; if (off < 0) { off = 0 - off; } }
+        if (off > worst) { worst = off; }
+        q = q + 1;
+    }
+    return worst;
+}
+# stream mono src through st in 512-frame pushes, finish and drain; returns the output
+fn sw_stream(st, src) {
+    var out = vec_new();
+    var pb = dhvani_buffer_silence(1, 4096, DhAudioBuffer_sample_rate(src));
+    var sp = dh_vec_data(dhvani_buffer_samples(src));
+    var n = DhAudioBuffer_frames(src);
+    var at = 0;
+    var stuck = 0;
+    while (at < n && stuck == 0) {
+        var k = dh_imin(512, n - at);
+        var t = dh_str_feed(st, sp + at * 8, k);
+        at = at + t;
+        var got = 0;
+        var g = dhvani_stretcher_pull(st, pb);
+        while (g > 0) {
+            var i = 0;
+            while (i < g) { vec_push(out, vec_get(dhvani_buffer_samples(pb), i)); i = i + 1; }
+            got = got + g;
+            g = dhvani_stretcher_pull(st, pb);
+        }
+        # a FIFO that takes nothing and gives nothing is stuck, and output past twice what a
+        # stretch can give (8 x the input) never ends (2.10.2's endless re-takes did both)
+        if (t == 0 && got == 0) { stuck = 1; }
+        if (vec_len(out) > 8 * n) { stuck = 1; }
+    }
+    dhvani_stretcher_finish(st);
+    var more = dhvani_stretcher_pull(st, pb);
+    while (more > 0) {
+        var j = 0;
+        while (j < more) { vec_push(out, vec_get(dhvani_buffer_samples(pb), j)); j = j + 1; }
+        more = dhvani_stretcher_pull(st, pb);
+    }
+    return dhvani_buffer_from_interleaved(out, 1, DhAudioBuffer_sample_rate(src));
+}
+# one attack is taken once: at 16 kHz a 3x stretch moves a frame back past its attack, and
+# 2.10.2 took the same attack again from the frames after, forever (the offline call gave 0)
+var sw_one = sw_sharp(16000 * 4, 16000, 32000, 64000);
+var sw_o1 = dhvani_time_stretch_opts(sw_one, 3.0, 2048, DH_PV_OPT_TRANSIENTS);
+var sw_o1n = 0;
+if (sw_o1 != 0) { sw_o1n = DhAudioBuffer_frames(sw_o1); }
+assert_eq(sw_o1n, 16000 * 12, "16 kHz, one burst, 3x: the offline call gives round(frames x 3) frames (2.10.2: 0)");
+var sw_s1 = dhvani_stretcher_new(1, 16000, 2048, 1024);
+dhvani_stretcher_set_transients(sw_s1, 1);
+dhvani_stretcher_set_stretch(sw_s1, 3.0);
+var sw_so1 = sw_stream(sw_s1, sw_one);
+assert(dhvani_stretcher_transient_count(sw_s1) <= 2, "streamed: the burst taken once (and the start, at most)");
+assert_eq(DhAudioBuffer_frames(sw_so1), 16000 * 12, "and every frame comes out");
+# every move is paid back: at a strong speed-up no hold fits, and 2.10.2 never paid the move
+var sw_r = 0;
+while (sw_r < 2) {
+    var sw_x = 0.25;
+    if (sw_r == 1) { sw_x = 0.3; }
+    var sw_st = dhvani_stretcher_new(1, 48000, 2048, 512);
+    dhvani_stretcher_set_transients(sw_st, 1);
+    dhvani_stretcher_set_stretch(sw_st, sw_x);
+    var sw_so = sw_stream(sw_st, sw_sharp(48000 * 2, 48000, 4800, 2700));
+    assert(DhStretcher_t_count(sw_st) > 10, "dense bursts at 0.25x and 0.3x: taken");
+    assert(f64_eq(DhStretcher_tdev(sw_st), 0) == 1,
+      "and the stream ends on the grid (2.10.2: 19,096 and 36,786 behind)");
+    var sw_len = f64_to(f64_floor(f64_add(f64_mul(96000.0, sw_x), F64_HALF)));
+    assert_eq(DhAudioBuffer_frames(sw_so), sw_len, "at its length");
+    sw_r = sw_r + 1;
+}
+# an attack in a hold or a payback lands on the grid: the move counts the deviation (2.10.2
+# left it out: dense bursts off by up to 1100 samples, 16ths at 0.5x 9-14 ms late)
+assert(sw_place(SR, 1.5, 4410, 2400, 20, 2048) < 44, "1.5x, bursts every 54 ms: within 1 ms of the grid");
+assert(sw_place(SR, 0.75, 4410, 2400, 20, 2048) < 44, "0.75x: within 1 ms");
+assert(sw_place(SR, 0.5, 4410, 5512, 16, 2048) < 44, "0.5x, 16ths at 120 bpm: within 1 ms");
+# past a stretch of 2 a frame moves up to 1.5 windows back (2.10.2: half a window, so attacks
+# landed up to 22 ms early)
+assert(sw_place(SR, 3.0, 4410, SR / 4, 8, 2048) < 44, "3x, sparse bursts: within 1 ms");
+assert(sw_place(SR, 4.0, 4410, SR / 4, 8, 2048) < 44, "4x: within 1 ms");
+# no transient is taken after finish(): 2.10.2 started a hold the frames left could not end,
+# and the input's last 40 ms (here a 2 kHz tone) went missing
+var sw_ev = dhvani_buffer_samples(sw_sharp(SR, SR, SR - 3600, SR));
+var sw_ei = SR - SR / 25;
+while (sw_ei < SR) {
+    vec_set(sw_ev, sw_ei, f64_mul(0.5, sw_sin(2000.0, sw_ei)));
+    sw_ei = sw_ei + 1;
+}
+var sw_eb = dhvani_buffer_from_interleaved(sw_ev, 1, SR);
+var sw_es = dhvani_stretcher_new(1, SR, 2048, 512);
+dhvani_stretcher_set_transients(sw_es, 1);
+dhvani_stretcher_set_stretch(sw_es, 0.75);
+var sw_eo = sw_stream(sw_es, sw_eb);
+var sw_eoff = dhvani_time_stretch_win(sw_eb, 0.75, 2048);
+var sw_en = DhAudioBuffer_frames(sw_eo);
+assert(f64_eq(DhStretcher_tdev(sw_es), 0) == 1,
+  "a burst 3600 frames before the end, 0.75x: the stream ends on the grid");
+var sw_e1 = rms_c(sw_eo, 0, sw_en - 600, sw_en - 100);
+var sw_e0 = rms_c(sw_eoff, 0, sw_en - 600, sw_en - 100);
+assert(f64_gt(sw_e1, f64_mul(0.9, sw_e0)) == 1, "and the input's last tone plays");
+# a setting changed in a hold plans the hold and the payback again: 1.5x -> 0.25x in a hold
+# (2.10.2 kept the hold, went 4,437 behind the grid, and divided by 0: the debt was never paid)
+var sw_hs = dhvani_stretcher_new(1, SR, 2048, 64);
+dhvani_stretcher_set_transients(sw_hs, 1);
+dhvani_stretcher_set_stretch(sw_hs, 1.5);
+var sw_hb = sw_sharp(SR, SR, 4410, SR);
+var sw_hp = dh_vec_data(dhvani_buffer_samples(sw_hb));
+var sw_hpb = dhvani_buffer_silence(1, 4096, SR);
+var sw_ha = 0;
+var sw_hset = 0;
+while (sw_ha < SR) {
+    sw_ha = sw_ha + dh_str_feed(sw_hs, sw_hp + sw_ha * 8, 64);
+    while (dhvani_stretcher_pull(sw_hs, sw_hpb) > 0) { sw_hset = sw_hset; }
+    if (sw_hset == 0 && DhStretcher_thold(sw_hs) > 0) {
+        dhvani_stretcher_set_stretch(sw_hs, 0.25);
+        sw_hset = 1;
+        # at 4x no held frame fits (the bound behind is 0): the hold ends and the payback starts
+        assert_eq(DhStretcher_thold(sw_hs), 0, "at 0.25x the hold ends at once");
+        assert(DhStretcher_trep(sw_hs) > 0, "and the payback starts");
+    }
+}
+assert_eq(sw_hset, 1, "the change came in a hold");
+assert(DhStretcher_trep(sw_hs) < 1000, "the payback is a few frames, not INT64_MAX");
+dhvani_stretcher_finish(sw_hs);
+while (dhvani_stretcher_pull(sw_hs, sw_hpb) > 0) { sw_hset = sw_hset; }
+assert(f64_eq(DhStretcher_tdev(sw_hs), 0) == 1, "and the stream ends on the grid");
+# switched on mid-stream, a moved frame finds the input behind it, whatever blocks came
+# before (2.10.2 kept that half window only while transients were on, so after pushes of
+# 4096 a transient's frame at 4x read zeros where 64-frame pushes had kept input)
+# a 200 Hz at 0.3 with a noise burst decaying from frame 44150
+var sw_tv = dh_vec_zeros(SR * 2);
+var sw_ti = 0;
+while (sw_ti < SR * 2) {
+    var sw_ty = f64_mul(0.3, f64_sin(f64_div(f64_mul(f64_mul(F64_TAU, 200.0), f64_from(sw_ti)), f64_from(SR))));
+    if (sw_ti >= 44150) {
+        sw_ty = f64_add(sw_ty, f64_mul(sw_env(sw_ti - 44150, 2205), f64_mul(2.0, noise())));
+    }
+    vec_set(sw_tv, sw_ti, sw_ty);
+    sw_ti = sw_ti + 1;
+}
+var sw_ts = dhvani_buffer_from_interleaved(sw_tv, 1, SR);
+# the stream of src at 4x: 43648 frames pushed in blocks of first_block, transients switched
+# on, the rest in blocks of 64
+fn sw_switch(src, first_block) {
+    var st = dhvani_stretcher_new(1, SR, 2048, 8192);
+    dhvani_stretcher_set_stretch(st, 4.0);
+    var sp = dh_vec_data(dhvani_buffer_samples(src));
+    var n = DhAudioBuffer_frames(src);
+    var out = vec_new();
+    var pb = dhvani_buffer_silence(1, 4096, SR);
+    var at = 0;
+    var blk = first_block;
+    while (at < n) {
+        if (at == 43648) { dhvani_stretcher_set_transients(st, 1); blk = 64; }
+        var k = dh_imin(blk, n - at);
+        if (at < 43648) { k = dh_imin(k, 43648 - at); }
+        at = at + dh_str_feed(st, sp + at * 8, k);
+        var g = dhvani_stretcher_pull(st, pb);
+        while (g > 0) {
+            var i = 0;
+            while (i < g) { vec_push(out, vec_get(dhvani_buffer_samples(pb), i)); i = i + 1; }
+            g = dhvani_stretcher_pull(st, pb);
+        }
+    }
+    return dhvani_buffer_from_interleaved(out, 1, SR);
+}
+assert_eq(same_bits(sw_switch(sw_ts, 64), sw_switch(sw_ts, 4096)), 1,
+  "4x, transients switched on after 43648 frames: the same output for pushes of 64 or 4096 before");
+# an attack in the first frame's window is taken (2.10.2 started from a frame that scored 1)
+assert(sw_place(SR, 2.0, 300, SR, 1, 2048) < 44,
+  "a burst at frame 300, 2x: within 1 ms of the grid (2.10.2: 300 early)");
+# the least gap between transients, 50 ms, rounds up without wrapping near INT64_MAX
+var sw_g = sw_sharp(20000, 48000, 1000, 5000);
+DhAudioBuffer_set_sample_rate(sw_g, 0x7FFFFFFFFFFFFFEC);
+var sw_g1 = dhvani_time_stretch_opts(sw_g, 1.5, 512, DH_PV_OPT_TRANSIENTS);
+DhAudioBuffer_set_sample_rate(sw_g, 0x7FFFFFFFFFFFFFFF);
+var sw_g2 = dhvani_time_stretch_opts(sw_g, 1.5, 512, DH_PV_OPT_TRANSIENTS);
+assert_eq(same_bits(sw_g1, sw_g2), 1, "rates INT64_MAX - 19 and INT64_MAX: the same output (a gap past the buffer)");
+# no false transients: steady noise at a speed-up, a vibrato at window 4096 (2.10.2: 5-11 and
+# 26-36 in 2 s); the start of each counts, as the stream's first frame
+# the transients taken over mono b at stretch r, window nw
+fn sw_count(b, r, nw) {
+    var st = dhvani_stretcher_new(1, SR, nw, 1024);
+    dhvani_stretcher_set_transients(st, 1);
+    dhvani_stretcher_set_stretch(st, r);
+    sw_stream(st, b);
+    return dhvani_stretcher_transient_count(st);
+}
+assert(sw_count(noise_buf(SR * 2, 1, SR), 0.5, 2048) <= 1, "white noise at 0.5x: the start only");
+assert(sw_count(noise_buf(SR * 2, 1, SR), 0.75, 2048) <= 1, "and at 0.75x");
+var sw_vv = dh_vec_zeros(SR * 2);
+var sw_vi = 0;
+var sw_vph = 0;
+while (sw_vi < SR * 2) {
+    var sw_vt = f64_div(f64_from(sw_vi), f64_from(SR));
+    var sw_vf = f64_add(1.0, f64_mul(0.03, f64_sin(f64_mul(f64_mul(F64_TAU, 6.0), sw_vt))));
+    sw_vph = f64_add(sw_vph, f64_div(f64_mul(f64_mul(F64_TAU, 440.0), sw_vf), f64_from(SR)));
+    var sw_vx = 0;
+    var sw_vh = 1;
+    while (sw_vh <= 5) {
+        sw_vx = f64_add(sw_vx, f64_div(f64_sin(f64_mul(f64_from(sw_vh), sw_vph)), f64_from(sw_vh)));
+        sw_vh = sw_vh + 1;
+    }
+    vec_set(sw_vv, sw_vi, f64_mul(0.3, sw_vx));
+    sw_vi = sw_vi + 1;
+}
+var sw_vb = dhvani_buffer_from_interleaved(sw_vv, 1, SR);
+assert(sw_count(sw_vb, 1.5, 4096) <= 1, "a 440 Hz tone with a 3% vibrato at 6 Hz, window 4096, 1.5x: the start only");
+assert(sw_count(sw_vb, 0.75, 4096) <= 1, "and at 0.75x");
+# a transient resets only the bins that rose: a steady tone keeps its level through attacks
+# beside it, and through the false transients of a noisy mix (2.10.2 reset every bin: -4.3 dB
+# and -18 dB)
+# the least amplitude of freq in channel c of b over 10 ms windows, past its first and last
+# 0.3 s
+fn sw_least(b, c, freq) {
+    var sp = dhvani_buffer_samples(b);
+    var ch = DhAudioBuffer_channels(b);
+    var n = DhAudioBuffer_frames(b);
+    var mn = 9.0;
+    var t = SR * 3 / 10;
+    while (t + 441 < n - SR * 3 / 10) {
+        var cs = 0;
+        var cc = 0;
+        var i = 0;
+        while (i < 441) {
+            var ph = f64_div(f64_mul(f64_mul(F64_TAU, freq), f64_from(t + i)), f64_from(SR));
+            var x = vec_get(sp, (t + i) * ch + c);
+            cs = f64_add(cs, f64_mul(x, f64_sin(ph)));
+            cc = f64_add(cc, f64_mul(x, f64_cos(ph)));
+            i = i + 1;
+        }
+        mn = f64_min(mn, f64_div(f64_mul(2.0, f64_hypot(cs, cc)), 441.0));
+        t = t + 220;
+    }
+    return mn;
+}
+var sw_dv = dh_vec_zeros(SR * 2 * 2);
+sw_vi = 0;
+while (sw_vi < SR * 2) {
+    var sw_dk = sw_vi % (SR / 4);
+    vec_set(sw_dv, sw_vi * 2, f64_mul(sw_env(sw_dk, SR / 50), f64_mul(2.0, noise())));
+    vec_set(sw_dv, sw_vi * 2 + 1, f64_mul(0.5, sw_sin(330.0, sw_vi)));
+    sw_vi = sw_vi + 1;
+}
+var sw_db = dhvani_buffer_from_interleaved(sw_dv, 2, SR);
+var sw_d0 = sw_least(dhvani_time_stretch_win(sw_db, 1.5, 2048), 1, 330.0);
+var sw_d1 = sw_least(dhvani_time_stretch_opts(sw_db, 1.5, 2048, DH_PV_OPT_TRANSIENTS), 1, 330.0);
+assert(f64_gt(sw_d1, f64_mul(0.98, sw_d0)) == 1,
+  "a 330 Hz beside bursts in the other channel: its least level within 2% of transients off");
+var sw_mv = dh_vec_zeros(SR * 2);
+sw_vi = 0;
+while (sw_vi < SR * 2) {
+    vec_set(sw_mv, sw_vi, f64_add(f64_mul(0.5, sw_sin(400.0, sw_vi)), f64_mul(0.5, noise())));
+    sw_vi = sw_vi + 1;
+}
+var sw_mb = dhvani_buffer_from_interleaved(sw_mv, 1, SR);
+var sw_m0 = sw_least(dhvani_time_stretch_win(sw_mb, 0.75, 2048), 0, 400.0);
+var sw_m1 = sw_least(dhvani_time_stretch_opts(sw_mb, 0.75, 2048, DH_PV_OPT_TRANSIENTS), 0, 400.0);
+assert(f64_gt(sw_m1, f64_mul(0.98, sw_m0)) == 1,
+  "a 400 Hz in noise at 0.75x: within 2% too (the rest carried on at the frequency last measured)");
+
+# a pitch change in a hold plans it again too (the same rule as set_stretch's)
+var sw_ps = dhvani_stretcher_new(1, SR, 2048, 64);
+dhvani_stretcher_set_transients(sw_ps, 1);
+dhvani_stretcher_set_pitch(sw_ps, 1.5);
+var sw_pa = 0;
+var sw_pset = 0;
+while (sw_pa < SR) {
+    sw_pa = sw_pa + dh_str_feed(sw_ps, sw_hp + sw_pa * 8, 64);
+    while (dhvani_stretcher_pull(sw_ps, sw_hpb) > 0) { sw_pset = sw_pset; }
+    if (sw_pset == 0 && DhStretcher_thold(sw_ps) > 0) {
+        dhvani_stretcher_set_pitch(sw_ps, 0.25);
+        sw_pset = 1;
+        assert_eq(DhStretcher_thold(sw_ps), 0, "pitch 0.25: the hold ends at once");
+    }
+}
+assert_eq(sw_pset, 1, "pitch 1.5 -> 0.25 in a hold");
+assert(DhStretcher_trep(sw_ps) < 1000, "the payback planned again: a few frames");
+dhvani_stretcher_finish(sw_ps);
+while (dhvani_stretcher_pull(sw_ps, sw_hpb) > 0) { sw_pset = sw_pset; }
+assert(f64_eq(DhStretcher_tdev(sw_ps), 0) == 1, "and the stream ends on the grid");
+# a slow attack at a slow-down is scored against a frame a synthesis hop back: 150 Hz kicks at
+# 4x, window 8192 (2.10.2's last frame, a quarter hop back, saw under 3 dB a frame)
+var sw_kv = dh_vec_zeros(SR * 4);
+sw_vi = 0;
+while (sw_vi < SR * 4) {
+    var sw_kj = sw_vi - SR / 4;
+    var sw_kx = f64_mul(0.02, f64_mul(2.0, noise()));
+    if (sw_kj >= 0) {
+        var sw_kk = sw_kj % (SR / 2);
+        var sw_ke = f64_mul(0.8, f64_exp(f64_neg(f64_div(f64_from(sw_kk), f64_from(SR / 20)))));
+        sw_kx = f64_add(sw_kx, f64_mul(sw_ke, sw_sin(150.0, sw_kk)));
+    }
+    vec_set(sw_kv, sw_vi, sw_kx);
+    sw_vi = sw_vi + 1;
+}
+assert(sw_count(dhvani_buffer_from_interleaved(sw_kv, 1, SR), 4.0, 8192) >= 7,
+  "150 Hz kicks over a noise floor, 4x, window 8192: at least 7 of the 8 taken (and the start)");
+# the reset's rise test runs as wide as a glide moves over the hop into the frame: window 8192
+# at 1.5x, a hop of 1365, 18 bins
+var sw_rw = dhvani_stretcher_new(1, SR, 8192, 512);
+dhvani_stretcher_set_transients(sw_rw, 1);
+dhvani_stretcher_set_stretch(sw_rw, 1.5);
+sw_stream(sw_rw, noise_buf(SR / 2, 1, SR));
+assert_eq(DhPvScratch_rw(DhStretcher_sc(sw_rw)), dh_pv_rise_width(5461 / 4, 8192, SR),
+  "the scratch's width: the hop's");
+assert_eq(dh_pv_rise_width(1365, 8192, SR), 18, "18 bins at window 8192 and a hop of 1365");
+assert_eq(dh_pv_rise_width(512, 2048, SR), 2, "2 at window 2048 and a hop of 512");
+assert_eq(dh_pv_rise_width(1, 256, SR), 1, "at least 1");
+assert_eq(dh_pv_rise_width(1000000, 2048, SR), 128, "at most N / 16");
+# a peak that moved one bin did not rise, against the last frame's within the width; one that
+# came from nothing did
+var sw_sc = dh_pv_scratch_new(256, 1);
+var sw_mp = dh_vec_zeros(129);
+var sw_pp = dh_vec_zeros(129);
+vec_set(sw_pp, 40, 1.0);
+vec_set(sw_mp, 41, 1.0);
+vec_set(sw_mp, 90, 1.0);
+DhPvScratch_set_rw(sw_sc, 1);
+assert_eq(dh_pv_peak_rose(sw_sc, dh_vec_data(sw_mp), dh_vec_data(sw_pp), 41, 129), 0, "a peak one bin over: not risen");
+assert_eq(dh_pv_peak_rose(sw_sc, dh_vec_data(sw_mp), dh_vec_data(sw_pp), 90, 129), 1, "a new one: risen");
+DhPvScratch_set_rw(sw_sc, 0);
+assert_eq(dh_pv_peak_rose(sw_sc, dh_vec_data(sw_mp), dh_vec_data(sw_pp), 41, 129), 1,
+  "with no width the move counts as a rise");
+# the detector reads a bin that is not finite as silent (2.10.2's share was NaN)
+var sw_cm = DhPvScratch_cmag(sw_sc);
+vec_set(sw_cm, 10, 1.0);
+vec_set(sw_cm, 20, DH_POS_INF);
+var sw_df = dh_pv_onset(sw_sc, 129, 0, 1);
+assert(f64_eq(sw_df, 1.0) == 1, "an infinite bin among finite ones: the share of the rest, 1 here");
+
+# a payback in progress is planned again for the new hop: 900 ahead at 1.5x pays in steps of
+# 150; at 4x a step may be at most half the hop, 64
+var sw_rp = dhvani_stretcher_new(1, SR, 2048, 512);
+dhvani_stretcher_set_transients(sw_rp, 1);
+dhvani_stretcher_set_stretch(sw_rp, 1.5);
+DhStretcher_set_tdev(sw_rp, 900.0);
+dh_str_repay(sw_rp);
+assert(f64_eq(DhStretcher_tstep(sw_rp), 150.0) == 1, "900 ahead at 1.5x: steps of 150");
+dhvani_stretcher_set_stretch(sw_rp, 4.0);
+assert(f64_gt(DhStretcher_tstep(sw_rp), 64.0) == 0, "at 4x, planned again: steps of 64 at most");
+# the move keeps tdev within its bounds: at 0.25x a window ahead (1900 ahead, an attack 1000
+# on: 148 more), at 0.3x the bound behind (682.7; 600 behind, an attack 500 back: 82.7 more)
+var sw_pl = dhvani_stretcher_new(1, SR, 2048, 512);
+dhvani_stretcher_set_transients(sw_pl, 1);
+dhvani_stretcher_set_stretch(sw_pl, 0.25);
+DhStretcher_set_tdev(sw_pl, 1900.0);
+assert_eq(dh_str_place(sw_pl, 1000.0), 148, "0.25x, 1900 ahead: the frame moves 148 on, to a window ahead");
+dhvani_stretcher_set_stretch(sw_pl, 0.3);
+DhStretcher_set_tdev(sw_pl, f64_neg(600.0));
+assert_eq(dh_str_place(sw_pl, f64_neg(500.0)), 0 - 83, "0.3x, 600 behind: 83 back (82.7), to the bound of 682.7");
+# the least gap rounds up: 50 ms at 22.05 kHz is 1102.5 frames, held as 1103
+assert_eq(DhStretcher_t_gap(dhvani_stretcher_new(1, 22050, 2048, 512)), 1103, "the gap at 22.05 kHz: 1103");
+assert_eq(DhStretcher_t_gap(dhvani_stretcher_new(1, 44100, 2048, 512)), 2205, "at 44.1 kHz: 2205");
+# two attacks 40 ms apart: the second is within 50 ms of the first, so it is not taken (the gap
+# runs between attacks, not from the frame that found the first, which lies before it)
+var sw_2v = dhvani_buffer_samples(sw_sharp(SR / 2, SR, 4410, 1764));
+sw_vi = 4410 + 2 * 1764;
+while (sw_vi < SR / 2) { vec_set(sw_2v, sw_vi, 0); sw_vi = sw_vi + 1; }
+var sw_2b = dhvani_buffer_from_interleaved(sw_2v, 1, SR);
+assert_eq(sw_count(sw_2b, 1.5, 2048), 1, "two bursts 40 ms apart, 1.5x: one transient");
+# a burst 300 frames before the end is only reached after finish(): no transient, and the
+# stream ends on the grid
+var sw_ls = dhvani_stretcher_new(1, SR, 2048, 512);
+dhvani_stretcher_set_transients(sw_ls, 1);
+dhvani_stretcher_set_stretch(sw_ls, 0.75);
+sw_stream(sw_ls, sw_sharp(SR, SR, SR - 300, SR));
+assert_eq(dhvani_stretcher_transient_count(sw_ls), 0, "a burst 300 frames before the end, 0.75x: none taken");
+assert(f64_eq(DhStretcher_tdev(sw_ls), 0) == 1, "and the stream ends on the grid");
+# switched off and on again, the detector forgets the frames from before: a tone 9.5 dB louder
+# since it was off is not taken for an attack
+var sw_oo = dhvani_stretcher_new(1, SR, 2048, 512);
+dhvani_stretcher_set_stretch(sw_oo, 1.5);
+dhvani_stretcher_set_transients(sw_oo, 1);
+var sw_ov = dh_vec_zeros(SR * 3);
+sw_vi = 0;
+while (sw_vi < SR * 3) {
+    var sw_oa0 = 0.2;
+    if (sw_vi >= SR) { sw_oa0 = 0.6; }
+    vec_set(sw_ov, sw_vi, f64_mul(sw_oa0, sw_sin(440.0, sw_vi)));
+    sw_vi = sw_vi + 1;
+}
+var sw_op = dh_vec_data(sw_ov);
+var sw_oa = 0;
+var sw_ob = 0;
+var sw_oc = 0;
+while (sw_oa < SR * 3) {
+    if (sw_ob == 60) { dhvani_stretcher_set_transients(sw_oo, 0); sw_oc = dhvani_stretcher_transient_count(sw_oo); }
+    if (sw_ob == 160) { dhvani_stretcher_set_transients(sw_oo, 1); }
+    sw_oa = sw_oa + dh_str_feed(sw_oo, sw_op + sw_oa * 8, dh_imin(512, SR * 3 - sw_oa));
+    while (dhvani_stretcher_pull(sw_oo, sw_hpb) > 0) { sw_ob = sw_ob; }
+    sw_ob = sw_ob + 1;
+}
+assert_eq(dhvani_stretcher_transient_count(sw_oo), sw_oc,
+  "440 Hz at 0.2, off, at 0.6, on again: no transient at the switch");
 
 var rc = assert_summary();
 syscall(60, rc);

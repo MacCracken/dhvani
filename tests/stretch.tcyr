@@ -459,14 +459,14 @@ fn ref_stretch_ltf(buf, ratio, nw, lock, trans, fp) {
         var c = 0;
         while (c < ch) { ref_frame_in(sc, sp, ch, c, n, a, nw); dh_pv_analyze(sc, nw, c); c = c + 1; }
         dh_pv_sum_mags(sc, nb, ch);
-        var df = dh_pv_onset(sc, nb, tprev);
+        var df = dh_pv_onset(sc, nb, tprev, 1);
         var reset = 0;
         if (m == 0) { reset = 1; }
         if (reset == 0 && trans == 1) {
             if (dh_pv_transient(df, tdf, a, tlast, tgap) == 1) { reset = 1; tlast = a; }
         }
         tdf = df;
-        dh_pv_phase_step(sc, nw, ch, phb, psb, reset, a - a_prev, lock);
+        dh_pv_phase_step(sc, nw, ch, phb, psb, reset, a - a_prev, lock, 0);
         if (f64_eq(fp, 1.0) == 0) { dh_pv_formants(sc, nw, ch, fp, dh_pv_formant_lift(sr, nw), lock); }
         c = 0;
         while (c < ch) {
@@ -1021,11 +1021,12 @@ var tb_worst_pre = 0;
 # attack's place off the grid, in ms; 99 when none is within 5 ms) and tb_worst_pre (how
 # far the 30 ms before it pass the input's: pre-echo); 0, or 1 when the input's attack is
 # not found
-fn tb_check(b, r, opts, bed) {
+fn tb_check(b, r, opts, bed) { return tb_metrics(b, dhvani_time_stretch_opts(b, r, 2048, opts), r, bed); }
+# tb_check's measures of input b against its stretch o (2.10.3: split out for tb_check_d)
+fn tb_metrics(b, o, r, bed) {
     tb_worst_env = 0;
     tb_worst_ms = 0;
     tb_worst_pre = 0;
-    var o = dhvani_time_stretch_opts(b, r, 2048, opts);
     var q = 1;
     while (q < 4) {
         var ia = tb_find(b, SR / 4 + q * (SR / 2), bed);
@@ -1042,6 +1043,20 @@ fn tb_check(b, r, opts, bed) {
     }
     return 0;
 }
+# the first difference of mono b: a 200 Hz bed falls to 0.014 of its level, noise bursts
+# keep theirs
+fn tb_diff(b) {
+    var sp = dhvani_buffer_samples(b);
+    var n = DhAudioBuffer_frames(b);
+    var v = dh_vec_zeros(n);
+    var i = 1;
+    while (i < n) { vec_set(v, i, f64_sub(vec_get(sp, i), vec_get(sp, i - 1))); i = i + 1; }
+    return dhvani_buffer_from_interleaved(v, 1, SR);
+}
+# tb_check over a steady bed, on the first differences (2.10.3): a transient now carries the
+# bed's phases on instead of resetting them, so the bed's phase at an attack is the stretch's,
+# not the input's, and where |bed + burst| first passes a level moves with it
+fn tb_check_d(b, r, opts) { return tb_metrics(tb_diff(b), tb_diff(dhvani_time_stretch_opts(b, r, 2048, opts)), r, 0); }
 var tb_n = tb_buf(SR * 2, 0, 0, 0);
 var tb_t = tb_buf(SR * 2, 1, 0, 0);
 var tb_r = 0;
@@ -1075,9 +1090,9 @@ assert(tb_near(tb_q, tb_qa / 2, 0) >= 0, "stretch 0.5: the last attack within 5 
 var tb_b = tb_buf(SR * 2, 0, 0.5, 0);
 var tb_bi = 0;
 while (tb_bi < 2) {
-    tb_check(tb_b, f64_add(1.5, f64_mul(0.5, f64_from(tb_bi))), DH_PV_OPT_TRANSIENTS, 0.5);
+    tb_check_d(tb_b, f64_add(1.5, f64_mul(0.5, f64_from(tb_bi))), DH_PV_OPT_TRANSIENTS);
     assert_flt(tb_worst_ms, 0.5, "noise bursts over a 200 Hz bed at 0.5, 1.5x and 2x: within 0.5 ms of the grid");
-    assert_flt(tb_worst_env, 0.25, "the envelope within 0.25");
+    assert_flt(tb_worst_env, 0.4, "the envelope (of the differences) within 0.4");
     assert_flt(tb_worst_pre, 0.05, "no pre-echo");
     tb_bi = tb_bi + 1;
 }
@@ -1214,6 +1229,9 @@ assert_eq(tb_lbad, 0, "transients on: every length round(frames x ratio), ratios
 # the detector: a steady tone and a vibrato chord give one transient (their own start), white
 # noise none; counted on a stretcher
 # the transients a 1.5x stretch of mono b takes
+# (2.10.3: the first frame may take a transient, so a signal that starts at sample 0 counts
+# its start; 2.10.1's one for the sine was the end, a hard cut, which frames after finish()
+# no longer take)
 fn tb_count(b) {
     var st = dhvani_stretcher_new(1, SR, 2048, DhAudioBuffer_frames(b));
     dhvani_stretcher_set_transients(st, 1);
@@ -1241,7 +1259,7 @@ while (tb_ci < SR * 2) {
     tb_ci = tb_ci + 1;
 }
 assert_eq(tb_count(dhvani_buffer_from_interleaved(tb_cv, 1, SR)), 1, "a chord with 5 Hz vibrato: one, its start");
-assert_eq(tb_count(noise_buf(SR * 2, 1, SR)), 0, "white noise: none");
+assert_eq(tb_count(noise_buf(SR * 2, 1, SR)), 1, "white noise: one, its start");
 assert_eq(tb_count(tb_n), 4, "the four noise bursts: four");
 # two equal channels stay equal, the lock on or off
 var tb_dv = dh_vec_zeros(SR * 2 * 2);
@@ -1576,6 +1594,12 @@ assert_flt(fm_ee, 0.000001, "the lifter keeps quefrencies 0 .. 8, half of 9, non
 assert_eq(dh_pv_formant_env(fm_sc, 256, dh_vec_data(dh_vec_zeros(129)), 10), 0, "a silent frame: 0");
 vec_set(fm_mr, 128, DH_POS_INF);
 assert_eq(dh_pv_formant_env(fm_sc, 256, dh_vec_data(fm_mr), 10), 0, "an infinite bin (Nyquist's): 0");
+vec_set(fm_mr, 128, 1.0);
+vec_set(fm_mr, 60, DH_NAN);
+assert_eq(dh_pv_formant_env(fm_sc, 256, dh_vec_data(fm_mr), 10), 0, "a NaN bin among finite ones: 0 (2.10.3)");
+var fm_tiny = dh_vec_zeros(129);
+vec_set(fm_tiny, 30, 0x0000000000000100);
+assert_eq(dh_pv_formant_env(fm_sc, 256, dh_vec_data(fm_tiny), 10), 0, "a floor that underflows to 0: 0 (2.10.3)");
 # the gain, on two rows of ones: bin k by e^(L(p k) - L(k)), L read between bins linearly, at
 # L(N/2) past N/2, held within 1/60 .. 60, 1 where it is not finite
 # the scratch real as L(k) = k^2 / 1000, rows of ones

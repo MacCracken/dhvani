@@ -132,6 +132,38 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.10.3 — the 2.10.x close-out sweep (A/B, no new rows)
+
+Every phase-vocoder frame's transforms now take real input (`dh_fft_real_fwd` / `_inv`: one
+complex transform of N/2 and a separating pass, 196 → 104 µs at 2048), and the transient
+engine was rebuilt (its detector scores against a frame a hop back, through a maximum filter,
+and keeps each frame's region frequencies and magnitudes). The A/B runs the vocoder rows,
+with two untouched controls, alone: the 2.10.2 bundle (the release) against 2.10.3's, six
+rounds alternating which goes first, at a load average of 2.6–4.1. Each cell is the minimum
+over the rounds; the last column is the median of the per-round ratios.
+
+| row | 2.10.2 | 2.10.3 | min ratio | median ratio |
+|-----|------:|------:|------:|------:|
+| `stretch 1s st 1.25x` | 138.58 ms | 93.69 ms | 0.676 | 0.695 |
+| `pitch 1s st +3 st` | 173.56 ms | 135.19 ms | 0.779 | 0.770 |
+| `rt pitch +3 st 512` | 1.773 ms | 1.382 ms | 0.779 | 0.783 |
+| `rt stretch 1.25 512` | 1.289 ms | 0.868 ms | 0.674 | 0.709 |
+| `stretch 1s st locked` | 138.27 ms | 93.11 ms | 0.673 | 0.692 |
+| `rt stretch lock 512` | 1.285 ms | 0.849 ms | 0.661 | 0.691 |
+| `stretch 1s st trans` | 142.32 ms | 100.04 ms | 0.703 | 0.717 |
+| `rt stretch trans 512` | 1.302 ms | 0.900 ms | 0.691 | 0.729 |
+| `pitch 1s st formants` | 273.62 ms | 188.28 ms | 0.688 | 0.707 |
+| `rt pitch formants` | 2.716 ms | 1.862 ms | 0.686 | 0.721 |
+| `mbcomp 3b st 512` (untouched) | 220.74 µs | 208.34 µs | 0.944 | 0.991 |
+| `denoise stereo 512` (untouched) | 439.53 µs | 440.12 µs | 1.001 | 0.995 |
+
+- **The vocoder is 22–33% faster**, every round: the transforms are about 40% of a frame's
+  work and now take half the time. The pitch rows gain less, as their sinc read-back is
+  unchanged.
+- **Transients on** cost 3.6% (real time) to 6.8% (offline) on steady input, against 0.4–2.4%
+  in 2.10.1: the detector's maximum filter and the frames' bookkeeping. **Formants on** cost
+  39% over the plain pitch shift (58% in 2.10.2), their two transforms now real too.
+
 ## 2.10.2 — formant preservation (A/B, two new rows)
 
 The engine's pump gained the formant step, behind `set_formants`. Off, the output is

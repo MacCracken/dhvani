@@ -2,14 +2,15 @@
 # the pitch read-back kernel. New in 2.4.0 (roadmap 2.4.x "Advanced DSP"). rust-old has no
 # time stretch or pitch shift, so there is no oracle; the design is
 # docs/decisions/008-phase-vocoder.md.
-# L2: deps error + simd + buffer + fft (dhvani_fft_in_place) + resample
+# L2: deps error + simd + buffer + fft (dh_fft_real_fwd / _inv, 2.10.3) + resample
 # (dhvani_resample_windowed_sinc).
 #
 # The entry points are in stretch_rt.cyr: the streaming engine (2.4.1) and, since 2.7.0, the
 # offline dhvani_time_stretch* / dhvani_pitch_shift* calls, which run a buffer through that
 # engine. This file is what both run per frame and per output sample. The method:
 #
-# Time stretch, per channel (channels are independent):
+# Time stretch, per channel (the channels' phases each alone, unless locked; with transients
+# on they share the frames' timing):
 #   - Analysis: periodic-Hann frames of N samples. Frame m reads the input at
 #     a_m = round(m * Hs / ratio), with the synthesis hop Hs = N/4 fixed, so the output
 #     length is exactly round(frames * ratio) and the average ratio is exact.
@@ -56,6 +57,10 @@ var DH_PV_ONSET_ZERO = 0x3E45798EE2308C3A;   # 1e-8
 var DH_PV_ONSET_RISE = 0x3FF699C0F7E86E10;   # 10^0.15
 var DH_PV_ONSET_MIN = 0x3FD6666666666666;    # 0.35
 var DH_PV_ONSET_GROW = 0x3FF199999999999A;   # 1.1
+# a rise is measured against the largest of the bins around it in the frame compared with,
+# as far as a partial gliding at RISE_SLOPE Hz a second moves between them (2.10.3, Boeck and
+# Widmer's SuperFlux maximum filter): a vibrato's partial moving into new bins is not new
+var DH_PV_RISE_SLOPE = 3000.0;
 # formant preservation (2.10.2, Rubber Band R3's envelope): the cepstrum keeps quefrencies
 # under 1 / FORMANT_HZ seconds, so the harmonics of a pitch up to 650 Hz fall outside it;
 # the log magnitudes are floored FORMANT_FLOOR under the frame's loudest bin; a bin's gain
@@ -66,9 +71,15 @@ var DH_PV_FORMANT_LIM = 0x4010609BDC65328B;     # ln 60
 
 # mag / phase_cur: one row of N/2 + 1 per channel (2.10.0: the channel lock needs every
 # channel's analysis at once); cmag: the channels' magnitudes summed, where the lock finds
-# its peaks; peak_ref: the channel each peak takes its phase advance from
+# its peaks; peak_ref: the channel each peak takes its phase advance from. With transients
+# on (2.10.3): wfreq, per channel, the frequency (radians a sample) each bin's region went at
+# in the last frame, and mprev its magnitudes; peak_w, each peak's frequency this frame; rw,
+# the half-width of the rise test against mprev (dh_pv_rise_width).
 #derive(accessors)
-struct DhPvScratch { window; real; imag; phase_in; phase_out; mag; phase_cur; peaks; peak_psi; cmag; peak_ref; }
+struct DhPvScratch {
+    window; real; imag; phase_in; phase_out; mag; phase_cur; peaks; peak_psi; cmag; peak_ref;
+    wfreq; mprev; peak_w; rw;
+}
 
 # the factor range both entry points accept: 0.25 .. 4 (two octaves either way)
 #must_use
@@ -124,6 +135,10 @@ fn dh_pv_scratch_new(n, ch) {
     DhPvScratch_set_peak_psi(sc, dh_vec_zeros(n / 2 + 1));
     DhPvScratch_set_cmag(sc, dh_vec_zeros(n / 2 + 1));
     DhPvScratch_set_peak_ref(sc, dh_vec_zeros(n / 2 + 1));
+    DhPvScratch_set_wfreq(sc, dh_vec_zeros(ch * (n / 2 + 1)));
+    DhPvScratch_set_mprev(sc, dh_vec_zeros(ch * (n / 2 + 1)));
+    DhPvScratch_set_peak_w(sc, dh_vec_zeros(n / 2 + 1));
+    DhPvScratch_set_rw(sc, 1);
     return sc;
 }
 
@@ -154,12 +169,21 @@ fn dh_pv_region_end(mp, p, q) {
 # psp (the previous frame's synthesis phases) -> this frame's, with identity phase locking,
 # for channel c alone. Reads row c of mag / phase_cur (this frame) and php (the previous
 # frame's analysis phases); ha is the analysis hop into this frame (>= 1). php / psp are
-# channel c's phase rows (nb).
-fn dh_pv_lock(sc, nb, c, ha, hs, bin_w, php, psp) {
+# channel c's phase rows (nb). md (2.10.3) is the transient mode, 0 with transients off:
+#   1  also keep the frame's bookkeeping: each bin's region frequency (wfreq);
+#   2  a transient's frame: a region whose peak rose since the last frame
+#      (dh_pv_peak_rose) keeps its analysis phases, the rest goes on at the frequency the
+#      last frame gave it (the frame moved, so its hop from the last is no measure of it);
+#   3  a held frame: a region whose peak rose keeps its analysis phases, the rest as 1.
+# With md 0 the arithmetic is 2.10.2's, bit for bit.
+fn dh_pv_lock(sc, nb, c, ha, hs, bin_w, php, psp, md) {
     var magp = dh_vec_data(DhPvScratch_mag(sc)) + c * nb * 8;
     var curp = dh_vec_data(DhPvScratch_phase_cur(sc)) + c * nb * 8;
     var pkp = dh_vec_data(DhPvScratch_peaks(sc));
     var ppp = dh_vec_data(DhPvScratch_peak_psi(sc));
+    var pwp = dh_vec_data(DhPvScratch_peak_w(sc));
+    var wfp = dh_vec_data(DhPvScratch_wfreq(sc)) + c * nb * 8;
+    var mpp = dh_vec_data(DhPvScratch_mprev(sc)) + c * nb * 8;
     var step = f64_div(f64_from(hs), f64_from(ha));
     # peaks: strictly above the left neighbour, at least the right one (one bin per plateau)
     var np = 0;
@@ -167,10 +191,26 @@ fn dh_pv_lock(sc, nb, c, ha, hs, bin_w, php, psp) {
     while (k < nb) {
         if (dh_pv_is_peak(magp, k, nb) == 1) {
             store64(pkp + np * 8, k);
-            # the peak's own phase, propagated at its measured frequency
-            var expect = f64_mul(f64_mul(bin_w, f64_from(k)), f64_from(ha));
-            var dev = dh_pv_wrap(f64_sub(f64_sub(load64(curp + k * 8), load64(php + k * 8)), expect));
-            store64(ppp + np * 8, dh_pv_wrap(f64_add(load64(psp + k * 8), f64_mul(f64_add(expect, dev), step))));
+            var psi = 0;
+            var w = 0;
+            if (md == 2) {
+                w = load64(wfp + k * 8);
+                psi = dh_pv_wrap(f64_add(load64(psp + k * 8), f64_mul(w, f64_from(hs))));
+            } else {
+                # the peak's own phase, propagated at its measured frequency
+                var expect = f64_mul(f64_mul(bin_w, f64_from(k)), f64_from(ha));
+                var dev = dh_pv_wrap(f64_sub(f64_sub(load64(curp + k * 8), load64(php + k * 8)), expect));
+                psi = dh_pv_wrap(f64_add(load64(psp + k * 8), f64_mul(f64_add(expect, dev), step)));
+                if (md != 0) { w = f64_div(f64_add(expect, dev), f64_from(ha)); }
+            }
+            if (md >= 2) {
+                if (dh_pv_peak_rose(sc, magp, mpp, k, nb) == 1) {
+                    psi = load64(curp + k * 8);
+                    w = f64_mul(bin_w, f64_from(k));
+                }
+            }
+            store64(ppp + np * 8, psi);
+            store64(pwp + np * 8, w);
             np = np + 1;
         }
         k = k + 1;
@@ -178,7 +218,11 @@ fn dh_pv_lock(sc, nb, c, ha, hs, bin_w, php, psp) {
     if (np == 0) {
         # a silent frame: nothing to lock to, keep the analysis phases
         k = 0;
-        while (k < nb) { store64(psp + k * 8, load64(curp + k * 8)); k = k + 1; }
+        while (k < nb) {
+            store64(psp + k * 8, load64(curp + k * 8));
+            if (md != 0) { store64(wfp + k * 8, f64_mul(bin_w, f64_from(k))); }
+            k = k + 1;
+        }
         return 0;
     }
     # each bin follows the peak of its region; a region ends at the lowest bin between peaks
@@ -190,9 +234,11 @@ fn dh_pv_lock(sc, nb, c, ha, hs, bin_w, php, psp) {
         if (i < np - 1) { hi = dh_pv_region_end(magp, p, load64(pkp + (i + 1) * 8)); }
         var psi_p = load64(ppp + i * 8);
         var phi_p = load64(curp + p * 8);
+        var w_p = load64(pwp + i * 8);
         k = lo;
         while (k < hi) {
             store64(psp + k * 8, dh_pv_wrap(f64_add(psi_p, f64_sub(load64(curp + k * 8), phi_p))));
+            if (md != 0) { store64(wfp + k * 8, w_p); }
             k = k + 1;
         }
         lo = hi;
@@ -207,7 +253,8 @@ fn dh_pv_analyze(sc, nw, c) {
     var nb = nw / 2 + 1;
     var rp = dh_vec_data(DhPvScratch_real(sc));
     var ip = dh_vec_data(DhPvScratch_imag(sc));
-    dhvani_fft_in_place(DhPvScratch_real(sc), DhPvScratch_imag(sc));
+    # a real frame: the real-input transform, half the butterflies (2.10.3)
+    dh_fft_real_fwd(rp, ip, nw);
     var magp = dh_vec_data(DhPvScratch_mag(sc)) + c * nb * 8;
     var curp = dh_vec_data(DhPvScratch_phase_cur(sc)) + c * nb * 8;
     var k = 0;
@@ -221,11 +268,17 @@ fn dh_pv_analyze(sc, nw, c) {
     return 0;
 }
 
-# a stream's first frame keeps its analysis phases: row c of phase_cur into psp
-fn dh_pv_keep_first(sc, nb, c, psp) {
+# a stream's first frame keeps its analysis phases: row c of phase_cur into psp. With a
+# transient mode md (dh_pv_lock), each bin's frequency for the next frame is its own centre.
+fn dh_pv_keep_first(sc, nb, c, psp, md, bin_w) {
     var curp = dh_vec_data(DhPvScratch_phase_cur(sc)) + c * nb * 8;
+    var wfp = dh_vec_data(DhPvScratch_wfreq(sc)) + c * nb * 8;
     var k = 0;
-    while (k < nb) { store64(psp + k * 8, load64(curp + k * 8)); k = k + 1; }
+    while (k < nb) {
+        store64(psp + k * 8, load64(curp + k * 8));
+        if (md != 0) { store64(wfp + k * 8, f64_mul(bin_w, f64_from(k))); }
+        k = k + 1;
+    }
     return 0;
 }
 
@@ -258,27 +311,17 @@ fn dh_pv_resynth(sc, nw, c, psp) {
     var ip = dh_vec_data(im);
     var inv_n = f64_div(1.0, f64_from(nw));
     var magp = dh_vec_data(DhPvScratch_mag(sc)) + c * nb * 8;
-    # the synthesis spectrum: magnitudes at the new phases, mirrored into N/2+1..N-1
+    # the synthesis spectrum, bins 0 .. N/2: magnitudes at the new phases; the real-input
+    # inverse transform (2.10.3) gives N times the frame, as the conjugation trick did
     var k = 0;
     while (k < nb) {
         var mag = load64(magp + k * 8);
         var out_ph = load64(psp + k * 8);
-        var yr = f64_mul(mag, f64_cos(out_ph));
-        var yi = f64_mul(mag, f64_sin(out_ph));
-        if (k == 0) { yi = 0; }
-        if (k == half) { yi = 0; }
-        store64(rp + k * 8, yr);
-        # inverse transform by conjugation: IFFT(X) = conj(FFT(conj(X))) / N
-        store64(ip + k * 8, f64_neg(yi));
-        if (k > 0) {
-            if (k < half) {
-                store64(rp + (nw - k) * 8, yr);
-                store64(ip + (nw - k) * 8, yi);
-            }
-        }
+        store64(rp + k * 8, f64_mul(mag, f64_cos(out_ph)));
+        store64(ip + k * 8, f64_mul(mag, f64_sin(out_ph)));
         k = k + 1;
     }
-    dhvani_fft_in_place(re, im);
+    dh_fft_real_inv(rp, ip, nw);
     # synthesis window, in place: real now holds the frame to overlap-add
     var i = 0;
     while (i < nw) {
@@ -317,14 +360,19 @@ fn dh_pv_sum_mags(sc, nb, ch) {
 # keeps its magnitudes and the phase differences between channels are the input's, bin
 # for bin: every channel's spectrum is the analysis one turned by the same angle, and a
 # linear relation between channels (a mono downmix, mid and side) holds in the output.
-# With one channel it is dh_pv_lock, bit for bit.
-fn dh_pv_lock_all(sc, nb, ch, ha, hs, bin_w, phb, psb) {
+# With one channel it is dh_pv_lock, bit for bit. md is dh_pv_lock's transient mode
+# (2.10.3), on the summed magnitudes: a region whose summed peak rose keeps every channel's
+# analysis phases (a rotation of 0), so the relation still holds.
+fn dh_pv_lock_all(sc, nb, ch, ha, hs, bin_w, phb, psb, md) {
     var magp = dh_vec_data(DhPvScratch_mag(sc));
     var curp = dh_vec_data(DhPvScratch_phase_cur(sc));
     var cmp = dh_vec_data(DhPvScratch_cmag(sc));
     var pkp = dh_vec_data(DhPvScratch_peaks(sc));
     var ppp = dh_vec_data(DhPvScratch_peak_psi(sc));
     var prp = dh_vec_data(DhPvScratch_peak_ref(sc));
+    var pwp = dh_vec_data(DhPvScratch_peak_w(sc));
+    var wfb = dh_vec_data(DhPvScratch_wfreq(sc));
+    var mpb = dh_vec_data(DhPvScratch_mprev(sc));
     var step = f64_div(f64_from(hs), f64_from(ha));
     var row = nb * 8;
     # peaks of the summed magnitudes, as dh_pv_lock finds them on one channel's
@@ -343,11 +391,27 @@ fn dh_pv_lock_all(sc, nb, ch, ha, hs, bin_w, phb, psb) {
             }
             store64(pkp + np * 8, k);
             store64(prp + np * 8, r);
-            # its phase, propagated at the reference's measured frequency
-            var expect = f64_mul(f64_mul(bin_w, f64_from(k)), f64_from(ha));
             var ro = r * row + k * 8;   # the reference row's slot for bin k
-            var dev = dh_pv_wrap(f64_sub(f64_sub(load64(curp + ro), load64(phb + ro)), expect));
-            store64(ppp + np * 8, dh_pv_wrap(f64_add(load64(psb + ro), f64_mul(f64_add(expect, dev), step))));
+            var psi = 0;
+            var w = 0;
+            if (md == 2) {
+                w = load64(wfb + ro);
+                psi = dh_pv_wrap(f64_add(load64(psb + ro), f64_mul(w, f64_from(hs))));
+            } else {
+                # its phase, propagated at the reference's measured frequency
+                var expect = f64_mul(f64_mul(bin_w, f64_from(k)), f64_from(ha));
+                var dev = dh_pv_wrap(f64_sub(f64_sub(load64(curp + ro), load64(phb + ro)), expect));
+                psi = dh_pv_wrap(f64_add(load64(psb + ro), f64_mul(f64_add(expect, dev), step)));
+                if (md != 0) { w = f64_div(f64_add(expect, dev), f64_from(ha)); }
+            }
+            if (md >= 2) {
+                if (dh_pv_sum_rose(sc, cmp, mpb, ch, k, nb) == 1) {
+                    psi = load64(curp + ro);
+                    w = f64_mul(bin_w, f64_from(k));
+                }
+            }
+            store64(ppp + np * 8, psi);
+            store64(pwp + np * 8, w);
             np = np + 1;
         }
         k = k + 1;
@@ -355,7 +419,7 @@ fn dh_pv_lock_all(sc, nb, ch, ha, hs, bin_w, phb, psb) {
     var c3 = 0;
     if (np == 0) {
         # a silent frame: nothing to lock to, keep the analysis phases
-        while (c3 < ch) { dh_pv_keep_first(sc, nb, c3, psb + c3 * row); c3 = c3 + 1; }
+        while (c3 < ch) { dh_pv_keep_first(sc, nb, c3, psb + c3 * row, md, bin_w); c3 = c3 + 1; }
         return 0;
     }
     # each bin follows the peak of its region; a region ends at the lowest summed magnitude
@@ -368,13 +432,16 @@ fn dh_pv_lock_all(sc, nb, ch, ha, hs, bin_w, phb, psb) {
         if (i < np - 1) { hi = dh_pv_region_end(cmp, p, load64(pkp + (i + 1) * 8)); }
         var psi_p = load64(ppp + i * 8);
         var phi_p = load64(curp + load64(prp + i * 8) * row + p * 8);
+        var w_p = load64(pwp + i * 8);
         c3 = 0;
         while (c3 < ch) {
             var crow = curp + c3 * row;
             var srow = psb + c3 * row;
+            var wrow = wfb + c3 * row;
             k = lo;
             while (k < hi) {
                 store64(srow + k * 8, dh_pv_wrap(f64_add(psi_p, f64_sub(load64(crow + k * 8), phi_p))));
+                if (md != 0) { store64(wrow + k * 8, w_p); }
                 k = k + 1;
             }
             c3 = c3 + 1;
@@ -390,22 +457,31 @@ fn dh_pv_lock_all(sc, nb, ch, ha, hs, bin_w, phb, psb) {
 # transient, 2.10.1) keeps every channel's analysis phases; otherwise the channels are
 # locked together (lock = 1, two or more channels: dh_pv_lock_all) or each locked alone
 # (dh_pv_lock). Then every channel's rows are stored (dh_pv_store). dh_pv_resynth then
-# makes each channel's frame. phb / psb are the channels' phase rows, nb apart.
-fn dh_pv_phase_step(sc, nw, ch, phb, psb, reset, ha, lock) {
+# makes each channel's frame. phb / psb are the channels' phase rows, nb apart. md is the
+# transient mode (2.10.3, dh_pv_lock; 0 with transients off); with md on, the frame's
+# magnitudes are kept (mprev) for the next frame's rise test.
+fn dh_pv_phase_step(sc, nw, ch, phb, psb, reset, ha, lock, md) {
     var nb = nw / 2 + 1;
     var row = nb * 8;
     var hs = nw / 4;
     var bin_w = f64_div(F64_TAU, f64_from(nw));
     var c = 0;
     if (reset == 1) {
-        while (c < ch) { dh_pv_keep_first(sc, nb, c, psb + c * row); c = c + 1; }
+        while (c < ch) { dh_pv_keep_first(sc, nb, c, psb + c * row, md, bin_w); c = c + 1; }
     } elif (ch > 1 && lock == 1) {
-        dh_pv_lock_all(sc, nb, ch, ha, hs, bin_w, phb, psb);
+        dh_pv_lock_all(sc, nb, ch, ha, hs, bin_w, phb, psb, md);
     } else {
-        while (c < ch) { dh_pv_lock(sc, nb, c, ha, hs, bin_w, phb + c * row, psb + c * row); c = c + 1; }
+        while (c < ch) { dh_pv_lock(sc, nb, c, ha, hs, bin_w, phb + c * row, psb + c * row, md); c = c + 1; }
     }
     c = 0;
     while (c < ch) { dh_pv_store(sc, nb, c, phb + c * row, psb + c * row); c = c + 1; }
+    # with transients on, this frame's magnitudes are the next one's to rise from
+    if (md != 0) {
+        var mp = dh_vec_data(DhPvScratch_mag(sc));
+        var pp = dh_vec_data(DhPvScratch_mprev(sc));
+        var k = 0;
+        while (k < ch * nb) { store64(pp + k * 8, load64(mp + k * 8)); k = k + 1; }
+    }
     return 0;
 }
 
@@ -419,16 +495,81 @@ fn dh_pv_rose(m, pm) {
     return 1;
 }
 
+# the half-width, in bins, of a rise test between frames dist input samples apart, at window
+# nw and rate sr (2.10.3): the bins a partial gliding at DH_PV_RISE_SLOPE Hz a second crosses,
+# slope x dist x nw / sr^2, rounded up; at least 1, at most nw / 16
+#must_use
+fn dh_pv_rise_width(dist, nw, sr) {
+    var fs = f64_from(sr);
+    var x = f64_div(f64_mul(f64_mul(DH_PV_RISE_SLOPE, f64_abs(f64_from(dist))), f64_from(nw)), f64_mul(fs, fs));
+    var cap = nw / 16;
+    if (f64_lt(x, f64_from(cap)) == 0) { return cap; }
+    var w = f64_to(f64_ceil(x));
+    if (w < 1) { w = 1; }
+    return w;
+}
+
+# the largest of the w bins either side of bin k (and k) of the row at pp (nb bins), or 0
+# with no row (pp 0)
+#must_use
+fn dh_pv_row_max(pp, k, nb, w) {
+    if (pp == 0) { return 0; }
+    var lo = k - w;
+    if (lo < 0) { lo = 0; }
+    var hi = k + w;
+    if (hi > nb - 1) { hi = nb - 1; }
+    var mx = load64(pp + lo * 8);
+    var j = lo + 1;
+    while (j <= hi) {
+        if (f64_gt(load64(pp + j * 8), mx) == 1) { mx = load64(pp + j * 8); }
+        j = j + 1;
+    }
+    return mx;
+}
+
+# 1 iff bin k of the magnitudes at mp (nb bins) rose since the last frame's, pp (2.10.3): by
+# dh_pv_rose over the largest of the last frame's bins within the scratch's rw (a glide is
+# not a rise). The bins whose region a transient resets.
+#must_use
+fn dh_pv_peak_rose(sc, mp, pp, k, nb) {
+    return dh_pv_rose(load64(mp + k * 8), dh_pv_row_max(pp, k, nb, DhPvScratch_rw(sc)));
+}
+
+# 1 iff bin k of the summed magnitudes at cmp rose since the last frame's, the sum of the ch
+# rows at mpb (nb apart), over the largest of the sums within rw: dh_pv_peak_rose for the
+# channel lock (2.10.3)
+#must_use
+fn dh_pv_sum_rose(sc, cmp, mpb, ch, k, nb) {
+    var w = DhPvScratch_rw(sc);
+    var lo = k - w;
+    if (lo < 0) { lo = 0; }
+    var hi = k + w;
+    if (hi > nb - 1) { hi = nb - 1; }
+    var mx = 0;
+    var j = lo;
+    while (j <= hi) {
+        var s = 0;
+        var c = 0;
+        while (c < ch) { s = f64_add(s, load64(mpb + (c * nb + j) * 8)); c = c + 1; }
+        if (f64_gt(s, mx) == 1) { mx = s; }
+        j = j + 1;
+    }
+    return dh_pv_rose(load64(cmp + k * 8), mx);
+}
+
 # The transient detector (2.10.1): the share of the summed magnitudes (dh_pv_sum_mags,
-# bins 1 .. N/2) that sits in bins that rose by 3 dB or more (dh_pv_rose) since the
-# previous frame's, prev (nb, updated here to this frame's); 0 when every bin is silent
-# (a bin at 1e-8 or under never rises). The risen bins are flagged (1, else 0) in the scratch peak_ref row, for
+# bins 1 .. N/2) that sits in bins that rose by 3 dB or more (dh_pv_rose) from the frame
+# compared with, prev (nb; 0 for none: everything rises from silence), each against the
+# largest of prev's bins within w (2.10.3, dh_pv_rise_width: a vibrato's partial gliding into
+# new bins rose 3 dB in them, and fired at large windows); 0 when every bin is silent (a bin
+# at 1e-8 or under never rises). A bin that is not finite counts as silent (2.10.3: it made
+# the share NaN). The risen bins are flagged (1, else 0) in the scratch peak_ref row, for
 # dh_pv_onset_offset. Rubber Band's real-time "percussive" curve counts the risen bins
 # instead; on a steady tone its far leakage bins, which swing with the tone's phase, made a
 # third of the count rise at random (25 false transients in 2 s of a 440 Hz sine), where
-# their magnitude makes no share (1, the tone's own start).
+# their magnitude makes no share.
 #must_use
-fn dh_pv_onset(sc, nb, prev) {
+fn dh_pv_onset(sc, nb, prev, w) {
     var cmp = dh_vec_data(DhPvScratch_cmag(sc));
     var flp = dh_vec_data(DhPvScratch_peak_ref(sc));
     var rise = 0;
@@ -437,11 +578,11 @@ fn dh_pv_onset(sc, nb, prev) {
     var k = 1;
     while (k < nb) {
         var m = load64(cmp + k * 8);
-        var up = dh_pv_rose(m, load64(prev + k * 8));
+        if (dhvani_is_finite(m) == 0) { m = 0; }
+        var up = dh_pv_rose(m, dh_pv_row_max(prev, k, nb, w));
         live = f64_add(live, m);
         if (up == 1) { rise = f64_add(rise, m); }
         store64(flp + k * 8, up);
-        store64(prev + k * 8, m);
         k = k + 1;
     }
     if (f64_gt(live, 0) == 0) { return 0; }
@@ -526,17 +667,12 @@ fn dh_pv_onset_at(sc, nw, ch, prev) {
                 yr = f64_mul(load64(mrow + k * 8), f64_cos(load64(crow + k * 8)));
                 yi = f64_mul(load64(mrow + k * 8), f64_sin(load64(crow + k * 8)));
             }
-            if (k == half) { yi = 0; }
-            # inverse transform by conjugation, as dh_pv_resynth; only the real part is used
+            # the real-input inverse, as dh_pv_resynth (N times the frame)
             store64(rp + k * 8, yr);
-            store64(ip + k * 8, f64_neg(yi));
-            if (k > 0 && k < half) {
-                store64(rp + (nw - k) * 8, yr);
-                store64(ip + (nw - k) * 8, yi);
-            }
+            store64(ip + k * 8, yi);
             k = k + 1;
         }
-        dhvani_fft_in_place(re, im);
+        dh_fft_real_inv(rp, ip, nw);
         var i = 0;
         while (i < nw) {
             var x = load64(rp + i * 8);
@@ -607,8 +743,10 @@ fn dh_pv_formant_lift(sr, nw) {
 # forward transform is the inverse times N: the cepstrum), the first `lift` coefficients
 # either side kept (the last at half weight, as Rubber Band) and transformed back. Floored
 # 1e-8 under the loudest bin, so that a level change moves the whole envelope and nothing
-# else. 0 when the frame is silent or its loudest bin is not finite (real then holds no
-# envelope), else 1. Overwrites the scratch real / imag.
+# else. 0 when the frame is silent, a bin is not finite, or the floor is too small to hold
+# (under 1e-308 x 1e8; real then holds no envelope), else 1 (2.10.3: a NaN bin among finite
+# ones, or a zero bin under a floor that underflowed, gave 1 and an envelope of NaN, which
+# only the gain's fallback kept out). Overwrites the scratch real / imag.
 #must_use
 fn dh_pv_formant_env(sc, nw, mp, lift) {
     var half = nw / 2;
@@ -620,12 +758,12 @@ fn dh_pv_formant_env(sc, nw, mp, lift) {
     var k = 0;
     while (k <= half) {
         var m = load64(mp + k * 8);
+        if (dhvani_is_finite(m) == 0) { return 0; }
         if (f64_gt(m, mx) == 1) { mx = m; }
         k = k + 1;
     }
-    if (f64_gt(mx, 0) == 0) { return 0; }
-    if (dhvani_is_finite(mx) == 0) { return 0; }
     var fl = f64_mul(mx, DH_PV_FORMANT_FLOOR);
+    if (f64_gt(fl, 0) == 0) { return 0; }
     k = 0;
     while (k <= half) {
         var lm = f64_ln(f64_add(load64(mp + k * 8), fl));
@@ -633,25 +771,23 @@ fn dh_pv_formant_env(sc, nw, mp, lift) {
         if (k > 0 && k < half) { store64(rp + (nw - k) * 8, lm); }
         k = k + 1;
     }
-    var i = 0;
-    while (i < nw) { store64(ip + i * 8, 0); i = i + 1; }
-    dhvani_fft_in_place(re, im);
-    # the lifter, with the inverse transform's 1 / N: the coefficients past it are 0, and
-    # so is the imaginary part (rounding)
+    # the real-input transform (2.10.3) gives bins 0 .. N/2 of the cepstrum, times N
+    dh_fft_real_fwd(rp, ip, nw);
+    # the lifter, with the inverse transform's 1 / N, mirrored back to N (the transform's
+    # upper half holds its working input) with the coefficients past it 0
     var inv = f64_div(1.0, f64_from(nw));
-    i = 0;
-    while (i < nw) { store64(ip + i * 8, 0); i = i + 1; }
-    i = lift;
+    var i = lift;
     while (i <= nw - lift) { store64(rp + i * 8, 0); i = i + 1; }
     i = 0;
     while (i < lift) {
         var w = inv;
         if (i == lift - 1) { w = f64_mul(inv, F64_HALF); }
-        store64(rp + i * 8, f64_mul(load64(rp + i * 8), w));
-        if (i > 0) { store64(rp + (nw - i) * 8, f64_mul(load64(rp + (nw - i) * 8), w)); }
+        var cv = f64_mul(load64(rp + i * 8), w);
+        store64(rp + i * 8, cv);
+        if (i > 0) { store64(rp + (nw - i) * 8, cv); }
         i = i + 1;
     }
-    dhvani_fft_in_place(re, im);
+    dh_fft_real_fwd(rp, ip, nw);
     return 1;
 }
 

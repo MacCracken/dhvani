@@ -128,6 +128,122 @@ assert_eq(dhvani_fft_spectrum(tiny, 0x4000000000000001), 0, "non-pow2 > 2^62 -> 
 assert_eq(dhvani_fft_spectrum(tiny, DH_MAX_FFT + 1), 0, "DH_MAX_FFT + 1 -> 0");
 assert(dhvani_fft_spectrum(tiny, 16) != 0, "small window still ok");
 
+# ---- real_transforms_2_10_3 ----
+# The real-input transforms (2.10.3, not in rust-old): n real points through one complex
+# transform of n / 2. The reference is dhvani_fft_in_place on the same input with a zero
+# imaginary part; the inverse must give back n times the input.
+test_group("real_transforms_2_10_3");
+# the largest |real fwd - complex fft| over bins 0 .. n / 2, over the largest |X|, for an
+# n-point pseudo-random input; -1 if a transform refused
+fn rt_fwd_err(n, seed) {
+    var st = vec_new(); vec_push(st, seed);
+    var x = dh_vec_zeros(n);
+    var i = 0;
+    while (i < n) { vec_set(x, i, lcg_next(st)); i = i + 1; }
+    var cr = dh_vec_copy(x);
+    var ci = dh_vec_zeros(n);
+    if (dhvani_fft_in_place(cr, ci) != 1) { return f64_neg(1.0); }
+    var rr = dh_vec_copy(x);
+    var ri = dh_vec_zeros(n);
+    if (dh_fft_real_fwd(dh_vec_data(rr), dh_vec_data(ri), n) != 1) { return f64_neg(1.0); }
+    var mx = 0;
+    var e = 0;
+    var k = 0;
+    while (k <= n / 2) {
+        var a = f64_hypot(vec_get(cr, k), vec_get(ci, k));
+        if (f64_gt(a, mx) == 1) { mx = a; }
+        var d = f64_hypot(f64_sub(vec_get(cr, k), vec_get(rr, k)), f64_sub(vec_get(ci, k), vec_get(ri, k)));
+        if (f64_gt(d, e) == 1) { e = d; }
+        k = k + 1;
+    }
+    if (vec_get(ri, 0) != 0) { return f64_neg(1.0); }
+    if (vec_get(ri, n / 2) != 0) { return f64_neg(1.0); }
+    return f64_div(e, mx);
+}
+# the largest |inv(fwd(x)) - n x| over the largest |n x|, for an n-point input
+fn rt_round_err(n, seed) {
+    var st = vec_new(); vec_push(st, seed);
+    var x = dh_vec_zeros(n);
+    var i = 0;
+    while (i < n) { vec_set(x, i, lcg_next(st)); i = i + 1; }
+    var rr = dh_vec_copy(x);
+    var ri = dh_vec_zeros(n);
+    if (dh_fft_real_fwd(dh_vec_data(rr), dh_vec_data(ri), n) != 1) { return f64_neg(1.0); }
+    if (dh_fft_real_inv(dh_vec_data(rr), dh_vec_data(ri), n) != 1) { return f64_neg(1.0); }
+    var nf = f64_from(n);
+    var mx = 0;
+    var e = 0;
+    i = 0;
+    while (i < n) {
+        var w = f64_mul(nf, vec_get(x, i));
+        if (f64_gt(f64_abs(w), mx) == 1) { mx = f64_abs(w); }
+        var d = f64_abs(f64_sub(vec_get(rr, i), w));
+        if (f64_gt(d, e) == 1) { e = d; }
+        i = i + 1;
+    }
+    return f64_div(e, mx);
+}
+var rt_ok_f = 1;
+var rt_ok_i = 1;
+var rt_n = 4;
+while (rt_n <= 65536) {
+    var rt_fe = rt_fwd_err(rt_n, rt_n + 3);
+    if (f64_lt(rt_fe, 0) == 1) { rt_ok_f = 0; }
+    if (f64_gt(rt_fe, 0.000000000001) == 1) { rt_ok_f = 0; }
+    var rt_ie = rt_round_err(rt_n, rt_n + 11);
+    if (f64_lt(rt_ie, 0) == 1) { rt_ok_i = 0; }
+    if (f64_gt(rt_ie, 0.000000000001) == 1) { rt_ok_i = 0; }
+    rt_n = rt_n << 1;
+}
+assert_eq(rt_ok_f, 1, "forward, n = 4 .. 65536: the complex FFT's bins 0 .. n / 2 to 1e-12, im[0] = im[n/2] = 0");
+assert_eq(rt_ok_i, 1, "inverse of forward: n x to 1e-12");
+# 4 points by hand: x = 1, 2, 3, 4 -> X = 10, -2 + 2i, -2
+var rt_r = dh_vec_zeros(4);
+var rt_i = dh_vec_zeros(4);
+vec_set(rt_r, 0, 1.0);
+vec_set(rt_r, 1, 2.0);
+vec_set(rt_r, 2, 3.0);
+vec_set(rt_r, 3, 4.0);
+assert_eq(dh_fft_real_fwd(dh_vec_data(rt_r), dh_vec_data(rt_i), 4), 1, "4 points: done");
+assert(f64_eq(vec_get(rt_r, 0), 10.0) == 1, "X[0] = 10");
+assert(near(vec_get(rt_r, 1), f64_neg(2.0), 0.000000000001) == 1, "X[1] = -2 + 2i: real");
+assert(near(vec_get(rt_i, 1), 2.0, 0.000000000001) == 1, "X[1]: imaginary");
+assert(f64_eq(vec_get(rt_r, 2), f64_neg(2.0)) == 1, "X[2] = -2");
+assert_eq(dh_fft_real_inv(dh_vec_data(rt_r), dh_vec_data(rt_i), 4), 1, "and back");
+assert(near(vec_get(rt_r, 3), 16.0, 0.000000000001) == 1, "4 x[3] = 16");
+# the inverse reads im[0] and im[n/2] as 0
+var rt_a = dh_vec_zeros(8);
+var rt_b = dh_vec_zeros(8);
+vec_set(rt_a, 0, 3.0);
+vec_set(rt_b, 0, 5.0);
+vec_set(rt_b, 4, 7.0);
+assert_eq(dh_fft_real_inv(dh_vec_data(rt_a), dh_vec_data(rt_b), 8), 1, "DC alone, junk in im[0] and im[4]");
+var rt_dc = 1;
+var rt_k = 0;
+while (rt_k < 8) { if (f64_eq(vec_get(rt_a, rt_k), 3.0) == 0) { rt_dc = 0; } rt_k = rt_k + 1; }
+assert_eq(rt_dc, 1, "a DC of 3 gives 8 x[t] = 3 everywhere");
+# refusals leave the input as it was
+var rt_z = dh_vec_zeros(8);
+vec_set(rt_z, 1, 1.0);
+assert_eq(dh_fft_real_prepare(2), 0, "n = 2: refused");
+assert_eq(dh_fft_real_prepare(12), 0, "n = 12: refused");
+assert_eq(dh_fft_real_prepare(131072), 0, "past the table cache: refused");
+assert_eq(dh_fft_real_fwd(dh_vec_data(rt_z), dh_vec_data(dh_vec_zeros(8)), 6), 0, "fwd, n = 6: refused");
+assert_eq(dh_fft_real_inv(dh_vec_data(rt_z), dh_vec_data(dh_vec_zeros(8)), 3), 0, "inv, n = 3: refused");
+assert(f64_eq(vec_get(rt_z, 1), 1.0) == 1, "and the input untouched");
+# prepared, neither allocates
+assert_eq(dh_fft_real_prepare(2048), 1, "2048: prepared");
+var rt_pr = dh_vec_zeros(2048);
+var rt_pi = dh_vec_zeros(2048);
+var rt_u = alloc_used();
+var rt_c = 0;
+while (rt_c < 10) {
+    dh_fft_real_fwd(dh_vec_data(rt_pr), dh_vec_data(rt_pi), 2048);
+    dh_fft_real_inv(dh_vec_data(rt_pr), dh_vec_data(rt_pi), 2048);
+    rt_c = rt_c + 1;
+}
+assert_eq(alloc_used() - rt_u, 0, "10 forward and inverse transforms of 2048: 0 bytes");
+
 var rc = assert_summary();
 syscall(60, rc);
 

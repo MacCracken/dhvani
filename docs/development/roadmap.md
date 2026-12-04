@@ -2,9 +2,8 @@
 
 > Open work only, in release order. What shipped is in [`CHANGELOG.md`](../../CHANGELOG.md):
 > the 2.4.x through 2.9.x lines are done (2.7.0 – 2.7.2 paid the debt; 2.8.3 closed the
-> live path and 2.9.5 the MIDI line, each with its sweep). In the vocoder line, 2.10.0 (the
-> stereo phase lock), 2.10.1 (transients) and 2.10.2 (formant preservation) are done, all
-> opt-in. Live state is in
+> live path, 2.9.5 the MIDI line and 2.10.3 the vocoder line, each with its sweep). Live
+> state is in
 > [`state.md`](state.md), per-module parity in
 > [`port-audit.md`](port-audit.md), and each module's decisions in
 > [`docs/decisions/`](../decisions/).
@@ -42,12 +41,6 @@
    - new formats, which no consumer has asked for.
 2. **Within a line, foundations before what builds on them.** Each line says which item
    waits on which.
-
-## 2.10.x — Phase-vocoder quality (ADRs 008, 009)
-
-- **2.10.3 — Close-out sweep.** Known going in: the onset of a slow attack is timed at its
-  first 16 samples holding a quarter of the peak energy, so a 150 Hz kick starts
-  (r − 1) × 0.9 ms late (ADR 009's 2.10.2 section).
 
 ## 2.11.x — Formats and spatial audio
 

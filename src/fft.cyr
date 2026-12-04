@@ -239,6 +239,131 @@ fn dhvani_fft_in_place_scalar(real, imag) {
     return 1;
 }
 
+# ---- real-input transforms (2.10.3; not a port) ----
+#
+# A real sequence of n points through one complex transform of n / 2: the even samples as
+# its real part, the odd as its imaginary part, then one pass that separates the two
+# halves' spectra (the inverse runs the same steps back). Half the butterflies of
+# dhvani_fft_in_place on a real input, which every phase-vocoder frame is. Raw storage: re
+# holds n slots, im at least n / 2 + 1. n is a power of two from 4 to DH_FFT_TW_CACHE_MAX;
+# allocation-free once dh_fft_real_prepare(n) has built the two tables it reads.
+
+# build the twiddle tables the real transforms of n points read (n / 2 for the butterflies,
+# n for the separating pass): 1, or 0 when n is not a power of two in 4 .. the cache's max
+# (n = 2 is refused by the table for 1)
+#must_use
+fn dh_fft_real_prepare(n) {
+    if (dh_is_pow2(n) == 0) { return 0; }
+    if (n > DH_FFT_TW_CACHE_MAX) { return 0; }
+    if (dh_fft_twiddles(n / 2) == 0) { return 0; }
+    if (dh_fft_twiddles(n) == 0) { return 0; }
+    return 1;
+}
+
+# the forward DFT of the n real samples in re[0 .. n): X[k] for k = 0 .. n / 2 into re[k],
+# im[k] (im[0] and im[n / 2] are 0; X[n - k] is conj(X[k])). 1, or 0 (nothing done) for an
+# n dh_fft_real_prepare refuses.
+fn dh_fft_real_fwd(re, im, n) {
+    if (dh_fft_real_prepare(n) == 0) { return 0; }
+    var m = n / 2;
+    var tw = dh_fft_twiddles(n);
+    var tws = tw + (n - 1) * 8;
+    # z[j] = x[2j] + i x[2j + 1], in place: slot j is written after slots 2j and 2j + 1 are
+    # read, and no earlier step wrote them
+    var j = 0;
+    while (j < m) {
+        store64(im + j * 8, load64(re + (2 * j + 1) * 8));
+        store64(re + j * 8, load64(re + 2 * j * 8));
+        j = j + 1;
+    }
+    dh_fft_bitrev(re, im, m);
+    dh_fft_stages(re, im, m, dh_fft_twiddles(m));
+    # the separating pass: with E = (Z[k] + conj(Z[m - k])) / 2 and O = (Z[k] - conj(Z[m - k]))
+    # / 2i, X[k] = E + W^k O and X[m - k] = conj(E - W^k O), W = e^(-2 pi i / n)
+    var z0r = load64(re);
+    var z0i = load64(im);
+    store64(re, f64_add(z0r, z0i));
+    store64(im, 0);
+    store64(re + m * 8, f64_sub(z0r, z0i));
+    store64(im + m * 8, 0);
+    var k = 1;
+    while (k <= m / 2) {
+        var ar = load64(re + k * 8);
+        var ai = load64(im + k * 8);
+        var br = load64(re + (m - k) * 8);
+        var bi = load64(im + (m - k) * 8);
+        var er = f64_mul(f64_add(ar, br), F64_HALF);
+        var ei = f64_mul(f64_sub(ai, bi), F64_HALF);
+        var qr = f64_mul(f64_add(ai, bi), F64_HALF);
+        var qi = f64_mul(f64_sub(br, ar), F64_HALF);
+        var c = load64(tw + (m - 1 + k) * 8);
+        var sn = load64(tws + (m - 1 + k) * 8);
+        var pr = f64_sub(f64_mul(c, qr), f64_mul(sn, qi));
+        var pi = f64_add(f64_mul(c, qi), f64_mul(sn, qr));
+        store64(re + k * 8, f64_add(er, pr));
+        store64(im + k * 8, f64_add(ei, pi));
+        if (k < m - k) {
+            store64(re + (m - k) * 8, f64_sub(er, pr));
+            store64(im + (m - k) * 8, f64_sub(pi, ei));
+        }
+        k = k + 1;
+    }
+    return 1;
+}
+
+# the inverse of dh_fft_real_fwd, times n: from X[k], k = 0 .. n / 2, in re[k], im[k] (a
+# real sequence's half spectrum; im[0] and im[n / 2] are read as 0), n x[t] for t = 0 .. n
+# into re[0 .. n), as the inverse transform by conjugation leaves it. 1, or 0 (nothing
+# done) for an n dh_fft_real_prepare refuses. im is overwritten.
+fn dh_fft_real_inv(re, im, n) {
+    if (dh_fft_real_prepare(n) == 0) { return 0; }
+    var m = n / 2;
+    var tw = dh_fft_twiddles(n);
+    var tws = tw + (n - 1) * 8;
+    # Z[k] = E + i O, with E = X[k] + conj(X[m - k]) and O = (X[k] - conj(X[m - k])) conj(W^k)
+    # (twice the half-size spectra, which with the transform's m makes n); conjugated, so
+    # that the forward butterflies run the inverse
+    var x0 = load64(re);
+    var xm = load64(re + m * 8);
+    store64(re, f64_add(x0, xm));
+    store64(im, f64_neg(f64_sub(x0, xm)));
+    var k = 1;
+    while (k <= m / 2) {
+        var ar = load64(re + k * 8);
+        var ai = load64(im + k * 8);
+        var br = load64(re + (m - k) * 8);
+        var bi = load64(im + (m - k) * 8);
+        var er = f64_add(ar, br);
+        var ei = f64_sub(ai, bi);
+        var dr = f64_sub(ar, br);
+        var di = f64_add(ai, bi);
+        var c = load64(tw + (m - 1 + k) * 8);
+        var sn = load64(tws + (m - 1 + k) * 8);
+        var qr = f64_add(f64_mul(dr, c), f64_mul(di, sn));
+        var qi = f64_sub(f64_mul(di, c), f64_mul(dr, sn));
+        store64(re + k * 8, f64_sub(er, qi));
+        store64(im + k * 8, f64_neg(f64_add(ei, qr)));
+        if (k < m - k) {
+            store64(re + (m - k) * 8, f64_add(er, qi));
+            store64(im + (m - k) * 8, f64_neg(f64_sub(qr, ei)));
+        }
+        k = k + 1;
+    }
+    dh_fft_bitrev(re, im, m);
+    dh_fft_stages(re, im, m, dh_fft_twiddles(m));
+    # the transform of the conjugate is n conj(z): z's real part is the even samples, its
+    # imaginary part the odd; spread back from the top so no slot is read after it is written
+    var j = m - 1;
+    while (j >= 0) {
+        var xo = f64_neg(load64(im + j * 8));
+        var xe = load64(re + j * 8);
+        store64(re + (2 * j + 1) * 8, xo);
+        store64(re + 2 * j * 8, xe);
+        j = j - 1;
+    }
+    return 1;
+}
+
 # spectrum_fft(buf, window_size) -- Hann-windowed radix-2 FFT magnitude
 # spectrum; window_size rounded DOWN to a power of two (>=2). 0 on error:
 # empty buffer, zero channels, or window_size > DH_MAX_FFT.

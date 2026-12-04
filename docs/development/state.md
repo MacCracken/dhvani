@@ -5,6 +5,24 @@
 
 ## Version
 
+**2.10.3** — **The 2.10.x close-out sweep** (ADRs 008, 009 amended), the last release of the
+2.10.x phase-vocoder line.
+- **Four audits** of the line: the lock and formants sound (doc wording aside); 2.10.1's
+  transients sound only where its tests looked. Five P-1s fixed: an endless re-take of one
+  attack (silence, offline 0), debts never paid back, attacks off the grid by up to 25 ms,
+  the input's end lost after `finish()`, and a reset of every bin that dipped steady tones
+  by up to 18 dB.
+- **Transients rebuilt** (a user decision, 2026-12-03): the gap between attacks; the move
+  counts the deviation; moves up to 1.5 windows back, holds while the frames hold the
+  attack; every move and setting change re-plans the payback; only the regions that rose
+  are reset, the rest carry on; the detector scores against a frame a hop back with a
+  SuperFlux maximum filter (no false transients on noise or a 3% vibrato at 512–8192).
+- **Real-input transforms** (a user decision, 2026-12-03): every frame's transforms at half
+  the butterflies; the output moves by rounding only (−257 dB). The vocoder is
+  22–33% faster than 2.10.2.
+- +76 assertions; every sweep check fails on 2.10.2. 63 mutants: 58 caught, 4 equivalent, 1
+  redundant check removed.
+
 **2.10.2** — **Formant preservation for pitch shift** (ADRs 008, 009 amended), the third
 release of the 2.10.x phase-vocoder line.
 - **Each frame's bin k scaled by A(p · k) / A(k)** before the read-back moves it to p · k,
@@ -49,8 +67,8 @@ of the 2.10.x phase-vocoder line.
 of the 2.10.x phase-vocoder line.
 - **The lock:** the regions found once on the channels' summed magnitudes, each peak
   propagated from the channel loudest there, every channel's bins given that rotation.
-  Any mix of the output's channels (a mono downmix) is that mix of the input processed,
-  to −310 dB; unlocked it can be +2 dB off where the channels' partials overlap.
+  A channel that is a mix of the others comes out as that mix of their outputs, to
+  −310 dB (2.10.3: this said the output's mix was the input's mix processed); unlocked it can be +2 dB off where the channels' partials overlap.
 - **Off by default** (a user decision, 2026-12-03): the lock mangles a channel's partial
   within ~3 bins of a louder one in another channel (452 Hz beside 440 Hz: −18 dB).
   `dhvani_stretcher_set_channel_lock`, `dhvani_time_stretch_locked_win` and
@@ -609,6 +627,10 @@ externalized from the dist like the Wave F siblings; stdlib gained only `hashmap
 (the dictionary `map_*`) — not `mmap`/`bayan` (unreachable, DCE-prune). Parity `tests/g2p.tcyr` (14 one-for-one) +
 `tests/bundle_g2p.tcyr`. **Full CI suite: 1692 assertions across 64 top-level
 suites, all green on 6.4.12** (+ `tests/hw/device.tcyr`, HW-gated, excluded from CI).
+**As of 2.10.3: 81 suites green on 6.7.18**: 6,342 assertions headless (the CI shape).
+- New since 2.10.2, +76: stretch_rt +55 (245, `sweep_2_10_3`), stretch +2 (246), fft +19
+  (38, `real_transforms_2_10_3`).
+
 **As of 2.10.2: 81 suites green on 6.7.18**: 6,266 assertions headless (the CI shape).
 - New since 2.10.1, +68, in `formants_2_10_2` groups: stretch +49 (244),
   stretch_rt +19 (190).
@@ -763,8 +785,8 @@ Per-module parity ledger + conventions: [`port-audit.md`](port-audit.md).
 
 One `tests/<module>.tcyr` per ported module, each Rust `#[test]` ported one-for-one
 (serde round-trip + Display tests dropped), plus the integration / dsp-reference /
-proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **81 suites, 6,266
-assertions headless** (6,198 at 2.10.1, 6,074 at 2.10.0, 6,031 at 2.9.5, 5,806 at 2.9.4, 5,531 at 2.9.3, 5,383 at 2.9.2, 5,307 at 2.9.1, 5,062 at 2.9.0, 4,839 at 2.8.3, 4,634 at 2.8.2, 4,523 at 2.8.1, 4,372 at 2.8.0, 4,306 at 2.7.2, 4,165 at 2.7.1, 4,153 at 2.7.0, 4,137 at 2.6.3, 4,005 at 2.6.2, 3,911 at 2.6.1, 3,809 at 2.6.0, 3,715 at 2.5.3, 3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
+proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **81 suites, 6,342
+assertions headless** (6,266 at 2.10.2, 6,198 at 2.10.1, 6,074 at 2.10.0, 6,031 at 2.9.5, 5,806 at 2.9.4, 5,531 at 2.9.3, 5,383 at 2.9.2, 5,307 at 2.9.1, 5,062 at 2.9.0, 4,839 at 2.8.3, 4,634 at 2.8.2, 4,523 at 2.8.1, 4,372 at 2.8.0, 4,306 at 2.7.2, 4,165 at 2.7.1, 4,153 at 2.7.0, 4,137 at 2.6.3, 4,005 at 2.6.2, 3,911 at 2.6.1, 3,809 at 2.6.0, 3,715 at 2.5.3, 3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
 tests, dropped while only the scalar path existed, are ported since 2.3.2.
 
 ## Next
@@ -792,8 +814,9 @@ messages on UMP, and 2.9.3 added SysEx content (the Mixed Data Set, the universa
 catalogue, device inquiry), and 2.9.4 added MIDI-CI (discovery, profile configuration, the
 MPE Profile). 2.9.5 closed the line with its sweep. 2.10.0, the opt-in stereo phase lock,
 opened the 2.10.x vocoder line, 2.10.1 added transients (detection, phase reset and a
-ratio-1 hold, opt-in), and 2.10.2 formant preservation (opt-in). Next is **2.10.3, the
-close-out sweep** of the line.
+ratio-1 hold, opt-in), and 2.10.2 formant preservation (opt-in). 2.10.3 closed the line
+with its sweep, which rebuilt the transients and moved the vocoder to real-input
+transforms. Next is **2.11.0, DSD over PCM (DoP)**, which opens the formats line.
 
 Waiting on something outside dhvani (2.x.x):
 - `voice_synth/bhava_bridge`, until bhava ports;
