@@ -1,0 +1,377 @@
+# dop.cyr -- DSD over PCM (DoP): DSD packed in 24-bit PCM frames with the DoP marker bytes,
+# for DACs that take it. New in 2.11.0; rust-old has no DSD code, so there is no oracle. The
+# reference is the DoP open standard, version 1.1 (2012-03-30, dsd-guide.com): section 2
+# (the 24-bit frame), section 3 (128FS and beyond) and section 4 (the receiver). MPD's
+# DsdToDop (src/pcm/Dop.cxx) and squeezelite's dop.c and dsd.c are the cross-checks.
+# Design: docs/decisions/021-dop.md.
+#
+# The frame (section 2). Each PCM word is 24 bits. The top 8 are the marker: 0x05 and 0xFA in
+# turn, frame by frame, the same on every channel of a frame. The low 16 are 16 DSD bits of
+# that word's channel, the oldest in bit 15. 16 DSD bits a word make the PCM rate the DSD
+# rate / 16: DSD64 (2.8224 MHz) is 176.4 kHz, DSD128 352.8 kHz.
+#
+# Two methods:
+# - DH_DOP_STD: one PCM channel per DSD channel, markers 0x05 / 0xFA, PCM rate = DSD rate / 16.
+#   Section 2, and section 3's first solution for 128FS and up (only the rate rises).
+# - DH_DOP_PAIR: section 3's second solution, for links that stop at 176.4 kHz. Two PCM
+#   channels per DSD channel (DSD channel c in PCM channels 2c and 2c + 1, the lower holding
+#   the 16 older bits), markers 0x06 / 0xF9, PCM rate = DSD rate / 32.
+#
+# DSD bytes are MSB-first (the oldest bit in bit 7), one byte per channel, interleaved: the
+# DSDIFF and ALSA DSD_U8 layout. A DSF file's LSB-first, block-per-channel data is its
+# reader's to undo.
+#
+# PCM containers, (bit_depth, bytes), little-endian, named as the device layer names them:
+# - (24, 3) packed, as a 24-bit WAV or FLAC file stores it;
+# - (24, 4) ALSA S24_LE: the 24 bits in the low three bytes, the top byte their sign;
+# - (32, 4) ALSA S32_LE: the 24 bits in the top three bytes, the low byte 0.
+# The words are integers and never pass through a float: any gain, dither, mixing or
+# resampling of a DoP stream destroys it.
+
+var DH_DOP_STD = 1;     # markers 0x05 / 0xFA, one PCM channel per DSD channel
+var DH_DOP_PAIR = 2;    # markers 0x06 / 0xF9, two PCM channels per DSD channel (section 3)
+var DH_DSD_IDLE = 0x69; # the DSD idle (silence) byte, as squeezelite pads and pauses with
+var DH_DOP_RUN = 32;    # marker frames that identify a DoP stream (section 4)
+var DH_DOP_MAX_CH = 64; # DSD channels a packer takes (so 128 PCM channels at most)
+
+# 1 iff (bit_depth, bytes) is a DoP container: (24, 3), (24, 4) or (32, 4).
+fn dh_dop_container_ok(bit_depth, bytes) {
+    if (bit_depth == 24) {
+        if (bytes == 3) { return 1; }
+        if (bytes == 4) { return 1; }
+        return 0;
+    }
+    if (bit_depth == 32) {
+        if (bytes == 4) { return 1; }
+    }
+    return 0;
+}
+
+# PCM channels per DSD channel: 1 (STD) or 2 (PAIR); 0 for another mode.
+fn dh_dop_slots(mode) {
+    if (mode == DH_DOP_STD) { return 1; }
+    if (mode == DH_DOP_PAIR) { return 2; }
+    return 0;
+}
+
+# The marker for a mode and phase (0 the first, 1 the second): 0x05 / 0xFA (STD) or 0x06 /
+# 0xF9 (PAIR). Each pair sums to 0xFF, so 0xFF - m is the marker after m.
+fn dh_dop_marker(mode, phase) {
+    var m = 0x05;
+    if (mode == DH_DOP_PAIR) { m = 0x06; }
+    if (phase != 0) { return 0xFF - m; }
+    return m;
+}
+
+# The mode whose markers include the byte m, or 0.
+fn dh_dop_family(m) {
+    if (m == 0x05) { return DH_DOP_STD; }
+    if (m == 0xFA) { return DH_DOP_STD; }
+    if (m == 0x06) { return DH_DOP_PAIR; }
+    if (m == 0xF9) { return DH_DOP_PAIR; }
+    return 0;
+}
+
+# Byte offset of the marker in a container: 2 at 24-bit, 3 at 32-bit. The older DSD byte is
+# the one below it, the newer the one below that.
+fn dh_dop_moff(bit_depth) {
+    if (bit_depth == 32) { return 3; }
+    return 2;
+}
+
+# Store one DoP word at d: marker m, the older DSD byte hi, the newer lo.
+fn dh_dop_put(d, m, hi, lo, bit_depth, bytes) {
+    if (bytes == 3) {
+        store8(d, lo);
+        store8(d + 1, hi);
+        store8(d + 2, m);
+        return 0;
+    }
+    if (bit_depth == 24) {
+        var v = (m << 16) | (hi << 8) | lo;
+        if (m >= 0x80) { v = v | 0xFF000000; }
+        store32(d, v);
+        return 0;
+    }
+    store32(d, (m << 24) | (hi << 16) | (lo << 8));
+    return 0;
+}
+
+# 1 iff each of the `channels` words of the frame whose first marker byte is at p carries
+# the marker m (words `bytes` apart).
+fn dh_dop_frame_ok(p, channels, bytes, m) {
+    var c = 0;
+    while (c < channels) {
+        if (load8(p + c * bytes) != m) { return 0; }
+        c = c + 1;
+    }
+    return 1;
+}
+
+# ── The packer ──────────────────────
+
+# A DoP packer. ch DSD channels; k DSD bytes per channel per PCM frame (2 STD, 4 PAIR); the
+# container; phase, the next marker (0 first, 1 second); held, the DSD bytes per channel
+# waiting in stage for a whole frame (0 .. k - 1); stage, k rows of ch bytes.
+#derive(accessors)
+struct DhDop { ch; mode; k; depth; bytes; phase; held; stage; }
+
+# A packer for `channels` DSD channels (1 .. DH_DOP_MAX_CH) by `mode` (DH_DOP_STD or
+# DH_DOP_PAIR) into (bit_depth, bytes) words: (24, 3), (24, 4) or (32, 4). It starts on the
+# first marker (0x05 / 0x06) with nothing pending. 0 for any other argument or a refused
+# allocation.
+#must_use
+fn dhvani_dop_new(channels, mode, bit_depth, bytes) {
+    if (channels < 1) { return 0; }
+    if (channels > DH_DOP_MAX_CH) { return 0; }
+    var q = dh_dop_slots(mode);
+    if (q == 0) { return 0; }
+    if (dh_dop_container_ok(bit_depth, bytes) == 0) { return 0; }
+    var stage = alloc(2 * q * channels);
+    if (stage == 0) { return 0; }
+    var self = alloc(sizeof(DhDop));
+    if (self == 0) { return 0; }
+    DhDop_set_ch(self, channels);
+    DhDop_set_mode(self, mode);
+    DhDop_set_k(self, 2 * q);
+    DhDop_set_depth(self, bit_depth);
+    DhDop_set_bytes(self, bytes);
+    DhDop_set_phase(self, 0);
+    DhDop_set_held(self, 0);
+    DhDop_set_stage(self, stage);
+    return self;
+}
+
+# PCM channels a packer writes: its DSD channels (STD) or twice them (PAIR).
+fn dh_dop_pcm_ch(self) {
+    return DhDop_ch(self) * (DhDop_k(self) / 2);
+}
+
+# Bytes in one PCM frame of a packer: PCM channels x container bytes.
+fn dh_dop_frame_bytes(self) {
+    return dh_dop_pcm_ch(self) * DhDop_bytes(self);
+}
+
+# Write one PCM frame at d from the k DSD byte rows at p (channel c of row r at
+# p + r * ch + c) under the current marker, then turn the marker over. The next d.
+fn dh_dop_emit(self, p, d) {
+    var ch = DhDop_ch(self);
+    var k = DhDop_k(self);
+    var depth = DhDop_depth(self);
+    var bytes = DhDop_bytes(self);
+    var m = dh_dop_marker(DhDop_mode(self), DhDop_phase(self));
+    var c = 0;
+    while (c < ch) {
+        var s = p + c;
+        dh_dop_put(d, m, load8(s), load8(s + ch), depth, bytes);
+        d = d + bytes;
+        if (k == 4) {
+            dh_dop_put(d, m, load8(s + 2 * ch), load8(s + 3 * ch), depth, bytes);
+            d = d + bytes;
+        }
+        c = c + 1;
+    }
+    DhDop_set_phase(self, 1 - DhDop_phase(self));
+    return d;
+}
+
+# PCM frames dhvani_dop_pack writes for n more DSD bytes per channel: (pending + n) / k,
+# k = 2 (STD) or 4 (PAIR), computed without overflow. -1 for a null packer or n < 0.
+fn dhvani_dop_frames_for(self, n) {
+    if (self == 0) { return 0 - 1; }
+    if (n < 0) { return 0 - 1; }
+    var k = DhDop_k(self);
+    return n / k + (DhDop_held(self) + n % k) / k;
+}
+
+# Pack n DSD bytes per channel from src (n rows of `channels` bytes, MSB-first) into DoP
+# words at dst. Bytes that do not fill a frame are held for the next call, so a stream cut
+# into blocks of any size packs exactly as it would whole, and the markers run on across
+# calls. PCM frames written (dhvani_dop_frames_for), or -1 -- with nothing written and
+# nothing held -- for a null packer, n < 0, a null src with n > 0, or a null dst or one
+# shorter than those frames (dst_bytes). Allocates nothing.
+fn dhvani_dop_pack(self, src, n, dst, dst_bytes) {
+    var frames = dhvani_dop_frames_for(self, n);
+    if (frames < 0) { return 0 - 1; }
+    if (n > 0) {
+        if (src == 0) { return 0 - 1; }
+    }
+    if (frames > 0) {
+        if (dst == 0) { return 0 - 1; }
+        if (frames > dst_bytes / dh_dop_frame_bytes(self)) { return 0 - 1; }
+    }
+    var ch = DhDop_ch(self);
+    var k = DhDop_k(self);
+    var stage = DhDop_stage(self);
+    var held = DhDop_held(self);
+    var i = 0;
+    var d = dst;
+    if (held > 0) {
+        while (held < k && i < n) {
+            memcpy(stage + held * ch, src + i * ch, ch);
+            held = held + 1;
+            i = i + 1;
+        }
+        if (held == k) {
+            d = dh_dop_emit(self, stage, d);
+            held = 0;
+        }
+    }
+    while (n - i >= k) {
+        d = dh_dop_emit(self, src + i * ch, d);
+        i = i + k;
+    }
+    while (i < n) {
+        memcpy(stage + held * ch, src + i * ch, ch);
+        held = held + 1;
+        i = i + 1;
+    }
+    DhDop_set_held(self, held);
+    return frames;
+}
+
+# Write `frames` idle frames at dst: DSD bytes 0x69 (DH_DSD_IDLE) under the running markers,
+# which keeps a DAC in DSD mode through a pause or a gap (a frame without its marker drops
+# it back to PCM, section 4). The first frame carries any pending bytes, padded with 0x69, as
+# squeezelite pads a stream's last frame; so one idle frame flushes a stream's tail. Frames
+# written, or -1 -- with nothing written -- for a null packer, frames < 0, or a null dst or
+# one shorter than `frames` frames (dst_bytes). Allocates nothing.
+fn dhvani_dop_idle(self, dst, frames, dst_bytes) {
+    if (self == 0) { return 0 - 1; }
+    if (frames < 0) { return 0 - 1; }
+    if (frames == 0) { return 0; }
+    if (dst == 0) { return 0 - 1; }
+    if (frames > dst_bytes / dh_dop_frame_bytes(self)) { return 0 - 1; }
+    var ch = DhDop_ch(self);
+    var k = DhDop_k(self);
+    var stage = DhDop_stage(self);
+    var held = DhDop_held(self);
+    memset(stage + held * ch, DH_DSD_IDLE, (k - held) * ch);
+    var d = dh_dop_emit(self, stage, dst);
+    memset(stage, DH_DSD_IDLE, held * ch);
+    DhDop_set_held(self, 0);
+    var f = 1;
+    while (f < frames) {
+        d = dh_dop_emit(self, stage, d);
+        f = f + 1;
+    }
+    return frames;
+}
+
+# DSD bytes per channel a packer holds for its next frame (0 .. k - 1), or -1 for null.
+fn dhvani_dop_pending(self) {
+    if (self == 0) { return 0 - 1; }
+    return DhDop_held(self);
+}
+
+# Drop any pending bytes and start the markers over (0x05 / 0x06 next): for a new stream
+# after a stop. A gapless next track needs no reset. 0, or -1 for null.
+fn dhvani_dop_reset(self) {
+    if (self == 0) { return 0 - 1; }
+    DhDop_set_held(self, 0);
+    DhDop_set_phase(self, 0);
+    return 0;
+}
+
+# ── Rates and channels ──────────────────────
+
+# PCM channels that carry dsd_channels under mode: the same count (STD) or twice it (PAIR).
+# 0 for a count outside 1 .. DH_DOP_MAX_CH or another mode.
+fn dhvani_dop_pcm_channels(dsd_channels, mode) {
+    if (dsd_channels < 1) { return 0; }
+    if (dsd_channels > DH_DOP_MAX_CH) { return 0; }
+    return dsd_channels * dh_dop_slots(mode);
+}
+
+# The PCM rate that carries a DSD rate under mode: dsd_rate / 16 (STD) or / 32 (PAIR). DSD64
+# (2,822,400 Hz) is 176,400 Hz; DSD128 (5,644,800 Hz) is 352,800 Hz by STD and 176,400 Hz by
+# PAIR. 0 for a rate that is not a positive multiple of 16 (STD) or 32 (PAIR), or another
+# mode.
+fn dhvani_dop_pcm_rate(dsd_rate, mode) {
+    var q = dh_dop_slots(mode);
+    if (q == 0) { return 0; }
+    if (dsd_rate <= 0) { return 0; }
+    var div = 16 * q;
+    if (dsd_rate % div != 0) { return 0; }
+    return dsd_rate / div;
+}
+
+# ── The receiver ──────────────────────
+
+# 1 iff (channels, bit_depth, bytes) can hold DoP under mode: a container dhvani_dop_new
+# takes, and 1 .. 2 x DH_DOP_MAX_CH channels, a whole number of slots per DSD channel.
+fn dh_dop_layout_ok(channels, mode, bit_depth, bytes) {
+    var q = dh_dop_slots(mode);
+    if (q == 0) { return 0; }
+    if (channels < 1) { return 0; }
+    if (channels > 2 * DH_DOP_MAX_CH) { return 0; }
+    if (channels % q != 0) { return 0; }
+    return dh_dop_container_ok(bit_depth, bytes);
+}
+
+# The DoP method of a PCM stream, from its first DH_DOP_RUN (32) frames: DH_DOP_STD when
+# every word of each carries the same marker, 0x05 and 0xFA in turn; DH_DOP_PAIR for 0x06 /
+# 0xF9 (an even channel count only); 0 otherwise -- PCM, fewer than 32 frames, a null src,
+# or a container or channel count no DoP stream has. Section 4's receiver switches to DSD
+# after 32 consecutive marker frames on every channel; squeezelite checks the same 32.
+fn dhvani_dop_detect(src, frames, channels, bit_depth, bytes) {
+    if (src == 0) { return 0; }
+    if (frames < DH_DOP_RUN) { return 0; }
+    if (dh_dop_container_ok(bit_depth, bytes) == 0) { return 0; }
+    var o = dh_dop_moff(bit_depth);
+    var m = load8(src + o);
+    var mode = dh_dop_family(m);
+    if (dh_dop_layout_ok(channels, mode, bit_depth, bytes) == 0) { return 0; }
+    var fb = channels * bytes;
+    var f = 0;
+    while (f < DH_DOP_RUN) {
+        if (dh_dop_frame_ok(src + f * fb + o, channels, bytes, m) == 0) { return 0; }
+        m = 0xFF - m;
+        f = f + 1;
+    }
+    return mode;
+}
+
+# Unpack DoP frames to DSD bytes, the inverse of dhvani_dop_pack. src holds `frames` frames
+# of `channels` words in (bit_depth, bytes); dst gets the DSD bytes MSB-first, one per DSD
+# channel (channels / 1 or 2), interleaved -- 2 x channels bytes a frame. It stops at the
+# first frame not DoP under mode: a word whose marker is not the one due (the first frame may
+# open on either), as section 4's receiver drops back to PCM on one missing marker. Frames
+# unpacked (dst holds just theirs), or -1 for a bad mode, container or channel count,
+# frames < 0, or a null src or dst, or a dst shorter than all `frames` (dst_bytes).
+fn dhvani_dop_unpack(src, frames, channels, mode, bit_depth, bytes, dst, dst_bytes) {
+    if (dh_dop_layout_ok(channels, mode, bit_depth, bytes) == 0) { return 0 - 1; }
+    if (frames < 0) { return 0 - 1; }
+    if (frames == 0) { return 0; }
+    if (src == 0) { return 0 - 1; }
+    if (dst == 0) { return 0 - 1; }
+    if (frames > dst_bytes / (2 * channels)) { return 0 - 1; }
+    var q = dh_dop_slots(mode);
+    var dch = channels / q;
+    var o = dh_dop_moff(bit_depth);
+    var fb = channels * bytes;
+    var m = load8(src + o);
+    if (dh_dop_family(m) != mode) { return 0; }
+    var p = src + o;
+    var d = dst;
+    var f = 0;
+    while (f < frames) {
+        if (dh_dop_frame_ok(p, channels, bytes, m) == 0) { return f; }
+        var c = 0;
+        while (c < dch) {
+            var j = 0;
+            while (j < q) {
+                var w = p + (c * q + j) * bytes;
+                store8(d + 2 * j * dch + c, load8(w - 1));
+                store8(d + (2 * j + 1) * dch + c, load8(w - 2));
+                j = j + 1;
+            }
+            c = c + 1;
+        }
+        p = p + fb;
+        d = d + 2 * channels;
+        m = 0xFF - m;
+        f = f + 1;
+    }
+    return frames;
+}

@@ -5,6 +5,22 @@
 
 ## Version
 
+**2.11.0** — **DSD over PCM (DoP)** (ADR 021), the first release of the 2.11.x formats line.
+- **`src/dop.cyr`**, from the DoP open standard v1.1: a packer for both of its methods
+  (STD, 0x05 / 0xFA, one PCM channel per DSD channel; PAIR, 0x06 / 0xF9, a PCM pair per DSD
+  channel for 176.4 kHz links) into `(24, 3)`, S24_LE or S32_LE words. It keeps the marker
+  phase and partial frames across calls, so any block cut packs as the whole; 0x69 idle
+  frames keep a DAC locked through a pause and flush a stream's tail.
+- **The receiver is section 4's two rules:** detect from the first 32 frames; unpack until
+  the first frame missing its marker.
+- **`dhvani_playback_write_dop` / `_idle_dop`** check the packer against the device's
+  storage layout and channel count before packing, then write every frame.
+- **Checked** against frame vectors written by hand from the standard, MPD's `DsdToDop`
+  loop and squeezelite's silence word. 86 mutants: 83 caught, 3 equivalent.
+- 5.6 ms to pack a second of stereo DSD64 and 4.2–4.5 ms to unpack it (0.6% and 0.5% of
+  real time).
+  Not played on a DoP DAC (none here); the glue runs against vani's fake handle.
+
 **2.10.3** — **The 2.10.x close-out sweep** (ADRs 008, 009 amended), the last release of the
 2.10.x phase-vocoder line.
 - **Four audits** of the line: the lock and formants sound (doc wording aside); 2.10.1's
@@ -627,6 +643,10 @@ externalized from the dist like the Wave F siblings; stdlib gained only `hashmap
 (the dictionary `map_*`) — not `mmap`/`bayan` (unreachable, DCE-prune). Parity `tests/g2p.tcyr` (14 one-for-one) +
 `tests/bundle_g2p.tcyr`. **Full CI suite: 1692 assertions across 64 top-level
 suites, all green on 6.4.12** (+ `tests/hw/device.tcyr`, HW-gated, excluded from CI).
+**As of 2.11.0: 82 suites green on 6.7.18**: 6,502 assertions headless (the CI shape).
+- New since 2.10.3, +160: dop 134 (new suite), playback +24 (138, `dop_device_glue`),
+  bundle +2 (29).
+
 **As of 2.10.3: 81 suites green on 6.7.18**: 6,342 assertions headless (the CI shape).
 - New since 2.10.2, +76: stretch_rt +55 (245, `sweep_2_10_3`), stretch +2 (246), fft +19
   (38, `real_transforms_2_10_3`).
@@ -785,8 +805,8 @@ Per-module parity ledger + conventions: [`port-audit.md`](port-audit.md).
 
 One `tests/<module>.tcyr` per ported module, each Rust `#[test]` ported one-for-one
 (serde round-trip + Display tests dropped), plus the integration / dsp-reference /
-proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **81 suites, 6,342
-assertions headless** (6,266 at 2.10.2, 6,198 at 2.10.1, 6,074 at 2.10.0, 6,031 at 2.9.5, 5,806 at 2.9.4, 5,531 at 2.9.3, 5,383 at 2.9.2, 5,307 at 2.9.1, 5,062 at 2.9.0, 4,839 at 2.8.3, 4,634 at 2.8.2, 4,523 at 2.8.1, 4,372 at 2.8.0, 4,306 at 2.7.2, 4,165 at 2.7.1, 4,153 at 2.7.0, 4,137 at 2.6.3, 4,005 at 2.6.2, 3,911 at 2.6.1, 3,809 at 2.6.0, 3,715 at 2.5.3, 3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
+proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **82 suites, 6,502
+assertions headless** (6,342 at 2.10.3, 6,266 at 2.10.2, 6,198 at 2.10.1, 6,074 at 2.10.0, 6,031 at 2.9.5, 5,806 at 2.9.4, 5,531 at 2.9.3, 5,383 at 2.9.2, 5,307 at 2.9.1, 5,062 at 2.9.0, 4,839 at 2.8.3, 4,634 at 2.8.2, 4,523 at 2.8.1, 4,372 at 2.8.0, 4,306 at 2.7.2, 4,165 at 2.7.1, 4,153 at 2.7.0, 4,137 at 2.6.3, 4,005 at 2.6.2, 3,911 at 2.6.1, 3,809 at 2.6.0, 3,715 at 2.5.3, 3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
 tests, dropped while only the scalar path existed, are ported since 2.3.2.
 
 ## Next
@@ -816,7 +836,8 @@ MPE Profile). 2.9.5 closed the line with its sweep. 2.10.0, the opt-in stereo ph
 opened the 2.10.x vocoder line, 2.10.1 added transients (detection, phase reset and a
 ratio-1 hold, opt-in), and 2.10.2 formant preservation (opt-in). 2.10.3 closed the line
 with its sweep, which rebuilt the transients and moved the vocoder to real-input
-transforms. Next is **2.11.0, DSD over PCM (DoP)**, which opens the formats line.
+transforms. 2.11.0, DSD over PCM (DoP), opened the 2.11.x formats line. Next is **2.11.1,
+Ambisonic channel layouts** (ACN / SN3D, first-order encode, decode and rotation).
 
 Waiting on something outside dhvani (2.x.x):
 - `voice_synth/bhava_bridge`, until bhava ports;

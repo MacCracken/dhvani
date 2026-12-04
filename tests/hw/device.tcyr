@@ -46,6 +46,7 @@ include "lib/vani.cyr"
 include "src/error.cyr"
 include "src/simd.cyr"
 include "src/buffer.cyr"
+include "src/dop.cyr"
 include "src/playback.cyr"
 include "src/device.cyr"
 

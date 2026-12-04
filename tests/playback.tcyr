@@ -14,6 +14,7 @@ include "lib/vani.cyr"
 include "src/error.cyr"
 include "src/simd.cyr"
 include "src/buffer.cyr"
+include "src/dop.cyr"
 include "src/playback.cyr"
 
 # ---- reference implementations (the 2.3.1 byte-loop packers) for bit-identity ----
@@ -504,6 +505,51 @@ var ob = dhvani_buffer_from_interleaved(dh_vec_zeros(2), 2, 48000);
 assert_eq(dhvani_capture_from_pcm_into(idst, 1, 16, ob), 1, "from_pcm_into: 1 frame");
 assert_eq(vec_get(dhvani_buffer_samples(ob), 0), f64_div(f64_from(32767), 32768.0),
   "from_pcm_into decoded 32767/32768");
+
+# ---- dop_device_glue (2.11.0) ----
+# The DoP writers check the packer against the device before packing anything; a match goes
+# on to pack and then fails at the fake handle's vani_play, as dhvani_playback_write does. A
+# refusal leaves the packer as it was, so its pending count tells the two apart.
+test_group("dop_device_glue");
+var fd24 = fake_dev(2, 24, vani_alsa_for(24, 1));
+var fd32d = fake_dev(2, 32, vani_alsa_for(32, 1));
+var dsrc = alloc(64);
+memset(dsrc, 0x69, 64);
+var gdop24 = dhvani_dop_new(2, DH_DOP_STD, 24, 4);
+var gdop243 = dhvani_dop_new(2, DH_DOP_STD, 24, 3);
+var gdop32 = dhvani_dop_new(2, DH_DOP_STD, 32, 4);
+var gdopm = dhvani_dop_new(1, DH_DOP_STD, 24, 4);
+var gdopp = dhvani_dop_new(1, DH_DOP_PAIR, 24, 4);
+var da0 = alloc_used();
+assert_eq(dhvani_playback_write_dop(0, gdop24, dsrc, 32), 0 - 1, "write_dop: dev 0");
+assert_eq(dhvani_playback_write_dop(fd24, 0, dsrc, 32), 0 - 1, "write_dop: null packer");
+assert_eq(dhvani_playback_write_dop(fd24, gdop243, dsrc, 32), 0 - 1,
+  "a packed (24, 3) packer on an S24_LE device (4-byte words): -1");
+assert_eq(dhvani_playback_write_dop(fd24, gdop32, dsrc, 32), 0 - 1, "a 32-bit packer on a 24-bit device");
+assert_eq(dhvani_playback_write_dop(fd32d, gdop24, dsrc, 32), 0 - 1, "a 24-bit packer on a 32-bit device");
+assert_eq(dhvani_playback_write_dop(fd24, gdopm, dsrc, 32), 0 - 1, "a mono packer on a stereo device");
+assert_eq(dhvani_playback_write_dop(fd16, gdop24, dsrc, 32), 0 - 1, "a 16-bit device");
+assert_eq(dhvani_playback_idle_dop(fd24, gdop243, 4), 0 - 1, "idle_dop: the same check");
+assert_eq(dhvani_playback_idle_dop(0, gdop24, 4), 0 - 1, "idle_dop: dev 0");
+assert_eq(alloc_used() - da0, 0, "mismatches refused before any packing or transfer");
+assert_eq(dhvani_dop_pending(gdop243) + dhvani_dop_pending(gdop32) + dhvani_dop_pending(gdopm), 0,
+  "and no packer moved");
+assert_eq(dhvani_playback_write_dop(fd24, gdop24, dsrc, 1), 0, "1 byte a channel: held, no device call: 0");
+assert_eq(dhvani_dop_pending(gdop24), 1, "1 pending");
+assert_eq(dhvani_playback_write_dop(fd24, gdop24, 0, 4), 0 - 1, "null src: -1");
+assert_eq(dhvani_playback_write_dop(fd24, gdop24, dsrc, 0 - 1), 0 - 1, "n < 0: -1");
+assert_eq(dhvani_dop_pending(gdop24), 1, "still the 1 pending");
+assert_eq(dhvani_playback_idle_dop(fd24, gdop24, 0 - 1), 0 - 1, "idle_dop: frames < 0");
+assert_eq(dhvani_playback_idle_dop(fd24, gdop24, 0), 0, "idle_dop: 0 frames: 0");
+assert_eq(dhvani_dop_pending(gdop24), 1, "the pending byte untouched");
+assert_eq(dhvani_playback_write_dop(fd24, gdopp, dsrc, 5), 0 - 1,
+  "a PAIR mono packer (2 PCM channels) matches the stereo device; the fake write fails");
+assert_eq(dhvani_dop_pending(gdopp), 1, "it packed: 1 frame out, 1 byte pending");
+var dw0 = dhvani_playback_write_dop(fd24, gdop24, dsrc, 31);
+var db0 = alloc_used();
+assert_eq(dhvani_playback_write_dop(fd24, gdop24, dsrc, 32), 0 - 1, "write_dop: the fake write fails cleanly");
+assert(alloc_used() - db0 < 64, "write_dop steady state: no per-call PCM allocation");
+assert_eq(dhvani_playback_idle_dop(fd24, gdop24, 2), 0 - 1, "idle_dop: the fake write fails cleanly");
 
 var rc = assert_summary();
 syscall(60, rc);

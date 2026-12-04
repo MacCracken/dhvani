@@ -19,8 +19,8 @@
 # MTC and two MPE Mode 4 rows added in 2.9.1, the two UMP rows added in 2.9.2, the Mixed
 # Data Set and identity rows added in 2.9.3, the two MIDI-CI rows added in 2.9.4, and the two
 # channel-locked vocoder rows added in 2.10.0, the two transient vocoder rows added in
-# 2.10.1, and the two formant-preserving vocoder rows added in 2.10.2: drop those to run the
-# file on an older tree. Inputs
+# 2.10.1, the two formant-preserving vocoder rows added in 2.10.2, and the two DoP rows added
+# in 2.11.0: drop those to run the file on an older tree. Inputs
 # are in-band sines so the in-place, repeated processing stays bounded. Links abaco +
 # the assembled bundle, as a consumer does.
 
@@ -101,6 +101,10 @@ var _g7c = 0;      # 4096 codes
 var _g7d = 0;      # 4096 decoded floats
 var _g7i = 0;      # 4096 16-bit linear samples (the same sine; 2.7.1)
 var _g7j = 0;      # 4096 decoded 16-bit values
+var _dopp = 0;     # a DoP packer, stereo, S32_LE (2.11.0)
+var _dsrc = 0;     # 1 s of stereo DSD64: 352,800 bytes a channel, interleaved
+var _ddst = 0;     # its 176,400 DoP frames (1.4 MB)
+var _dback = 0;    # the DSD unpacked again
 var _hr768 = 0;    # 1 s mono at 768 kHz (a 1 kHz sine at 0.5)
 var _hr441 = 0;    # 1 s mono at 44.1 kHz (the same)
 var _rr48 = 0;     # streaming resampler 44.1 -> 48 kHz stereo GOOD, primed (2.8.0)
@@ -319,6 +323,10 @@ fn b_g7a() { dhvani_convert_f32_to_alaw(_g7f, _g7c); return dhvani_convert_alaw_
 fn b_g7u() { dhvani_convert_f32_to_ulaw(_g7f, _g7c); return dhvani_convert_ulaw_to_f32(_g7c, _g7d); }
 # row: 4096 16-bit samples to A-law and back (added in 2.7.1)
 fn b_g7ai() { dhvani_convert_i16_to_alaw(_g7i, _g7c); return dhvani_convert_alaw_to_i16(_g7c, _g7j); }
+# row: 1 s of stereo DSD64 packed into 176,400 DoP frames, S32_LE (2.11.0)
+fn b_dopp() { return dhvani_dop_pack(_dopp, _dsrc, 352800, _ddst, 176400 * 8); }
+# row: those frames unpacked to DSD bytes again, every marker checked
+fn b_dopu() { return dhvani_dop_unpack(_ddst, 176400, 2, DH_DOP_STD, 32, 4, _dback, 705600); }
 # row: 1 s stereo 44.1 -> 48 kHz, multistage GOOD (compare `resample 1s st 48k`, the sinc path)
 fn b_rhq()  { return dhvani_resample_multistage(_st1s, 48000, DH_RESAMPLE_GOOD); }
 # row: 1 s mono 768 -> 44.1 kHz, multistage GOOD
@@ -519,6 +527,16 @@ fn main() {
     _g7d = vec_new();
     _g7i = vec_new();
     _g7j = vec_new();
+    _dopp = dhvani_dop_new(2, DH_DOP_STD, 32, 4);
+    _dsrc = alloc(705600);
+    _ddst = alloc(176400 * 8);
+    _dback = alloc(705600);
+    var dsi = 0;
+    while (dsi < 705600) {
+        store8(_dsrc + dsi, ((dsi * 2654435761) >> 13) & 0xFF);
+        dsi = dsi + 1;
+    }
+    dhvani_dop_pack(_dopp, _dsrc, 352800, _ddst, 176400 * 8);
     var hrv = vec_new();
     var hri = 0;
     while (hri < 768000) {
@@ -635,6 +653,8 @@ fn main() {
     bench_block("g711 alaw rt 4096    ", &b_g7a, 2000);
     bench_block("g711 ulaw rt 4096    ", &b_g7u, 2000);
     bench_block("g711 alaw i16 rt 4096", &b_g7ai, 2000);
+    bench_block("dop pack 1s dsd64 st ", &b_dopp, 20);
+    bench_block("dop unpack 1s dsd64 st", &b_dopu, 20);
     bench_block("rs hq 1s st 48k      ", &b_rhq, 10);
     bench_block("rs hq 768k->44.1k 1s ", &b_rhqd, 10);
     bench_block("rs sinc 768k->44.1k 1s", &b_rsnd, 3);

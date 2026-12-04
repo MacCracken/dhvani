@@ -1,0 +1,517 @@
+# dop.tcyr -- tests for src/dop.cyr, DSD over PCM (2.11.0; no rust-old oracle). The reference
+# is the DoP open standard v1.1 (2012-03-30): the expected bytes below are written by hand
+# from its section 2 frame diagram (marker in the top 8 bits, 0x05 / 0xFA in turn, the same on
+# every channel; 16 DSD bits below, the oldest in bit 15) and its section 3 table for the
+# channel-pair method (0x06 / 0xF9, the older 16 bits in the lower PCM channel). Two
+# cross-checks follow other code: MPD's DsdToDop loop, written out here as mpd_dop, and the
+# word squeezelite's update_dop makes of its 0x69 silence. Design: docs/decisions/021-dop.md.
+
+include "src/error.cyr"
+include "src/dop.cyr"
+
+alloc_init();
+
+# ---- helpers ----
+var _rs = 12345;
+
+# the next pseudo-random byte (a 64-bit LCG, top bits)
+fn rnd() {
+    _rs = _rs * 6364136223846793005 + 1442695040888963407;
+    return (_rs >> 40) & 0xFF;
+}
+
+# n fresh pseudo-random bytes
+fn rbytes(n) {
+    var p = alloc(n + 1);
+    var i = 0;
+    while (i < n) {
+        store8(p + i, rnd());
+        i = i + 1;
+    }
+    return p;
+}
+
+# a fresh buffer of n bytes, each set to v
+fn filled(n, v) {
+    var p = alloc(n + 1);
+    var i = 0;
+    while (i < n) {
+        store8(p + i, v);
+        i = i + 1;
+    }
+    return p;
+}
+
+# 1 iff the n bytes at p equal the comma-free list in hex string s ("A2A105B2B105")
+fn hexeq(p, s, n) {
+    var i = 0;
+    while (i < n) {
+        var hi = hexval(load8(s + 2 * i));
+        var lo = hexval(load8(s + 2 * i + 1));
+        if (load8(p + i) != hi * 16 + lo) { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+
+# the value of one hex digit character
+fn hexval(c) {
+    if (c >= 97) { return c - 87; }
+    if (c >= 65) { return c - 55; }
+    return c - 48;
+}
+
+# MPD's DsdToDop (src/pcm/Dop.cxx), written out for comparison: for each "quad" of 4 bytes per
+# channel, a 0x05 frame from bytes 0-1 and a 0xFA frame from bytes 2-3, each word
+# 0xff000000 | marker << 16 | first << 8 | second, into 32-bit words at dst.
+fn mpd_dop(dst, src, quads, channels) {
+    var d = dst;
+    var s = src;
+    var i = quads;
+    while (i > 0) {
+        var c = channels;
+        while (c > 0) {
+            store32(d, 0xFF050000 | (load8(s) << 8) | load8(s + channels));
+            d = d + 4;
+            s = s + 1;
+            c = c - 1;
+        }
+        s = s + channels;
+        c = channels;
+        while (c > 0) {
+            store32(d, 0xFFFA0000 | (load8(s) << 8) | load8(s + channels));
+            d = d + 4;
+            s = s + 1;
+            c = c - 1;
+        }
+        s = s + channels;
+        i = i - 1;
+    }
+    return 0;
+}
+
+# 1 iff the low 24 bits of the n 32-bit words at a and b agree
+fn low24eq(a, b, n) {
+    var i = 0;
+    while (i < n) {
+        if ((load32(a + 4 * i) & 0xFFFFFF) != (load32(b + 4 * i) & 0xFFFFFF)) { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+
+# pack n random bytes per channel through a fresh packer in blocks of `blk`, into a fresh dst;
+# the dst (dst + frames x frame bytes is the end). Seeds the generator with `seed` first.
+fn pack_blocks(channels, mode, depth, bytes, n, blk, seed) {
+    _rs = seed;
+    var src = rbytes(n * channels);
+    var dp = dhvani_dop_new(channels, mode, depth, bytes);
+    var pcm = dhvani_dop_pcm_channels(channels, mode);
+    var cap = (n / 2 + 1) * pcm * bytes;
+    var dst = filled(cap, 0xEE);
+    var d = dst;
+    var i = 0;
+    while (i < n) {
+        var b = blk;
+        if (n - i < b) { b = n - i; }
+        var w = dhvani_dop_pack(dp, src + i * channels, b, d, dst + cap - d);
+        d = d + w * pcm * bytes;
+        i = i + b;
+    }
+    return dst;
+}
+
+# the marker byte of word c of frame f, in a stream of `ch`-channel frames
+fn mk(p, f, ch, depth, bytes, c) {
+    return load8(p + (f * ch + c) * bytes + dh_dop_moff(depth));
+}
+
+# ---- frame_layout: the section 2 diagram, byte for byte ----
+test_group("frame_layout");
+# stereo, two frames: rows L R = A1 B1, A2 B2 (frame 0, marker 05), C1 D1, C2 D2 (frame 1, FA)
+var lay = alloc(8);
+store8(lay, 0xA1); store8(lay + 1, 0xB1); store8(lay + 2, 0xA2); store8(lay + 3, 0xB2);
+store8(lay + 4, 0xC1); store8(lay + 5, 0xD1); store8(lay + 6, 0xC2); store8(lay + 7, 0xD2);
+assert_eq(hexeq(lay, "A1B1A2B2", 4), 1, "(the hex helper matches)");
+assert_eq(hexeq(lay, "A1B1A2B3", 4), 0, "(and tells one byte off)");
+var o3 = filled(16, 0xEE);
+var p3 = dhvani_dop_new(2, DH_DOP_STD, 24, 3);
+assert_eq(dhvani_dop_pack(p3, lay, 4, o3, 16), 2, "4 bytes per channel: 2 frames");
+assert_eq(hexeq(o3, "A2A105B2B105C2C1FAD2D1FAEEEE", 14), 1,
+  "(24, 3): newer byte, older byte, marker; 05 then FA on both channels; nothing past");
+var o4 = filled(20, 0xEE);
+var p4 = dhvani_dop_new(2, DH_DOP_STD, 24, 4);
+assert_eq(dhvani_dop_pack(p4, lay, 4, o4, 20), 2, "(24, 4): 2 frames");
+assert_eq(hexeq(o4, "A2A10500B2B10500C2C1FAFFD2D1FAFFEEEE", 18), 1,
+  "(24, 4) S24_LE: the top byte is the 24-bit word's sign (00 under 05, FF under FA)");
+var o32 = filled(20, 0xEE);
+var p32 = dhvani_dop_new(2, DH_DOP_STD, 32, 4);
+assert_eq(dhvani_dop_pack(p32, lay, 4, o32, 20), 2, "(32, 4): 2 frames");
+assert_eq(hexeq(o32, "00A2A10500B2B10500C2C1FA00D2D1FAEEEE", 18), 1,
+  "(32, 4) S32_LE: the 24 bits at the top, the low byte 0");
+# t0, the oldest bit, sits in bit 15: a lone first bit (MSB of the first byte) is 0x058000
+var one = alloc(2);
+store8(one, 0x80);
+store8(one + 1, 0x00);
+var ow = filled(4, 0);
+var p1 = dhvani_dop_new(1, DH_DOP_STD, 24, 4);
+dhvani_dop_pack(p1, one, 2, ow, 4);
+assert_eq(load32(ow), 0x058000, "the oldest DSD bit is bit 15 of the 24-bit word (t0)");
+store8(one, 0x00);
+store8(one + 1, 0x01);
+dhvani_dop_pack(p1, one, 2, ow, 4);
+assert_eq(load32(ow), 0xFFFA0001, "the 32nd bit is bit 0, under the next marker FA (sign-extended)");
+
+# ---- markers: alternation, every channel, across calls ----
+test_group("markers");
+var mch = 3;
+_rs = 7;
+var msrc = rbytes(200 * mch);
+var mp = dhvani_dop_new(mch, DH_DOP_STD, 24, 3);
+var mdst = filled(100 * mch * 3, 0);
+var md = mdst;
+var mtot = 0;
+var mcuts = alloc(8 * 6);
+store64(mcuts, 3); store64(mcuts + 8, 5); store64(mcuts + 16, 1); store64(mcuts + 24, 0);
+store64(mcuts + 32, 64); store64(mcuts + 40, 127);
+var mi = 0;
+var mpos = 0;
+while (mi < 6) {
+    var mn = load64(mcuts + 8 * mi);
+    assert_eq(dhvani_dop_frames_for(mp, mn), (dhvani_dop_pending(mp) + mn) / 2, "frames_for = (pending + n) / 2");
+    var mw = dhvani_dop_pack(mp, msrc + mpos * mch, mn, md, mdst + 100 * mch * 3 - md);
+    md = md + mw * mch * 3;
+    mtot = mtot + mw;
+    mpos = mpos + mn;
+    mi = mi + 1;
+}
+assert_eq(mpos, 200, "200 bytes a channel fed in 6 cuts of odd and even sizes");
+assert_eq(mtot, 100, "100 frames");
+assert_eq(dhvani_dop_pending(mp), 0, "nothing pending");
+var mok = 1;
+var mf = 0;
+while (mf < 100) {
+    var want = 0x05;
+    if (mf % 2 == 1) { want = 0xFA; }
+    var mc = 0;
+    while (mc < mch) {
+        if (mk(mdst, mf, mch, 24, 3, mc) != want) { mok = 0; }
+        mc = mc + 1;
+    }
+    mf = mf + 1;
+}
+assert_eq(mok, 1, "frame f carries 05 (f even) or FA (f odd) on all 3 channels, across the cuts");
+
+# ---- blocks: any cut of the input packs exactly as whole ----
+test_group("blocks");
+var bmodes = alloc(8 * 2);
+store64(bmodes, DH_DOP_STD);
+store64(bmodes + 8, DH_DOP_PAIR);
+var bblk = alloc(8 * 5);
+store64(bblk, 1); store64(bblk + 8, 3); store64(bblk + 16, 7); store64(bblk + 24, 64);
+store64(bblk + 32, 1000);
+var bm = 0;
+while (bm < 2) {
+    var bmode = load64(bmodes + 8 * bm);
+    var bpcm = dhvani_dop_pcm_channels(5, bmode);
+    var bn = 1001;
+    var bk = 2 * dh_dop_slots(bmode);
+    var bfb = (bn / bk) * bpcm * 3;
+    var whole = pack_blocks(5, bmode, 24, 3, bn, bn, 99);
+    var bb = 0;
+    var bsame = 1;
+    while (bb < 5) {
+        var cut = pack_blocks(5, bmode, 24, 3, bn, load64(bblk + 8 * bb), 99);
+        if (memeq(whole, cut, bfb + 8) == 0) { bsame = 0; }
+        bb = bb + 1;
+    }
+    if (bmode == DH_DOP_STD) {
+        assert_eq(bsame, 1, "STD, 5 channels, 1001 bytes: blocks of 1, 3, 7, 64, 1000 = one call");
+    } else {
+        assert_eq(bsame, 1, "PAIR, 5 channels, 1001 bytes: blocks of 1, 3, 7, 64, 1000 = one call");
+    }
+    bm = bm + 1;
+}
+var bp = dhvani_dop_new(2, DH_DOP_PAIR, 24, 3);
+var bsrc = filled(14, 1);
+var bdst = filled(64, 0);
+assert_eq(dhvani_dop_pack(bp, bsrc, 7, bdst, 64), 1, "PAIR, 7 bytes a channel: 1 frame");
+assert_eq(dhvani_dop_pending(bp), 3, "and 3 pending");
+assert_eq(dhvani_dop_frames_for(bp, 1), 1, "1 more completes a frame");
+assert_eq(dhvani_dop_frames_for(bp, 0), 0, "0 more does not");
+
+# ---- pair: section 3's second method ----
+test_group("pair");
+# mono DSD over a PCM pair: rows 11 22 33 44 -> PCM 0 = 06 11 22, PCM 1 = 06 33 44; then F9
+var pr = alloc(8);
+store8(pr, 0x11); store8(pr + 1, 0x22); store8(pr + 2, 0x33); store8(pr + 3, 0x44);
+store8(pr + 4, 0x55); store8(pr + 5, 0x66); store8(pr + 6, 0x77); store8(pr + 7, 0x88);
+var pp = dhvani_dop_new(1, DH_DOP_PAIR, 24, 3);
+var po = filled(14, 0xEE);
+assert_eq(dhvani_dop_pack(pp, pr, 8, po, 14), 2, "8 bytes: 2 frames of a PCM pair");
+assert_eq(hexeq(po, "2211064433066655F98877F9EEEE", 14), 1,
+  "the older 16 bits in the lower PCM channel, 06 then F9 on both");
+# stereo DSD: L in PCM 0-1, R in PCM 2-3
+var ps = alloc(8);
+store8(ps, 0xA1); store8(ps + 1, 0xB1); store8(ps + 2, 0xA2); store8(ps + 3, 0xB2);
+store8(ps + 4, 0xA3); store8(ps + 5, 0xB3); store8(ps + 6, 0xA4); store8(ps + 7, 0xB4);
+var pp2 = dhvani_dop_new(2, DH_DOP_PAIR, 32, 4);
+var po2 = filled(20, 0xEE);
+assert_eq(dhvani_dop_pack(pp2, ps, 4, po2, 20), 1, "stereo by PAIR: 4 bytes a channel make 1 frame");
+assert_eq(hexeq(po2, "00A2A10600A4A30600B2B10600B4B306EEEE", 18), 1,
+  "PCM 0-1 carry L (older, newer), PCM 2-3 carry R, (32, 4)");
+assert_eq(dhvani_dop_pcm_channels(2, DH_DOP_PAIR), 4, "2 DSD channels by PAIR use 4 PCM channels");
+
+# ---- round_trip: unpack(pack(x)) = x ----
+test_group("round_trip");
+var rdeps = alloc(8 * 3);
+store64(rdeps, 24); store64(rdeps + 8, 24); store64(rdeps + 16, 32);
+var rbys = alloc(8 * 3);
+store64(rbys, 3); store64(rbys + 8, 4); store64(rbys + 16, 4);
+var rok = 1;
+var rmode = 1;
+while (rmode <= 2) {
+    var rc3 = 0;
+    while (rc3 < 3) {
+        var rdep = load64(rdeps + 8 * rc3);
+        var rby = load64(rbys + 8 * rc3);
+        var rch = 1;
+        while (rch <= 6) {
+            _rs = 1000 + rch;
+            var rn = 4 * 37;
+            var rsrc = rbytes(rn * rch);
+            var rp = dhvani_dop_new(rch, rmode, rdep, rby);
+            var rpcm = dhvani_dop_pcm_channels(rch, rmode);
+            var rframes = rn / (2 * rmode);
+            var rbuf = filled(rframes * rpcm * rby, 0);
+            if (dhvani_dop_pack(rp, rsrc, rn, rbuf, rframes * rpcm * rby) != rframes) { rok = 0; }
+            var rback = filled(rn * rch + 4, 0xEE);
+            var ru = dhvani_dop_unpack(rbuf, rframes, rpcm, rmode, rdep, rby, rback, rn * rch);
+            if (ru != rframes) { rok = 0; }
+            if (memeq(rsrc, rback, rn * rch) == 0) { rok = 0; }
+            if (load8(rback + rn * rch) != 0xEE) { rok = 0; }
+            if (dhvani_dop_detect(rbuf, rframes, rpcm, rdep, rby) != rmode) { rok = 0; }
+            rch = rch + 1;
+        }
+        rc3 = rc3 + 1;
+    }
+    rmode = rmode + 1;
+}
+assert_eq(rok, 1, "both methods x 3 containers x 1..6 channels: bytes back exactly, detected");
+
+# ---- mpd_parity: MPD's DsdToDop ----
+test_group("mpd_parity");
+var qok = 1;
+var qch = 1;
+while (qch <= 6) {
+    _rs = 555 + qch;
+    var qn = 4 * 50;
+    var qsrc = rbytes(qn * qch);
+    var qa = filled(qn / 2 * qch * 4, 0);
+    var qb = filled(qn / 2 * qch * 4, 0);
+    mpd_dop(qa, qsrc, qn / 4, qch);
+    var qp = dhvani_dop_new(qch, DH_DOP_STD, 24, 4);
+    dhvani_dop_pack(qp, qsrc, qn, qb, qn / 2 * qch * 4);
+    if (low24eq(qa, qb, qn / 2 * qch) == 0) { qok = 0; }
+    qch = qch + 1;
+}
+assert_eq(qok, 1, "1..6 channels, 200 bytes each: the 24-bit words equal MPD's");
+
+# ---- idle: 0x69 under the running markers; flushing a pending tail ----
+test_group("idle");
+var ip = dhvani_dop_new(2, DH_DOP_STD, 32, 4);
+var isrc = alloc(2);
+store8(isrc, 0xAB);
+store8(isrc + 1, 0xCD);
+var idst = filled(40, 0xEE);
+assert_eq(dhvani_dop_pack(ip, isrc, 1, 0, 0), 0, "1 byte a channel: no frame yet, no dst needed");
+assert_eq(dhvani_dop_pending(ip), 1, "1 pending");
+assert_eq(dhvani_dop_idle(ip, idst, 0, 40), 0, "0 idle frames: nothing");
+assert_eq(dhvani_dop_pending(ip), 1, "and the pending byte stays");
+assert_eq(dhvani_dop_idle(ip, idst, 3, 40), 3, "3 idle frames");
+assert_eq(hexeq(idst, "0069AB050069CD05006969FA006969FA0069690500696905EEEE", 26), 1,
+  "the first frame carries the pending byte padded with 69; markers run 05 FA 05");
+assert_eq(dhvani_dop_pending(ip), 0, "nothing pending after");
+assert_eq(load32(idst + 16), 0x05696900, "squeezelite's DoP silence word (0x69696969 & 0x00FFFF00 | 05 << 24)");
+var ip2 = dhvani_dop_new(1, DH_DOP_PAIR, 24, 3);
+var isrc2 = alloc(3);
+store8(isrc2, 0x01); store8(isrc2 + 1, 0x02); store8(isrc2 + 2, 0x03);
+dhvani_dop_pack(ip2, isrc2, 3, 0, 0);
+var idst2 = filled(14, 0xEE);
+assert_eq(dhvani_dop_idle(ip2, idst2, 2, 14), 2, "PAIR, 3 pending: 2 idle frames");
+assert_eq(hexeq(idst2, "0201066903066969F96969F9EEEE", 14), 1,
+  "PAIR: the 3 pending bytes then 69 in the first frame, all 69 in the second; 06 then F9");
+# a stream then idle: the markers do not restart
+var ip3 = dhvani_dop_new(1, DH_DOP_STD, 24, 3);
+var isrc3 = filled(2, 0x55);
+var idst3 = filled(9, 0);
+dhvani_dop_pack(ip3, isrc3, 2, idst3, 3);
+dhvani_dop_idle(ip3, idst3 + 3, 2, 6);
+assert_eq(hexeq(idst3, "5555056969FA696905", 9), 1, "after a 05 data frame the idle runs FA 05");
+dhvani_dop_pack(ip3, isrc3, 1, 0, 0);
+assert_eq(dhvani_dop_pending(ip3), 1, "a byte pending");
+assert_eq(dhvani_dop_reset(ip3), 0, "reset");
+assert_eq(dhvani_dop_pending(ip3), 0, "reset drops the pending byte");
+dhvani_dop_idle(ip3, idst3, 1, 3);
+assert_eq(hexeq(idst3, "696905", 3), 1, "and the next frame opens on 05, all idle");
+
+# ---- detect: section 4's 32 frames ----
+test_group("detect");
+var dn = 64;
+var dsd = filled(dn * 2 * 2, 0x69);
+var dp = dhvani_dop_new(2, DH_DOP_STD, 24, 3);
+var dbuf = filled(dn * 2 * 3, 0);
+dhvani_dop_pack(dp, dsd, dn * 2, dbuf, dn * 2 * 3);
+assert_eq(dhvani_dop_detect(dbuf, 64, 2, 24, 3), DH_DOP_STD, "64 DoP frames: STD");
+assert_eq(dhvani_dop_detect(dbuf, 32, 2, 24, 3), DH_DOP_STD, "exactly 32: STD");
+assert_eq(dhvani_dop_detect(dbuf, 31, 2, 24, 3), 0, "31 frames: not yet");
+assert_eq(dhvani_dop_detect(dbuf + 6, 32, 2, 24, 3), DH_DOP_STD, "a stream opening on FA: STD");
+assert_eq(dhvani_dop_detect(dbuf, 64, 2, 24, 4), 0, "read as (24, 4): the marker bytes miss: 0");
+assert_eq(dhvani_dop_detect(dbuf, 64, 1, 24, 3), 0, "read as mono: the alternation breaks: 0");
+store8(dbuf + (31 * 2 + 1) * 3 + 2, 0x05);
+assert_eq(dhvani_dop_detect(dbuf, 64, 2, 24, 3), 0, "frame 31's right marker wrong: 0");
+store8(dbuf + (31 * 2 + 1) * 3 + 2, 0xFA);
+store8(dbuf + (32 * 2 + 1) * 3 + 2, 0x00);
+assert_eq(dhvani_dop_detect(dbuf, 64, 2, 24, 3), DH_DOP_STD, "frame 32 wrong: the first 32 decide, STD");
+# steady 05 markers, no alternation (a DC level of 0x05xxxx)
+var dc = filled(40 * 3, 0);
+var dci = 0;
+while (dci < 40) {
+    store8(dc + dci * 3 + 2, 0x05);
+    dci = dci + 1;
+}
+assert_eq(dhvani_dop_detect(dc, 40, 1, 24, 3), 0, "a constant 05 top byte (PCM DC): 0");
+# 24-bit PCM: a full-scale square, top bytes 7F / 80
+var sq = filled(40 * 3, 0);
+var sqi = 0;
+while (sqi < 40) {
+    if (sqi % 2 == 0) { store8(sq + sqi * 3 + 2, 0x7F); } else { store8(sq + sqi * 3 + 2, 0x80); }
+    sqi = sqi + 1;
+}
+assert_eq(dhvani_dop_detect(sq, 40, 1, 24, 3), 0, "PCM at the Nyquist rate: 0");
+# PAIR
+var dpp = dhvani_dop_new(1, DH_DOP_PAIR, 32, 4);
+var dpb = filled(40 * 2 * 4, 0);
+var dsrc2 = filled(160, 0x69);
+dhvani_dop_pack(dpp, dsrc2, 160, dpb, 40 * 2 * 4);
+assert_eq(dhvani_dop_detect(dpb, 40, 2, 32, 4), DH_DOP_PAIR, "06 / F9 over a pair: PAIR");
+assert_eq(dhvani_dop_detect(dpb, 80, 1, 32, 4), 0, "06 / F9 on one channel: 0 (PAIR needs pairs)");
+assert_eq(dhvani_dop_detect(dpb + 8, 39, 2, 32, 4), DH_DOP_PAIR, "a PAIR stream opening on F9: PAIR");
+var dpu = filled(39 * 4, 0);
+assert_eq(dhvani_dop_unpack(dpb + 8, 39, 2, DH_DOP_PAIR, 32, 4, dpu, 39 * 4), 39, "and it unpacks whole");
+assert_eq(dhvani_dop_detect(0, 40, 2, 32, 4), 0, "null src: 0");
+assert_eq(dhvani_dop_detect(dpb, 40, 2, 16, 2), 0, "a 16-bit container: 0");
+assert_eq(dhvani_dop_detect(dpb, 40, 0, 32, 4), 0, "0 channels: 0");
+
+# ---- unpack: the first frame without its marker ends it ----
+test_group("unpack");
+var un = 50;
+_rs = 4242;
+var usrc = rbytes(un * 2 * 3);
+var up = dhvani_dop_new(3, DH_DOP_STD, 24, 4);
+var ubuf = filled(un * 3 * 4, 0);
+dhvani_dop_pack(up, usrc, un * 2, ubuf, un * 3 * 4);
+store8(ubuf + (40 * 3 + 1) * 4 + 2, 0xFA);
+var uout = filled(un * 2 * 3, 0xEE);
+assert_eq(dhvani_dop_unpack(ubuf, un, 3, DH_DOP_STD, 24, 4, uout, un * 2 * 3), 40,
+  "frame 40's middle marker FA where 05 is due: 40 frames");
+assert_eq(memeq(uout, usrc, 40 * 2 * 3), 1, "those 40 frames' bytes are right");
+assert_eq(load8(uout + 40 * 2 * 3), 0xEE, "and nothing of frame 40 is written");
+assert_eq(dhvani_dop_unpack(ubuf + 4 * 3 * 4, 20, 3, DH_DOP_STD, 24, 4, uout, un * 2 * 3), 20,
+  "a cut opening on any frame unpacks");
+assert_eq(dhvani_dop_unpack(ubuf, un, 3, DH_DOP_PAIR, 24, 4, uout, un * 2 * 3), 0 - 1,
+  "PAIR over 3 channels: -1 (an odd count)");
+var u2 = filled(un * 2 * 2, 0);
+assert_eq(dhvani_dop_unpack(dpb, 40, 2, DH_DOP_STD, 32, 4, u2, 200), 0, "PAIR data read as STD: 0 frames");
+assert_eq(dhvani_dop_unpack(sq, 40, 1, DH_DOP_STD, 24, 3, u2, 200), 0, "PCM: 0 frames");
+assert_eq(dhvani_dop_unpack(ubuf, 0, 3, DH_DOP_STD, 24, 4, 0, 0), 0, "0 frames: 0, no dst needed");
+
+# ---- rates and channels ----
+test_group("rates");
+assert_eq(dhvani_dop_pcm_rate(2822400, DH_DOP_STD), 176400, "DSD64: 176.4 kHz");
+assert_eq(dhvani_dop_pcm_rate(5644800, DH_DOP_STD), 352800, "DSD128: 352.8 kHz");
+assert_eq(dhvani_dop_pcm_rate(5644800, DH_DOP_PAIR), 176400, "DSD128 by PAIR: 176.4 kHz");
+assert_eq(dhvani_dop_pcm_rate(11289600, DH_DOP_STD), 705600, "DSD256: 705.6 kHz");
+assert_eq(dhvani_dop_pcm_rate(3072000, DH_DOP_STD), 192000, "DSD at 48 kHz x 64: 192 kHz");
+assert_eq(dhvani_dop_pcm_rate(2822416, DH_DOP_PAIR), 0, "a multiple of 16, not of 32: 0 by PAIR");
+assert_eq(dhvani_dop_pcm_rate(2822416, DH_DOP_STD), 176401, "and 176,401 by STD");
+assert_eq(dhvani_dop_pcm_rate(2822401, DH_DOP_STD), 0, "not a multiple of 16: 0");
+assert_eq(dhvani_dop_pcm_rate(0, DH_DOP_STD), 0, "0: 0");
+assert_eq(dhvani_dop_pcm_rate(0 - 2822400, DH_DOP_STD), 0, "negative: 0");
+assert_eq(dhvani_dop_pcm_rate(2822400, 3), 0, "mode 3: 0");
+assert_eq(dhvani_dop_pcm_channels(6, DH_DOP_STD), 6, "6 DSD channels: 6 PCM");
+assert_eq(dhvani_dop_pcm_channels(64, DH_DOP_PAIR), 128, "64 by PAIR: 128");
+assert_eq(dhvani_dop_pcm_channels(65, DH_DOP_STD), 0, "65: 0");
+assert_eq(dhvani_dop_pcm_channels(0, DH_DOP_STD), 0, "0: 0");
+assert_eq(dhvani_dop_pcm_channels(0 - 2, DH_DOP_STD), 0, "-2: 0");
+assert_eq(dhvani_dop_pcm_channels(2, 0), 0, "mode 0: 0");
+
+# ---- refusals ----
+test_group("refusals");
+assert_eq(dhvani_dop_new(0, DH_DOP_STD, 24, 3), 0, "0 channels");
+assert_eq(dhvani_dop_new(65, DH_DOP_STD, 24, 3), 0, "65 channels");
+assert(dhvani_dop_new(64, DH_DOP_PAIR, 24, 3) != 0, "64 channels by PAIR: taken");
+assert_eq(dhvani_dop_new(2, 0, 24, 3), 0, "mode 0");
+assert_eq(dhvani_dop_new(2, 3, 24, 3), 0, "mode 3");
+assert_eq(dhvani_dop_new(2, DH_DOP_STD, 16, 2), 0, "(16, 2)");
+assert_eq(dhvani_dop_new(2, DH_DOP_STD, 24, 2), 0, "(24, 2)");
+assert_eq(dhvani_dop_new(2, DH_DOP_STD, 24, 5), 0, "(24, 5)");
+assert_eq(dhvani_dop_new(2, DH_DOP_STD, 32, 3), 0, "(32, 3)");
+assert_eq(dhvani_dop_new(2, DH_DOP_STD, 32, 8), 0, "(32, 8)");
+var fp = dhvani_dop_new(2, DH_DOP_STD, 24, 3);
+var fsrc = filled(20, 0x33);
+var fdst = filled(64, 0xEE);
+assert_eq(dhvani_dop_pack(0, fsrc, 2, fdst, 64), 0 - 1, "pack: null packer");
+assert_eq(dhvani_dop_pack(fp, fsrc, 0 - 1, fdst, 64), 0 - 1, "pack: n < 0");
+assert_eq(dhvani_dop_pack(fp, 0, 2, fdst, 64), 0 - 1, "pack: null src");
+assert_eq(dhvani_dop_pack(fp, 0, 0, 0, 0), 0, "pack: nothing, null src and dst: 0");
+assert_eq(dhvani_dop_pack(fp, fsrc, 2, 0, 64), 0 - 1, "pack: null dst for a frame");
+dhvani_dop_pack(fp, fsrc, 1, 0, 0);
+assert_eq(dhvani_dop_pack(fp, fsrc, 9, fdst, 5 * 6 - 1), 0 - 1, "pack: dst one byte short of 5 frames");
+assert_eq(load8(fdst), 0xEE, "nothing written");
+assert_eq(dhvani_dop_pending(fp), 1, "the pending byte kept");
+assert_eq(dhvani_dop_pack(fp, fsrc, 9, fdst, 5 * 6), 5, "with the byte: 5 frames");
+assert_eq(load8(fdst + 2), 0x05, "and the markers did not move: 05 first");
+assert_eq(dhvani_dop_pack(fp, fsrc, 2, fdst, 0 - 6), 0 - 1, "pack: a negative dst size");
+var fq = dhvani_dop_new(2, DH_DOP_PAIR, 24, 3);
+assert_eq(dhvani_dop_pack(fq, fsrc, 4, fdst, 11), 0 - 1, "PAIR stereo: a frame is 4 words, 12 bytes; 11 refused");
+assert_eq(dhvani_dop_idle(fq, fdst, 1, 11), 0 - 1, "idle too");
+assert_eq(dhvani_dop_pack(fq, fsrc, 4, fdst, 12), 1, "12 taken");
+assert_eq(dhvani_dop_frames_for(0, 2), 0 - 1, "frames_for: null");
+assert_eq(dhvani_dop_frames_for(fp, 0 - 2), 0 - 1, "frames_for: n < 0");
+dhvani_dop_pack(fp, fsrc, 1, 0, 0);
+assert_eq(dhvani_dop_frames_for(fp, 0x7FFFFFFFFFFFFFFF), 0x4000000000000000,
+  "frames_for(INT64_MAX) with 1 pending: (1 + INT64_MAX) / 2, no overflow");
+assert_eq(dhvani_dop_idle(0, fdst, 1, 64), 0 - 1, "idle: null packer");
+assert_eq(dhvani_dop_idle(fp, fdst, 0 - 1, 64), 0 - 1, "idle: frames < 0");
+assert_eq(dhvani_dop_idle(fp, 0, 1, 64), 0 - 1, "idle: null dst");
+assert_eq(dhvani_dop_idle(fp, fdst, 3, 17), 0 - 1, "idle: dst short");
+assert_eq(dhvani_dop_pending(0), 0 - 1, "pending: null");
+assert_eq(dhvani_dop_reset(0), 0 - 1, "reset: null");
+var fu = filled(64, 0);
+assert_eq(dhvani_dop_unpack(dbuf, 4, 2, 0, 24, 3, fu, 64), 0 - 1, "unpack: mode 0");
+assert_eq(dhvani_dop_unpack(dbuf, 4, 0, DH_DOP_STD, 24, 3, fu, 64), 0 - 1, "unpack: 0 channels");
+assert_eq(dhvani_dop_unpack(dbuf, 0, 129, DH_DOP_STD, 24, 3, fu, 64), 0 - 1, "unpack: 129 channels (even of 0 frames)");
+assert_eq(dhvani_dop_unpack(dbuf, 0, 128, DH_DOP_PAIR, 24, 3, fu, 64), 0, "128 by PAIR, 0 frames: 0");
+assert_eq(dhvani_dop_unpack(dbuf, 4, 2, DH_DOP_STD, 24, 2, fu, 64), 0 - 1, "unpack: (24, 2)");
+assert_eq(dhvani_dop_unpack(dbuf, 0 - 1, 2, DH_DOP_STD, 24, 3, fu, 64), 0 - 1, "unpack: frames < 0");
+assert_eq(dhvani_dop_unpack(0, 4, 2, DH_DOP_STD, 24, 3, fu, 64), 0 - 1, "unpack: null src");
+assert_eq(dhvani_dop_unpack(dbuf, 4, 2, DH_DOP_STD, 24, 3, 0, 64), 0 - 1, "unpack: null dst");
+assert_eq(dhvani_dop_unpack(dbuf, 4, 2, DH_DOP_STD, 24, 3, fu, 15), 0 - 1, "unpack: dst short (16 due)");
+assert_eq(dhvani_dop_unpack(dbuf, 4, 2, DH_DOP_STD, 24, 3, fu, 16), 4, "unpack: dst exact");
+
+# ---- alloc_free ----
+test_group("alloc_free");
+var ap = dhvani_dop_new(2, DH_DOP_PAIR, 24, 4);
+var asrc = filled(4096 * 2, 0x96);
+var adst = filled(1024 * 4 * 4, 0);
+var aback = filled(4096 * 2, 0);
+var a0 = alloc_used();
+dhvani_dop_pack(ap, asrc, 4095, adst, 1024 * 16);
+dhvani_dop_idle(ap, adst, 1, 16);
+dhvani_dop_detect(adst, 1024, 4, 24, 4);
+dhvani_dop_unpack(adst, 1023, 4, DH_DOP_PAIR, 24, 4, aback, 4096 * 2);
+assert_eq(alloc_used() - a0, 0, "pack, idle, detect and unpack of 1024 frames: 0 bytes");
+
+var rc = assert_summary();
+syscall(60, rc);

@@ -348,6 +348,69 @@ fn dhvani_playback_write(dev, buf) {
 # a no-op and a second close of the same handle does nothing.
 fn dhvani_playback_close(dev) { return vani_close(dev); }
 
+# ── DSD over PCM to a device (2.11.0) ─────────────────────
+# A DoP DAC is opened like any PCM device, at the DoP rate (dhvani_dop_pcm_rate) and 24 or 32
+# bits: dhvani_playback_open_fmt configures S24_LE or S32_LE. The packer must write that
+# device's storage layout -- (24, 4) or (32, 4) -- for its channel count. Both writers pack
+# into the module's playback scratch (one thread at a time, as dhvani_playback_write) and
+# then write every frame, retrying a short write. A failed write loses the frames it packed:
+# dhvani_dop_reset the packer before resuming the stream.
+
+# 1 iff the packer `dop` writes `dev`'s negotiated storage layout and channel count; 0 for a
+# null or unconfigured device, a 16-bit one, or a null packer.
+fn dh_dop_dev_ok(dev, dop) {
+    if (dop == 0) { return 0; }
+    var depth = dh_dev_depth(dev);
+    if (depth == 0) { return 0; }
+    if (DhDop_depth(dop) != depth) { return 0; }
+    if (DhDop_bytes(dop) != dh_pcm_store_bytes(depth)) { return 0; }
+    if (dh_dev_channels(dev) != dh_dop_pcm_ch(dop)) { return 0; }
+    return 1;
+}
+
+# Write `frames` frames of `fb` bytes from pcm to dev, retrying a short write. frames, or -1
+# when vani fails or makes no progress.
+fn dh_dop_dev_play(dev, pcm, frames, fb) {
+    var done = 0;
+    while (done < frames) {
+        var ptag, wrote = vani_play(dev, pcm + done * fb, frames - done);
+        if (is_ok(ptag) == 0) { return 0 - 1; }
+        if (wrote <= 0) { return 0 - 1; }
+        done = done + wrote;
+    }
+    return frames;
+}
+
+# Pack n DSD bytes per channel from src with `dop` (dhvani_dop_pack) and play them on dev.
+# PCM frames written -- 0 when the bytes only filled the packer's pending frame -- or -1 for
+# a device the packer does not match (dh_dop_dev_ok), an argument dhvani_dop_pack refuses
+# (nothing packed), or a failed write.
+fn dhvani_playback_write_dop(dev, dop, src, n) {
+    if (dh_dop_dev_ok(dev, dop) == 0) { return 0 - 1; }
+    var frames = dhvani_dop_frames_for(dop, n);
+    if (frames < 0) { return 0 - 1; }
+    if (frames == 0) { return dhvani_dop_pack(dop, src, n, 0, 0); }
+    var fb = dh_dop_frame_bytes(dop);
+    var pcm = dh_pb_scratch(frames * fb);
+    if (pcm == 0) { return 0 - 1; }
+    if (dhvani_dop_pack(dop, src, n, pcm, frames * fb) < 0) { return 0 - 1; }
+    return dh_dop_dev_play(dev, pcm, frames, fb);
+}
+
+# Play `frames` DoP idle frames on dev (dhvani_dop_idle): a pause that keeps the DAC in DSD
+# mode, or, as one frame, the flush of a stream's pending bytes. Frames written, or -1 for a
+# device the packer does not match, frames < 0, or a failed write.
+fn dhvani_playback_idle_dop(dev, dop, frames) {
+    if (dh_dop_dev_ok(dev, dop) == 0) { return 0 - 1; }
+    if (frames < 0) { return 0 - 1; }
+    if (frames == 0) { return 0; }
+    var fb = dh_dop_frame_bytes(dop);
+    var pcm = dh_pb_scratch(frames * fb);
+    if (pcm == 0) { return 0 - 1; }
+    if (dhvani_dop_idle(dop, pcm, frames, frames * fb) < 0) { return 0 - 1; }
+    return dh_dop_dev_play(dev, pcm, frames, fb);
+}
+
 # Open + configure + prepare + start a capture device at `bit_depth`. Handle, or 0.
 # A capture stream does need START (it has nothing queued to start on), and a failed
 # START now closes the device and answers 0 instead of handing back a dead stream.

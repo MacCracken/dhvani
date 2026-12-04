@@ -7,6 +7,81 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.11.0] — DSD over PCM (DoP): pack, unpack, detect, idle, and the device write
+
+DSD for DACs that take it as DoP (ADR 021), from the DoP open standard v1.1. This is the
+first item of the 2.11.x formats line. No dependency or toolchain change (cyrius 6.7.18).
+
+**82 suites, 6,502 assertions, all green headless** (2.10.3: 81 / 6,342). New:
+`tests/dop.tcyr` (134); `tests/playback.tcyr` +24, `tests/bundle.tcyr` +2. `cyrius audit`
+passes whole: fmt, lint, docs, tests and benches.
+
+### Added — `src/dop.cyr` (ADR 021)
+
+- **A packer,** `dhvani_dop_new(dsd_channels, mode, bit_depth, bytes)`:
+  - **`DH_DOP_STD`**: one PCM channel per DSD channel, markers 0x05 / 0xFA, PCM rate = DSD
+    rate / 16 (DSD64 176.4 kHz, DSD128 352.8 kHz, DSD256 705.6 kHz).
+  - **`DH_DOP_PAIR`**: section 3's channel-pair method for links that stop at 176.4 kHz.
+    DSD channel c rides PCM channels 2c and 2c + 1 (the older 16 bits in the lower one),
+    markers 0x06 / 0xF9, PCM rate = DSD rate / 32.
+  - **Containers**: `(24, 3)` packed (WAV / FLAC), `(24, 4)` ALSA S24_LE, `(32, 4)` ALSA
+    S32_LE. The words are integers; DoP never passes through a float.
+  - **Input**: DSD bytes MSB-first, one per channel, interleaved (DSDIFF / ALSA DSD_U8).
+- **`dhvani_dop_pack(dop, src, n, dst, dst_bytes)`** packs n DSD bytes per channel. Bytes
+  that do not fill a frame wait for the next call, and the markers run on across calls, so
+  any block cut packs exactly as the whole. `dhvani_dop_frames_for` sizes the output;
+  `dhvani_dop_pending` and `dhvani_dop_reset` round it out.
+- **`dhvani_dop_idle(dop, dst, frames, dst_bytes)`**: 0x69 idle frames under the running
+  markers, to keep a DAC in DSD mode through a pause. The first carries any pending bytes,
+  padded, so one idle frame flushes a stream's tail.
+- **`dhvani_dop_detect(src, frames, channels, bit_depth, bytes)`**: the method of a PCM
+  stream from its first 32 frames (section 4's PCM → DSD rule), or 0 for PCM.
+- **`dhvani_dop_unpack(…)`**: DoP back to DSD bytes. It stops at the first frame where
+  any channel lacks the marker due (section 4's DSD → PCM rule) and returns the count.
+- **`dhvani_dop_pcm_rate(dsd_rate, mode)`** and **`dhvani_dop_pcm_channels(dsd_channels,
+  mode)`**.
+- Refusals return 0 / −1 and leave the packer as it was. pack, idle, detect and unpack
+  allocate nothing. Up to 64 DSD channels.
+- **In the bundle:** `[lib].modules` lists `src/dop.cyr` after `src/g711.cyr`.
+  `tests/bundle.tcyr` packs one frame.
+
+### Added — DoP to a device (`src/playback.cyr`)
+
+- **`dhvani_playback_write_dop(dev, dop, src, n)`** and
+  **`dhvani_playback_idle_dop(dev, dop, frames)`**. Open the DAC with
+  `dhvani_playback_open_fmt` at the DoP rate and 24 or 32 bits.
+- Each checks, before packing anything, that the packer writes the device's storage layout
+  (`(24, 4)` on S24_LE, `(32, 4)` on S32_LE) and channel count. They pack into the module
+  scratch and write every frame, retrying a short write.
+
+### Tests
+
+- **`tests/dop.tcyr`** (134 assertions, 12 groups):
+  - frame vectors hand-written from the standard's section 2 diagram and section 3 table,
+    in all three containers;
+  - MPD's `DsdToDop` loop, written out, gives the same 24-bit words for 1–6 channels;
+  - squeezelite's DoP silence word, 0x05696900;
+  - `unpack(pack(x)) = x` for both methods, three containers and 1–6 channels;
+  - block cuts of 1, 3, 7, 64 and 1000 bytes pack as one call;
+  - detection's 32 frames, unpacking's stop, refusals, overflow, and alloc-free calls.
+- **`tests/playback.tcyr`** +24 (`dop_device_glue`) on vani's fake handle: every mismatch is
+  refused before packing; a match packs, then fails at the write.
+- **`tests/bundle.tcyr`** +2.
+- **Mutation check:** 86 mutants, 83 caught, 3 equivalent (ADR 021). The first run found
+  two gaps, closed with +5 assertions: a PAIR stream opening on 0xF9, and a PAIR output
+  one byte short.
+
+### Benchmarks
+
+- Two new `bench_dsp.bcyr` rows: `dop pack 1s dsd64 st` and `dop unpack 1s dsd64 st`.
+  Packing one second of stereo DSD64 (176,400 S32_LE frames) takes 5.6 ms and unpacking
+  it 4.2–4.5 ms, 0.6% and 0.5% of real time (`BENCHMARKS.md`).
+
+### Not done (demand-gated; roadmap)
+
+- Native DSD output (needs vani's DSD format codes), DSD → PCM conversion, polarity
+  inversion. DSF and DSDIFF parsing belongs to the file layer.
+
 ## [2.10.3] — the 2.10.x close-out: a P(-1) sweep; transients rebuilt, real-input transforms
 
 The last release of the 2.10.x phase-vocoder line. A P(-1) sweep of everything the line

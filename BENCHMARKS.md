@@ -132,6 +132,23 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.11.0 — DSD over PCM (two new rows)
+
+Two new `bench_dsp.bcyr` rows for `src/dop.cyr`, on one second of stereo DSD64 (352,800
+bytes a channel, 176,400 DoP frames, S32_LE). They ran six times on their own at a load
+average near 2, and once in the full-file audit run. Ranges are the per-run minimums.
+
+| row | what | alone | full file |
+|-----|------|------:|------:|
+| `dop pack 1s dsd64 st` | `dhvani_dop_pack` of the second | 5.55–5.59 ms | 5.55 ms |
+| `dop unpack 1s dsd64 st` | `dhvani_dop_unpack` of its frames, every marker checked | 4.40–4.52 ms | 4.17 ms |
+
+- **0.6% and 0.5% of real time,** about 16 ns a word to pack and 12 ns to unpack.
+- The cost is linear in the rate, so DSD512 stereo would be near 4.5% to pack.
+- Neither call allocates (`tests/dop.tcyr`). The packer writes one word at a time through
+  `dh_dop_put`, which branches on the container. A per-container loop would be the first
+  place to look if a consumer ever needs it faster; nothing asks for that.
+
 ## 2.10.3 — the 2.10.x close-out sweep (A/B, no new rows)
 
 Every phase-vocoder frame's transforms now take real input (`dh_fft_real_fwd` / `_inv`: one

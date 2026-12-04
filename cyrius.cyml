@@ -41,6 +41,7 @@ modules = [
     "src/buffer.cyr",
     "src/convert.cyr",
     "src/g711.cyr",             # 2.6.0: G.711 A-law / mu-law codecs and converters (simd helpers)
+    "src/dop.cyr",              # 2.11.0: DSD over PCM (DoP) pack / unpack / detect (no deps)
     "src/dither.cyr",
     "src/resample.cyr",
     "src/resample_hq.cyr",      # 2.6.1: multi-stage resampling, halfband + polyphase (resample)

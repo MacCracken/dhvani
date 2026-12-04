@@ -20,7 +20,7 @@ dhvani is the **audio processing core** — it owns the audio math so nobody els
 | **Audio buffers** | `AudioBuffer` — f64 interleaved, channel-aware, sample-rate-aware, buffer pool |
 | **Mixing** | Sum N sources with channel/rate validation |
 | **Resampling** | Linear + sinc (Blackman-Harris window, Draft/Good/Best quality); multi-stage up to 768 kHz with a stated 60 / 100 / 130 dB spec, offline or streamed (`DhResampler`, alloc-free, the offline output bit for bit), in a linear-phase or a low-latency (IIR halfband) plan; streaming 2× / 4× oversampling for nonlinear stages, linear or minimum phase |
-| **Format conversion** | i16, i24, i32, f32, f64, u8, i8, G.711 A-law / µ-law with roundtrip fidelity; dithering (TPDF + noise-shaped) |
+| **Format conversion** | i16, i24, i32, f32, f64, u8, i8, G.711 A-law / µ-law with roundtrip fidelity; dithering (TPDF + noise-shaped); DSD over PCM (DoP 1.1: pack, unpack, detect, idle) for DSD DACs |
 | **DSP effects** | Biquad EQ, SVF filter, parametric/graphic EQ, compressor, multiband compressor, limiter, reverb, convolution reverb, delay, de-esser, panner, noise gate, streaming noise suppression, time stretch and pitch shift (offline and real-time; opt-in stereo phase lock, transient handling and formant preservation), automation curves, routing matrix |
 | **Analysis** | FFT spectrum, STFT, EBU R128 loudness, dynamics (true peak), chromagram, onset/beat/key detection |
 | **Synthesis** | Subtractive, FM, additive, wavetable, granular, physical modeling, drum, vocoder, sampler (via [naad](https://github.com/MacCracken/naad)/[nidhi](https://github.com/MacCracken/nidhi)) |
@@ -30,7 +30,7 @@ dhvani is the **audio processing core** — it owns the audio math so nobody els
 | **Transport clock** | Sample-accurate position, tempo/beats, PTS timestamps for A/V sync |
 | **Audio graph** | RT-safe graph with topological execution, per-path latency compensation delays (reported for the host to apply), double-buffered plan swap; nodes report latency live and a plan says when it is stale; node forms of the compressor, limiter, saturator, convolution, denoiser, oversampler, pitch shift and multiband compressor |
 | **Metering** | Lock-free peak/RMS/LUFS metering via atomics, peak hold with decay |
-| **Device I/O** | ALSA PCM via [vani](https://github.com/MacCracken/vani) (raw `/dev/snd` ioctls, no FFI) — device enumeration, blocking play/record, lock-free RT ring player/recorder |
+| **Device I/O** | ALSA PCM via [vani](https://github.com/MacCracken/vani) (raw `/dev/snd` ioctls, no FFI) — device enumeration, blocking play/record, lock-free RT ring player/recorder, DoP to a DSD DAC |
 
 ---
 

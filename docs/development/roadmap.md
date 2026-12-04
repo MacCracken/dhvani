@@ -1,8 +1,9 @@
 # dhvani — Roadmap
 
 > Open work only, in release order. What shipped is in [`CHANGELOG.md`](../../CHANGELOG.md):
-> the 2.4.x through 2.9.x lines are done (2.7.0 – 2.7.2 paid the debt; 2.8.3 closed the
-> live path, 2.9.5 the MIDI line and 2.10.3 the vocoder line, each with its sweep). Live
+> the 2.4.x through 2.10.x lines are done (2.7.0 – 2.7.2 paid the debt; 2.8.3 closed the
+> live path, 2.9.5 the MIDI line and 2.10.3 the vocoder line, each with its sweep), and
+> 2.11.0 (DSD over PCM) opened the formats line. Live
 > state is in
 > [`state.md`](state.md), per-module parity in
 > [`port-audit.md`](port-audit.md), and each module's decisions in
@@ -44,9 +45,6 @@
 
 ## 2.11.x — Formats and spatial audio
 
-- **2.11.0 — DSD over PCM (DoP).** Pack and unpack DSD64 / DSD128 in 24-bit PCM frames
-  with the DoP marker bytes, for DACs that take it. It is first because the one consumer
-  on the bundle is a media player.
 - **2.11.1 — Ambisonic channel layouts,** for game audio. ACN order with SN3D
   normalization. First-order encode, decode and rotation, with higher orders on the same
   layout.
@@ -78,6 +76,11 @@ says who would ask.
   into playback). It builds on 2.8.0, for a consumer that runs two clocks at once.
 - **8× oversampling and beyond** (ADR 018), for a stage whose harmonics 4× cannot hold.
 - **G.711.1 wideband** (ADR 016). It is a codec of its own, for a telephony consumer.
+- **DSD extras** (ADR 021), for a media player (jalwa):
+  - native DSD output (ALSA `DSD_U8` / `DSD_U16` / `DSD_U32`), once vani has those format
+    codes;
+  - DSD → PCM conversion (a decimation filter), to play DSD on a DAC without DoP;
+  - polarity inversion (a bitwise NOT of the DSD bytes before packing).
 - **True-envelope formants** (ADR 008's 2.10.2 section), for a vocal tool (shruti): an
   iterated cepstrum with its order set from a pitch track. On a vowel it holds the envelope
   to 0.1–1.8 dB where the one pass holds 2.3–5.6, at 7–42 times the envelope's cost.
