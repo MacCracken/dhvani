@@ -5,6 +5,21 @@
 
 ## Version
 
+**2.11.2** — **G.711 extras** (ADR 016 amended), the third release of the 2.11.x line.
+- **µ-law ↔ A-law transcoding by Tables 3 and 4**, octet to octet and in buffer form. The
+  tables align the laws by their load capacities (1.985 units per unit, not G.191's 2), so
+  they are not decode-then-encode. The test reproduces them from that rule, but for the one
+  departure Note 2 names.
+- **§3.2 zero suppression** for µ-law links that must not carry the all-zero octet.
+- **Appendix I packet-loss concealment** (`dhvani_g711_plc_*`): 10 ms frames of 16-bit
+  samples, 3.75 ms of delay. It is the Appendix's `LowcFE` (the STL's `lowcfe.c`) in double
+  precision, bit for bit against a transcription of it on five signals and loss patterns,
+  and against the Appendix's delay, pitch-range and fade statements.
+- 82 mutants: 73 caught, 9 equivalent. The first run's one gap (the correlation's energy
+  floor, which only a quiet history shows) is closed.
+- About 10 ns an octet to transcode; 1.25 µs per received 10 ms frame and about 13.5 µs
+  for a loss's first frame to conceal. Not tried on a live VoIP stream here.
+
 **2.11.1** — **Ambisonic channel layouts** (ADR 022), the second release of the 2.11.x line.
 - **`src/ambisonics.cyr`:** AmbiX (ACN order, SN3D, x front / y left / z up) at orders 0–7:
   trig-free harmonics, exact at the poles; a ramped encoder for moving sources (overwrite or
@@ -658,6 +673,10 @@ externalized from the dist like the Wave F siblings; stdlib gained only `hashmap
 (the dictionary `map_*`) — not `mmap`/`bayan` (unreachable, DCE-prune). Parity `tests/g2p.tcyr` (14 one-for-one) +
 `tests/bundle_g2p.tcyr`. **Full CI suite: 1692 assertions across 64 top-level
 suites, all green on 6.4.12** (+ `tests/hw/device.tcyr`, HW-gated, excluded from CI).
+**As of 2.11.2: 83 suites green on 6.7.18**: 6,821 assertions headless (the CI shape).
+- New since 2.11.1, +122: g711 +120 (213; transcoding, zero suppression, concealment),
+  bundle +2 (33).
+
 **As of 2.11.1: 83 suites green on 6.7.18**: 6,699 assertions headless (the CI shape).
 - New since 2.11.0, +197: ambisonics 192 (new suite), acoustics +3 (50, `goonj_cross_check`),
   bundle +2 (31).
@@ -824,8 +843,8 @@ Per-module parity ledger + conventions: [`port-audit.md`](port-audit.md).
 
 One `tests/<module>.tcyr` per ported module, each Rust `#[test]` ported one-for-one
 (serde round-trip + Display tests dropped), plus the integration / dsp-reference /
-proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **83 suites, 6,699
-assertions headless** (6,502 at 2.11.0, 6,342 at 2.10.3, 6,266 at 2.10.2, 6,198 at 2.10.1, 6,074 at 2.10.0, 6,031 at 2.9.5, 5,806 at 2.9.4, 5,531 at 2.9.3, 5,383 at 2.9.2, 5,307 at 2.9.1, 5,062 at 2.9.0, 4,839 at 2.8.3, 4,634 at 2.8.2, 4,523 at 2.8.1, 4,372 at 2.8.0, 4,306 at 2.7.2, 4,165 at 2.7.1, 4,153 at 2.7.0, 4,137 at 2.6.3, 4,005 at 2.6.2, 3,911 at 2.6.1, 3,809 at 2.6.0, 3,715 at 2.5.3, 3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
+proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **83 suites, 6,821
+assertions headless** (6,699 at 2.11.1, 6,502 at 2.11.0, 6,342 at 2.10.3, 6,266 at 2.10.2, 6,198 at 2.10.1, 6,074 at 2.10.0, 6,031 at 2.9.5, 5,806 at 2.9.4, 5,531 at 2.9.3, 5,383 at 2.9.2, 5,307 at 2.9.1, 5,062 at 2.9.0, 4,839 at 2.8.3, 4,634 at 2.8.2, 4,523 at 2.8.1, 4,372 at 2.8.0, 4,306 at 2.7.2, 4,165 at 2.7.1, 4,153 at 2.7.0, 4,137 at 2.6.3, 4,005 at 2.6.2, 3,911 at 2.6.1, 3,809 at 2.6.0, 3,715 at 2.5.3, 3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
 tests, dropped while only the scalar path existed, are ported since 2.3.2.
 
 ## Next
@@ -855,9 +874,10 @@ MPE Profile). 2.9.5 closed the line with its sweep. 2.10.0, the opt-in stereo ph
 opened the 2.10.x vocoder line, 2.10.1 added transients (detection, phase reset and a
 ratio-1 hold, opt-in), and 2.10.2 formant preservation (opt-in). 2.10.3 closed the line
 with its sweep, which rebuilt the transients and moved the vocoder to real-input
-transforms. 2.11.0, DSD over PCM (DoP), opened the 2.11.x formats line, and 2.11.1 added
-ambisonic layouts (AmbiX, orders 0–7). Next is **2.11.2, G.711 extras** (packet-loss
-concealment, µ-law ↔ A-law transcoding, µ-law zero suppression).
+transforms. 2.11.0, DSD over PCM (DoP), opened the 2.11.x formats line, 2.11.1 added
+ambisonic layouts (AmbiX, orders 0–7), and 2.11.2 the G.711 extras (µ-law ↔ A-law
+transcoding, µ-law zero suppression, Appendix I packet-loss concealment). Next is
+**2.11.3, the line's close-out sweep.**
 
 Waiting on something outside dhvani (2.x.x):
 - `voice_synth/bhava_bridge`, until bhava ports;

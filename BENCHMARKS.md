@@ -132,6 +132,30 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.11.2 — G.711 extras (three new rows)
+
+Three new `bench_dsp.bcyr` rows for the 2.11.2 additions to `src/g711.cyr`. Another job held
+most of the 16 cores throughout (load average 11–16). So the measurement is the full-file
+audit run, whose existing `g711 alaw i16 rt 4096` row matched its 2.7.1 value (86.4 µs
+against 85.5–86.3 µs). Five runs of the G.711 rows alone came out 1.1–2.3× slower, row for
+row, and bracket it.
+
+| row | what | audit run | alone, 5 runs (min) |
+|-----|------|------:|------:|
+| `g711 mu-A-mu 4096` | 4096 µ-law octets to A-law by Table 3, then back by Table 4 | 81.1–83.4 µs | 88.8–182 µs |
+| `g711 plc good 80` | one 10 ms frame received by the Appendix I concealment | 1.25–1.27 µs | 1.37–2.80 µs |
+| `g711 plc lost+good 160` | one frame lost (pitch search and synthesis), then one received (the cross-fade back) | 14.8–15.1 µs | 16.1–32.6 µs |
+
+- **Transcoding is about 10 ns an octet each way,** a little under the i16 codecs' round
+  trip in the same run. Each direction is a chain of up to eight comparisons.
+- **Concealment costs almost nothing in real time.** A received frame is 1.25 µs per 10 ms
+  of audio (0.013%): the 30-sample delay and the history shift.
+- **A loss's first frame is the expensive one,** about 13.5 µs, dominated by the pitch
+  search: 41 coarse lags of 80 products, then 3 fine lags of 160. Later lost frames reuse the
+  pitch and only copy and scale. At 14.8 µs per 20 ms, even a stream that lost every other
+  frame would spend 0.07% of real time concealing.
+- None of the three allocates (`tests/g711.tcyr`).
+
 ## 2.11.1 — ambisonics (three new rows)
 
 Three new `bench_dsp.bcyr` rows for `src/ambisonics.cyr`, each a 512-frame block. Each call

@@ -92,6 +92,9 @@ assert_eq(load32(bdout), 0x059669, "DoP: marker 05 over the older byte, then the
 var bamb = dh_vec_zeros(4);
 assert_eq(dhvani_ambi_sh(1, 0, 0, bamb), 0, "AmbiX gains of the front (2.11.1)");
 assert_eq(vec_get(bamb, 3), 1.0, "AmbiX: a source in front has X = 1 (2.11.1)");
+assert_eq(dhvani_g711_ulaw_to_alaw(0xFF), 0xD5, "G.711 Table 3: mu-law +0 is A-law +1 (2.11.2)");
+var bplc = dhvani_g711_plc_new();
+assert_eq(dhvani_g711_plc_conceal(bplc, dh_vec_zeros(80)), 0, "G.711 Appendix I: a lost frame concealed (2.11.2)");
 var hr_b = dhvani_buffer_silence(1, 768, 768000);
 var hr_o = dhvani_resample_multistage(hr_b, 44100, DH_RESAMPLE_GOOD);
 assert_eq(DhAudioBuffer_frames(hr_o), 45, "multistage 768 -> 44.1 kHz: 768 frames -> 45 (2.6.1)");

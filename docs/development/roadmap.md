@@ -3,8 +3,8 @@
 > Open work only, in release order. What shipped is in [`CHANGELOG.md`](../../CHANGELOG.md):
 > the 2.4.x through 2.10.x lines are done (2.7.0 – 2.7.2 paid the debt; 2.8.3 closed the
 > live path, 2.9.5 the MIDI line and 2.10.3 the vocoder line, each with its sweep), and
-> 2.11.0 (DSD over PCM) and 2.11.1 (ambisonic layouts) opened the formats line. Live
-> state is in
+> 2.11.0 – 2.11.2 shipped the formats line's items (DSD over PCM, ambisonic layouts, the
+> G.711 extras); its sweep is next. Live state is in
 > [`state.md`](state.md), per-module parity in
 > [`port-audit.md`](port-audit.md), and each module's decisions in
 > [`docs/decisions/`](../decisions/).
@@ -45,11 +45,8 @@
 
 ## 2.11.x — Formats and spatial audio
 
-- **2.11.2 — G.711 extras** (ADR 016). No consumer has asked for these yet:
-  - Appendix I packet-loss concealment;
-  - µ-law ↔ A-law transcoding by Tables 3 and 4;
-  - the optional µ-law zero suppression of §3.2.
-- **2.11.3 — Close-out sweep.**
+- **2.11.3 — Close-out sweep.** A P(-1) audit of what 2.11.0 – 2.11.2 added: DoP, ambisonics
+  and the G.711 extras.
 
 ## Later, demand-gated
 
@@ -73,6 +70,9 @@ says who would ask.
   into playback). It builds on 2.8.0, for a consumer that runs two clocks at once.
 - **8× oversampling and beyond** (ADR 018), for a stage whose harmonics 4× cannot hold.
 - **G.711.1 wideband** (ADR 016). It is a codec of its own, for a telephony consumer.
+- **G.711 concealment extras** (ADR 016, 2.11.2), for a telephony consumer: 5 ms packets
+  or 16 kHz (the Appendix I constants rescaled, and checked anew), and the Hanning
+  overlap-adds the Appendix offers in place of triangles.
 - **Ambisonics extras** (ADR 022), for game audio (kiran):
   - AllRAD or energy-preserving decoders for uneven layouts (5.1, 7.1, hemispheres);
   - binaural decoding (an HRIR set, a convolution per virtual speaker);

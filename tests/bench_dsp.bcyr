@@ -20,7 +20,8 @@
 # Data Set and identity rows added in 2.9.3, the two MIDI-CI rows added in 2.9.4, and the two
 # channel-locked vocoder rows added in 2.10.0, the two transient vocoder rows added in
 # 2.10.1, the two formant-preserving vocoder rows added in 2.10.2, the two DoP rows added in
-# 2.11.0, and the three ambisonics rows added in 2.11.1: drop those to run the file on an older
+# 2.11.0, the three ambisonics rows added in 2.11.1, and the transcoding and two
+# packet-loss concealment rows added in 2.11.2: drop those to run the file on an older
 # tree. Inputs
 # are in-band sines so the in-place, repeated processing stays bounded. Links abaco +
 # the assembled bundle, as a consumer does.
@@ -102,6 +103,12 @@ var _g7c = 0;      # 4096 codes
 var _g7d = 0;      # 4096 decoded floats
 var _g7i = 0;      # 4096 16-bit linear samples (the same sine; 2.7.1)
 var _g7j = 0;      # 4096 decoded 16-bit values
+var _g7u = 0;      # 4096 mu-law codes of the sine (2.11.2)
+var _g7t = 0;      # 4096 transcoded codes
+var _plc = 0;      # a G.711 concealment state fed good frames (2.11.2)
+var _plf = 0;      # its 80-sample frame
+var _plc2 = 0;     # a second one, alternating lost and good frames
+var _plf2 = 0;
 var _dopp = 0;     # a DoP packer, stereo, S32_LE (2.11.0)
 var _dsrc = 0;     # 1 s of stereo DSD64: 352,800 bytes a channel, interleaved
 var _ddst = 0;     # its 176,400 DoP frames (1.4 MB)
@@ -332,6 +339,17 @@ fn b_g7a() { dhvani_convert_f32_to_alaw(_g7f, _g7c); return dhvani_convert_alaw_
 fn b_g7u() { dhvani_convert_f32_to_ulaw(_g7f, _g7c); return dhvani_convert_ulaw_to_f32(_g7c, _g7d); }
 # row: 4096 16-bit samples to A-law and back (added in 2.7.1)
 fn b_g7ai() { dhvani_convert_i16_to_alaw(_g7i, _g7c); return dhvani_convert_alaw_to_i16(_g7c, _g7j); }
+# row: 4096 mu-law octets to A-law by Table 3, and back by Table 4 (2.11.2)
+fn b_g7t() { dhvani_convert_ulaw_to_alaw(_g7u, _g7t); return dhvani_convert_alaw_to_ulaw(_g7t, _g7t); }
+# row: one 10 ms frame received by the Appendix I concealment: the 30-sample delay and the
+# history update (2.11.2)
+fn b_plcg() { return dhvani_g711_plc_receive(_plc, _plf); }
+# row: one frame lost, then one received: the pitch search, one period's synthesis, and the
+# cross-fade back (2.11.2)
+fn b_plcl() {
+    dhvani_g711_plc_conceal(_plc2, _plf2);
+    return dhvani_g711_plc_receive(_plc2, _plf2);
+}
 # row: 1 s of stereo DSD64 packed into 176,400 DoP frames, S32_LE (2.11.0)
 fn b_dopp() { return dhvani_dop_pack(_dopp, _dsrc, 352800, _ddst, 176400 * 8); }
 # row: those frames unpacked to DSD bytes again, every marker checked
@@ -663,6 +681,20 @@ fn main() {
         vec_push(_g7j, 0);
         g7i = g7i + 1;
     }
+    _g7u = dh_vec_zeros(4096);
+    _g7t = dh_vec_zeros(4096);
+    dhvani_convert_f32_to_ulaw(_g7f, _g7u);
+    _plc = dhvani_g711_plc_new();
+    _plc2 = dhvani_g711_plc_new();
+    _plf = dh_vec_zeros(80);
+    _plf2 = dh_vec_zeros(80);
+    var pli = 0;
+    while (pli < 400) {
+        vec_set(_plf, pli % 80, vec_get(_g7i, pli));
+        vec_set(_plf2, pli % 80, vec_get(_g7i, pli));
+        if (pli % 80 == 79) { dhvani_g711_plc_receive(_plc, _plf); dhvani_g711_plc_receive(_plc2, _plf2); }
+        pli = pli + 1;
+    }
 
     bench_block("svf lp stereo 512   ", &b_svf, 5000);
     bench_block("delay stereo 512    ", &b_dly, 5000);
@@ -719,6 +751,9 @@ fn main() {
     bench_block("g711 alaw rt 4096    ", &b_g7a, 2000);
     bench_block("g711 ulaw rt 4096    ", &b_g7u, 2000);
     bench_block("g711 alaw i16 rt 4096", &b_g7ai, 2000);
+    bench_block("g711 mu-A-mu 4096    ", &b_g7t, 2000);
+    bench_block("g711 plc good 80     ", &b_plcg, 20000);
+    bench_block("g711 plc lost+good 160", &b_plcl, 2000);
     bench_block("dop pack 1s dsd64 st ", &b_dopp, 20);
     bench_block("dop unpack 1s dsd64 st", &b_dopu, 20);
     bench_block("ambi enc o3 moving 512", &b_aenc, 2000);

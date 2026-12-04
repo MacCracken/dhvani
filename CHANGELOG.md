@@ -7,6 +7,84 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.11.2] — G.711 extras: µ-law ↔ A-law transcoding, zero suppression, Appendix I packet-loss concealment
+
+The three G.711 extras ADR 016 had left demand-gated, as the formats line scheduled them (ADR
+016 amended). No consumer has asked for them yet. No dependency or toolchain change (cyrius
+6.7.18).
+
+**83 suites, 6,821 assertions, all green headless** (2.11.1: 83 / 6,699). `tests/g711.tcyr`
+93 → 213; `tests/bundle.tcyr` +2. `cyrius audit` passes whole: fmt, lint, docs, tests and
+benches.
+
+### Added — `src/g711.cyr` (ADR 016, amended)
+
+- **Transcoding by Tables 3 and 4:**
+  - `dhvani_g711_ulaw_to_alaw(code)` and `dhvani_g711_alaw_to_ulaw(code)`, octet to octet,
+    with A-law's even-bit inversion handled as the tables' Notes 1 require;
+  - buffer forms `dhvani_convert_ulaw_to_alaw` and `dhvani_convert_alaw_to_ulaw`.
+  - **These are not decode-then-encode.** The tables align the two laws by their load
+    capacities, about 1.985 µ-law units per A-law unit, not G.191's 2. Each is the nearest
+    quantized value but at one entry: the departure its Note 2 names, which makes µ-A-µ and
+    A-µ-A change at most the last bit. On the 16-bit scale, decode-then-encode differs from
+    them at 19 and 17 entries.
+- **Zero suppression (§3.2):** `dhvani_g711_ulaw_suppress_zero(code)` and
+  `dhvani_convert_ulaw_suppress_zero`. They send the all-zero µ-law octet as 0x02 (−7519
+  units), for links that must not carry it, whether it came from the encoder or from Table 4.
+- **Packet-loss concealment (Appendix I):** `dhvani_g711_plc_new()`, `_receive(plc, frame)`,
+  `_conceal(plc, frame)`, `_reset`, `_pitch` and `_concealed`. Frames are 10 ms, 80 16-bit
+  samples. The output runs 3.75 ms (30 samples) late, the Appendix's algorithmic delay.
+  - **The synthesis:** a lost frame repeats the last pitch period (40–120 samples, from a
+    normalized cross-correlation). The repeated stretch widens to two and three periods,
+    and from the second lost frame the output fades by 20% per 10 ms, to silence at 60 ms.
+    The first good frame cross-fades back.
+  - **It is the Appendix's code** (the STL's `lowcfe.c`) in double precision, operation for
+    operation, so it gives the reference's samples bit for bit.
+  - **Hardening:** null arguments and frames that are not 80 samples are refused, and a
+    refused call changes nothing. Inputs saturate to 16 bits. Nothing is allocated after
+    `new`.
+- **In the bundle:** `tests/bundle.tcyr` transcodes an octet and conceals a frame.
+
+### Tests
+
+- **`tests/g711.tcyr`** 93 → 213, in seven new groups.
+  - **`transcode`:** every octet of both laws through the decoders, against Tables 3 and 4
+    as transcribed. The nearest-level rule at the load capacities' ratio is computed in the
+    test and reproduces every entry but the two Note 2 names. Note 2's bit-8 claims, the
+    octets' low 8 bits and the buffer forms are checked too.
+  - **`zero_suppression`:** §3.2's octet and value, the other 255 octets unchanged, after
+    the encoder and after Table 4.
+  - **`plc_reference`:** five signals and loss patterns (losses of 1, 2, 3, 4 and 10 frames,
+    a loss at the start, alternating loss) against a double-precision Python transcription
+    of `lowcfe.c`, written for the test. Every output sample (hash and energy) and every
+    pitch match.
+  - **`plc_delay`, `plc_pitch`, `plc_fade`:** the Appendix's statements directly:
+    - the 30-sample delay;
+    - exact periods from 40 to 120, the 40 / 120 bounds, lag 41 for silence, and the
+      correlation's energy floor on two quiet histories;
+    - a periodic signal continued within 2 LSB under the 20%-per-10-ms fade;
+    - exact silence past 60 ms;
+    - the linear fade back in after a long loss.
+  - **`plc_state`:** refusals change nothing (the output matches an unrefused twin),
+    saturation, the counter, and reset to a new state's output.
+  - **`no_allocation`:** the transcoders, and 20 frames of concealment with a reset, take 0
+    bytes.
+- **Mutation check:** 82 mutants, 73 caught, 9 equivalent (ADR 016's amendment).
+  - The first run's one gap is now closed: the correlation's energy floor, which no loud
+    history can see. Two quiet histories now pin it.
+  - The equivalent ones: eight piece boundaries of the Table 3 / 4 code, which meet at
+    their knots, and one sign-bit mutant that the even-bit inversion cannot reach.
+
+### Benchmarks
+
+- Three new `bench_dsp.bcyr` rows:
+  - 4096 octets µ-law → A-law → µ-law, about 82 µs, or 10 ns an octet each way;
+  - a received concealment frame, about 1.25 µs per 10 ms (0.013% of real time);
+  - a lost frame then a received one, about 15 µs, mostly the loss's pitch search.
+
+  Another job held most of the cores while they ran. The figures are from the full-file
+  audit run, whose existing G.711 row matched its earlier value (`BENCHMARKS.md`).
+
 ## [2.11.1] — Ambisonic channel layouts: AmbiX at orders 0–7, encode, rotate, decode
 
 Ambisonics in the AmbiX layout (ADR 022), for game audio: ACN channel order with SN3D
