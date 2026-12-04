@@ -37,7 +37,7 @@ struct DhStretcher {
     in_buf; in_cap; in_head; in_len; in_base; in_total; finished;
     frame; seg_m0; seg_p0; a_prev;
     st_buf; st_cap; st_head; st_len; st_base; st_limit;
-    q_seg0; j_seg0; o_seg0; x_seg0; out_total; out_limit; glide; gfs; greach; out_fin;
+    q_seg0; j_seg0; o_seg0; x_seg0; out_total; out_limit; glide; gfs; greach; out_fin; lock;
 }
 
 # ---- positions ----
@@ -306,7 +306,7 @@ fn dh_str_build(channels, sample_rate, window_size, max_block) {
     if (in_cap > VEC_CAP_MAX / channels) { return 0; }
     if (st_cap > VEC_CAP_MAX / channels) { return 0; }
     if (dh_pv_sinc_table() == 0) { return 0; }
-    var sc = dh_pv_scratch_new(nw);
+    var sc = dh_pv_scratch_new(nw, channels);
     # build the FFT's twiddle table for this size now: its first use allocates
     dhvani_fft_in_place(DhPvScratch_real(sc), DhPvScratch_imag(sc));
     var self = alloc(sizeof(DhStretcher));
@@ -319,6 +319,7 @@ fn dh_str_build(channels, sample_rate, window_size, max_block) {
     DhStretcher_set_fs(self, 1.0);
     DhStretcher_set_reach(self, dh_pv_read_reach(1.0));
     DhStretcher_set_sc(self, sc);
+    DhStretcher_set_lock(self, 0);
     DhStretcher_set_ph_in(self, dh_str_zeros(channels * nb));
     DhStretcher_set_ph_out(self, dh_str_zeros(channels * nb));
     DhStretcher_set_wrow(self, dh_str_zeros(2 * DH_PV_MAX_REACH + 1));
@@ -432,27 +433,34 @@ fn dh_str_pump(self) {
     var ibp = dh_vec_data(DhStretcher_in_buf(self)) + DhStretcher_in_head(self) * ch * 8;
     var ioff = a - half - DhStretcher_in_base(self);
     var ilen = DhStretcher_in_len(self);
+    var phb = dh_vec_data(DhStretcher_ph_in(self));
+    var psb = dh_vec_data(DhStretcher_ph_out(self));
+    var first = DhStretcher_first(self);
+    var ha = a - DhStretcher_a_prev(self);
     var c = 0;
-    while (c < ch) {
-        var i = 0;
-        while (i < nw) {
-            var off = ioff + i;
-            var x = 0;
-            if (off >= 0) { if (off < ilen) { x = load64(ibp + (off * ch + c) * 8); } }
-            store64(rp + i * 8, f64_mul(x, load64(wp + i * 8)));
-            store64(ip + i * 8, 0);
-            i = i + 1;
+    if (ch > 1 && DhStretcher_lock(self) == 1) {
+        # the channel lock (2.10.0): every channel's analysis, one lock across them, then
+        # each channel's synthesis
+        while (c < ch) {
+            dh_str_frame_in(rp, ip, wp, ibp, ioff, ilen, ch, c, nw);
+            dh_pv_analyze(sc, nw, c);
+            c = c + 1;
         }
-        var php = dh_vec_data(DhStretcher_ph_in(self)) + c * nb * 8;
-        var psp = dh_vec_data(DhStretcher_ph_out(self)) + c * nb * 8;
-        dh_pv_synth(sc, nw, php, psp, DhStretcher_first(self), a - DhStretcher_a_prev(self));
-        var cp = ap + c * nw * 8;
-        i = 0;
-        while (i < nw) {
-            store64(cp + i * 8, f64_add(load64(cp + i * 8), load64(rp + i * 8)));
-            i = i + 1;
+        dh_pv_lock_frame(sc, nw, ch, phb, psb, first, ha);
+        c = 0;
+        while (c < ch) {
+            dh_pv_resynth(sc, nw, c, psb + c * nb * 8);
+            dh_str_frame_add(ap + c * nw * 8, rp, nw);
+            c = c + 1;
         }
-        c = c + 1;
+    } else {
+        # each channel alone (one channel, or the lock off)
+        while (c < ch) {
+            dh_str_frame_in(rp, ip, wp, ibp, ioff, ilen, ch, c, nw);
+            dh_pv_synth(sc, nw, phb + c * nb * 8, psb + c * nb * 8, first, ha);
+            dh_str_frame_add(ap + c * nw * 8, rp, nw);
+            c = c + 1;
+        }
     }
     var np = dh_vec_data(DhStretcher_norm(self));
     var k = 0;
@@ -493,6 +501,31 @@ fn dh_str_pump(self) {
     DhStretcher_set_a_prev(self, a);
     DhStretcher_set_frame(self, m + 1);
     return 1;
+}
+
+# channel c's analysis frame into the scratch rows rp / ip: input sample ioff + i of the
+# FIFO at ibp (ch interleaved, ilen frames held; 0 outside them) times the window at wp
+fn dh_str_frame_in(rp, ip, wp, ibp, ioff, ilen, ch, c, nw) {
+    var i = 0;
+    while (i < nw) {
+        var off = ioff + i;
+        var x = 0;
+        if (off >= 0) { if (off < ilen) { x = load64(ibp + (off * ch + c) * 8); } }
+        store64(rp + i * 8, f64_mul(x, load64(wp + i * 8)));
+        store64(ip + i * 8, 0);
+        i = i + 1;
+    }
+    return 0;
+}
+
+# overlap-add the synthesized frame at rp (nw samples) into the accumulator row at cp
+fn dh_str_frame_add(cp, rp, nw) {
+    var i = 0;
+    while (i < nw) {
+        store64(cp + i * 8, f64_add(load64(cp + i * 8), load64(rp + i * 8)));
+        i = i + 1;
+    }
+    return 0;
 }
 
 # shift the n-slot row at p left by h slots and zero the last h
@@ -744,6 +777,25 @@ fn dhvani_stretcher_set_stretch(self, ratio) {
     return DHVANI_ERR_NONE;
 }
 
+# set_channel_lock(on) -- with 2 or more channels, 1 locks their phases (2.10.0, ADR 008):
+# every channel's bins turn by the same angle each frame, so the phase differences between
+# channels, and any linear relation between them (a mono downmix, mid and side), are the
+# input's, to rounding. The price: a channel's partial within about 3 bins of a louder one
+# in another channel takes that one's phase advance and is mangled (452 Hz beside 440 Hz
+# at window 2048: -18 dB). 0, the default, runs each channel alone: each keeps its own
+# partials, and the channels' phase relation can drift where their partials overlap. It
+# takes effect from the next vocoder frame. DHVANI_ERR_INVALID_PARAMETER (nothing changed)
+# for on other than 0 or 1.
+fn dhvani_stretcher_set_channel_lock(self, on) {
+    if (on != 0) { if (on != 1) { return DHVANI_ERR_INVALID_PARAMETER; } }
+    DhStretcher_set_lock(self, on);
+    return DHVANI_ERR_NONE;
+}
+
+# channel_lock() -- 1 when the channels' phases are locked (set_channel_lock), else 0.
+#must_use
+fn dhvani_stretcher_channel_lock(self) { return DhStretcher_lock(self); }
+
 # set_pitch(factor) -- every frequency times factor (0.25 .. 4), with the same rule on
 # stretch * pitch as set_stretch. DHVANI_ERR_INVALID_PARAMETER (nothing changed) otherwise.
 fn dhvani_stretcher_set_pitch(self, factor) {
@@ -835,17 +887,19 @@ fn dhvani_stretcher_is_drained(self) {
 #
 # The buffer-to-buffer calls run the whole buffer through this engine: feed it in blocks of
 # one window, pull into the output as it comes, then finish() and pull the rest. With fixed
-# settings the engine's output is the 2.4.0 offline vocoder's bit for bit (the same frame
-# positions, dh_pv_synth and read-back; tests/stretch.tcyr keeps that whole-buffer loop as
-# its reference). The scratch is the engine's, O(window) per channel, where the whole-buffer
+# settings the engine's output is the whole-buffer vocoder's bit for bit (the same frame
+# positions, frame code and read-back; tests/stretch.tcyr keeps that whole-buffer loop as
+# its reference). The *_locked_win calls (2.10.0) lock the channels' phases
+# (set_channel_lock). The scratch is the engine's, O(window) per channel, where the whole-buffer
 # loop held two output-long accumulators, and a pitch shift also the whole stretched
 # signal: about 3.4 GB for a 10-minute stereo x4 pitch shift at 44.1 kHz.
 
 # buf stretched by `stretch` with every frequency times `pitch` (one of them 1; buf,
-# both factors and window nw checked by the caller): a new buffer of round(frames *
-# stretch) frames, or 0.
+# both factors and window nw checked by the caller), each channel alone when lock is 0 and
+# the channels' phases locked when it is 1: a new buffer of round(frames * stretch)
+# frames, or 0.
 #must_use
-fn dh_pv_offline(buf, stretch, pitch, nw) {
+fn dh_pv_offline(buf, stretch, pitch, nw, lock) {
     var ch = DhAudioBuffer_channels(buf);
     var sr = DhAudioBuffer_sample_rate(buf);
     var n = DhAudioBuffer_frames(buf);
@@ -857,6 +911,7 @@ fn dh_pv_offline(buf, stretch, pitch, nw) {
     if (self == 0) { return 0; }
     if (dhvani_stretcher_set_stretch(self, stretch) != DHVANI_ERR_NONE) { return 0; }
     if (dhvani_stretcher_set_pitch(self, pitch) != DHVANI_ERR_NONE) { return 0; }
+    DhStretcher_set_lock(self, lock);
     var out = dh_vec_zeros(out_frames * ch);
     if (vec_len(out) != out_frames * ch) { return 0; }
     var sp = dh_vec_data(DhAudioBuffer_samples(buf));
@@ -891,7 +946,19 @@ fn dhvani_time_stretch_win(buf, ratio, window_size) {
     if (dh_pv_buf_ok(buf) == 0) { return 0; }
     if (dh_pv_factor_ok(ratio) == 0) { return 0; }
     if (dh_pv_window_ok(window_size) == 0) { return 0; }
-    return dh_pv_offline(buf, ratio, 1.0, window_size);
+    return dh_pv_offline(buf, ratio, 1.0, window_size, 0);
+}
+
+# time_stretch_locked_win(buf, ratio, window_size) -- time_stretch_win with the channels'
+# phases locked (2.10.0, set_channel_lock): any mix of the output's channels, a mono
+# downmix among them, is that mix of the input stretched, to rounding. For a mono buffer
+# it is time_stretch_win, bit for bit. 0 on bad arguments.
+#must_use
+fn dhvani_time_stretch_locked_win(buf, ratio, window_size) {
+    if (dh_pv_buf_ok(buf) == 0) { return 0; }
+    if (dh_pv_factor_ok(ratio) == 0) { return 0; }
+    if (dh_pv_window_ok(window_size) == 0) { return 0; }
+    return dh_pv_offline(buf, ratio, 1.0, window_size, 1);
 }
 
 # time_stretch(buf, ratio) -- time_stretch_win with the default 2048-sample window.
@@ -905,7 +972,17 @@ fn dhvani_pitch_shift_ratio_win(buf, factor, window_size) {
     if (dh_pv_buf_ok(buf) == 0) { return 0; }
     if (dh_pv_factor_ok(factor) == 0) { return 0; }
     if (dh_pv_window_ok(window_size) == 0) { return 0; }
-    return dh_pv_offline(buf, 1.0, factor, window_size);
+    return dh_pv_offline(buf, 1.0, factor, window_size, 0);
+}
+
+# pitch_shift_ratio_locked_win(buf, factor, window_size) -- pitch_shift_ratio_win with the
+# channels' phases locked, as time_stretch_locked_win. 0 on bad arguments.
+#must_use
+fn dhvani_pitch_shift_ratio_locked_win(buf, factor, window_size) {
+    if (dh_pv_buf_ok(buf) == 0) { return 0; }
+    if (dh_pv_factor_ok(factor) == 0) { return 0; }
+    if (dh_pv_window_ok(window_size) == 0) { return 0; }
+    return dh_pv_offline(buf, 1.0, factor, window_size, 1);
 }
 
 # pitch_shift_ratio(buf, factor) -- with the default 2048-sample window.

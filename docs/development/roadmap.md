@@ -2,7 +2,8 @@
 
 > Open work only, in release order. What shipped is in [`CHANGELOG.md`](../../CHANGELOG.md):
 > the 2.4.x through 2.9.x lines are done (2.7.0 – 2.7.2 paid the debt; 2.8.3 closed the
-> live path and 2.9.5 the MIDI line, each with its sweep). Live state is in
+> live path and 2.9.5 the MIDI line, each with its sweep). In the vocoder line, 2.10.0 (the
+> stereo phase lock, opt-in) is done. Live state is in
 > [`state.md`](state.md), per-module parity in
 > [`port-audit.md`](port-audit.md), and each module's decisions in
 > [`docs/decisions/`](../decisions/).
@@ -43,11 +44,9 @@
 
 ## 2.10.x — Phase-vocoder quality (ADRs 008, 009)
 
-- **2.10.0 — Stereo phase lock.** Lock phase across the channels, so a wide image stops
-  wobbling.
 - **2.10.1 — Transients.** Detect onsets and reset the phase at them, offline and in real
   time, so a transient stops smearing over about one window (46 ms at 2048 / 44.1 kHz).
-  - The reset hits every channel at once, inside 2.10.0's locked model.
+  - The reset hits every channel at once, with the channel lock (2.10.0) on or off.
   - Since 2.7.0 both paths run one engine, so the detector has to stream: `onset.cyr`
     works on a whole buffer.
 - **2.10.2 — Formant preservation** for pitch shift. The spectral envelope stays in place

@@ -376,59 +376,44 @@ test_group("engine_equals_whole_buffer");
 fn ref_apos(m, hs, ratio) {
     return f64_to(f64_floor(f64_add(f64_div(f64_mul(f64_from(m), f64_from(hs)), ratio), F64_HALF)));
 }
-# one channel of the whole-buffer stretch: channel c of sp (n frames) into channel c of op
-fn ref_channel(sc, sp, ch, c, n, ratio, nw, out_frames, nframes, acc, norm, op) {
-    var hs = nw / 4;
+# channel c of frame a's input (sp, n frames of ch) into the scratch rows, windowed, with
+# 0 outside the buffer and for a non-finite sample
+fn ref_frame_in(sc, sp, ch, c, n, a, nw) {
     var half = nw / 2;
     var wp = dh_vec_data(DhPvScratch_window(sc));
     var rp = dh_vec_data(DhPvScratch_real(sc));
     var ip = dh_vec_data(DhPvScratch_imag(sc));
-    var php = dh_vec_data(DhPvScratch_phase_in(sc));
-    var psp = dh_vec_data(DhPvScratch_phase_out(sc));
-    var ap = dh_vec_data(acc);
-    var a_prev = 0;
-    var m = 0;
-    while (m < nframes) {
-        var a = ref_apos(m, hs, ratio);
-        var i = 0;
-        while (i < nw) {
-            var idx = a + i - half;
-            var x = 0;
-            if (idx >= 0) {
-                if (idx < n) {
-                    x = load64(sp + (idx * ch + c) * 8);
-                    if (dhvani_is_finite(x) == 0) { x = 0; }
-                }
+    var i = 0;
+    while (i < nw) {
+        var idx = a + i - half;
+        var x = 0;
+        if (idx >= 0) {
+            if (idx < n) {
+                x = load64(sp + (idx * ch + c) * 8);
+                if (dhvani_is_finite(x) == 0) { x = 0; }
             }
-            store64(rp + i * 8, f64_mul(x, load64(wp + i * 8)));
-            store64(ip + i * 8, 0);
-            i = i + 1;
         }
-        dh_pv_synth(sc, nw, php, psp, m == 0, a - a_prev);
-        var base = ap + m * hs * 8;
-        i = 0;
-        while (i < nw) {
-            store64(base + i * 8, f64_add(load64(base + i * 8), load64(rp + i * 8)));
-            i = i + 1;
-        }
-        a_prev = a;
-        m = m + 1;
-    }
-    var np = dh_vec_data(norm);
-    var j = 0;
-    while (j < out_frames) {
-        var s = load64(ap + (j + half) * 8);
-        var d = load64(np + (j + half) * 8);
-        var y = 0;
-        if (f64_gt(d, 0.000000001) == 1) { y = f64_div(s, d); }
-        if (dhvani_is_finite(y) == 0) { y = 0; }
-        store64(op + (j * ch + c) * 8, y);
-        j = j + 1;
+        store64(rp + i * 8, f64_mul(x, load64(wp + i * 8)));
+        store64(ip + i * 8, 0);
+        i = i + 1;
     }
     return 0;
 }
-# the whole-buffer time stretch
-fn ref_stretch(buf, ratio, nw) {
+# the scratch's synthesized frame overlap-added into the accumulator at base
+fn ref_add(sc, base, nw) {
+    var rp = dh_vec_data(DhPvScratch_real(sc));
+    var i = 0;
+    while (i < nw) {
+        store64(base + i * 8, f64_add(load64(base + i * 8), load64(rp + i * 8)));
+        i = i + 1;
+    }
+    return 0;
+}
+# the whole-buffer time stretch, frame by frame into output-long accumulators, every
+# channel of a frame before the next: each channel alone when lock is 0 (the 2.6.3 loop,
+# and the offline calls' default), the channels' phases locked when it is 1 (the
+# *_locked_win calls, 2.10.0)
+fn ref_stretch_l(buf, ratio, nw, lock) {
     var ch = DhAudioBuffer_channels(buf);
     var sr = DhAudioBuffer_sample_rate(buf);
     var n = DhAudioBuffer_frames(buf);
@@ -437,12 +422,15 @@ fn ref_stretch(buf, ratio, nw) {
     if (out_frames == 0) { return dhvani_buffer_silence(ch, 0, sr); }
     var hs = nw / 4;
     var half = nw / 2;
+    var nb = half + 1;
     var nframes = (half + out_frames - 1) / hs + 1;
     var span = (nframes - 1) * hs + nw;
     var out = dh_vec_zeros(out_frames * ch);
-    var acc = dh_vec_zeros(span);
+    var acc = dh_vec_zeros(span * ch);
     var norm = dh_vec_zeros(span);
-    var sc = dh_pv_scratch_new(nw);
+    var sc = dh_pv_scratch_new(nw, ch);
+    var phb = dh_vec_data(dh_vec_zeros(ch * nb));
+    var psb = dh_vec_data(dh_vec_zeros(ch * nb));
     var wp = dh_vec_data(DhPvScratch_window(sc));
     var np = dh_vec_data(norm);
     var m = 0;
@@ -459,26 +447,58 @@ fn ref_stretch(buf, ratio, nw) {
     var sp = dh_vec_data(DhAudioBuffer_samples(buf));
     var op = dh_vec_data(out);
     var ap = dh_vec_data(acc);
-    var c = 0;
-    while (c < ch) {
-        if (c > 0) {
-            var z = ap;
-            var zend = ap + span * 8;
-            while (z < zend) { store64(z, 0); z = z + 8; }
+    var a_prev = 0;
+    m = 0;
+    while (m < nframes) {
+        var a = ref_apos(m, hs, ratio);
+        var c = 0;
+        if (ch > 1 && lock == 1) {
+            while (c < ch) { ref_frame_in(sc, sp, ch, c, n, a, nw); dh_pv_analyze(sc, nw, c); c = c + 1; }
+            dh_pv_lock_frame(sc, nw, ch, phb, psb, m == 0, a - a_prev);
+            c = 0;
+            while (c < ch) {
+                dh_pv_resynth(sc, nw, c, psb + c * nb * 8);
+                ref_add(sc, ap + (c * span + m * hs) * 8, nw);
+                c = c + 1;
+            }
+        } else {
+            while (c < ch) {
+                ref_frame_in(sc, sp, ch, c, n, a, nw);
+                dh_pv_synth(sc, nw, phb + c * nb * 8, psb + c * nb * 8, m == 0, a - a_prev);
+                ref_add(sc, ap + (c * span + m * hs) * 8, nw);
+                c = c + 1;
+            }
         }
-        ref_channel(sc, sp, ch, c, n, ratio, nw, out_frames, nframes, acc, norm, op);
-        c = c + 1;
+        a_prev = a;
+        m = m + 1;
+    }
+    var c2 = 0;
+    while (c2 < ch) {
+        var j = 0;
+        while (j < out_frames) {
+            var s = load64(ap + (c2 * span + j + half) * 8);
+            var d = load64(np + (j + half) * 8);
+            var y = 0;
+            if (f64_gt(d, 0.000000001) == 1) { y = f64_div(s, d); }
+            if (dhvani_is_finite(y) == 0) { y = 0; }
+            store64(op + (j * ch + c2) * 8, y);
+            j = j + 1;
+        }
+        c2 = c2 + 1;
     }
     var ob = dhvani_buffer_from_interleaved(out, ch, 48000);
     DhAudioBuffer_set_sample_rate(ob, sr);
     return ob;
 }
-# the whole-buffer pitch shift: stretch by factor, then read the whole result back
-fn ref_pitch(buf, factor, nw) {
+# the whole-buffer time stretch as the offline calls run it by default, each channel alone
+fn ref_stretch(buf, ratio, nw) { return ref_stretch_l(buf, ratio, nw, 0); }
+# the whole-buffer pitch shift: stretch by factor (locked as ref_stretch_l), then read the
+# whole result back
+fn ref_pitch_l(buf, factor, nw, lock) {
     var ch = DhAudioBuffer_channels(buf);
     var n = DhAudioBuffer_frames(buf);
     if (n == 0) { return dhvani_buffer_silence(ch, 0, DhAudioBuffer_sample_rate(buf)); }
-    var src = ref_stretch(buf, factor, nw);
+    var src = ref_stretch_l(buf, factor, nw, lock);
     var sf = DhAudioBuffer_frames(src);
     var sp = dh_vec_data(DhAudioBuffer_samples(src));
     if (dh_pv_sinc_table() == 0) { return 0; }
@@ -497,6 +517,8 @@ fn ref_pitch(buf, factor, nw) {
     DhAudioBuffer_set_sample_rate(ob, DhAudioBuffer_sample_rate(buf));
     return ob;
 }
+# the whole-buffer pitch shift as the offline calls run it by default, each channel alone
+fn ref_pitch(buf, factor, nw) { return ref_pitch_l(buf, factor, nw, 0); }
 # 1 iff a and b have the same frames, channels, rate and sample bits
 fn ew_same(a, b) {
     if (a == 0) { return 0; }
@@ -508,13 +530,17 @@ fn ew_same(a, b) {
 }
 var ew_runs = 0;
 var ew_bad = 0;
-# stretch and (factor != 1) pitch-shift b by r, engine against reference
+# stretch and (factor != 1) pitch-shift b by r, engine against reference: the offline calls
+# (each channel alone) and their *_locked_win forms (the channels locked, 2.10.0)
 fn ew_check(b, r, w) {
-    ew_runs = ew_runs + 1;
+    ew_runs = ew_runs + 2;
     if (ew_same(dhvani_time_stretch_win(b, r, w), ref_stretch(b, r, w)) == 0) { ew_bad = ew_bad + 1; }
+    if (ew_same(dhvani_time_stretch_locked_win(b, r, w), ref_stretch_l(b, r, w, 1)) == 0) { ew_bad = ew_bad + 1; }
     if (f64_eq(r, 1.0) == 0) {
-        ew_runs = ew_runs + 1;
+        ew_runs = ew_runs + 2;
         if (ew_same(dhvani_pitch_shift_ratio_win(b, r, w), ref_pitch(b, r, w)) == 0) { ew_bad = ew_bad + 1; }
+        var pl = dhvani_pitch_shift_ratio_locked_win(b, r, w);
+        if (ew_same(pl, ref_pitch_l(b, r, w, 1)) == 0) { ew_bad = ew_bad + 1; }
     }
     return 0;
 }
@@ -539,7 +565,7 @@ while (ew_ch <= 3) {
     }
     ew_ch = ew_ch + 1;
 }
-assert_eq(ew_runs, 135, "the matrix ran: 3 channel counts x 5 lengths x (5 stretches + 4 pitches)");
+assert_eq(ew_runs, 270, "the matrix ran: 3 channel counts x 5 lengths x (5 stretches + 4 pitches) x lock on / off");
 assert_eq(ew_bad, 0, "the engine equals the whole-buffer loop bit for bit");
 # one second of stereo at the default window: a stretch, and +3 semitones
 var ew_tone = noise_buf(44100, 2, 44100);
@@ -608,6 +634,238 @@ var sw_t2 = sw_scratch(sw_2s, 2.0, 0);
 assert_eq(sw_p2, sw_p1, "pitch x2: the scratch for 2 s is the scratch for 1 s");
 assert_eq(sw_t2, sw_t1, "stretch x2: the same");
 assert_flt(f64_from(sw_p1), 1048576.0, "and under 1 MB for stereo at window 2048");
+
+# ---- stereo_lock_2_10_0 ----
+test_group("stereo_lock_2_10_0");
+# The channel lock (ADR 008, 2.10.0) turns every channel's bins by one shared angle each
+# frame, so a linear relation between the input's channels holds in the output. The probe:
+# L = u + 0.6 v and R = 0.3 u + v, with u and v tones 12 Hz apart (one peak region) plus
+# noise, and a third channel M = (L + R) / 2, the mono downmix. Locked, M's output is the
+# mean of L's and R's to rounding (the calibration probe: -310 dB); each channel alone (the
+# default), their phases drift apart and it is not.
+# the three-channel probe buffer of n frames at rate SR
+fn sl_buf(n) {
+    var v = dh_vec_zeros(n * 3);
+    var i = 0;
+    while (i < n) {
+        var t = f64_div(f64_mul(F64_TAU, f64_from(i)), f64_from(SR));
+        var u = f64_add(f64_mul(0.5, f64_sin(f64_mul(440.0, t))), f64_mul(0.1, noise()));
+        var w = f64_add(f64_mul(0.4, f64_sin(f64_add(f64_mul(452.0, t), 1.0))), f64_mul(0.1, noise()));
+        var l = f64_add(u, f64_mul(0.6, w));
+        var r = f64_add(f64_mul(0.3, u), w);
+        vec_set(v, i * 3, l);
+        vec_set(v, i * 3 + 1, r);
+        vec_set(v, i * 3 + 2, f64_mul(F64_HALF, f64_add(l, r)));
+        i = i + 1;
+    }
+    return dhvani_buffer_from_interleaved(v, 3, SR);
+}
+# the largest |ch2 - (ch0 + ch1) / 2| over a three-channel buffer
+fn sl_rel(o) {
+    var sp = dhvani_buffer_samples(o);
+    var mx = 0;
+    var i = 0;
+    while (i < DhAudioBuffer_frames(o)) {
+        var m = f64_mul(F64_HALF, f64_add(vec_get(sp, i * 3), vec_get(sp, i * 3 + 1)));
+        var d = f64_abs(f64_sub(vec_get(sp, i * 3 + 2), m));
+        if (f64_gt(d, mx) == 1) { mx = d; }
+        i = i + 1;
+    }
+    return mx;
+}
+var sl_b = sl_buf(SR);
+var sl_p3 = f64_pow(2.0, f64_div(3.0, 12.0));
+assert_flt(sl_rel(dhvani_time_stretch_locked_win(sl_b, 1.25, 2048)), 0.000000000001,
+  "locked, stretch 1.25: the downmix channel is the mean of L and R, to 1e-12");
+assert_flt(sl_rel(dhvani_time_stretch_locked_win(sl_b, 0.75, 1024)), 0.000000000001, "stretch 0.75, window 1024");
+assert_flt(sl_rel(dhvani_pitch_shift_ratio_locked_win(sl_b, sl_p3, 2048)), 0.000000000001, "pitch +3 semitones");
+assert(f64_gt(sl_rel(dhvani_time_stretch_win(sl_b, 1.25, 2048)), 0.1),
+  "each channel alone (the default): it is not (the phases drift apart where partials overlap)");
+# mono: the locked call is the default one, bit for bit
+var sl_mono = noise_buf(5000, 1, SR);
+assert_eq(same_bits(dhvani_time_stretch_locked_win(sl_mono, 1.5, 1024),
+    dhvani_time_stretch_win(sl_mono, 1.5, 1024)), 1, "mono: locked or not, the same bits");
+assert_eq(same_bits(dhvani_pitch_shift_ratio_locked_win(sl_mono, 0.8, 512),
+    dhvani_pitch_shift_ratio_win(sl_mono, 0.8, 512)), 1, "the pitch shift too");
+# two equal channels: each the mono stretch, bit for bit, locked or not
+var sl_dual = sine_buf(330.0, AMP, 6000, 2, SR);
+var sl_dl = dhvani_time_stretch_locked_win(sl_dual, 1.3, 1024);
+var sl_dm = dhvani_time_stretch_win(sine_buf(330.0, AMP, 6000, 1, SR), 1.3, 1024);
+var sl_dok = 1;
+var sl_i = 0;
+while (sl_i < DhAudioBuffer_frames(sl_dm)) {
+    var sl_x = vec_get(dhvani_buffer_samples(sl_dm), sl_i);
+    if (vec_get(dhvani_buffer_samples(sl_dl), sl_i * 2) != sl_x) { sl_dok = 0; }
+    if (vec_get(dhvani_buffer_samples(sl_dl), sl_i * 2 + 1) != sl_x) { sl_dok = 0; }
+    sl_i = sl_i + 1;
+}
+assert_eq(sl_dok, 1, "two equal channels, locked: both the mono stretch, bit for bit");
+# a silent channel stays silent, and the other is its own mono stretch (it leads every peak)
+var sl_sv = dh_vec_zeros(8000);
+sl_i = 0;
+while (sl_i < 4000) {
+    var sl_a = f64_div(f64_mul(f64_mul(F64_TAU, 523.0), f64_from(sl_i)), f64_from(SR));
+    vec_set(sl_sv, sl_i * 2 + 1, f64_mul(AMP, f64_sin(sl_a)));
+    sl_i = sl_i + 1;
+}
+var sl_so = dhvani_time_stretch_locked_win(dhvani_buffer_from_interleaved(sl_sv, 2, SR), 1.6, 2048);
+var sl_sm = dhvani_time_stretch(sine_buf(523.0, AMP, 4000, 1, SR), 1.6);
+var sl_sok = 1;
+sl_i = 0;
+while (sl_i < DhAudioBuffer_frames(sl_so)) {
+    if (vec_get(dhvani_buffer_samples(sl_so), sl_i * 2) != 0) { sl_sok = 0; }
+    var sl_y = vec_get(dhvani_buffer_samples(sl_sm), sl_i);
+    if (vec_get(dhvani_buffer_samples(sl_so), sl_i * 2 + 1) != sl_y) { sl_sok = 0; }
+    sl_i = sl_i + 1;
+}
+assert_eq(sl_sok, 1, "locked: a silent channel stays exactly 0, the other is its mono stretch");
+# the same with noise, whose peaks differ in frequency, so the regions must be found on the
+# summed magnitudes: still bit for bit the mono stretch
+var sl_nv = dh_vec_zeros(6000 * 2);
+var sl_nm = dh_vec_zeros(6000);
+sl_i = 0;
+while (sl_i < 6000) {
+    var sl_nx = noise();
+    vec_set(sl_nv, sl_i * 2 + 1, sl_nx);
+    vec_set(sl_nm, sl_i, sl_nx);
+    sl_i = sl_i + 1;
+}
+var sl_no = dhvani_time_stretch_locked_win(dhvani_buffer_from_interleaved(sl_nv, 2, SR), 1.4, 512);
+var sl_nmo = dhvani_time_stretch_win(dhvani_buffer_from_interleaved(sl_nm, 1, SR), 1.4, 512);
+var sl_nok = 1;
+sl_i = 0;
+while (sl_i < DhAudioBuffer_frames(sl_nmo)) {
+    if (vec_get(dhvani_buffer_samples(sl_no), sl_i * 2) != 0) { sl_nok = 0; }
+    var sl_ny = vec_get(dhvani_buffer_samples(sl_nmo), sl_i);
+    if (vec_get(dhvani_buffer_samples(sl_no), sl_i * 2 + 1) != sl_ny) { sl_nok = 0; }
+    sl_i = sl_i + 1;
+}
+assert_eq(sl_nok, 1, "locked: noise beside a silent channel is its mono stretch, bit for bit");
+# the reference is the loudest channel at each peak: three tones within a bin (446 Hz quiet in
+# channel 0, 440 Hz loud in 1, 452 Hz in 2), and the loudest keeps its level
+# amplitude of freq in channel c of b over [from, from + len)
+fn sl_amp(b, c, freq, from, len) {
+    var sp = dhvani_buffer_samples(b);
+    var ch = DhAudioBuffer_channels(b);
+    var cs = 0;
+    var cc = 0;
+    var i = 0;
+    while (i < len) {
+        var ph = f64_div(f64_mul(f64_mul(F64_TAU, freq), f64_from(from + i)), f64_from(SR));
+        var x = vec_get(sp, (from + i) * ch + c);
+        cs = f64_add(cs, f64_mul(x, f64_sin(ph)));
+        cc = f64_add(cc, f64_mul(x, f64_cos(ph)));
+        i = i + 1;
+    }
+    return f64_div(f64_mul(2.0, f64_hypot(cs, cc)), f64_from(len));
+}
+var sl_tv = dh_vec_zeros(SR * 3 * 3);
+sl_i = 0;
+while (sl_i < SR * 3) {
+    var sl_tt = f64_div(f64_mul(F64_TAU, f64_from(sl_i)), f64_from(SR));
+    vec_set(sl_tv, sl_i * 3, f64_mul(0.1, f64_sin(f64_mul(446.0, sl_tt))));
+    vec_set(sl_tv, sl_i * 3 + 1, f64_mul(F64_HALF, f64_sin(f64_mul(440.0, sl_tt))));
+    vec_set(sl_tv, sl_i * 3 + 2, f64_mul(0.3, f64_sin(f64_mul(452.0, sl_tt))));
+    sl_i = sl_i + 1;
+}
+var sl_to = dhvani_time_stretch_locked_win(dhvani_buffer_from_interleaved(sl_tv, 3, SR), 1.25, 2048);
+assert(f64_lt(rel_err(sl_amp(sl_to, 1, 440.0, SR, SR), F64_HALF), 0.02),
+  "locked: the loudest channel's 440 Hz leads its region and keeps its level (within 2%)");
+# the default keeps a channel's own partial beside another channel's louder one: 452 Hz in
+# channel 0, 440 Hz louder in channel 1 (the lock would take 452's level down 18 dB)
+var sl_hv = dh_vec_zeros(SR * 3 * 2);
+sl_i = 0;
+while (sl_i < SR * 3) {
+    var sl_t = f64_div(f64_mul(F64_TAU, f64_from(sl_i)), f64_from(SR));
+    vec_set(sl_hv, sl_i * 2, f64_mul(0.4, f64_sin(f64_mul(452.0, sl_t))));
+    vec_set(sl_hv, sl_i * 2 + 1, f64_mul(F64_HALF, f64_sin(f64_mul(440.0, sl_t))));
+    sl_i = sl_i + 1;
+}
+var sl_ho = dhvani_time_stretch(dhvani_buffer_from_interleaved(sl_hv, 2, SR), 1.25);
+assert(f64_lt(rel_err(tone_amp(sl_ho, 452.0, SR, SR), 0.4), 0.01),
+  "the default: 452 Hz in one channel beside 440 Hz in the other keeps its level (within 1%)");
+# the trade-off the lock makes (the reason it is opt-in): locked, that 452 Hz takes the louder
+# 440 Hz's rotation, and comes out far below its level (-18 dB at the calibration)
+var sl_hl = dhvani_time_stretch_locked_win(dhvani_buffer_from_interleaved(sl_hv, 2, SR), 1.25, 2048);
+assert(f64_lt(tone_amp(sl_hl, 452.0, SR, SR), 0.2), "locked: 452 Hz beside a louder 440 Hz loses over 6 dB");
+# two equal channels that start silent: the lock's silent frames keep their analysis phases,
+# as one channel's do, so both are still the mono stretch bit for bit
+var sl_qv = dh_vec_zeros(12000 * 2);
+var sl_qm = dh_vec_zeros(12000);
+sl_i = 3000;
+while (sl_i < 12000) {
+    var sl_q = f64_mul(AMP, f64_sin(f64_div(f64_mul(f64_mul(F64_TAU, 250.0), f64_from(sl_i)), f64_from(SR))));
+    if (sl_i >= 6000) { if (sl_i < 8000) { sl_q = 0; } }
+    vec_set(sl_qv, sl_i * 2, sl_q);
+    vec_set(sl_qv, sl_i * 2 + 1, sl_q);
+    vec_set(sl_qm, sl_i, sl_q);
+    sl_i = sl_i + 1;
+}
+var sl_ql = dhvani_time_stretch_locked_win(dhvani_buffer_from_interleaved(sl_qv, 2, SR), 0.8, 512);
+var sl_qo = dhvani_time_stretch_win(dhvani_buffer_from_interleaved(sl_qm, 1, SR), 0.8, 512);
+var sl_qok = 1;
+sl_i = 0;
+while (sl_i < DhAudioBuffer_frames(sl_qo)) {
+    var sl_qx = vec_get(dhvani_buffer_samples(sl_qo), sl_i);
+    if (vec_get(dhvani_buffer_samples(sl_ql), sl_i * 2) != sl_qx) { sl_qok = 0; }
+    if (vec_get(dhvani_buffer_samples(sl_ql), sl_i * 2 + 1) != sl_qx) { sl_qok = 0; }
+    sl_i = sl_i + 1;
+}
+assert_eq(sl_qok, 1, "two equal channels, silent at the start and for 2000 frames inside, locked: bit for bit");
+# a channel twice the other leads every peak, so after a silent gap its own phases are the
+# ones read: still the mono stretch of its signal, bit for bit
+var sl_gv = dh_vec_zeros(12000 * 2);
+var sl_gm = dh_vec_zeros(12000);
+sl_i = 0;
+while (sl_i < 12000) {
+    var sl_g = noise();
+    if (sl_i >= 4000) { if (sl_i < 6000) { sl_g = 0; } }
+    vec_set(sl_gv, sl_i * 2, sl_g);
+    vec_set(sl_gv, sl_i * 2 + 1, f64_mul(2.0, sl_g));
+    vec_set(sl_gm, sl_i, f64_mul(2.0, sl_g));
+    sl_i = sl_i + 1;
+}
+var sl_gl = dhvani_time_stretch_locked_win(dhvani_buffer_from_interleaved(sl_gv, 2, SR), 1.2, 512);
+var sl_go = dhvani_time_stretch_win(dhvani_buffer_from_interleaved(sl_gm, 1, SR), 1.2, 512);
+var sl_gok = 1;
+sl_i = 0;
+while (sl_i < DhAudioBuffer_frames(sl_go)) {
+    var sl_gy = vec_get(dhvani_buffer_samples(sl_go), sl_i);
+    if (vec_get(dhvani_buffer_samples(sl_gl), sl_i * 2 + 1) != sl_gy) { sl_gok = 0; }
+    sl_i = sl_i + 1;
+}
+assert_eq(sl_gok, 1, "locked: the louder of two scaled channels, across a silent gap, is its mono stretch");
+# ratio 1 rebuilds the input across a silent gap too: a silent frame keeps its analysis
+# phases, so the frames after the gap start from them, locked or not
+var sl_rv = noise_buf(9000, 2, SR);
+sl_i = 3000;
+while (sl_i < 6000) {
+    vec_set(dhvani_buffer_samples(sl_rv), sl_i * 2, 0);
+    vec_set(dhvani_buffer_samples(sl_rv), sl_i * 2 + 1, 0);
+    sl_i = sl_i + 1;
+}
+assert_flt(max_diff(dhvani_time_stretch_win(sl_rv, 1.0, 512), sl_rv), id_tol, "ratio 1 across a silent gap");
+assert_flt(max_diff(dhvani_time_stretch_locked_win(sl_rv, 1.0, 512), sl_rv), id_tol, "locked too");
+# non-finite and huge samples in one channel: the locked output is finite
+var sl_nf = noise_buf(6000, 2, SR);
+vec_set(dhvani_buffer_samples(sl_nf), 2001, DH_NAN);
+vec_set(dhvani_buffer_samples(sl_nf), 4001, 0x7FEFFFFFFFFFFFFF);
+vec_set(dhvani_buffer_samples(sl_nf), 4003, 0xFFEFFFFFFFFFFFFF);
+assert_eq(all_finite(dhvani_time_stretch_locked_win(sl_nf, 1.5, 512)), 1, "locked, a NaN and +-f64::MAX: finite");
+# bad arguments, as the unlocked calls
+assert_eq(dhvani_time_stretch_locked_win(sl_mono, 5.0, 1024), 0, "ratio 5: refused");
+assert_eq(dhvani_time_stretch_locked_win(sl_mono, 1.5, 1000), 0, "window 1000: refused");
+assert_eq(dhvani_time_stretch_locked_win(0, 1.5, 1024), 0, "no buffer: refused");
+assert_eq(dhvani_pitch_shift_ratio_locked_win(sl_mono, 0.2, 1024), 0, "factor 0.2: refused");
+assert_eq(dhvani_pitch_shift_ratio_locked_win(sl_mono, 1.5, 3000), 0, "window 3000: refused");
+assert_eq(dhvani_pitch_shift_ratio_locked_win(0, 1.5, 1024), 0, "no buffer: refused");
+# an empty buffer is refused for a bad window or factor too (it never reaches the engine)
+var sl_e = dhvani_buffer_silence(2, 0, SR);
+assert_eq(dhvani_time_stretch_locked_win(sl_e, 1.5, 1000), 0, "empty, window 1000: refused");
+assert_eq(dhvani_time_stretch_locked_win(sl_e, DH_NAN, 1024), 0, "empty, ratio NaN: refused");
+assert_eq(dhvani_pitch_shift_ratio_locked_win(sl_e, DH_NAN, 1024), 0, "empty, factor NaN: refused");
+assert_eq(dhvani_pitch_shift_ratio_locked_win(sl_e, 1.5, 1000), 0, "empty, window 1000: refused too");
+assert(dhvani_time_stretch_locked_win(sl_e, 1.5, 1024) != 0, "empty with good arguments: an empty buffer");
 
 var rc = assert_summary();
 syscall(60, rc);

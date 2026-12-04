@@ -132,6 +132,33 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.10.0 — the stereo phase lock (A/B, two new rows)
+
+The vocoder's frame code was split (analysis, phase step, resynthesis) and the engine's
+pump gained the locked path. The default (unlocked) output is 2.9.5's bit for bit. The A/B
+runs the vocoder rows, with two untouched controls, alone: the 2.9.5 bundle (the release)
+against 2.10.0's, six rounds alternating which goes first, at a load average of 3.4–4.5.
+Each cell is the minimum over the rounds; the last column is the median of the per-round
+ratios.
+
+| row | 2.9.5 | 2.10.0 | min ratio | median ratio |
+|-----|------:|------:|------:|------:|
+| `stretch 1s st 1.25x` | 142.36 ms | 141.80 ms | 1.00 | 1.00 |
+| `pitch 1s st +3 st` | 178.12 ms | 177.60 ms | 1.00 | 1.00 |
+| `rt pitch +3 st 512` | 1.817 ms | 1.817 ms | 1.00 | 1.00 |
+| `rt stretch 1.25 512` | 1.318 ms | 1.321 ms | 1.00 | 1.00 |
+| `mbcomp 3b st 512` (untouched) | 224.75 µs | 224.78 µs | 1.00 | 1.01 |
+| `denoise stereo 512` (untouched) | 447.37 µs | 450.71 µs | 1.01 | 1.00 |
+
+- **The split costs nothing measurable.**
+- **The lock costs nothing either.** Each peak's phase is propagated once for all the
+  channels instead of once per channel, which pays for summing the magnitudes:
+
+| row | 2.10.0 | unlocked |
+|-----|------:|------:|
+| `stretch 1s st locked` (offline 1.25x, 1 s stereo, `time_stretch_locked_win`) | 141.68 ms | 141.80 ms |
+| `rt stretch lock 512` (real time 1.25, push 512 and pull, `set_channel_lock(1)`) | 1.313 ms | 1.321 ms |
+
 ## 2.9.5 — the 2.9.x close-out sweep (A/B, no new rows)
 
 The sweep changed paths that eight existing rows take: the SMF reader's event count, the

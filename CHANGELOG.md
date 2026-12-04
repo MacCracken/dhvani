@@ -7,6 +7,87 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.10.0] — an opt-in stereo phase lock for the phase vocoder
+
+The first release of the 2.10.x phase-vocoder line (ADRs 008, 009 amended). The vocoder
+can lock its channels' phases, so the phase relation between channels survives a time
+stretch or pitch shift: any mix of the output's channels, a mono downmix among them, is
+that mix of the input processed, to rounding. The lock is off by default (a user
+decision, 2026-12-03): it costs a channel's partials that sit close to a louder partial in
+another channel, so existing output is unchanged, bit for bit.
+
+No dependency or toolchain change (cyrius 6.7.18).
+
+**81 suites, 6,074 assertions, all green headless** (2.9.5: 81 / 6,031).
+
+### Added — the channel lock (ADRs 008, 009)
+
+- **How it locks.** Identity phase locking gives every bin of a peak's region one rotation.
+  The lock finds the regions once, on the channels' summed magnitudes, propagates each
+  peak's phase from the channel loudest there, and gives every channel's bins in the
+  region that same rotation. Each channel keeps its magnitudes, so every channel's
+  spectrum is its analysis spectrum turned by one shared angle per bin.
+- **`dhvani_stretcher_set_channel_lock(st, on)` / `_channel_lock(st)`** on the real-time
+  stretcher. It is a setting, kept through `reset()`, and takes effect from the next frame.
+- **`dhvani_time_stretch_locked_win` / `dhvani_pitch_shift_ratio_locked_win`,** the offline
+  calls with the lock on.
+- **Mono is unaffected:** with one channel the lock is the existing locking, bit for bit.
+
+### Why it is opt-in (measured at window 2048, 44.1 kHz)
+
+- **What it gives:** with L and R carrying two tones 12 Hz apart in different proportions,
+  plus noise, a third channel (L + R) / 2 comes out as the mean of L's and R's outputs to
+  −310 dB. Each channel alone, it is +2 dB off: the phase relation is scrambled. That is
+  the mono-compatibility loss Rubber Band documents for its default ("mono mixes from
+  stereo can sound phasy").
+- **What it costs:** a channel's partial within about 3 bins of a louder partial in another
+  channel takes that partial's rotation. 452 Hz alone in one channel beside a louder 440 Hz
+  in the other drops 18 dB; 470 Hz vanishes; 520 Hz is untouched. Each channel alone keeps
+  them all.
+- **Where it matters little:** a source in both channels, with independent noise around
+  it, drifts at most 0.12 rad between the channels unlocked.
+
+### Changed
+
+- **The vocoder's frame code is split** into analysis, phase step and resynthesis
+  (`dh_pv_analyze`, `dh_pv_lock_frame`, `dh_pv_resynth`), and the peak and region rules
+  into two helpers both locks share. The default output is 2.9.5's bit for bit: 391,140
+  samples hashed through both bundles (1–3 channels, offline and streamed, with a pitch
+  change mid-stream).
+
+### Tests
+
+- **+43 assertions:**
+  - `tests/stretch.tcyr` +28, `stereo_lock_2_10_0`: the downmix identity locked (stretch
+    0.75 / 1.25, pitch +3) and scrambled unlocked; mono, two equal channels (with silent
+    gaps), a silent channel beside a tone or noise, all bit for bit; the loudest of three
+    channels keeping its level; the trade-off both ways; non-finite input; refusals.
+  - The whole-buffer reference now runs frame by frame, every channel per frame, locked or
+    not: 270 comparisons, bit for bit.
+  - `tests/stretch_rt.tcyr` +15: the setter, the default, streaming in any blocks equal to
+    the locked offline calls, and the lock toggled mid-stream with 0 bytes allocated.
+- **Mutation check:** 38 mutants, 32 caught and 6 equivalent.
+  - The first run left 11. Five were test gaps, now closed: a pure sine hid how regions are
+    found (its sidelobe peaks share one frequency), so a noise case was added; the
+    reference choice needed three channels; silent frames needed a gap inside the stream
+    and a louder second channel; and an empty buffer skips the engine, so the locked
+    calls' own refusals needed one.
+  - Four were the peak and region rules, written out twice. Both locks now share them
+    (`dh_pv_is_peak`, `dh_pv_region_end`), so a mono test sees a mutant in them.
+  - **Six equivalents kept:** the rules' exact-tie choices (three, unchanged since 2.4.0);
+    a zero-magnitude peak in a silent frame, which can only turn the phase of what follows
+    a silence by one constant angle; the first of equally loud channels as the reference;
+    and a mono buffer through the locked path, which gives the same bits by design.
+
+### Bench
+
+- **The default path is within noise of 2.9.5** (`BENCHMARKS.md`, 2.10.0): the split
+  costs nothing measurable.
+- **The lock costs nothing either:** a locked 1 s stereo stretch takes 141.7 ms against
+  141.8 ms unlocked, and a real-time block 1.313 ms against 1.321 ms. Each peak is
+  propagated once for all channels.
+- **New rows:** `stretch 1s st locked` and `rt stretch lock 512`.
+
 ## [2.9.5] — the 2.9.x close-out: a P(-1) sweep; the MPE Profile at level 7F, a SysEx8 abort
 
 The last release of the 2.9.x MIDI line. It is a P(-1) sweep of everything the line added:

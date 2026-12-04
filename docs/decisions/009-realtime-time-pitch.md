@@ -245,3 +245,17 @@ ADR 019 has the detail.
   frame, at any rate under the new pitch. Its line is gone.
 
   On the 2.8.2 sources, the changes leave 161 short blocks and the random runs 379.
+
+## Amended in 2.10.0 (the channel lock)
+
+- **`set_channel_lock(on)`** locks the channels' phases (ADR 008's 2.10.0 section: one
+  rotation per peak region, shared by every channel). It is off by default, so a stream's
+  output is 2.9.5's bit for bit unless the caller turns it on.
+  - It is a setting: `reset()` keeps it, and a change takes effect from the next vocoder
+    frame.
+  - Locked or not, the stream equals the offline calls bit for bit for any blocks: the
+    locked stream equals `*_locked_win`.
+- **The frame pump** runs a locked frame in three steps: every channel's analysis, the
+  lock across them, then each channel's synthesis and overlap-add. Unlocked, or with one
+  channel, it runs each channel alone, as before. Both allocate nothing.
+- **The graph's pitch node** keeps the default (unlocked).

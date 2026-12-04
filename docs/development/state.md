@@ -5,6 +5,20 @@
 
 ## Version
 
+**2.10.0** — **An opt-in stereo phase lock** (ADRs 008, 009 amended), the first release
+of the 2.10.x phase-vocoder line.
+- **The lock:** the regions found once on the channels' summed magnitudes, each peak
+  propagated from the channel loudest there, every channel's bins given that rotation.
+  Any mix of the output's channels (a mono downmix) is that mix of the input processed,
+  to −310 dB; unlocked it can be +2 dB off where the channels' partials overlap.
+- **Off by default** (a user decision, 2026-12-03): the lock mangles a channel's partial
+  within ~3 bins of a louder one in another channel (452 Hz beside 440 Hz: −18 dB).
+  `dhvani_stretcher_set_channel_lock`, `dhvani_time_stretch_locked_win` and
+  `dhvani_pitch_shift_ratio_locked_win` turn it on. The default output is 2.9.5's, bit
+  for bit.
+- +43 assertions. 38 mutants, 32 caught and 6 equivalent. The default path is within
+  noise of 2.9.5, and the lock costs nothing measurable.
+
 **2.9.5** — **The 2.9.x close-out: a P(-1) sweep** (ADRs 012, 013, 014, 015, 020 amended),
 the last release of the 2.9.x MIDI line.
 - **Four parallel audits** of the 6 files the line changed. Every finding was proven with a
@@ -555,9 +569,9 @@ externalized from the dist like the Wave F siblings; stdlib gained only `hashmap
 (the dictionary `map_*`) — not `mmap`/`bayan` (unreachable, DCE-prune). Parity `tests/g2p.tcyr` (14 one-for-one) +
 `tests/bundle_g2p.tcyr`. **Full CI suite: 1692 assertions across 64 top-level
 suites, all green on 6.4.12** (+ `tests/hw/device.tcyr`, HW-gated, excluded from CI).
-**As of 2.9.5: 81 suites green on 6.7.18**: 6,031 assertions headless (the CI shape).
-- New since 2.9.4, +225, in `sweep_2_9_5` groups: smf +54 (384), midi +6 (158), midi_sync
-  +33 (359), sysex +44 (296), midi_ci +40 (265), mpe +48 (574).
+**As of 2.10.0: 81 suites green on 6.7.18**: 6,074 assertions headless (the CI shape).
+- New since 2.9.5, +43, in `stereo_lock_2_10_0` groups: stretch +28 (113), stretch_rt +15
+  (129).
 
 **As of 2.9.3: 80 suites green on 6.7.18**: 5,531 assertions headless (the CI shape).
 - New since 2.9.2, +148: sysex +148 (252).
@@ -701,8 +715,8 @@ Per-module parity ledger + conventions: [`port-audit.md`](port-audit.md).
 
 One `tests/<module>.tcyr` per ported module, each Rust `#[test]` ported one-for-one
 (serde round-trip + Display tests dropped), plus the integration / dsp-reference /
-proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **81 suites, 6,031
-assertions headless** (5,806 at 2.9.4, 5,531 at 2.9.3, 5,383 at 2.9.2, 5,307 at 2.9.1, 5,062 at 2.9.0, 4,839 at 2.8.3, 4,634 at 2.8.2, 4,523 at 2.8.1, 4,372 at 2.8.0, 4,306 at 2.7.2, 4,165 at 2.7.1, 4,153 at 2.7.0, 4,137 at 2.6.3, 4,005 at 2.6.2, 3,911 at 2.6.1, 3,809 at 2.6.0, 3,715 at 2.5.3, 3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
+proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **81 suites, 6,074
+assertions headless** (6,031 at 2.9.5, 5,806 at 2.9.4, 5,531 at 2.9.3, 5,383 at 2.9.2, 5,307 at 2.9.1, 5,062 at 2.9.0, 4,839 at 2.8.3, 4,634 at 2.8.2, 4,523 at 2.8.1, 4,372 at 2.8.0, 4,306 at 2.7.2, 4,165 at 2.7.1, 4,153 at 2.7.0, 4,137 at 2.6.3, 4,005 at 2.6.2, 3,911 at 2.6.1, 3,809 at 2.6.0, 3,715 at 2.5.3, 3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
 tests, dropped while only the scalar path existed, are ported since 2.3.2.
 
 ## Next

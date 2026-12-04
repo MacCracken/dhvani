@@ -792,5 +792,56 @@ while (g3_sk < 6) {
 }
 assert_eq(g3_sshort, 0, "set_stretch during a glide: it keeps gliding, no block comes up short");
 
+# ---- stereo_lock_2_10_0 ----
+test_group("stereo_lock_2_10_0");
+# set_channel_lock (ADR 008, 2.10.0): off by default, a setting the stream keeps through
+# reset; streamed locked, the output is the locked offline call's for any blocks
+var lk = dhvani_stretcher_new(2, SR, 1024, 512);
+assert_eq(dhvani_stretcher_channel_lock(lk), 0, "off by default");
+assert_eq(dhvani_stretcher_set_channel_lock(lk, 1), DHVANI_ERR_NONE, "on");
+assert_eq(dhvani_stretcher_channel_lock(lk), 1, "reads 1");
+assert_eq(dhvani_stretcher_set_channel_lock(lk, 2), DHVANI_ERR_INVALID_PARAMETER, "2: refused");
+assert_eq(dhvani_stretcher_set_channel_lock(lk, 0 - 1), DHVANI_ERR_INVALID_PARAMETER, "-1: refused");
+assert_eq(dhvani_stretcher_channel_lock(lk), 1, "still 1");
+dhvani_stretcher_reset(lk);
+assert_eq(dhvani_stretcher_channel_lock(lk), 1, "kept through reset");
+assert_eq(dhvani_stretcher_set_channel_lock(lk, 0), DHVANI_ERR_NONE, "off again");
+assert_eq(dhvani_stretcher_channel_lock(lk), 0, "reads 0");
+# 1 iff streaming src locked at stretch r and pitch p equals the locked offline call
+fn lock_matches(src, r, p, w, ps, pull) {
+    var st = dhvani_stretcher_new(DhAudioBuffer_channels(src), SR, w, 4096);
+    dhvani_stretcher_set_channel_lock(st, 1);
+    dhvani_stretcher_set_stretch(st, r);
+    dhvani_stretcher_set_pitch(st, p);
+    var want = 0;
+    if (f64_eq(p, 1.0) == 1) { want = dhvani_time_stretch_locked_win(src, r, w); }
+    else { want = dhvani_pitch_shift_ratio_locked_win(src, p, w); }
+    return same_bits(stream_run(st, src, ps, pull), want);
+}
+var lk_src = noise_buf(6000, 2, SR);
+assert_eq(lock_matches(lk_src, 1.25, 1.0, W, sizes3(7, 300, 1), 64), 1, "locked, stretch 1.25, ragged blocks");
+assert_eq(lock_matches(lk_src, 0.5, 1.0, W, sizes3(3000, 17, 900), 4096), 1, "stretch 0.5, large pushes");
+assert_eq(lock_matches(lk_src, 1.0, 1.5, W, sizes3(512, 512, 512), 512), 1, "pitch 1.5");
+assert_eq(lock_matches(noise_buf(4000, 3, SR), 1.0, 0.7, 2048, sizes3(480, 33, 480), 100), 1,
+  "3 channels, pitch 0.7, window 2048");
+# the lock switched on and off mid-stream: finite output, and 0 bytes per block
+var lk_s = dhvani_stretcher_new(2, SR, 2048, 512);
+dhvani_stretcher_set_pitch_semitones(lk_s, 3.0);
+dhvani_stretcher_prime(lk_s);
+var lk_blk = noise_buf(512, 2, SR);
+var lk_bad = 0;
+var lk_u = alloc_used();
+var lk_k = 0;
+while (lk_k < 60) {
+    if (lk_k == 10) { dhvani_stretcher_set_channel_lock(lk_s, 1); }
+    if (lk_k == 35) { dhvani_stretcher_set_channel_lock(lk_s, 0); }
+    if (lk_k == 45) { dhvani_stretcher_set_channel_lock(lk_s, 1); }
+    dhvani_stretcher_process(lk_s, lk_blk);
+    if (all_finite(lk_blk) == 0) { lk_bad = lk_bad + 1; }
+    lk_k = lk_k + 1;
+}
+assert_eq(alloc_used() - lk_u, 0, "locked process, toggled: 0 bytes");
+assert_eq(lk_bad, 0, "finite throughout");
+
 var rc = assert_summary();
 syscall(60, rc);

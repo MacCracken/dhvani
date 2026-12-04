@@ -47,8 +47,11 @@ var DH_PV_SINC_RES = 1024;      # kernel table entries per zero crossing (2.4.1)
 var DH_PV_MAX_REACH = 64;       # taps either side at the steepest read-back (factor 4: 16 / (1/4))
 var _dh_pv_sinc_tab = 0;        # the kernel table, built once by dh_pv_sinc_table()
 
+# mag / phase_cur: one row of N/2 + 1 per channel (2.10.0: the channel lock needs every
+# channel's analysis at once); cmag: the channels' magnitudes summed, where the lock finds
+# its peaks; peak_ref: the channel each peak takes its phase advance from
 #derive(accessors)
-struct DhPvScratch { window; real; imag; phase_in; phase_out; mag; phase_cur; peaks; peak_psi; }
+struct DhPvScratch { window; real; imag; phase_in; phase_out; mag; phase_cur; peaks; peak_psi; cmag; peak_ref; }
 
 # the factor range both entry points accept: 0.25 .. 4 (two octaves either way)
 #must_use
@@ -82,10 +85,10 @@ fn dh_pv_wrap(x) {
     return f64_sub(x, f64_mul(F64_TAU, f64_floor(f64_div(f64_add(x, F64_PI), F64_TAU))));
 }
 
-# the scratch one channel pass needs, for window size n (periodic Hann: exact overlap-add
-# of the squared window at hop n/4).
+# the scratch a frame of ch channels needs, for window size n (periodic Hann: exact
+# overlap-add of the squared window at hop n/4).
 #must_use
-fn dh_pv_scratch_new(n) {
+fn dh_pv_scratch_new(n, ch) {
     var sc = alloc(sizeof(DhPvScratch));
     var w = dh_vec_zeros(n);
     var i = 0;
@@ -98,11 +101,37 @@ fn dh_pv_scratch_new(n) {
     DhPvScratch_set_imag(sc, dh_vec_zeros(n));
     DhPvScratch_set_phase_in(sc, dh_vec_zeros(n / 2 + 1));
     DhPvScratch_set_phase_out(sc, dh_vec_zeros(n / 2 + 1));
-    DhPvScratch_set_mag(sc, dh_vec_zeros(n / 2 + 1));
-    DhPvScratch_set_phase_cur(sc, dh_vec_zeros(n / 2 + 1));
+    DhPvScratch_set_mag(sc, dh_vec_zeros(ch * (n / 2 + 1)));
+    DhPvScratch_set_phase_cur(sc, dh_vec_zeros(ch * (n / 2 + 1)));
     DhPvScratch_set_peaks(sc, dh_vec_zeros(n / 2 + 1));
     DhPvScratch_set_peak_psi(sc, dh_vec_zeros(n / 2 + 1));
+    DhPvScratch_set_cmag(sc, dh_vec_zeros(n / 2 + 1));
+    DhPvScratch_set_peak_ref(sc, dh_vec_zeros(n / 2 + 1));
     return sc;
+}
+
+# 1 iff bin k of the magnitudes at mp (nb bins) is a peak: above its left neighbour, at least
+# its right one (one bin per plateau), and above 0
+#must_use
+fn dh_pv_is_peak(mp, k, nb) {
+    var mk = load64(mp + k * 8);
+    if (k > 0) { if (f64_gt(mk, load64(mp + (k - 1) * 8)) == 0) { return 0; } }
+    if (k < nb - 1) { if (f64_lt(mk, load64(mp + (k + 1) * 8)) == 1) { return 0; } }
+    if (f64_gt(mk, 0) == 0) { return 0; }
+    return 1;
+}
+
+# the end of peak p's region before the next peak q: the lowest magnitude at mp in
+# (p, q), the first of equals (p + 1 when q is next to p)
+#must_use
+fn dh_pv_region_end(mp, p, q) {
+    var hi = p + 1;
+    var b = p + 1;
+    while (b < q) {
+        if (f64_lt(load64(mp + b * 8), load64(mp + hi * 8)) == 1) { hi = b; }
+        b = b + 1;
+    }
+    return hi;
 }
 
 # psp (the previous frame's synthesis phases) -> this frame's, with identity phase locking.
@@ -118,12 +147,7 @@ fn dh_pv_lock(sc, nb, ha, hs, bin_w, php, psp) {
     var np = 0;
     var k = 0;
     while (k < nb) {
-        var mk = load64(magp + k * 8);
-        var is_peak = 1;
-        if (k > 0) { if (f64_gt(mk, load64(magp + (k - 1) * 8)) == 0) { is_peak = 0; } }
-        if (k < nb - 1) { if (f64_lt(mk, load64(magp + (k + 1) * 8)) == 1) { is_peak = 0; } }
-        if (f64_gt(mk, 0) == 0) { is_peak = 0; }
-        if (is_peak == 1) {
+        if (dh_pv_is_peak(magp, k, nb) == 1) {
             store64(pkp + np * 8, k);
             # the peak's own phase, propagated at its measured frequency
             var expect = f64_mul(f64_mul(bin_w, f64_from(k)), f64_from(ha));
@@ -145,15 +169,7 @@ fn dh_pv_lock(sc, nb, ha, hs, bin_w, php, psp) {
     while (i < np) {
         var p = load64(pkp + i * 8);
         var hi = nb;
-        if (i < np - 1) {
-            var q = load64(pkp + (i + 1) * 8);
-            hi = p + 1;
-            var b = p + 1;
-            while (b < q) {
-                if (f64_lt(load64(magp + b * 8), load64(magp + hi * 8)) == 1) { hi = b; }
-                b = b + 1;
-            }
-        }
+        if (i < np - 1) { hi = dh_pv_region_end(magp, p, load64(pkp + (i + 1) * 8)); }
         var psi_p = load64(ppp + i * 8);
         var phi_p = load64(curp + p * 8);
         k = lo;
@@ -167,27 +183,15 @@ fn dh_pv_lock(sc, nb, ha, hs, bin_w, php, psp) {
     return 0;
 }
 
-# one frame of the vocoder, on one channel's phase rows php / psp (nb = N/2 + 1 each). On
-# entry the scratch `real` holds the windowed analysis frame (imag is overwritten); on exit
-# it holds the synthesized frame, windowed and scaled, ready to overlap-add. `first` = 1
-# for a stream's first frame (it keeps its analysis phases); ha is the analysis hop into
-# this frame otherwise. Shared by the offline and the streaming paths, so both compute
-# the same bits.
-fn dh_pv_synth(sc, nw, php, psp, first, ha) {
-    var hs = nw / 4;
-    var half = nw / 2;
-    var nb = half + 1;
-    var wp = dh_vec_data(DhPvScratch_window(sc));
-    var re = DhPvScratch_real(sc);
-    var im = DhPvScratch_imag(sc);
-    var rp = dh_vec_data(re);
-    var ip = dh_vec_data(im);
-    var inv_n = f64_div(1.0, f64_from(nw));
-    var bin_w = f64_div(F64_TAU, f64_from(nw));   # w_k = k * bin_w (radians per sample)
-    dhvani_fft_in_place(re, im);
-    # analysis magnitudes and phases, bins 0..N/2
-    var magp = dh_vec_data(DhPvScratch_mag(sc));
-    var curp = dh_vec_data(DhPvScratch_phase_cur(sc));
+# the analysis of the windowed frame in the scratch `real` (imag is overwritten): FFT, then
+# the magnitudes and phases of bins 0 .. N/2 into row c of mag / phase_cur
+fn dh_pv_analyze(sc, nw, c) {
+    var nb = nw / 2 + 1;
+    var rp = dh_vec_data(DhPvScratch_real(sc));
+    var ip = dh_vec_data(DhPvScratch_imag(sc));
+    dhvani_fft_in_place(DhPvScratch_real(sc), DhPvScratch_imag(sc));
+    var magp = dh_vec_data(DhPvScratch_mag(sc)) + c * nb * 8;
+    var curp = dh_vec_data(DhPvScratch_phase_cur(sc)) + c * nb * 8;
     var k = 0;
     while (k < nb) {
         var xr = load64(rp + k * 8);
@@ -196,16 +200,24 @@ fn dh_pv_synth(sc, nw, php, psp, first, ha) {
         store64(curp + k * 8, f64_atan2(xi, xr));
         k = k + 1;
     }
-    if (first == 1) {
-        k = 0;
-        while (k < nb) { store64(psp + k * 8, load64(curp + k * 8)); k = k + 1; }
-    } else {
-        dh_pv_lock(sc, nb, ha, hs, bin_w, php, psp);
-    }
-    # the phase rows carry into the next frame, so a non-finite phase (an FFT that
-    # overflowed on samples near f64::MAX) is cleared here: it costs this frame, and does
-    # not spread through the phase locking into every later one (2.6.3, ADR 005)
-    k = 0;
+    return 0;
+}
+
+# a stream's first frame keeps its analysis phases: row c of phase_cur into psp
+fn dh_pv_keep_first(sc, nb, c, psp) {
+    var curp = dh_vec_data(DhPvScratch_phase_cur(sc)) + c * nb * 8;
+    var k = 0;
+    while (k < nb) { store64(psp + k * 8, load64(curp + k * 8)); k = k + 1; }
+    return 0;
+}
+
+# after the lock, for channel c: its analysis phases become php, the next frame's previous
+# ones. The phase rows carry into the next frame, so a non-finite phase (an FFT that
+# overflowed on samples near f64::MAX) is cleared here: it costs this frame, and does not
+# spread through the phase locking into every later one (2.6.3, ADR 005).
+fn dh_pv_store(sc, nb, c, php, psp) {
+    var curp = dh_vec_data(DhPvScratch_phase_cur(sc)) + c * nb * 8;
+    var k = 0;
     while (k < nb) {
         var cph = load64(curp + k * 8);
         if (dhvani_is_finite(cph) == 0) { cph = 0; }
@@ -213,8 +225,23 @@ fn dh_pv_synth(sc, nw, php, psp, first, ha) {
         if (dhvani_is_finite(load64(psp + k * 8)) == 0) { store64(psp + k * 8, 0); }
         k = k + 1;
     }
+    return 0;
+}
+
+# the synthesis of channel c: its magnitudes (row c of mag) at the phases psp, inverse FFT
+# and the synthesis window, into the scratch `real`, scaled and ready to overlap-add
+fn dh_pv_resynth(sc, nw, c, psp) {
+    var half = nw / 2;
+    var nb = half + 1;
+    var wp = dh_vec_data(DhPvScratch_window(sc));
+    var re = DhPvScratch_real(sc);
+    var im = DhPvScratch_imag(sc);
+    var rp = dh_vec_data(re);
+    var ip = dh_vec_data(im);
+    var inv_n = f64_div(1.0, f64_from(nw));
+    var magp = dh_vec_data(DhPvScratch_mag(sc)) + c * nb * 8;
     # the synthesis spectrum: magnitudes at the new phases, mirrored into N/2+1..N-1
-    k = 0;
+    var k = 0;
     while (k < nb) {
         var mag = load64(magp + k * 8);
         var out_ph = load64(psp + k * 8);
@@ -240,6 +267,128 @@ fn dh_pv_synth(sc, nw, php, psp, first, ha) {
         store64(rp + i * 8, f64_mul(f64_mul(load64(rp + i * 8), inv_n), load64(wp + i * 8)));
         i = i + 1;
     }
+    return 0;
+}
+
+# one frame of the vocoder on one channel alone, its phase rows php / psp (nb = N/2 + 1
+# each). On entry the scratch `real` holds the windowed analysis frame (imag is
+# overwritten); on exit it holds the synthesized frame, windowed and scaled, ready to
+# overlap-add. `first` = 1 for a stream's first frame (it keeps its analysis phases); ha is
+# the analysis hop into this frame otherwise. Shared by the offline and the streaming
+# paths, so both compute the same bits. It uses row 0 of the scratch's channel rows.
+fn dh_pv_synth(sc, nw, php, psp, first, ha) {
+    var nb = nw / 2 + 1;
+    dh_pv_analyze(sc, nw, 0);
+    if (first == 1) {
+        dh_pv_keep_first(sc, nb, 0, psp);
+    } else {
+        dh_pv_lock(sc, nb, ha, nw / 4, f64_div(F64_TAU, f64_from(nw)), php, psp);
+    }
+    dh_pv_store(sc, nb, 0, php, psp);
+    dh_pv_resynth(sc, nw, 0, psp);
+    return 0;
+}
+
+# The channel lock (2.10.0): the phase locking of every channel at once, after
+# dh_pv_analyze has filled rows 0 .. ch - 1. phb / psb are the channels' phase rows, nb
+# apart (channel c at phb + c * nb * 8). Identity phase locking gives each bin its region
+# peak's rotation, psi_p - phi_p, added to the bin's own analysis phase. Here the regions
+# are found once, on the channels' summed magnitudes; each peak's rotation is propagated
+# from the channel loudest at that bin (the first of equals); and every channel's bins in
+# the region take that one rotation: psi_c,k = psi_p + phi_c,k - phi_r,p. So each channel
+# keeps its magnitudes and the phase differences between channels are the input's, bin
+# for bin: every channel's spectrum is the analysis one turned by the same angle, and a
+# linear relation between channels (a mono downmix, mid and side) holds in the output.
+# With one channel it is dh_pv_lock, bit for bit.
+fn dh_pv_lock_all(sc, nb, ch, ha, hs, bin_w, phb, psb) {
+    var magp = dh_vec_data(DhPvScratch_mag(sc));
+    var curp = dh_vec_data(DhPvScratch_phase_cur(sc));
+    var cmp = dh_vec_data(DhPvScratch_cmag(sc));
+    var pkp = dh_vec_data(DhPvScratch_peaks(sc));
+    var ppp = dh_vec_data(DhPvScratch_peak_psi(sc));
+    var prp = dh_vec_data(DhPvScratch_peak_ref(sc));
+    var step = f64_div(f64_from(hs), f64_from(ha));
+    var row = nb * 8;
+    var k = 0;
+    while (k < nb) {
+        var sum = load64(magp + k * 8);
+        var c = 1;
+        while (c < ch) { sum = f64_add(sum, load64(magp + c * row + k * 8)); c = c + 1; }
+        store64(cmp + k * 8, sum);
+        k = k + 1;
+    }
+    # peaks of the summed magnitudes, as dh_pv_lock finds them on one channel's
+    var np = 0;
+    k = 0;
+    while (k < nb) {
+        if (dh_pv_is_peak(cmp, k, nb) == 1) {
+            # the peak's reference: the loudest channel at this bin
+            var r = 0;
+            var best = load64(magp + k * 8);
+            var c2 = 1;
+            while (c2 < ch) {
+                var mc = load64(magp + c2 * row + k * 8);
+                if (f64_gt(mc, best) == 1) { best = mc; r = c2; }
+                c2 = c2 + 1;
+            }
+            store64(pkp + np * 8, k);
+            store64(prp + np * 8, r);
+            # its phase, propagated at the reference's measured frequency
+            var expect = f64_mul(f64_mul(bin_w, f64_from(k)), f64_from(ha));
+            var ro = r * row + k * 8;   # the reference row's slot for bin k
+            var dev = dh_pv_wrap(f64_sub(f64_sub(load64(curp + ro), load64(phb + ro)), expect));
+            store64(ppp + np * 8, dh_pv_wrap(f64_add(load64(psb + ro), f64_mul(f64_add(expect, dev), step))));
+            np = np + 1;
+        }
+        k = k + 1;
+    }
+    var c3 = 0;
+    if (np == 0) {
+        # a silent frame: nothing to lock to, keep the analysis phases
+        while (c3 < ch) { dh_pv_keep_first(sc, nb, c3, psb + c3 * row); c3 = c3 + 1; }
+        return 0;
+    }
+    # each bin follows the peak of its region; a region ends at the lowest summed magnitude
+    # between two peaks
+    var i = 0;
+    var lo = 0;
+    while (i < np) {
+        var p = load64(pkp + i * 8);
+        var hi = nb;
+        if (i < np - 1) { hi = dh_pv_region_end(cmp, p, load64(pkp + (i + 1) * 8)); }
+        var psi_p = load64(ppp + i * 8);
+        var phi_p = load64(curp + load64(prp + i * 8) * row + p * 8);
+        c3 = 0;
+        while (c3 < ch) {
+            var crow = curp + c3 * row;
+            var srow = psb + c3 * row;
+            k = lo;
+            while (k < hi) {
+                store64(srow + k * 8, dh_pv_wrap(f64_add(psi_p, f64_sub(load64(crow + k * 8), phi_p))));
+                k = k + 1;
+            }
+            c3 = c3 + 1;
+        }
+        lo = hi;
+        i = i + 1;
+    }
+    return 0;
+}
+
+# the phase step of a locked frame of ch channels whose analyses fill rows 0 .. ch - 1:
+# the first frame keeps its analysis phases, any other takes dh_pv_lock_all; then every
+# channel's rows are stored (dh_pv_store). dh_pv_resynth then makes each channel's frame.
+fn dh_pv_lock_frame(sc, nw, ch, phb, psb, first, ha) {
+    var nb = nw / 2 + 1;
+    var row = nb * 8;
+    var c = 0;
+    if (first == 1) {
+        while (c < ch) { dh_pv_keep_first(sc, nb, c, psb + c * row); c = c + 1; }
+    } else {
+        dh_pv_lock_all(sc, nb, ch, ha, nw / 4, f64_div(F64_TAU, f64_from(nw)), phb, psb);
+    }
+    c = 0;
+    while (c < ch) { dh_pv_store(sc, nb, c, phb + c * row, psb + c * row); c = c + 1; }
     return 0;
 }
 
