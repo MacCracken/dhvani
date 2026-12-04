@@ -3,7 +3,8 @@
 > Open work only, in release order. What shipped is in [`CHANGELOG.md`](../../CHANGELOG.md):
 > the 2.4.x through 2.9.x lines are done (2.7.0 – 2.7.2 paid the debt; 2.8.3 closed the
 > live path and 2.9.5 the MIDI line, each with its sweep). In the vocoder line, 2.10.0 (the
-> stereo phase lock) and 2.10.1 (transients) are done, both opt-in. Live state is in
+> stereo phase lock), 2.10.1 (transients) and 2.10.2 (formant preservation) are done, all
+> opt-in. Live state is in
 > [`state.md`](state.md), per-module parity in
 > [`port-audit.md`](port-audit.md), and each module's decisions in
 > [`docs/decisions/`](../decisions/).
@@ -44,9 +45,9 @@
 
 ## 2.10.x — Phase-vocoder quality (ADRs 008, 009)
 
-- **2.10.2 — Formant preservation** for pitch shift. The spectral envelope stays in place
-  while the pitch moves.
-- **2.10.3 — Close-out sweep.**
+- **2.10.3 — Close-out sweep.** Known going in: the onset of a slow attack is timed at its
+  first 16 samples holding a quarter of the peak energy, so a 150 Hz kick starts
+  (r − 1) × 0.9 ms late (ADR 009's 2.10.2 section).
 
 ## 2.11.x — Formats and spatial audio
 
@@ -84,6 +85,9 @@ says who would ask.
   into playback). It builds on 2.8.0, for a consumer that runs two clocks at once.
 - **8× oversampling and beyond** (ADR 018), for a stage whose harmonics 4× cannot hold.
 - **G.711.1 wideband** (ADR 016). It is a codec of its own, for a telephony consumer.
+- **True-envelope formants** (ADR 008's 2.10.2 section), for a vocal tool (shruti): an
+  iterated cepstrum with its order set from a pitch track. On a vowel it holds the envelope
+  to 0.1–1.8 dB where the one pass holds 2.3–5.6, at 7–42 times the envelope's cost.
 
 ## 2.x.x — waiting on something outside dhvani
 

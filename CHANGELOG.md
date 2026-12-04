@@ -7,6 +7,148 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.10.2] — formant preservation for pitch shift: an opt-in cepstral envelope kept in place
+
+The third release of the 2.10.x phase-vocoder line (ADRs 008, 009 amended). A pitch shift
+can keep the spectral envelope where it was, so a voice shifted keeps its vowels and its
+size instead of turning small going up or large going down. Each vocoder frame's bin k is
+scaled by A(p · k) / A(k), A the frame's cepstral envelope (Rubber Band R3's), before the
+read-back moves every frequency by p. On a vowel, its harmonics land within 2.2–3.6 dB RMS
+of the envelope at pitches of 100–300 Hz and shifts from an octave down to an octave up
+(6.4 an octave down from 300 Hz), against 9.2–14.4 dB without it. It is opt-in, offline
+and in real time, with or without the channel lock and transients. Off, the output is
+2.10.1's bit for bit.
+
+No dependency or toolchain change (cyrius 6.7.18).
+
+**81 suites, 6,266 assertions, all green headless** (2.10.1: 81 / 6,198).
+
+### Added — formant preservation (ADR 008)
+
+- **The envelope:** the real cepstrum of the frame's magnitudes, liftered to its first
+  sr / 650 coefficients (quefrencies under 1/650 s, so the harmonics of a pitch up to
+  650 Hz fall outside), the last at half weight, and transformed back. The lifter is held
+  within 2 .. N/4. The log magnitudes are floored 1e-8 under the frame's loudest bin, so a
+  level change moves the whole envelope and the gain not at all.
+- **The gain:** bin k by A(p · k) / A(k), A(p · k) read by linear interpolation of the log
+  envelope (past N/2, A(N/2)), the ratio held within 1/60 .. 60 (±35.6 dB). It runs after
+  the phase step and before the synthesis, so the phases, and everything the phase step
+  carries to the next frame, are the analysis's. At pitch 1 the frame is left as it is.
+- **Channels:** each alone takes its own envelope; locked, every channel takes the
+  envelope of their summed magnitudes, one real gain per bin, so a linear relation between
+  them (a mono downmix) still holds.
+- **The real-time stretcher:** `dhvani_stretcher_set_formants(st, on)` and
+  `dhvani_stretcher_formants(st)`. A setting, kept through `reset()`; it takes effect from
+  the next vocoder frame, at the pitch set when the frame is made. No latency, no state
+  (switched on mid-stream, the output is the always-on stream's bit for bit within a
+  window), 0 bytes a block.
+- **Offline: `DH_PV_OPT_FORMANTS`** in `dhvani_pitch_shift_ratio_opts` (and
+  `dhvani_time_stretch_opts`, where pitch 1 makes it change nothing).
+
+### Why it is built this way
+
+- **Rubber Band R3's envelope, not R2's:** R2's one-sided transform halves the log
+  envelope, so it applies the square root of the ratio, half the correction in dB. R3
+  squares it back, and interpolates where R2 took the nearest bin. Here the cepstrum is
+  two-sided.
+- **The whole band:** R3 corrects only up to 10 kHz, which pitched down an octave plays
+  the input's 10–22 kHz at 5–11 kHz under the envelope's level, with a step in the gain.
+- **One cepstral pass, not the true envelope** (Röbel and Rodet, DAFx 2005). With its
+  order set from the pitch, the true envelope tracks a vowel to 0.1–1.8 dB where one pass
+  does 2.3–5.6 (single frames, pitches 100–400 Hz). At a fixed order it is no better. It
+  needs a pitch track per frame, which an octave error breaks, and 7–42 iterations of two
+  FFTs each. On the roadmap as demand-gated.
+- **Each channel's own FFTs.** Two channels' cepstra fit in one complex FFT, which would
+  halve the cost for stereo, but the butterflies' rounding would mix the channels: a
+  channel alone would no longer be its mono shift, bit for bit.
+
+### Measured (`tests/stretch.tcyr`, `formants_2_10_2`, window 2048)
+
+The vowel is an impulse train through the formants of /a/ (730, 1090, 2440, 3400 Hz). The
+figure is the RMS distance, in dB with the mean removed, of its harmonics under 4 kHz from
+the envelope at the frequencies they land on:
+
+| Vowel pitch | × 0.5 | × 0.75 | × 1.33 | × 1.5 | × 2 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 100 Hz | 2.7 | 2.6 | 2.6 | 2.2 | 2.4 |
+| 150 Hz | 3.5 | 3.0 | 2.8 | 2.5 | 3.4 |
+| 225 Hz | 3.6 | 3.0 | 3.1 | 3.2 | 3.5 |
+| 300 Hz | 6.4 | 3.6 | 3.0 | 3.0 | 3.1 |
+| Without (the default) | 13.2–14.4 | 9.6–11.0 | 9.2–9.6 | 10.5–11.0 | 12.7–14.3 |
+
+Without it the harmonics sit on the moved envelope to 0.01 dB, which checks the
+measurement. The 6.4: an octave down from 300 Hz, the output's lowest harmonic falls under
+the input's, where the envelope is extrapolated.
+
+**Not for lone tones.** A lone partial is its own envelope, so moving it off its peak
+drops it: a 440 Hz sine up 5 semitones loses 13.8 dB, a 1 kHz sine goes to the floor
+(−35.6 dB). Any partial 650 Hz or more from its neighbours reads as a formant, as in
+Rubber Band. White noise is unchanged (within 0.14 dB).
+
+### Fixed
+
+- **The 2.10.1 transient tests put the grid in the wrong place** (test-only; the engine is
+  unchanged). They took the place found in the input times the ratio. That place is the
+  first sample past a level, some samples into the burst, and the hold plays the attack as
+  it was, so in the output it sits that many samples after start × ratio.
+  - Over the 200 Hz bed, where |bed + burst| first passes 0.8 up to 40 samples in, the grid
+    fell inside the attack: on other noise realizations, a false pre-echo (0.26) and
+    attacks off by 0.75 ms. This release's new tests changed the realization, and the
+    2.10.1 bounds failed.
+  - On a 150 Hz kick it hid a real offset. The onset found is the kick's first 16 samples
+    holding a quarter of the peak energy, about 0.9 ms in, so its start lands
+    (r − 1) × 0.9 ms late: 0.84–0.88 ms at 2×, where 2.10.1 reported 0.41.
+  - Corrected over 10 noise realizations, in ADR 009's 2.10.2 section: noise bursts within
+    0.23 ms, over the bed 0.3 ms, over a floor 0.27 ms, all with no pre-echo. The bounds
+    on the bursts' envelope (0.25) and the kick's (0.7) are set from them. The transients
+    group seeds its own noise, so that tests added before it no longer change it.
+
+### Tests
+
+- **+68 assertions:**
+  - `tests/stretch.tcyr` +49 (244), `formants_2_10_2`:
+    - the vowel at 150 Hz up and down 5 semitones and at 225 Hz an octave up and down,
+      within 4.5 dB kept and over 8 dB off, and the default on the moved envelope to
+      0.05 dB;
+    - a level change at 2^−20 giving the same output to 1e-12; pitch 1 and silence left
+      as they are, bit for bit;
+    - a lone sine's pitch, its drop, and the gain's floor of −35.6 dB;
+    - channels: a vowel beside silence or noise is its mono shift bit for bit, alone or
+      locked (with transients too); locked, the downmix relation to 1e-12;
+    - white-box: the lifter's length at its floor and cap; the envelope of a known
+      cosine series (each coefficient kept, halved or dropped); a silent or infinite
+      frame refused; the gain's interpolation, its ends past N/2, both clamps and a NaN;
+    - the engine against the whole-buffer reference, bit for bit, with the formants kept
+      alone and locked (390 runs), on samples that overflow the FFT, and at rates 1 and
+      5e7 (the lifter at its floor and cap).
+  - `tests/stretch_rt.tcyr` +19 (190): the setter, its refusals and `reset()`; the
+    stream equal to the offline calls in any blocks at pitches 0.7–2, locked and with
+    transients; switched on mid-stream, the off stream's output up to the switch and the
+    on stream's within a window; 0 bytes a block through pitch changes and toggles.
+- **Mutation check:** 52 mutants on the final code, run on focused copies of the two
+  suites: 48 caught, 4 equivalent.
+  - **Walking the list before the run found three gaps**, closed first. The whole-buffer
+    reference calls the same frame code, so it cannot see a mutant inside it: an envelope
+    shared by channels that are not locked, or a stale sum of magnitudes after a
+    transient's onset search. Tests of a vowel beside noise, and of bursts beside silence
+    locked with transients, now pin both. An infinite bin at Nyquist pins the loudest-bin
+    search's last bin.
+  - **The equivalents:** clearing the cepstrum's imaginary part (it holds the first
+    transform's rounding); interpolating at exactly N/2 (the step is 0); the pitch-1
+    shortcut (the gain there is exactly 1, so it only saves the time); and the locked path
+    for one channel (its summed magnitudes are its own).
+
+### Bench
+
+An interleaved A/B against the 2.10.1 bundle (six rounds, load 1.9–3.1; BENCHMARKS.md):
+- **Off, nothing measurable:** every vocoder row within −0.5% .. +0.9%, the rounds' signs
+  mixed, as the untouched controls' (+0.0%, +2.5%).
+- **On, a pitch shift costs 54–58% more:** `pitch 1s st formants` 272.42 ms against
+  172.69 ms off, `rt pitch formants` 2.714 ms against 1.768 ms a 512-frame block. That is
+  two complex FFTs a channel a frame, as many as the analysis and synthesis take, and a
+  log and an exp per bin.
+- New rows: `pitch 1s st formants` and `rt pitch formants`.
+
 ## [2.10.1] — transients kept as played: an opt-in detector, phase reset and ratio-1 hold
 
 The second release of the 2.10.x phase-vocoder line (ADRs 008, 009 amended). The vocoder

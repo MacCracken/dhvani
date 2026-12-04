@@ -5,6 +5,25 @@
 
 ## Version
 
+**2.10.2** — **Formant preservation for pitch shift** (ADRs 008, 009 amended), the third
+release of the 2.10.x phase-vocoder line.
+- **Each frame's bin k scaled by A(p · k) / A(k)** before the read-back moves it to p · k,
+  A the frame's envelope: Rubber Band R3's cepstrum, liftered to quefrencies under
+  1/650 s, floored 1e-8 under the loudest bin, the ratio held within 1/60 .. 60. Locked
+  channels share one envelope (their summed magnitudes'), so a downmix still holds.
+- **Measured** on a vowel (the formants of /a/) at pitches of 100–300 Hz and shifts of
+  0.5–2: its harmonics within 2.2–3.6 dB RMS of the envelope (6.4 an octave down from
+  300 Hz), against 9.2–14.4 dB without. A lone partial is its own envelope and drops (to
+  −35.6 dB), so it suits voices and dense spectra.
+- **Opt-in:** `dhvani_stretcher_set_formants`, and `DH_PV_OPT_FORMANTS` in the offline
+  `*_opts` calls. No latency, no state; at pitch 1, or off, the output is 2.10.1's bit for
+  bit.
+- **The 2.10.1 transient tests' grid is corrected** (test-only): it scaled the lag of a
+  threshold-found attack by the ratio, which over a bed made a false pre-echo, and on a
+  kick hid its (r − 1) × 0.9 ms offset. Re-measured over 10 noise realizations.
+- +68 assertions. 52 mutants: 48 caught, 4 equivalent. Off, the vocoder is within noise
+  of 2.10.1; on, a pitch shift costs 54–58% more (two FFTs a frame).
+
 **2.10.1** — **Transients kept as played** (ADRs 008, 009 amended), the second release
 of the 2.10.x phase-vocoder line.
 - **A streaming detector:** on the channels' summed magnitudes, the share in bins that
@@ -590,6 +609,10 @@ externalized from the dist like the Wave F siblings; stdlib gained only `hashmap
 (the dictionary `map_*`) — not `mmap`/`bayan` (unreachable, DCE-prune). Parity `tests/g2p.tcyr` (14 one-for-one) +
 `tests/bundle_g2p.tcyr`. **Full CI suite: 1692 assertions across 64 top-level
 suites, all green on 6.4.12** (+ `tests/hw/device.tcyr`, HW-gated, excluded from CI).
+**As of 2.10.2: 81 suites green on 6.7.18**: 6,266 assertions headless (the CI shape).
+- New since 2.10.1, +68, in `formants_2_10_2` groups: stretch +49 (244),
+  stretch_rt +19 (190).
+
 **As of 2.10.1: 81 suites green on 6.7.18**: 6,198 assertions headless (the CI shape).
 - New since 2.10.0, +124, in `transients_2_10_1` groups: stretch +82 (195), stretch_rt +42
   (171).
@@ -740,8 +763,8 @@ Per-module parity ledger + conventions: [`port-audit.md`](port-audit.md).
 
 One `tests/<module>.tcyr` per ported module, each Rust `#[test]` ported one-for-one
 (serde round-trip + Display tests dropped), plus the integration / dsp-reference /
-proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **81 suites, 6,198
-assertions headless** (6,074 at 2.10.0, 6,031 at 2.9.5, 5,806 at 2.9.4, 5,531 at 2.9.3, 5,383 at 2.9.2, 5,307 at 2.9.1, 5,062 at 2.9.0, 4,839 at 2.8.3, 4,634 at 2.8.2, 4,523 at 2.8.1, 4,372 at 2.8.0, 4,306 at 2.7.2, 4,165 at 2.7.1, 4,153 at 2.7.0, 4,137 at 2.6.3, 4,005 at 2.6.2, 3,911 at 2.6.1, 3,809 at 2.6.0, 3,715 at 2.5.3, 3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
+proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **81 suites, 6,266
+assertions headless** (6,198 at 2.10.1, 6,074 at 2.10.0, 6,031 at 2.9.5, 5,806 at 2.9.4, 5,531 at 2.9.3, 5,383 at 2.9.2, 5,307 at 2.9.1, 5,062 at 2.9.0, 4,839 at 2.8.3, 4,634 at 2.8.2, 4,523 at 2.8.1, 4,372 at 2.8.0, 4,306 at 2.7.2, 4,165 at 2.7.1, 4,153 at 2.7.0, 4,137 at 2.6.3, 4,005 at 2.6.2, 3,911 at 2.6.1, 3,809 at 2.6.0, 3,715 at 2.5.3, 3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
 tests, dropped while only the scalar path existed, are ported since 2.3.2.
 
 ## Next
@@ -768,8 +791,9 @@ increment / decrement, reverse-play MTC, MTC cueing and user bits), 2.9.2 put th
 messages on UMP, and 2.9.3 added SysEx content (the Mixed Data Set, the universal SysEx
 catalogue, device inquiry), and 2.9.4 added MIDI-CI (discovery, profile configuration, the
 MPE Profile). 2.9.5 closed the line with its sweep. 2.10.0, the opt-in stereo phase lock,
-opened the 2.10.x vocoder line, and 2.10.1 added transients (detection, phase reset and a
-ratio-1 hold, opt-in). Next is **2.10.2, formant preservation** for pitch shift.
+opened the 2.10.x vocoder line, 2.10.1 added transients (detection, phase reset and a
+ratio-1 hold, opt-in), and 2.10.2 formant preservation (opt-in). Next is **2.10.3, the
+close-out sweep** of the line.
 
 Waiting on something outside dhvani (2.x.x):
 - `voice_synth/bhava_bridge`, until bhava ports;

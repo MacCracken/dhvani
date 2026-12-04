@@ -3,8 +3,8 @@
 ## Status
 **Accepted** (2026-11-20, 2.4.0). **Amended by ADR 009** (2.4.1): the per-frame code is
 shared with the real-time stretcher, and the pitch read-back reads its kernel from a table.
-Amended in 2.6.3, 2.7.0, 2.7.1, 2.10.0 (an opt-in lock of the channels' phases) and 2.10.1
-(transients, ADR 009). This is the first item of the 2.4.x "Advanced DSP" line
+Amended in 2.6.3, 2.7.0, 2.7.1, 2.10.0 (an opt-in lock of the channels' phases), 2.10.1
+(transients, ADR 009) and 2.10.2 (opt-in formant preservation). This is the first item of the 2.4.x "Advanced DSP" line
 (`roadmap.md`). rust-old has no time stretch or pitch shift, so there is no oracle. This
 ADR is the reference that `src/stretch.cyr` and `tests/stretch.tcyr` hold to.
 
@@ -264,3 +264,101 @@ needs mono compatibility (broadcast, DJ use) turns it on.
   (`dh_pv_phase_step`: a reset, the lock across channels, or each channel alone).
   `dh_pv_synth` and `dh_pv_lock_frame` are gone; with transients off every path is
   2.10.0's, bit for bit.
+
+## Amended in 2.10.2 (formant preservation)
+
+### What a pitch shift does to a voice
+
+The read-back multiplies every frequency by p, and the spectral envelope moves with it.
+For a voice, that envelope is its formants, the resonances of the vocal tract: shifted
+up, a voice turns small; shifted down, large. The probe is a vowel: an impulse train
+through four resonators at the formants of /a/ (730, 1090, 2440 and 3400 Hz). Shifted by
+0.5 to 2 at pitches of 100 to 300 Hz, its harmonics sit 9.2–14.4 dB RMS off the envelope
+at the frequencies they land on, and on the moved envelope to 0.01 dB.
+
+### Decision: Rubber Band R3's envelope, pre-warped each frame
+
+- **Opt-in:** `DH_PV_OPT_FORMANTS` in the `*_opts` calls, `set_formants(1)` on the stream
+  (ADR 009). Off, every path is 2.10.1's bit for bit. At pitch 1 the frame is left as it
+  is, so a time stretch with the option is the plain one, bit for bit.
+- **The gain.** Each frame, after the phase step (its peaks are the analysis's) and
+  before the synthesis, bin k's magnitude is multiplied by A(p · k) / A(k), A the frame's
+  spectral envelope. The read-back then moves the bin to p · k, where it plays at the
+  level the envelope gives that frequency. This is Röbel and Rodet's pre-warping (DAFx
+  2005, eq. 7), and Rubber Band's R2 `formantShiftChunk` and R3 `adjustFormant`.
+- **The envelope, as Rubber Band R3's `analyseFormant`:** the real cepstrum of the frame's
+  magnitudes, liftered to its first sr / 650 coefficients (quefrencies under 1/650 s, so
+  the harmonics of a pitch up to 650 Hz fall outside), the last at half weight,
+  transformed back and exponentiated. Two FFTs a frame (`dh_pv_formant_env`).
+  - R2 kept half the log envelope (its one-sided transform halves it), so it applied the
+    square root of the ratio, half the correction in dB. R3 squares it back. Here the
+    cepstrum is two-sided and the envelope is the whole one.
+  - The lifter is held within 2 .. N/4, so that it always smooths: at window 256 and
+    48 kHz, 64 coefficients rather than 73.
+  - The log magnitudes are floored 1e-8 (−160 dB) under the frame's loudest bin. A level
+    change then shifts the log envelope by a constant and the ratio not at all: the vowel
+    at 2^−20 comes out 2^−20 as loud, to 1e-12. A silent frame, or one whose loudest bin
+    overflowed, keeps its magnitudes.
+- **Reading A(p · k)** (`dh_pv_formant_apply`): a linear interpolation of the log envelope
+  (R3 interpolates the envelope, R2 took the nearest bin). Past N/2 it is A(N/2): those
+  bins land past Nyquist, where the read-back's low-pass removes them.
+- **The ratio is held within 1/60 .. 60** (±35.6 dB), as R3's. Where the envelope is deep,
+  under a voice's fundamental or above its last formant, it lifts noise by no more.
+- **The whole band is corrected.** R3 stops at 10 kHz. Pitched down an octave, R3 plays
+  the input's 10–22 kHz at 5–11 kHz at its own level, under the envelope, with a step in
+  the gain at 10 kHz. Here the band keeps its envelope.
+- **Channels** (`dh_pv_formants`):
+  - Each channel alone (the default) takes its own envelope, so a channel is its mono
+    shift, bit for bit.
+  - Locked (2.10.0), every channel takes the envelope of their summed magnitudes: one real
+    gain per bin, so a linear relation between them still holds (the 2.10.0 probe, to
+    1e-12). Beside a silent channel that is the other's own envelope, bit for bit.
+
+### Rejected
+
+- **The true envelope** (Imai and Abe 1979; Röbel and Rodet 2005): an iterated cepstrum
+  that rises to the harmonics' peaks instead of their log mean. With its order set from
+  the pitch (fs / 2 F0), it tracked the vowel's envelope to 0.1–1.8 dB where one pass
+  does 2.3–5.6, on single frames at pitches of 100 to 400 Hz and shifts of 5 semitones
+  and an octave either way. At a fixed order it did no better (2.5–3.4). It needs a pitch
+  track per frame (an octave error makes the envelope follow the harmonics) and 7–42
+  iterations of two FFTs each; Röbel's subsampling cuts that 2.5–11×. Demand-gated.
+- **The one-pass cepstrum at an order set from the pitch:** 2.2–2.5 dB instead of 2.3–3.4
+  at low pitches. Not worth a pitch tracker.
+- **Two channels' cepstra in one complex FFT** (one in the real part, one in the
+  imaginary): half the FFTs for stereo. But the butterflies' rounding mixes the two
+  parts, so a channel alone would no longer be its mono shift, bit for bit.
+
+### Checked, and the cost
+
+- **Measured through the engine** (`tests/stretch.tcyr`, `formants_2_10_2`): the vowel's
+  harmonics under 4 kHz against the envelope at the frequencies they land on, in dB RMS
+  with the mean removed (the level is not the envelope's), at window 2048:
+
+  | Vowel pitch | × 0.5 | × 0.75 | × 1.33 | × 1.5 | × 2 |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | 100 Hz | 2.7 | 2.6 | 2.6 | 2.2 | 2.4 |
+  | 150 Hz | 3.5 | 3.0 | 2.8 | 2.5 | 3.4 |
+  | 225 Hz | 3.6 | 3.0 | 3.1 | 3.2 | 3.5 |
+  | 300 Hz | 6.4 | 3.6 | 3.0 | 3.0 | 3.1 |
+  | Moved (the default) | 13.2–14.4 | 9.6–11.0 | 9.2–9.6 | 10.5–11.0 | 12.7–14.3 |
+
+  The 6.4 is Röbel's first problem: an octave down from 300 Hz, the output's lowest
+  harmonic falls under the input's, where the envelope is extrapolated.
+- **A lone partial is its own envelope:** the cepstrum of one peak is that peak,
+  smoothed. Moved off it, the partial drops: 440 Hz up 5 semitones by 13.8 dB, 1 kHz by
+  any amount to the floor, −35.6 dB. White noise is unchanged (within 0.14 dB of the
+  default). Any partial 650 Hz or more from its neighbours reads as a formant, as in
+  Rubber Band. The option suits voices and other dense, harmonic spectra, which is why
+  it is opt-in.
+- **Cost** (BENCHMARKS.md, against 2.10.1): off, nothing measurable. On, a pitch shift
+  costs 54–58% more (+3 semitones, 1 s stereo offline: 272 ms against 173; in real time,
+  2.71 ms against 1.77 a 512-frame block): two complex FFTs a channel a frame, as many as
+  the analysis and synthesis take, and a log and an exp per bin.
+- **Mutation:** 52 mutants, 48 caught and 4 equivalent: clearing the cepstrum's imaginary
+  part (the first transform's rounding), interpolating at exactly N/2 (a step of 0), the
+  pitch-1 shortcut (the gain there is exactly 1) and the locked path for one channel (its
+  summed magnitudes are its own). The whole-buffer reference runs the same frame code, so
+  three tests were added first for what it cannot see: a vowel beside noise (each
+  channel's own envelope), bursts beside silence locked with transients (the magnitudes
+  summed again), and an infinite bin at Nyquist.

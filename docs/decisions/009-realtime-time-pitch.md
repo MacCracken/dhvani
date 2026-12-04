@@ -360,3 +360,50 @@ meant reworking its frame positions (a user decision, 2026-12-03: "build it prop
 - **The stream equals the offline calls bit for bit** with transients on, locked or not,
   for any blocks; primed, `process()` gives full blocks at pitches 0.25–4 on bursts; no
   allocation per block.
+
+## Amended in 2.10.2 (formants)
+
+- **`set_formants(on)`** keeps the spectral envelope in place while the pitch moves (ADR
+  008's 2.10.2 section). It is off by default, so a stream's output is 2.10.1's bit for
+  bit unless the caller turns it on.
+  - It is a setting: `reset()` keeps it, and a change takes effect from the next vocoder
+    frame.
+  - The frame pump scales the magnitudes between the phase step and the synthesis, for
+    the pitch set when the frame is made. That is the pitch that reads the frame back,
+    except in a raise's span read at a glide rate (2.8.3): those frames were made, envelope
+    and all, for the old pitch. The span is at most about three quarters of a window.
+  - No latency: the gain is the frame's own.
+  - No state: the phases come from the analysis, before the gain. Switched on mid-stream,
+    the output is the off stream's up to the switch and the on stream's, bit for bit, once
+    the frames made before it have played out (803 frames at window 1024 and pitch 1.3).
+  - 0 bytes a block: the envelope runs in the frame's scratch.
+  - The stream equals the offline calls with `DH_PV_OPT_FORMANTS` bit for bit, for any
+    blocks, locked or not, with transients or not.
+  - The graph's pitch node keeps the default.
+- **The 2.10.1 measurements were wrong** where the input's attack was found late. The test
+  put the grid at the place found in the input times the ratio. That place is the first
+  sample past a level, some samples into the burst, and the hold plays the attack as it
+  was, so in the output it is that many samples after start × ratio, not ratio × that
+  many.
+  - Over the 200 Hz bed, |bed + burst| first passes 0.8 up to 40 samples in. The grid
+    then landed inside the attack: a false pre-echo, and attacks off by up to 0.75 ms on
+    other noise realizations.
+  - On a 150 Hz kick the error hid a real offset. Its onset is found at the first 16
+    samples that hold a quarter of the peak energy, about 0.9 ms in, and that point plays
+    on the grid, so the kick's start is (r − 1) × 0.9 ms late.
+  - Corrected, over 10 noise realizations (the envelope, the place, pre-echo):
+
+    | Input | Transients on | Off |
+    | --- | --- | --- |
+    | Noise bursts | up to 0.09, within 0.23 ms, no pre-echo | 0.60–1.02, 3.4–5.0 ms off, 0.59–0.99 |
+    | 1 kHz tone bursts | 0.06, within 0.18 ms, none | 0.49–0.62, 1.6–3.3 ms off, 0.44–0.59 |
+    | Noise bursts over a 200 Hz bed at 0.5 | up to 0.19, within 0.3 ms, none | |
+    | Noise bursts over noise at 0.02 | up to 0.05, within 0.27 ms, none | |
+    | 150 Hz kicks over noise at 0.02, 1.5× | 0.19–0.29, 0.34–0.45 ms late, none | |
+    | The same at 2× | 0.51–0.58, 0.84–0.88 ms late, none | |
+
+    In an earlier sweep one noise realization gave 0.22 at 2×, an attack 0.3 ms late:
+    noise's per-ms peaks move with a fraction of a millisecond.
+  - The engine is unchanged. `tests/stretch.tcyr` corrects the grid and two bounds (the
+    noise bursts' envelope 0.25, the kick's 0.7), and the transients group seeds its own
+    noise, so that tests added before it no longer change its realization.

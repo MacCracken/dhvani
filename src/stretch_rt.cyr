@@ -38,7 +38,7 @@ struct DhStretcher {
     frame; seg_m0; seg_p0; a_prev;
     st_buf; st_cap; st_head; st_len; st_base; st_limit;
     q_seg0; j_seg0; o_seg0; x_seg0; out_total; out_limit; glide; gfs; greach; out_fin; lock;
-    trans; t_prime; t_prev; t_df; t_last; t_gap; t_count; tdev; thold; trep; tstep;
+    trans; t_prime; t_prev; t_df; t_last; t_gap; t_count; tdev; thold; trep; tstep; formants;
 }
 
 # ---- positions ----
@@ -315,7 +315,8 @@ fn dhvani_stretcher_new(channels, sample_rate, window_size, max_block) {
 }
 
 # new() without the cap on the rate: the offline API takes any rate >= 1, as it did before
-# 2.7.0. The stretcher stores the rate but never reads it.
+# 2.7.0. The rate sets the transients' least gap (2.10.1) and the formant envelope's lifter
+# (2.10.2), each in samples.
 #must_use
 fn dh_str_build(channels, sample_rate, window_size, max_block) {
     if (channels < 1) { return 0; }
@@ -345,6 +346,7 @@ fn dh_str_build(channels, sample_rate, window_size, max_block) {
     DhStretcher_set_sc(self, sc);
     DhStretcher_set_lock(self, 0);
     DhStretcher_set_trans(self, 0);
+    DhStretcher_set_formants(self, 0);
     DhStretcher_set_t_prev(self, dh_str_zeros(nb));
     # Rubber Band's least gap between transients, about 50 ms, in input samples
     DhStretcher_set_t_gap(self, (sample_rate + 19) / 20);
@@ -526,6 +528,10 @@ fn dh_str_pump(self) {
     }
     DhStretcher_set_t_df(self, df);
     dh_pv_phase_step(sc, nw, ch, phb, psb, reset, ha, DhStretcher_lock(self));
+    if (DhStretcher_formants(self) == 1) {
+        var lift = dh_pv_formant_lift(DhStretcher_sample_rate(self), nw);
+        dh_pv_formants(sc, nw, ch, DhStretcher_pitch(self), lift, DhStretcher_lock(self));
+    }
     c = 0;
     while (c < ch) {
         dh_pv_resynth(sc, nw, c, psb + c * nb * 8);
@@ -993,6 +999,26 @@ fn dhvani_stretcher_transients(self) { return DhStretcher_trans(self); }
 #must_use
 fn dhvani_stretcher_transient_count(self) { return DhStretcher_t_count(self); }
 
+# set_formants(on) -- 1 keeps the spectral envelope in place while the pitch moves (2.10.2,
+# ADR 009): formant preservation, so that a voice shifted keeps its vowels and its size.
+# Every vocoder frame's bin k is scaled by A(pitch x k) / A(k), A the frame's envelope (the
+# cepstrum liftered to quefrencies under 1/650 s, Rubber Band R3's), the ratio held within
+# 1/60 .. 60; the read-back then moves the bin to pitch x k, where A was. Locked channels
+# (set_channel_lock) share one envelope, of their summed magnitudes. At pitch 1 it changes
+# nothing, and it adds no latency. 0, the default, changes nothing. It takes effect from the
+# next vocoder frame, which takes the pitch set when it is made: a raise's span read at a
+# glide rate (2.8.3) keeps its frames' envelope for the old pitch.
+# DHVANI_ERR_INVALID_PARAMETER (nothing changed) for on other than 0 or 1.
+fn dhvani_stretcher_set_formants(self, on) {
+    if (on != 0) { if (on != 1) { return DHVANI_ERR_INVALID_PARAMETER; } }
+    DhStretcher_set_formants(self, on);
+    return DHVANI_ERR_NONE;
+}
+
+# formants() -- 1 when the spectral envelope is kept in place (set_formants), else 0.
+#must_use
+fn dhvani_stretcher_formants(self) { return DhStretcher_formants(self); }
+
 # set_pitch(factor) -- every frequency times factor (0.25 .. 4), with the same rule on
 # stretch * pitch as set_stretch. DHVANI_ERR_INVALID_PARAMETER (nothing changed) otherwise.
 fn dhvani_stretcher_set_pitch(self, factor) {
@@ -1092,11 +1118,12 @@ fn dhvani_stretcher_is_drained(self) {
 # signal: about 3.4 GB for a 10-minute stereo x4 pitch shift at 44.1 kHz.
 
 # buf stretched by `stretch` with every frequency times `pitch` (one of them 1; buf,
-# both factors and window nw checked by the caller), each channel alone when lock is 0 and
-# the channels' phases locked when it is 1, the phases reset at transients when trans is 1
-# (set_transients): a new buffer of round(frames * stretch) frames, or 0.
+# both factors and window nw checked by the caller), with the options word opts (DH_PV_OPT_*,
+# checked by the caller): the channels' phases locked (set_channel_lock), the phases reset
+# at transients (set_transients), the formants kept (set_formants). A new buffer of
+# round(frames * stretch) frames, or 0.
 #must_use
-fn dh_pv_offline(buf, stretch, pitch, nw, lock, trans) {
+fn dh_pv_offline(buf, stretch, pitch, nw, opts) {
     var ch = DhAudioBuffer_channels(buf);
     var sr = DhAudioBuffer_sample_rate(buf);
     var n = DhAudioBuffer_frames(buf);
@@ -1108,8 +1135,9 @@ fn dh_pv_offline(buf, stretch, pitch, nw, lock, trans) {
     if (self == 0) { return 0; }
     if (dhvani_stretcher_set_stretch(self, stretch) != DHVANI_ERR_NONE) { return 0; }
     if (dhvani_stretcher_set_pitch(self, pitch) != DHVANI_ERR_NONE) { return 0; }
-    DhStretcher_set_lock(self, lock);
-    DhStretcher_set_trans(self, trans);
+    DhStretcher_set_lock(self, opts & DH_PV_OPT_LOCK);
+    DhStretcher_set_trans(self, (opts >> 1) & 1);
+    DhStretcher_set_formants(self, (opts >> 2) & 1);
     var out = dh_vec_zeros(out_frames * ch);
     if (vec_len(out) != out_frames * ch) { return 0; }
     var sp = dh_vec_data(DhAudioBuffer_samples(buf));
@@ -1144,7 +1172,7 @@ fn dhvani_time_stretch_win(buf, ratio, window_size) {
     if (dh_pv_buf_ok(buf) == 0) { return 0; }
     if (dh_pv_factor_ok(ratio) == 0) { return 0; }
     if (dh_pv_window_ok(window_size) == 0) { return 0; }
-    return dh_pv_offline(buf, ratio, 1.0, window_size, 0, 0);
+    return dh_pv_offline(buf, ratio, 1.0, window_size, 0);
 }
 
 # time_stretch_locked_win(buf, ratio, window_size) -- time_stretch_win with the channels'
@@ -1156,7 +1184,7 @@ fn dhvani_time_stretch_locked_win(buf, ratio, window_size) {
     if (dh_pv_buf_ok(buf) == 0) { return 0; }
     if (dh_pv_factor_ok(ratio) == 0) { return 0; }
     if (dh_pv_window_ok(window_size) == 0) { return 0; }
-    return dh_pv_offline(buf, ratio, 1.0, window_size, 1, 0);
+    return dh_pv_offline(buf, ratio, 1.0, window_size, DH_PV_OPT_LOCK);
 }
 
 # time_stretch(buf, ratio) -- time_stretch_win with the default 2048-sample window.
@@ -1170,7 +1198,7 @@ fn dhvani_pitch_shift_ratio_win(buf, factor, window_size) {
     if (dh_pv_buf_ok(buf) == 0) { return 0; }
     if (dh_pv_factor_ok(factor) == 0) { return 0; }
     if (dh_pv_window_ok(window_size) == 0) { return 0; }
-    return dh_pv_offline(buf, 1.0, factor, window_size, 0, 0);
+    return dh_pv_offline(buf, 1.0, factor, window_size, 0);
 }
 
 # pitch_shift_ratio_locked_win(buf, factor, window_size) -- pitch_shift_ratio_win with the
@@ -1180,20 +1208,22 @@ fn dhvani_pitch_shift_ratio_locked_win(buf, factor, window_size) {
     if (dh_pv_buf_ok(buf) == 0) { return 0; }
     if (dh_pv_factor_ok(factor) == 0) { return 0; }
     if (dh_pv_window_ok(window_size) == 0) { return 0; }
-    return dh_pv_offline(buf, 1.0, factor, window_size, 1, 0);
+    return dh_pv_offline(buf, 1.0, factor, window_size, DH_PV_OPT_LOCK);
 }
 
 # options for the *_opts offline calls (2.10.1), or-ed together: DH_PV_OPT_LOCK locks the
 # channels' phases (set_channel_lock), DH_PV_OPT_TRANSIENTS keeps attacks as played
-# (set_transients)
+# (set_transients), DH_PV_OPT_FORMANTS keeps the spectral envelope in place (2.10.2,
+# set_formants; at pitch 1, as in a time stretch, it changes nothing)
 var DH_PV_OPT_LOCK = 1;
 var DH_PV_OPT_TRANSIENTS = 2;
+var DH_PV_OPT_FORMANTS = 4;
 
-# the vocoder settings an options word asks for, as lock + 2 x transients; -1 for a bit
-# that is not an option (a negative word has them all)
+# the vocoder settings an options word asks for, as lock + 2 x transients + 4 x formants;
+# -1 for a bit that is not an option (a negative word has them all)
 #must_use
 fn dh_pv_opts_ok(opts) {
-    if ((opts & (0 - 1 - DH_PV_OPT_LOCK - DH_PV_OPT_TRANSIENTS)) != 0) { return 0 - 1; }
+    if ((opts & (0 - 1 - DH_PV_OPT_LOCK - DH_PV_OPT_TRANSIENTS - DH_PV_OPT_FORMANTS)) != 0) { return 0 - 1; }
     return opts;
 }
 
@@ -1206,7 +1236,7 @@ fn dhvani_time_stretch_opts(buf, ratio, window_size, opts) {
     if (dh_pv_factor_ok(ratio) == 0) { return 0; }
     if (dh_pv_window_ok(window_size) == 0) { return 0; }
     if (dh_pv_opts_ok(opts) < 0) { return 0; }
-    return dh_pv_offline(buf, ratio, 1.0, window_size, opts & DH_PV_OPT_LOCK, (opts >> 1) & 1);
+    return dh_pv_offline(buf, ratio, 1.0, window_size, opts);
 }
 
 # pitch_shift_ratio_opts(buf, factor, window_size, opts) -- pitch_shift_ratio_win with
@@ -1217,7 +1247,7 @@ fn dhvani_pitch_shift_ratio_opts(buf, factor, window_size, opts) {
     if (dh_pv_factor_ok(factor) == 0) { return 0; }
     if (dh_pv_window_ok(window_size) == 0) { return 0; }
     if (dh_pv_opts_ok(opts) < 0) { return 0; }
-    return dh_pv_offline(buf, 1.0, factor, window_size, opts & DH_PV_OPT_LOCK, (opts >> 1) & 1);
+    return dh_pv_offline(buf, 1.0, factor, window_size, opts);
 }
 
 # pitch_shift_ratio(buf, factor) -- with the default 2048-sample window.

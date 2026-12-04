@@ -132,6 +132,39 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.10.2 — formant preservation (A/B, two new rows)
+
+The engine's pump gained the formant step, behind `set_formants`. Off, the output is
+2.10.1's bit for bit. The A/B runs the vocoder rows (the transient rows now in both files),
+with two untouched controls, alone: the 2.10.1 bundle (the release) against 2.10.2's, six
+rounds alternating which goes first, at a load average of 1.9–3.1. Each cell is the
+minimum over the rounds; the last column is the median of the per-round ratios.
+
+| row | 2.10.1 | 2.10.2 | min ratio | median ratio |
+|-----|------:|------:|------:|------:|
+| `stretch 1s st 1.25x` | 138.35 ms | 138.13 ms | 0.998 | 0.998 |
+| `pitch 1s st +3 st` | 173.22 ms | 172.69 ms | 0.997 | 0.999 |
+| `rt pitch +3 st 512` | 1.752 ms | 1.768 ms | 1.009 | 1.006 |
+| `rt stretch 1.25 512` | 1.288 ms | 1.281 ms | 0.995 | 0.995 |
+| `stretch 1s st locked` | 138.31 ms | 138.07 ms | 0.998 | 0.997 |
+| `rt stretch lock 512` | 1.280 ms | 1.282 ms | 1.002 | 1.002 |
+| `stretch 1s st trans` | 141.80 ms | 141.79 ms | 1.000 | 0.999 |
+| `rt stretch trans 512` | 1.299 ms | 1.300 ms | 1.001 | 1.000 |
+| `mbcomp 3b st 512` (untouched) | 220.02 µs | 220.06 µs | 1.000 | 1.002 |
+| `denoise stereo 512` (untouched) | 428.93 µs | 439.64 µs | 1.025 | 1.005 |
+
+- **Off, it costs nothing measurable:** every vocoder row within −0.5% .. +0.9%, the
+  rounds' signs mixed, as the controls' (+0.0% and +2.5%).
+- **On, the formants cost 54–58%:** two complex FFTs a channel a frame (the cepstrum and
+  back), as many as the analysis and synthesis take, and a log and an exp per bin. Every
+  one of those transforms is a complex FFT of real input; a real-input transform would
+  halve them all, for the whole vocoder, which is a change of its own.
+
+| row | 2.10.2 | off |
+|-----|------:|------:|
+| `pitch 1s st formants` (offline +3 st, 1 s stereo, `DH_PV_OPT_FORMANTS`) | 272.42 ms | 172.69 ms |
+| `rt pitch formants` (real time +3 st, `process()` of 512 stereo, `set_formants(1)`) | 2.714 ms | 1.768 ms |
+
 ## 2.10.1 — transients (A/B, two new rows)
 
 The engine's pump gained the transient detector, the onset's two looks, the hold and its

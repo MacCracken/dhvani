@@ -412,8 +412,9 @@ fn ref_add(sc, base, nw) {
 # the whole-buffer time stretch, frame by frame into output-long accumulators, every
 # channel of a frame before the next: each channel alone when lock is 0 (the 2.6.3 loop,
 # and the offline calls' default), the channels' phases locked when it is 1 (the
-# *_locked_win calls, 2.10.0); the phases reset at transients when trans is 1 (2.10.1)
-fn ref_stretch_lt(buf, ratio, nw, lock, trans) {
+# *_locked_win calls, 2.10.0); the phases reset at transients when trans is 1 (2.10.1);
+# each frame's envelope kept for a read-back at pitch fp unless fp is 1 (2.10.2)
+fn ref_stretch_ltf(buf, ratio, nw, lock, trans, fp) {
     var ch = DhAudioBuffer_channels(buf);
     var sr = DhAudioBuffer_sample_rate(buf);
     var n = DhAudioBuffer_frames(buf);
@@ -466,6 +467,7 @@ fn ref_stretch_lt(buf, ratio, nw, lock, trans) {
         }
         tdf = df;
         dh_pv_phase_step(sc, nw, ch, phb, psb, reset, a - a_prev, lock);
+        if (f64_eq(fp, 1.0) == 0) { dh_pv_formants(sc, nw, ch, fp, dh_pv_formant_lift(sr, nw), lock); }
         c = 0;
         while (c < ch) {
             dh_pv_resynth(sc, nw, c, psb + c * nb * 8);
@@ -493,17 +495,21 @@ fn ref_stretch_lt(buf, ratio, nw, lock, trans) {
     DhAudioBuffer_set_sample_rate(ob, sr);
     return ob;
 }
+# ref_stretch_ltf without the formants (as before 2.10.2)
+fn ref_stretch_lt(buf, ratio, nw, lock, trans) { return ref_stretch_ltf(buf, ratio, nw, lock, trans, 1.0); }
 # ref_stretch_lt without the transient resets (as before 2.10.1)
 fn ref_stretch_l(buf, ratio, nw, lock) { return ref_stretch_lt(buf, ratio, nw, lock, 0); }
 # the whole-buffer time stretch as the offline calls run it by default, each channel alone
 fn ref_stretch(buf, ratio, nw) { return ref_stretch_l(buf, ratio, nw, 0); }
-# the whole-buffer pitch shift: stretch by factor (locked as ref_stretch_l), then read the
-# whole result back
-fn ref_pitch_l(buf, factor, nw, lock) {
+# the whole-buffer pitch shift: stretch by factor (locked as ref_stretch_l; the formants
+# kept when form is 1, 2.10.2), then read the whole result back
+fn ref_pitch_lf(buf, factor, nw, lock, form) {
     var ch = DhAudioBuffer_channels(buf);
     var n = DhAudioBuffer_frames(buf);
     if (n == 0) { return dhvani_buffer_silence(ch, 0, DhAudioBuffer_sample_rate(buf)); }
-    var src = ref_stretch_l(buf, factor, nw, lock);
+    var fp = 1.0;
+    if (form == 1) { fp = factor; }
+    var src = ref_stretch_ltf(buf, factor, nw, lock, 0, fp);
     var sf = DhAudioBuffer_frames(src);
     var sp = dh_vec_data(DhAudioBuffer_samples(src));
     if (dh_pv_sinc_table() == 0) { return 0; }
@@ -522,6 +528,8 @@ fn ref_pitch_l(buf, factor, nw, lock) {
     DhAudioBuffer_set_sample_rate(ob, DhAudioBuffer_sample_rate(buf));
     return ob;
 }
+# ref_pitch_lf without the formants
+fn ref_pitch_l(buf, factor, nw, lock) { return ref_pitch_lf(buf, factor, nw, lock, 0); }
 # the whole-buffer pitch shift as the offline calls run it by default, each channel alone
 fn ref_pitch(buf, factor, nw) { return ref_pitch_l(buf, factor, nw, 0); }
 # 1 iff a and b have the same frames, channels, rate and sample bits
@@ -536,7 +544,8 @@ fn ew_same(a, b) {
 var ew_runs = 0;
 var ew_bad = 0;
 # stretch and (factor != 1) pitch-shift b by r, engine against reference: the offline calls
-# (each channel alone) and their *_locked_win forms (the channels locked, 2.10.0)
+# (each channel alone) and their *_locked_win forms (the channels locked, 2.10.0); the pitch
+# shift with the formants kept too, alone and locked (2.10.2)
 fn ew_check(b, r, w) {
     ew_runs = ew_runs + 2;
     if (ew_same(dhvani_time_stretch_win(b, r, w), ref_stretch(b, r, w)) == 0) { ew_bad = ew_bad + 1; }
@@ -546,6 +555,11 @@ fn ew_check(b, r, w) {
         if (ew_same(dhvani_pitch_shift_ratio_win(b, r, w), ref_pitch(b, r, w)) == 0) { ew_bad = ew_bad + 1; }
         var pl = dhvani_pitch_shift_ratio_locked_win(b, r, w);
         if (ew_same(pl, ref_pitch_l(b, r, w, 1)) == 0) { ew_bad = ew_bad + 1; }
+        ew_runs = ew_runs + 2;
+        var pf = dhvani_pitch_shift_ratio_opts(b, r, w, DH_PV_OPT_FORMANTS);
+        if (ew_same(pf, ref_pitch_lf(b, r, w, 0, 1)) == 0) { ew_bad = ew_bad + 1; }
+        var plf = dhvani_pitch_shift_ratio_opts(b, r, w, DH_PV_OPT_FORMANTS + DH_PV_OPT_LOCK);
+        if (ew_same(plf, ref_pitch_lf(b, r, w, 1, 1)) == 0) { ew_bad = ew_bad + 1; }
     }
     return 0;
 }
@@ -570,7 +584,8 @@ while (ew_ch <= 3) {
     }
     ew_ch = ew_ch + 1;
 }
-assert_eq(ew_runs, 270, "the matrix ran: 3 channel counts x 5 lengths x (5 stretches + 4 pitches) x lock on / off");
+assert_eq(ew_runs, 390,
+  "the matrix ran: 3 channel counts x 5 lengths x (5 stretches + 4 pitches x 2 formants) x lock on / off");
 assert_eq(ew_bad, 0, "the engine equals the whole-buffer loop bit for bit");
 # one second of stereo at the default window: a stretch, and +3 semitones
 var ew_tone = noise_buf(44100, 2, 44100);
@@ -579,6 +594,8 @@ assert_eq(ew_same(dhvani_time_stretch(ew_tone, 1.25), ref_stretch(ew_tone, 1.25,
 var ew_p3 = f64_pow(2.0, f64_div(3.0, 12.0));
 assert_eq(ew_same(dhvani_pitch_shift(ew_tone, 3.0), ref_pitch(ew_tone, ew_p3, 2048)), 1,
   "1 s stereo, +3 semitones: bit for bit");
+assert_eq(ew_same(dhvani_pitch_shift_ratio_opts(ew_tone, ew_p3, 2048, DH_PV_OPT_FORMANTS),
+    ref_pitch_lf(ew_tone, ew_p3, 2048, 0, 1)), 1, "and with the formants kept (2.10.2)");
 # non-finite and huge samples, spare storage past the frames, and rates new() refuses
 var ew_nf = noise_buf(3000, 2, 48000);
 vec_set(dhvani_buffer_samples(ew_nf), 1001, DH_NAN);
@@ -588,6 +605,16 @@ assert_eq(ew_same(dhvani_time_stretch_win(ew_nf, 1.5, 256), ref_stretch(ew_nf, 1
   "non-finite and 1e300 samples: the stretch bit for bit");
 assert_eq(ew_same(dhvani_pitch_shift_ratio_win(ew_nf, 2.0, 256), ref_pitch(ew_nf, 2.0, 256)), 1,
   "and the pitch shift");
+var ew_nff = dhvani_pitch_shift_ratio_opts(ew_nf, 2.0, 256, DH_PV_OPT_FORMANTS);
+assert_eq(ew_same(ew_nff, ref_pitch_lf(ew_nf, 2.0, 256, 0, 1)), 1, "and with the formants kept (2.10.2)");
+# four samples of 1.35e308 side by side: the frames over them overflow to an infinite
+# magnitude, and keep their magnitudes rather than take a non-finite envelope
+var ew_ov = noise_buf(3000, 1, 48000);
+var ew_oi = 1200;
+while (ew_oi < 1204) { vec_set(dhvani_buffer_samples(ew_ov), ew_oi, 0x7FE8000000000000); ew_oi = ew_oi + 1; }
+var ew_ovo = dhvani_pitch_shift_ratio_opts(ew_ov, 1.5, 256, DH_PV_OPT_FORMANTS);
+assert_eq(ew_same(ew_ovo, ref_pitch_lf(ew_ov, 1.5, 256, 0, 1)), 1, "samples that overflow the FFT: bit for bit");
+assert_eq(all_finite(ew_ovo), 1, "and finite");
 var ew_sp = noise_buf(3000, 2, 48000);
 DhAudioBuffer_set_frames(ew_sp, 2500);
 assert_eq(ew_same(dhvani_time_stretch_win(ew_sp, 0.6, 512), ref_stretch(ew_sp, 0.6, 512)), 1,
@@ -600,6 +627,13 @@ assert_eq(ew_same(ew_hro, ref_stretch(ew_hr, 1.5, 256)), 1, "bit for bit, the ra
 DhAudioBuffer_set_sample_rate(ew_hr, 1);
 assert_eq(ew_same(dhvani_pitch_shift_ratio_win(ew_hr, 0.5, 256), ref_pitch(ew_hr, 0.5, 256)), 1,
   "rate 1: the pitch shift bit for bit");
+var ew_hrf = dhvani_pitch_shift_ratio_opts(ew_hr, 0.5, 256, DH_PV_OPT_FORMANTS);
+assert_eq(ew_same(ew_hrf, ref_pitch_lf(ew_hr, 0.5, 256, 0, 1)), 1,
+  "and with the formants kept (the lifter at its floor of 2)");
+DhAudioBuffer_set_sample_rate(ew_hr, 50000000);
+ew_hrf = dhvani_pitch_shift_ratio_opts(ew_hr, 1.7, 256, DH_PV_OPT_FORMANTS);
+assert_eq(ew_same(ew_hrf, ref_pitch_lf(ew_hr, 1.7, 256, 0, 1)), 1,
+  "rate 5e7, the formants kept: the lifter at its cap of N / 4");
 
 # ---- pitch_one_reads_the_stretch (2.7.0) ----
 test_group("pitch_one_reads_the_stretch");
@@ -880,8 +914,14 @@ test_group("transients_2_10_1");
 # 0.5 s from 0.25 s, over a steady 200 Hz at level bed and white noise at level fl. Each
 # attack's envelope (|x| max per ms, 5 ms either side) is compared with the input's, its
 # place (the first sample past lvl + 0.3 after 10 ms under lvl + 0.15, lvl the bed's or
-# the floor's level) with the grid's, frame * ratio, and the 30 ms before it with the
-# input's (pre-echo).
+# the floor's level) with the grid's, and the 30 ms before it with the input's (pre-echo).
+# The grid puts the burst's start at start * ratio and plays the attack after it as it
+# was, so the place found in the input, some samples into the burst, is that many samples
+# after start * ratio (2.10.2: 2.10.1 scaled them by the ratio too, which over the bed,
+# where |bed + burst| first passes 0.8 up to 40 samples in, put the grid inside the attack:
+# a false pre-echo). The bounds hold over 10 noise realizations (checked in 2.10.2); the
+# group seeds its own, so that tests added before it do not change them.
+_seed = 2101;
 # n mono frames: bursts of noise (kind 0), a 1 kHz tone (1) or a 150 Hz kick (2), over a
 # 200 Hz at level bed and white noise at level fl
 fn tb_buf(n, kind, bed, fl) {
@@ -975,7 +1015,9 @@ var tb_worst_env = 0;
 var tb_worst_ms = 0;
 var tb_worst_pre = 0;
 # stretch b (over a bed or floor at level bed) by r (options opts) and fold its attacks
-# 1..3 into tb_worst_env (the envelope difference at the grid's place), tb_worst_ms (the
+# 1..3 (the bursts starting at SR / 4 + q x SR / 2) into tb_worst_env (the envelope
+# difference at the grid's place: the place found in the input, after the burst's start
+# moved to start x r), tb_worst_ms (the
 # attack's place off the grid, in ms; 99 when none is within 5 ms) and tb_worst_pre (how
 # far the 30 ms before it pass the input's: pre-echo); 0, or 1 when the input's attack is
 # not found
@@ -988,7 +1030,8 @@ fn tb_check(b, r, opts, bed) {
     while (q < 4) {
         var ia = tb_find(b, SR / 4 + q * (SR / 2), bed);
         if (ia < 0) { return 1; }
-        var grid = f64_to(f64_floor(f64_add(f64_mul(f64_from(ia), r), F64_HALF)));
+        var start = SR / 4 + q * (SR / 2);
+        var grid = ia + f64_to(f64_floor(f64_add(f64_mul(f64_from(start), f64_sub(r, 1.0)), F64_HALF)));
         tb_worst_env = f64_max(tb_worst_env, tb_env(b, ia, o, grid));
         var ib = tb_near(o, grid, bed);
         var off = 99.0;
@@ -1007,7 +1050,8 @@ while (tb_r < 3) {
     if (tb_r == 1) { tb_x = 2.0; }
     if (tb_r == 2) { tb_x = 1.25; }
     tb_check(tb_n, tb_x, DH_PV_OPT_TRANSIENTS, 0);
-    assert_flt(tb_worst_env, 0.1, "noise bursts, transients on: the attacks' envelope within 0.1 of the input's");
+    # (0.25: a 0.3 ms shift moves noise's per-ms peaks)
+    assert_flt(tb_worst_env, 0.25, "noise bursts, transients on: the attacks' envelope within 0.25 of the input's");
     assert_flt(tb_worst_ms, 0.5, "each within 0.5 ms of the grid");
     assert_flt(tb_worst_pre, 0.05, "and no pre-echo (the 30 ms before within 0.05)");
     tb_check(tb_n, tb_x, 0, 0);
@@ -1039,7 +1083,10 @@ while (tb_bi < 2) {
 }
 # over a noise floor, the first frame to pass the detector can hold mostly floor: its bins
 # that rose by chance pull the energy's centre to the frame's centre (5 to 9 ms early), so
-# the onset is found again from a frame centred there. A 150 Hz kick rises over 1.7 ms.
+# the onset is found again from a frame centred there. A 150 Hz kick rises over 1.7 ms: the
+# onset found is its first 16 samples holding a quarter of the peak energy, about 0.9 ms
+# in, and that point plays on the grid, so the kick's start is (r - 1) x 0.9 ms late
+# (0.84 .. 0.88 ms at 2x over 10 realizations, which moves its per-ms envelope 0.5 .. 0.58).
 var tb_f = tb_buf(SR * 2, 0, 0, 0.02);
 var tb_k = tb_buf(SR * 2, 2, 0, 0.02);
 tb_bi = 0;
@@ -1051,7 +1098,7 @@ while (tb_bi < 2) {
     assert_flt(tb_worst_pre, 0.05, "no pre-echo");
     tb_check(tb_k, tb_fr, DH_PV_OPT_TRANSIENTS, 0.02);
     assert_flt(tb_worst_ms, 1.0, "150 Hz kicks over it: within 1 ms");
-    assert_flt(tb_worst_env, 0.4, "the envelope within 0.4 (0.4 ms on a 150 Hz rise is 0.3)");
+    assert_flt(tb_worst_env, 0.7, "the envelope within 0.7 (0.9 ms on a 150 Hz rise)");
     assert_flt(tb_worst_pre, 0.05, "no pre-echo");
     tb_bi = tb_bi + 1;
 }
@@ -1228,9 +1275,9 @@ assert_eq(same_bits(dhvani_time_stretch_opts(tb_o, 1.3, 512, DH_PV_OPT_LOCK),
     dhvani_time_stretch_locked_win(tb_o, 1.3, 512)), 1, "DH_PV_OPT_LOCK: the locked call");
 assert_eq(same_bits(dhvani_pitch_shift_ratio_opts(tb_o, 0.8, 512, DH_PV_OPT_LOCK),
     dhvani_pitch_shift_ratio_locked_win(tb_o, 0.8, 512)), 1, "the pitch shift too");
-assert_eq(dhvani_time_stretch_opts(tb_o, 1.3, 512, 4), 0, "option 4: refused");
+assert_eq(dhvani_time_stretch_opts(tb_o, 1.3, 512, 8), 0, "option 8: refused (4 is the formants', 2.10.2)");
 assert_eq(dhvani_time_stretch_opts(tb_o, 1.3, 512, 0 - 1), 0, "option -1: refused");
-assert_eq(dhvani_pitch_shift_ratio_opts(tb_o, 0.8, 512, 8), 0, "pitch, option 8: refused");
+assert_eq(dhvani_pitch_shift_ratio_opts(tb_o, 0.8, 512, 8 + DH_PV_OPT_FORMANTS), 0, "pitch, option 8: refused");
 assert_eq(dhvani_time_stretch_opts(tb_o, 9.0, 512, 0), 0, "ratio 9: refused");
 assert_eq(dhvani_time_stretch_opts(tb_o, 1.3, 500, 0), 0, "window 500: refused");
 assert_eq(dhvani_time_stretch_opts(0, 1.3, 512, 0), 0, "no buffer: refused");
@@ -1247,6 +1294,324 @@ assert_eq(tb_ar, 0, "refused: a factor 0.1, a ratio 9, options -2 and 2^40");
 assert_eq(alloc_used() - tb_au, 0, "and none of them allocated");
 assert_eq(all_finite(dhvani_pitch_shift_ratio_opts(tb_db, 1.5, 2048, DH_PV_OPT_TRANSIENTS)), 1,
   "a pitch shift with transients: finite");
+
+# ---- formants_2_10_2 ----
+test_group("formants_2_10_2");
+# DH_PV_OPT_FORMANTS (ADR 008, 2.10.2) scales each frame's bin k by A(p k) / A(k), A the
+# frame's cepstral envelope, so that the read-back's move of every frequency by p leaves the
+# envelope where it was. The probe is a vowel: an impulse train (pitch SR / per) through
+# four resonators at the formants of /a/ (730, 1090, 2440 and 3400 Hz). Measured in the
+# output (a Hann-weighted DFT at each harmonic), its harmonics should sit on the filter's
+# response at the frequencies they land on. The error is their distance from it in dB, the
+# mean removed (the level is not the envelope's), RMS over the harmonics under 4 kHz whose
+# correction is under 30 dB (the gain stops at 35.6). Calibrated over pitches 100 .. 300 Hz
+# and shifts 0.5 .. 2: kept, 2.2 .. 3.6 dB (6.4 an octave down from 300 Hz, where the
+# output's lowest harmonic falls under the input's); moved with the pitch (the default),
+# 9.2 .. 14.4 dB. The default's harmonics sit on the MOVED response to 0.01 dB, which checks
+# the measurement itself.
+var FM_N = 20000;
+var FM_F = vec_new();
+var FM_B = vec_new();
+vec_push(FM_F, 730.0);
+vec_push(FM_B, 90.0);
+vec_push(FM_F, 1090.0);
+vec_push(FM_B, 110.0);
+vec_push(FM_F, 2440.0);
+vec_push(FM_B, 170.0);
+vec_push(FM_F, 3400.0);
+vec_push(FM_B, 250.0);
+# resonator r's a1, a2 into out[0], out[1]: poles at radius e^(-pi bw / SR), angle 2 pi fc / SR
+fn fm_coef(r, out) {
+    var rr = f64_exp(f64_neg(f64_div(f64_mul(F64_PI, vec_get(FM_B, r)), f64_from(SR))));
+    var th = f64_div(f64_mul(F64_TAU, vec_get(FM_F, r)), f64_from(SR));
+    vec_set(out, 0, f64_mul(f64_mul(f64_neg(2.0), rr), f64_cos(th)));
+    vec_set(out, 1, f64_mul(rr, rr));
+    return 0;
+}
+# |H(f)|: the four resonators, each scaled to 1 at DC
+fn fm_h(f) {
+    var w = f64_div(f64_mul(F64_TAU, f), f64_from(SR));
+    var co = dh_vec_zeros(2);
+    var h = 1.0;
+    var r = 0;
+    while (r < 4) {
+        fm_coef(r, co);
+        var a1 = vec_get(co, 0);
+        var a2 = vec_get(co, 1);
+        var re = f64_add(f64_add(1.0, f64_mul(a1, f64_cos(w))), f64_mul(a2, f64_cos(f64_mul(2.0, w))));
+        var im = f64_add(f64_mul(a1, f64_sin(w)), f64_mul(a2, f64_sin(f64_mul(2.0, w))));
+        h = f64_mul(h, f64_div(f64_add(f64_add(1.0, a1), a2), f64_hypot(re, im)));
+        r = r + 1;
+    }
+    return h;
+}
+# FM_N frames of the vowel at pitch SR / per, mono: impulses of 0.05 every per samples
+# through the resonators
+fn fm_vowel(per) {
+    var x = dh_vec_zeros(FM_N);
+    var i = 0;
+    while (i < FM_N) { vec_set(x, i, 0.05); i = i + per; }
+    var co = dh_vec_zeros(2);
+    var r = 0;
+    while (r < 4) {
+        fm_coef(r, co);
+        var a1 = vec_get(co, 0);
+        var a2 = vec_get(co, 1);
+        var g = f64_add(f64_add(1.0, a1), a2);
+        var y1 = 0;
+        var y2 = 0;
+        i = 0;
+        while (i < FM_N) {
+            var y = f64_sub(f64_sub(f64_mul(g, vec_get(x, i)), f64_mul(a1, y1)), f64_mul(a2, y2));
+            vec_set(x, i, y);
+            y2 = y1;
+            y1 = y;
+            i = i + 1;
+        }
+        r = r + 1;
+    }
+    return dhvani_buffer_from_interleaved(x, 1, SR);
+}
+# amplitude of freq in channel 0 of b over [8192, 16384), Hann-weighted
+fn fm_amp(b, freq) {
+    var sp = dhvani_buffer_samples(b);
+    var ch = DhAudioBuffer_channels(b);
+    var cs = 0;
+    var cc = 0;
+    var ws = 0;
+    var i = 0;
+    while (i < 8192) {
+        var w = f64_mul(F64_HALF, f64_sub(1.0, f64_cos(f64_div(f64_mul(F64_TAU, f64_from(i)), 8192.0))));
+        var ph = f64_div(f64_mul(f64_mul(F64_TAU, freq), f64_from(8192 + i)), f64_from(SR));
+        var x = f64_mul(w, vec_get(sp, (8192 + i) * ch));
+        cs = f64_add(cs, f64_mul(x, f64_sin(ph)));
+        cc = f64_add(cc, f64_mul(x, f64_cos(ph)));
+        ws = f64_add(ws, w);
+        i = i + 1;
+    }
+    return f64_div(f64_mul(2.0, f64_hypot(cs, cc)), ws);
+}
+# 20 log10 x
+fn fm_db(x) { return f64_mul(20.0, f64_div(f64_ln(x), F64_LN10)); }
+# the RMS error (dB, mean removed) of output o's harmonics (input pitch f0, shifted by p)
+# against the envelope at the frequency each lands on (moved 0), or at the one it came
+# from (moved 1, where the default puts it)
+fn fm_err(o, f0, p, moved) {
+    var e = vec_new();
+    var h = 1;
+    while (h < 200) {
+        var fi = f64_mul(f64_from(h), f0);
+        var fo = f64_mul(fi, p);
+        if (f64_lt(fo, 4000.0) == 1) {
+            var hin = fm_h(fi);
+            var hout = fm_h(fo);
+            if (f64_lt(f64_abs(f64_sub(fm_db(hout), fm_db(hin))), 30.0) == 1) {
+                var want = hout;
+                if (moved == 1) { want = hin; }
+                vec_push(e, f64_sub(fm_db(fm_amp(o, fo)), fm_db(want)));
+            }
+        }
+        h = h + 1;
+    }
+    var mean = 0;
+    var i = 0;
+    while (i < vec_len(e)) { mean = f64_add(mean, vec_get(e, i)); i = i + 1; }
+    mean = f64_div(mean, f64_from(vec_len(e)));
+    var acc = 0;
+    i = 0;
+    while (i < vec_len(e)) {
+        var d = f64_sub(vec_get(e, i), mean);
+        acc = f64_add(acc, f64_mul(d, d));
+        i = i + 1;
+    }
+    return f64_sqrt(f64_div(acc, f64_from(vec_len(e))));
+}
+var fm_up = f64_pow(2.0, f64_div(5.0, 12.0));
+var fm_dn = f64_pow(2.0, f64_div(f64_neg(5.0), 12.0));
+var fm_v1 = fm_vowel(294);
+var fm_k1 = dhvani_pitch_shift_ratio_opts(fm_v1, fm_up, 2048, DH_PV_OPT_FORMANTS);
+assert_flt(fm_err(fm_k1, 150.0, fm_up, 0), 4.5, "150 Hz vowel up 5 semitones, the formants kept: within 4.5 dB");
+var fm_m1 = dhvani_pitch_shift_ratio_opts(fm_v1, fm_up, 2048, 0);
+assert(f64_gt(fm_err(fm_m1, 150.0, fm_up, 0), 8.0) == 1, "the default: over 8 dB off (the formants moved)");
+assert_flt(fm_err(fm_m1, 150.0, fm_up, 1), 0.05, "its harmonics on the moved envelope, to 0.05 dB");
+assert_flt(fm_err(dhvani_pitch_shift_ratio_opts(fm_v1, fm_dn, 2048, DH_PV_OPT_FORMANTS), 150.0, fm_dn, 0), 4.5,
+  "down 5 semitones, kept: within 4.5 dB");
+assert(f64_gt(fm_err(dhvani_pitch_shift_ratio_opts(fm_v1, fm_dn, 2048, 0), 150.0, fm_dn, 0), 8.0) == 1,
+  "the default: over 8 dB off");
+var fm_v2 = fm_vowel(196);
+assert_flt(fm_err(dhvani_pitch_shift_ratio_opts(fm_v2, 2.0, 2048, DH_PV_OPT_FORMANTS), 225.0, 2.0, 0), 4.5,
+  "225 Hz vowel an octave up, kept: within 4.5 dB");
+assert(f64_gt(fm_err(dhvani_pitch_shift_ratio_opts(fm_v2, 2.0, 2048, 0), 225.0, 2.0, 0), 8.0) == 1,
+  "the default: over 8 dB off");
+assert_flt(fm_err(dhvani_pitch_shift_ratio_opts(fm_v2, F64_HALF, 2048, DH_PV_OPT_FORMANTS), 225.0, F64_HALF, 0), 4.5,
+  "an octave down, kept: within 4.5 dB");
+# a level change moves the whole envelope and nothing else (the log floor sits under the
+# frame's loudest bin): the vowel at 2^-20 comes out 2^-20 as loud, to rounding
+var fm_qv = dh_vec_copy(dhvani_buffer_samples(fm_v1));
+var fm_i = 0;
+while (fm_i < FM_N) { vec_set(fm_qv, fm_i, f64_mul(vec_get(fm_qv, fm_i), 0x3EB0000000000000)); fm_i = fm_i + 1; }
+var fm_qb = dhvani_buffer_from_interleaved(fm_qv, 1, SR);
+var fm_qo = dhvani_pitch_shift_ratio_opts(fm_qb, fm_up, 2048, DH_PV_OPT_FORMANTS);
+var fm_qs = dhvani_buffer_samples(fm_qo);
+fm_i = 0;
+while (fm_i < FM_N) { vec_set(fm_qs, fm_i, f64_mul(vec_get(fm_qs, fm_i), 1048576.0)); fm_i = fm_i + 1; }
+assert_flt(max_diff(fm_qo, fm_k1), 0.000000000001, "the vowel at 2^-20, scaled back: the same output to 1e-12");
+# pitch 1 (a time stretch) leaves every frame as it is
+var fm_n = noise_buf(6000, 2, SR);
+var fm_t1 = dhvani_time_stretch_opts(fm_n, 1.4, 512, DH_PV_OPT_FORMANTS);
+assert_eq(same_bits(fm_t1, dhvani_time_stretch_win(fm_n, 1.4, 512)), 1,
+  "a time stretch: the option changes nothing, bit for bit");
+assert_eq(same_bits(dhvani_time_stretch_opts(fm_n, 0.7, 1024, DH_PV_OPT_FORMANTS + DH_PV_OPT_LOCK),
+    dhvani_time_stretch_locked_win(fm_n, 0.7, 1024)), 1, "locked too");
+var fm_p1 = dhvani_pitch_shift_ratio_opts(fm_n, 1.0, 512, DH_PV_OPT_FORMANTS);
+assert_eq(same_bits(fm_p1, dhvani_pitch_shift_ratio_win(fm_n, 1.0, 512)), 1, "a pitch shift by 1 too");
+# silence stays silent (a silent frame has no envelope)
+var fm_z = dhvani_pitch_shift_ratio_opts(dhvani_buffer_silence(2, 5000, SR), 1.5, 512, DH_PV_OPT_FORMANTS);
+assert_eq(same_bits(fm_z, dhvani_buffer_silence(2, 5000, SR)), 1, "silence: exactly 0");
+# a lone partial is its own envelope (ADR 008): kept, it still moves to f p, but its level
+# drops toward the gain's floor of 1/60 (a voice is not one partial)
+var fm_s1 = sine_buf(440.0, AMP, FM_N, 1, SR);
+var fm_so = dhvani_pitch_shift_ratio_opts(fm_s1, fm_up, 2048, DH_PV_OPT_FORMANTS);
+assert_flt(rel_err(zc_freq(fm_so, 0, 8192, 16384), f64_mul(440.0, fm_up)), FTOL,
+  "a 440 Hz sine up 5 semitones, kept: at f p");
+var fm_sm = dhvani_pitch_shift_ratio_opts(fm_s1, fm_up, 2048, 0);
+var fm_sdb = fm_db(f64_div(rms_c(fm_so, 0, 8192, 16384), rms_c(fm_sm, 0, 8192, 16384)));
+assert(f64_lt(fm_sdb, f64_neg(10.0)) == 1, "but over 10 dB down (-13.8)");
+var fm_s2 = sine_buf(1000.0, AMP, FM_N, 1, SR);
+var fm_fdb = fm_db(f64_div(rms_c(dhvani_pitch_shift_ratio_opts(fm_s2, 2.0, 2048, DH_PV_OPT_FORMANTS), 0, 8192, 16384),
+    rms_c(dhvani_pitch_shift_ratio_opts(fm_s2, 2.0, 2048, 0), 0, 8192, 16384)));
+assert_flt(f64_abs(f64_add(fm_fdb, 35.563)), 0.05, "a 1 kHz sine an octave up: at the floor, -35.56 dB (1/60)");
+# channels: each alone takes its own envelope, so a silent channel stays 0 and the other is
+# its mono shift, bit for bit; locked, they share the envelope of their summed magnitudes,
+# which beside a silent channel is the other's own
+var fm_sv = dh_vec_zeros(FM_N * 2);
+fm_i = 0;
+while (fm_i < FM_N) { vec_set(fm_sv, fm_i * 2 + 1, vec_get(dhvani_buffer_samples(fm_v1), fm_i)); fm_i = fm_i + 1; }
+var fm_sb = dhvani_buffer_from_interleaved(fm_sv, 2, SR);
+# 1 iff stereo o's channel 0 is exactly 0 and channel 1 is mono m, bit for bit
+fn fm_side(o, m) {
+    var op = dhvani_buffer_samples(o);
+    var mp = dhvani_buffer_samples(m);
+    if (DhAudioBuffer_frames(o) != DhAudioBuffer_frames(m)) { return 0; }
+    var i = 0;
+    while (i < DhAudioBuffer_frames(m)) {
+        if (vec_get(op, i * 2) != 0) { return 0; }
+        if (vec_get(op, i * 2 + 1) != vec_get(mp, i)) { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+assert_eq(fm_side(dhvani_pitch_shift_ratio_opts(fm_sb, fm_up, 2048, DH_PV_OPT_FORMANTS), fm_k1), 1,
+  "each channel alone: beside silence, the mono shift bit for bit");
+assert_eq(fm_side(dhvani_pitch_shift_ratio_opts(fm_sb, fm_up, 2048, DH_PV_OPT_FORMANTS + DH_PV_OPT_LOCK), fm_k1), 1,
+  "locked: the same");
+# each alone, a channel's envelope is its own: the vowel beside noise is its mono shift
+var fm_nv = dh_vec_zeros(FM_N * 2);
+fm_i = 0;
+while (fm_i < FM_N) {
+    vec_set(fm_nv, fm_i * 2, vec_get(dhvani_buffer_samples(fm_v1), fm_i));
+    vec_set(fm_nv, fm_i * 2 + 1, noise());
+    fm_i = fm_i + 1;
+}
+var fm_nb = dhvani_buffer_from_interleaved(fm_nv, 2, SR);
+var fm_no = dhvani_pitch_shift_ratio_opts(fm_nb, fm_up, 2048, DH_PV_OPT_FORMANTS);
+var fm_nok = 1;
+fm_i = 0;
+while (fm_i < FM_N) {
+    if (vec_get(dhvani_buffer_samples(fm_no), fm_i * 2) != vec_get(dhvani_buffer_samples(fm_k1), fm_i)) { fm_nok = 0; }
+    fm_i = fm_i + 1;
+}
+assert_eq(fm_nok, 1, "each channel alone: the vowel beside noise is its mono shift, bit for bit");
+# locked with transients: a transient's onset search reuses the summed magnitudes, which
+# the envelope sums again; beside silence the bursts are their mono shift, bit for bit
+var fm_tm = tb_buf(SR, 0, 0, 0);
+var fm_tv = dh_vec_zeros(SR * 2);
+fm_i = 0;
+while (fm_i < SR) { vec_set(fm_tv, fm_i * 2 + 1, vec_get(dhvani_buffer_samples(fm_tm), fm_i)); fm_i = fm_i + 1; }
+var fm_to = dhvani_pitch_shift_ratio_opts(dhvani_buffer_from_interleaved(fm_tv, 2, SR), 1.5, 2048,
+  DH_PV_OPT_FORMANTS + DH_PV_OPT_LOCK + DH_PV_OPT_TRANSIENTS);
+var fm_tmo = dhvani_pitch_shift_ratio_opts(fm_tm, 1.5, 2048, DH_PV_OPT_FORMANTS + DH_PV_OPT_TRANSIENTS);
+assert_eq(fm_side(fm_to, fm_tmo), 1, "locked with transients: bursts beside silence are their mono shift, bit for bit");
+# locked, the shared envelope is a real gain per bin for every channel, so a linear relation
+# between them holds (the 2.10.0 probe, 12000 frames, +3 semitones)
+var fm_lb = sl_buf(12000);
+var fm_lo = dhvani_pitch_shift_ratio_opts(fm_lb, sl_p3, 2048, DH_PV_OPT_FORMANTS + DH_PV_OPT_LOCK);
+assert_flt(sl_rel(fm_lo), 0.000000000001,
+  "locked with the formants kept: the downmix channel is the mean of L and R, to 1e-12");
+# the lifter's length: sr / 650, held within 2 .. N / 4
+assert_eq(dh_pv_formant_lift(44100, 2048), 67, "44.1 kHz: 67 coefficients");
+assert_eq(dh_pv_formant_lift(48000, 2048), 73, "48 kHz: 73");
+assert_eq(dh_pv_formant_lift(48000, 256), 64, "at window 256, N / 4 = 64");
+assert_eq(dh_pv_formant_lift(41600, 256), 64, "41.6 kHz (exactly 64): 64");
+assert_eq(dh_pv_formant_lift(40950, 256), 63, "40.95 kHz: 63");
+assert_eq(dh_pv_formant_lift(1950, 2048), 3, "1.95 kHz: 3");
+assert_eq(dh_pv_formant_lift(1299, 2048), 2, "1.299 kHz (1): the floor, 2");
+assert_eq(dh_pv_formant_lift(1, 2048), 2, "rate 1: 2");
+# the envelope (window 256, lifter 10) of magnitudes whose log is a cosine series: the terms
+# under the last coefficient come back whole, the last one at half weight, and the one past
+# it not at all
+var fm_sc = dh_pv_scratch_new(256, 2);
+var fm_mr = dh_vec_zeros(129);
+# the log magnitude at bin k with the terms at quefrencies 1, 3, 9 and 10, or (want = 1) the
+# envelope the lifter should leave of it
+fn fm_series(k, want) {
+    var t = f64_div(f64_mul(F64_TAU, f64_from(k)), 256.0);
+    var v = f64_add(0.3, f64_mul(0.8, f64_cos(t)));
+    v = f64_sub(v, f64_mul(F64_HALF, f64_cos(f64_mul(3.0, t))));
+    if (want == 1) { return f64_add(v, f64_mul(0.1, f64_cos(f64_mul(9.0, t)))); }
+    v = f64_add(v, f64_mul(0.2, f64_cos(f64_mul(9.0, t))));
+    return f64_add(v, f64_mul(0.3, f64_cos(f64_mul(10.0, t))));
+}
+fm_i = 0;
+while (fm_i < 129) { vec_set(fm_mr, fm_i, f64_exp(fm_series(fm_i, 0))); fm_i = fm_i + 1; }
+assert_eq(dh_pv_formant_env(fm_sc, 256, dh_vec_data(fm_mr), 10), 1, "an envelope: 1");
+var fm_ee = 0;
+fm_i = 0;
+while (fm_i < 129) {
+    var fm_dd = f64_abs(f64_sub(vec_get(DhPvScratch_real(fm_sc), fm_i), fm_series(fm_i, 1)));
+    if (f64_gt(fm_dd, fm_ee) == 1) { fm_ee = fm_dd; }
+    fm_i = fm_i + 1;
+}
+assert_flt(fm_ee, 0.000001, "the lifter keeps quefrencies 0 .. 8, half of 9, none of 10: to 1e-6");
+assert_eq(dh_pv_formant_env(fm_sc, 256, dh_vec_data(dh_vec_zeros(129)), 10), 0, "a silent frame: 0");
+vec_set(fm_mr, 128, DH_POS_INF);
+assert_eq(dh_pv_formant_env(fm_sc, 256, dh_vec_data(fm_mr), 10), 0, "an infinite bin (Nyquist's): 0");
+# the gain, on two rows of ones: bin k by e^(L(p k) - L(k)), L read between bins linearly, at
+# L(N/2) past N/2, held within 1/60 .. 60, 1 where it is not finite
+# the scratch real as L(k) = k^2 / 1000, rows of ones
+fn fm_gain_rows() {
+    var rp = dh_vec_data(DhPvScratch_real(fm_sc));
+    var k = 0;
+    while (k <= 128) { store64(rp + k * 8, f64_div(f64_from(k * k), 1000.0)); k = k + 1; }
+    var g = dh_vec_zeros(258);
+    k = 0;
+    while (k < 258) { vec_set(g, k, 1.0); k = k + 1; }
+    return g;
+}
+var fm_g = fm_gain_rows();
+dh_pv_formant_apply(fm_sc, 256, dh_vec_data(fm_g), 2, 1.5);
+assert_flt(rel_err(vec_get(fm_g, 3), f64_exp(f64_sub(0.0205, 0.009))), 0.000000000001,
+  "p 1.5, bin 3: L(4.5) = (L(4) + L(5)) / 2, over L(3)");
+assert_flt(rel_err(vec_get(fm_g, 100), 60.0), 0.000000000001,
+  "bin 100 (150 is past 128): L(128) - L(100) = 6.4, held to 60");
+assert_eq(vec_get(fm_g, 128), 1.0, "bin 128: L(128) over itself, 1");
+assert_eq(vec_get(fm_g, 0), 1.0, "bin 0: 1");
+var fm_same = 1;
+fm_i = 0;
+while (fm_i < 129) { if (vec_get(fm_g, fm_i) != vec_get(fm_g, 129 + fm_i)) { fm_same = 0; } fm_i = fm_i + 1; }
+assert_eq(fm_same, 1, "both rows take the same gains");
+fm_g = fm_gain_rows();
+dh_pv_formant_apply(fm_sc, 256, dh_vec_data(fm_g), 1, F64_HALF);
+assert_flt(rel_err(vec_get(fm_g, 100), f64_div(1.0, 60.0)), 0.000000000001,
+  "p 0.5, bin 100: L(50) - L(100) = -7.5, held to 1/60");
+assert_flt(rel_err(vec_get(fm_g, 7), f64_exp(f64_sub(0.0125, 0.049))), 0.000000000001,
+  "bin 7: L(3.5) = (L(3) + L(4)) / 2, over L(7)");
+assert_eq(vec_get(fm_g, 129), 1.0, "one row: the next is untouched");
+fm_g = fm_gain_rows();
+store64(dh_vec_data(DhPvScratch_real(fm_sc)) + 7 * 8, DH_NAN);
+dh_pv_formant_apply(fm_sc, 256, dh_vec_data(fm_g), 1, 1.5);
+assert_eq(vec_get(fm_g, 7), 1.0, "a NaN envelope at bin 7: its gain is 1");
+assert_flt(rel_err(vec_get(fm_g, 3), f64_exp(f64_sub(0.0205, 0.009))), 0.000000000001, "bin 3 still scaled");
 
 var rc = assert_summary();
 syscall(60, rc);

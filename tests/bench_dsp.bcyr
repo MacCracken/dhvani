@@ -18,8 +18,9 @@
 # added in 2.9.0 (the to_clip row, also 2.9.0, runs on any tree since 2.5.0), and the reverse
 # MTC and two MPE Mode 4 rows added in 2.9.1, the two UMP rows added in 2.9.2, the Mixed
 # Data Set and identity rows added in 2.9.3, the two MIDI-CI rows added in 2.9.4, and the two
-# channel-locked vocoder rows added in 2.10.0, and the two transient vocoder rows added in
-# 2.10.1: drop those to run the file on an older tree. Inputs
+# channel-locked vocoder rows added in 2.10.0, the two transient vocoder rows added in
+# 2.10.1, and the two formant-preserving vocoder rows added in 2.10.2: drop those to run the
+# file on an older tree. Inputs
 # are in-band sines so the in-place, repeated processing stays bounded. Links abaco +
 # the assembled bundle, as a consumer does.
 
@@ -52,6 +53,7 @@ var _strt = 0;
 var _strb = 0;
 var _strl = 0;      # a real-time stretcher with the channel lock on (2.10.0)
 var _strn = 0;      # a real-time stretcher with transients on (2.10.1)
+var _strf = 0;      # a real-time pitch shifter with the formants kept (2.10.2)
 var _dn = 0;
 var _mblp = 0;
 var _mbld = 0;     # the same crossovers, low-delay FIR at delay 255 (2.8.1)
@@ -169,6 +171,10 @@ fn b_strl() { dhvani_stretcher_push(_strl, _st512); return dhvani_stretcher_pull
 fn b_tstn() { return dhvani_time_stretch_opts(_st1s, 1.25, 2048, DH_PV_OPT_TRANSIENTS); }
 # row: real-time stretch 1.25 with transients on, push 512 then pull (2.10.1)
 fn b_strn() { dhvani_stretcher_push(_strn, _st512); return dhvani_stretcher_pull(_strn, _strb); }
+# row: offline pitch shift +3 semitones, 1 s stereo, the formants kept (2.10.2)
+fn b_pshf() { return dhvani_pitch_shift_ratio_opts(_st1s, f64_pow(2.0, 0.25), 2048, DH_PV_OPT_FORMANTS); }
+# row: real-time pitch +3 semitones with the formants kept, process() of 512 stereo (2.10.2)
+fn b_strf() { return dhvani_stretcher_process(_strf, _st512); }
 # row: linear-phase 3-band multiband (4095 taps), 512 stereo
 fn b_mblp() { return dhvani_mbcomp_process(_mblp, _st512); }
 # row: the same through the low-delay FIR crossover (4095 taps, centred at 255)
@@ -427,6 +433,10 @@ fn main() {
     _strn = dhvani_stretcher_new(2, 44100, 2048, 1024);
     dhvani_stretcher_set_stretch(_strn, 1.25);
     dhvani_stretcher_set_transients(_strn, 1);
+    _strf = dhvani_stretcher_new(2, 44100, 2048, 512);
+    dhvani_stretcher_set_pitch_semitones(_strf, 3.0);
+    dhvani_stretcher_set_formants(_strf, 1);
+    dhvani_stretcher_prime(_strf);
     _dn = dhvani_denoiser_new(2, 44100, 1024);
     _mblp = dhvani_mbcomp_new_linear_phase(mbx, 44100, 2, 4095);
     _mbld = dhvani_mbcomp_new_low_delay(mbx, 44100, 2, 4095, 255);
@@ -593,6 +603,8 @@ fn main() {
     bench_block("rt stretch lock 512 ", &b_strl, 2000);
     bench_block("stretch 1s st trans ", &b_tstn, 5);
     bench_block("rt stretch trans 512", &b_strn, 2000);
+    bench_block("pitch 1s st formants", &b_pshf, 5);
+    bench_block("rt pitch formants   ", &b_strf, 2000);
     bench_block("denoise stereo 512  ", &b_dn, 2000);
     bench_block("denoise 1s stereo   ", &b_dn1s, 50);
     bench_block("mbcomp lp4095 st 512", &b_mblp, 2000);

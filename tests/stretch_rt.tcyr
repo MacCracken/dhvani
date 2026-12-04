@@ -878,6 +878,7 @@ fn tr_matches(src, r, p, opts, ps, pull) {
     var st = dhvani_stretcher_new(DhAudioBuffer_channels(src), SR, W, 4096);
     dhvani_stretcher_set_transients(st, (opts >> 1) & 1);
     dhvani_stretcher_set_channel_lock(st, opts & 1);
+    dhvani_stretcher_set_formants(st, (opts >> 2) & 1);
     dhvani_stretcher_set_stretch(st, r);
     dhvani_stretcher_set_pitch(st, p);
     var want = 0;
@@ -1024,6 +1025,91 @@ while (tk_at + 64 <= SR) {
 }
 assert_eq(tk_bad, 0, "the FIFO keeps a window before the next frame, at every push");
 assert(DhStretcher_in_base(tk) > 0, "and drops what is older");
+
+# ---- formants_2_10_2 ----
+test_group("formants_2_10_2");
+# set_formants (ADR 009, 2.10.2): off by default, no latency, a setting reset() keeps; the
+# stream equals the offline calls with DH_PV_OPT_FORMANTS for any blocks. The envelope's
+# gain leaves no state behind (the phases come from the analysis, before it), so switched
+# on mid-stream the output is the off stream's up to the switch, and the on stream's, bit
+# for bit, once the frames made before it have played out.
+var fo = dhvani_stretcher_new(2, SR, W, 512);
+assert_eq(dhvani_stretcher_formants(fo), 0, "off by default");
+var fo_l0 = dhvani_stretcher_latency_frames(fo);
+assert_eq(dhvani_stretcher_set_formants(fo, 1), DHVANI_ERR_NONE, "on");
+assert_eq(dhvani_stretcher_formants(fo), 1, "reads 1");
+assert_eq(dhvani_stretcher_latency_frames(fo), fo_l0, "the latency is unchanged");
+assert_eq(dhvani_stretcher_set_formants(fo, 2), DHVANI_ERR_INVALID_PARAMETER, "2: refused");
+assert_eq(dhvani_stretcher_set_formants(fo, 0 - 1), DHVANI_ERR_INVALID_PARAMETER, "-1: refused");
+assert_eq(dhvani_stretcher_formants(fo), 1, "still 1");
+dhvani_stretcher_reset(fo);
+assert_eq(dhvani_stretcher_formants(fo), 1, "reset() keeps it");
+assert_eq(dhvani_stretcher_set_formants(fo, 0), DHVANI_ERR_NONE, "off again");
+assert_eq(dhvani_stretcher_formants(fo), 0, "reads 0");
+var fo_src = tr_bursts(SR, 2);
+assert_eq(tr_matches(fo_src, 1.0, 1.4, DH_PV_OPT_FORMANTS, sizes3(7, 300, 1), 64), 1,
+  "formants, pitch 1.4, ragged blocks: the offline call, bit for bit");
+assert_eq(tr_matches(fo_src, 1.0, 0.7, DH_PV_OPT_FORMANTS + DH_PV_OPT_LOCK, sizes3(3000, 17, 900), 4096), 1,
+  "pitch 0.7, locked");
+assert_eq(tr_matches(fo_src, 1.0, 2.0, DH_PV_OPT_FORMANTS + DH_PV_OPT_TRANSIENTS, sizes3(512, 512, 512), 512), 1,
+  "pitch 2, with transients");
+assert_eq(tr_matches(fo_src, 1.3, 1.0, DH_PV_OPT_FORMANTS, sizes3(64, 1000, 5), 300), 1,
+  "stretch 1.3 (pitch 1): the time stretch, bit for bit");
+# process() 60 blocks of 512 at pitch p, the formants on from block `on_at` (never if -1);
+# everything it returns, interleaved
+fn fo_run(src, p, on_at) {
+    var st = dhvani_stretcher_new(2, SR, W, 512);
+    dhvani_stretcher_set_pitch(st, p);
+    dhvani_stretcher_prime(st);
+    var out = vec_new();
+    var b = 0;
+    while (b < 60) {
+        if (b == on_at) { dhvani_stretcher_set_formants(st, 1); }
+        var blk = slice(src, b * 512, 512);
+        dhvani_stretcher_process(st, blk);
+        var bs = dhvani_buffer_samples(blk);
+        var k = 0;
+        while (k < 1024) { vec_push(out, vec_get(bs, k)); k = k + 1; }
+        b = b + 1;
+    }
+    return out;
+}
+var fo_in = noise_buf(30720, 2, SR);
+var fo_a = fo_run(fo_in, 1.3, 0 - 1);
+var fo_b = fo_run(fo_in, 1.3, 0);
+var fo_c = fo_run(fo_in, 1.3, 20);
+var fo_first = 0 - 1;
+var fo_last = 0 - 1;
+var fo_k = 0;
+while (fo_k < vec_len(fo_c)) {
+    if (vec_get(fo_c, fo_k) != vec_get(fo_a, fo_k)) { if (fo_first < 0) { fo_first = fo_k; } }
+    if (vec_get(fo_c, fo_k) != vec_get(fo_b, fo_k)) { fo_last = fo_k; }
+    fo_k = fo_k + 1;
+}
+assert(fo_first >= 20 * 512 * 2, "switched on at block 20: the off stream's output up to there, bit for bit");
+assert(fo_first >= 0, "and the switch takes effect");
+assert(fo_last < (20 * 512 + W) * 2, "the on stream's, bit for bit, within a window of the switch (803 frames)");
+# 0 bytes a block, locked, through pitch changes and the formants switched off and on
+var fa = dhvani_stretcher_new(2, SR, 2048, 512);
+dhvani_stretcher_set_formants(fa, 1);
+dhvani_stretcher_set_channel_lock(fa, 1);
+dhvani_stretcher_set_pitch_semitones(fa, 3.0);
+dhvani_stretcher_prime(fa);
+var fa_blk = noise_buf(512, 2, SR);
+var fa_u = alloc_used();
+var fa_fin = 1;
+var fa_k = 0;
+while (fa_k < 100) {
+    dhvani_stretcher_process(fa, fa_blk);
+    if (all_finite(fa_blk) == 0) { fa_fin = 0; }
+    if (fa_k == 30) { dhvani_stretcher_set_pitch(fa, 0.6); }
+    if (fa_k == 50) { dhvani_stretcher_set_formants(fa, 0); }
+    if (fa_k == 60) { dhvani_stretcher_set_formants(fa, 1); }
+    if (fa_k == 70) { dhvani_stretcher_set_pitch_semitones(fa, 7.0); }
+    fa_k = fa_k + 1;
+}
+assert_eq(alloc_used() - fa_u, 0, "the formants on, locked, through pitch changes and switching: 0 bytes a block");
+assert_eq(fa_fin, 1, "and finite");
 
 var rc = assert_summary();
 syscall(60, rc);
