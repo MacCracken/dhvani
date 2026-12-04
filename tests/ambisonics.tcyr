@@ -1,0 +1,1215 @@
+# ambisonics.tcyr -- tests for src/ambisonics.cyr (2.11.1; no rust-old oracle). The oracles are
+# identities of the spherical harmonics, not the module's own algebra:
+#   - the AmbiX closed forms to order 3 (as goonj and the AmbiX paper write them) and hand values;
+#   - the addition theorem, sum over m of Y(n, m)(u) Y(n, m)(v) = P_n(u . v) for SN3D;
+#   - orthogonality by an exact quadrature (Gauss-Legendre in z, uniform in azimuth):
+#     (1 / 4 pi) int Y_a Y_b = [a = b] / (2n + 1);
+#   - rotation: rotating the encoding of d gives the encoding of R d, at every order;
+#   - decoding: in-phase weights give the pattern ((1 + cos g) / 2)^N; on a t-design the gains
+#     sum to 1, the energy is constant and the energy vector has the length r_E (Zotter and
+#     Frank, appendix A); r_E is the largest zero of P_(N+1).
+# Test-side Legendre, Gauss-Legendre and 3x3 rotation code is written here, apart from the
+# module's. Design: docs/decisions/022-ambisonics.md.
+
+include "src/error.cyr"
+include "src/simd.cyr"
+include "src/buffer.cyr"
+include "src/ambisonics.cyr"
+
+alloc_init();
+
+# ---- helpers ----
+var _rs = 777;
+
+# 1 iff |a - b| <= tol (f64)
+fn near(a, b, tol) {
+    if (f64_le(f64_abs(f64_sub(a, b)), tol) == 1) { return 1; }
+    return 0;
+}
+
+# a pseudo-random f64 in [0, 1) (64-bit LCG, top 53 bits)
+fn urand() {
+    _rs = _rs * 6364136223846793005 + 1442695040888963407;
+    return f64_mul(f64_from((_rs >> 11) & 0x1FFFFFFFFFFFFF), 0x3CA0000000000000);
+}
+
+# a pseudo-random angle in [-pi, pi)
+fn rangle() { return f64_mul(F64_PI, f64_sub(f64_mul(2.0, urand()), 1.0)); }
+
+# a pseudo-random unit vector into the 3-vec v (uniform on the sphere)
+fn rdir(v) {
+    var z = f64_sub(f64_mul(2.0, urand()), 1.0);
+    var a = rangle();
+    var r = f64_sqrt(f64_sub(1.0, f64_mul(z, z)));
+    vec_set(v, 0, f64_mul(r, f64_cos(a)));
+    vec_set(v, 1, f64_mul(r, f64_sin(a)));
+    vec_set(v, 2, z);
+    return 0;
+}
+
+# a vec of n zeros
+fn zv(n) { return dh_vec_zeros(n); }
+
+# P_n(x), the Legendre polynomial (test-side recurrence)
+fn leg(n, x) {
+    var p0 = 1.0;
+    if (n == 0) { return p0; }
+    var p1 = x;
+    var k = 2;
+    while (k <= n) {
+        var p = f64_div(f64_sub(f64_mul(f64_from(2 * k - 1), f64_mul(x, p1)), f64_mul(f64_from(k - 1), p0)),
+          f64_from(k));
+        p0 = p1;
+        p1 = p;
+        k = k + 1;
+    }
+    return p1;
+}
+
+# the dot product of 3-vecs a and b
+fn dot3(a, b) {
+    var s = f64_mul(vec_get(a, 0), vec_get(b, 0));
+    s = f64_add(s, f64_mul(vec_get(a, 1), vec_get(b, 1)));
+    return f64_add(s, f64_mul(vec_get(a, 2), vec_get(b, 2)));
+}
+
+# the SN3D harmonics of 3-vec d at `order`, as a fresh vec
+fn shv(order, d) {
+    var v = zv(dhvani_ambi_channels(order));
+    dhvani_ambi_sh_xyz(order, vec_get(d, 0), vec_get(d, 1), vec_get(d, 2), v);
+    return v;
+}
+
+# The AmbiX SN3D closed forms to order 3 (theta inclination from +z, phi azimuth), into vec v:
+# the formulas of the AmbiX paper's table, as goonj's ambisonics.cyr writes them.
+fn ref_sh3(theta, phi, v) {
+    var ct = f64_cos(theta);
+    var st = f64_sin(theta);
+    var s2 = f64_mul(st, st);
+    var c2 = f64_mul(ct, ct);
+    var r3 = f64_sqrt(3.0);
+    vec_set(v, 0, 1.0);
+    vec_set(v, 1, f64_mul(st, f64_sin(phi)));
+    vec_set(v, 2, ct);
+    vec_set(v, 3, f64_mul(st, f64_cos(phi)));
+    vec_set(v, 4, f64_mul(f64_mul(f64_div(r3, 2.0), s2), f64_sin(f64_mul(2.0, phi))));
+    vec_set(v, 5, f64_mul(f64_mul(r3, f64_mul(st, ct)), f64_sin(phi)));
+    vec_set(v, 6, f64_sub(f64_mul(1.5, c2), 0.5));
+    vec_set(v, 7, f64_mul(f64_mul(r3, f64_mul(st, ct)), f64_cos(phi)));
+    vec_set(v, 8, f64_mul(f64_mul(f64_div(r3, 2.0), s2), f64_cos(f64_mul(2.0, phi))));
+    var n33 = f64_sqrt(f64_div(5.0, 8.0));
+    var n32 = f64_div(f64_sqrt(15.0), 2.0);
+    var n31 = f64_sqrt(f64_div(3.0, 8.0));
+    var s3 = f64_mul(s2, st);
+    var f5 = f64_sub(f64_mul(5.0, c2), 1.0);
+    vec_set(v, 9, f64_mul(f64_mul(n33, s3), f64_sin(f64_mul(3.0, phi))));
+    vec_set(v, 10, f64_mul(f64_mul(n32, f64_mul(s2, ct)), f64_sin(f64_mul(2.0, phi))));
+    vec_set(v, 11, f64_mul(f64_mul(n31, st), f64_mul(f5, f64_sin(phi))));
+    vec_set(v, 12, f64_sub(f64_mul(f64_mul(2.5, c2), ct), f64_mul(1.5, ct)));
+    vec_set(v, 13, f64_mul(f64_mul(n31, st), f64_mul(f5, f64_cos(phi))));
+    vec_set(v, 14, f64_mul(f64_mul(n32, f64_mul(s2, ct)), f64_cos(f64_mul(2.0, phi))));
+    vec_set(v, 15, f64_mul(f64_mul(n33, s3), f64_cos(f64_mul(3.0, phi))));
+    return 0;
+}
+
+# the largest |a[i] - b[i]| over the first n entries of vecs a and b
+fn maxdiff(a, b, n) {
+    var m = 0;
+    var i = 0;
+    while (i < n) {
+        var d = f64_abs(f64_sub(vec_get(a, i), vec_get(b, i)));
+        if (f64_gt(d, m) == 1) { m = d; }
+        i = i + 1;
+    }
+    return m;
+}
+
+# a fresh 3x3 (vec of 9, row-major) for yaw, pitch, roll: Rz(yaw) Ry(pitch) Rx(roll), with
+# Ry lifting the front (x -> z) -- written here from the definitions, apart from the module
+fn rmat(yaw, pitch, roll) {
+    var cy = f64_cos(yaw);
+    var sy = f64_sin(yaw);
+    var cp = f64_cos(pitch);
+    var sp = f64_sin(pitch);
+    var cr = f64_cos(roll);
+    var sr = f64_sin(roll);
+    var m = zv(9);
+    # row 0 .. 2 of Rz Ry Rx, expanded by hand
+    vec_set(m, 0, f64_mul(cy, cp));
+    vec_set(m, 1, f64_sub(f64_neg(f64_mul(f64_mul(cy, sp), sr)), f64_mul(sy, cr)));
+    vec_set(m, 2, f64_add(f64_neg(f64_mul(f64_mul(cy, sp), cr)), f64_mul(sy, sr)));
+    vec_set(m, 3, f64_mul(sy, cp));
+    vec_set(m, 4, f64_add(f64_neg(f64_mul(f64_mul(sy, sp), sr)), f64_mul(cy, cr)));
+    vec_set(m, 5, f64_sub(f64_neg(f64_mul(f64_mul(sy, sp), cr)), f64_mul(cy, sr)));
+    vec_set(m, 6, sp);
+    vec_set(m, 7, f64_mul(cp, sr));
+    vec_set(m, 8, f64_mul(cp, cr));
+    return m;
+}
+
+# a fresh 3-vec: the 3x3 m times the 3-vec d
+fn mv(m, d) {
+    var o = zv(3);
+    var i = 0;
+    while (i < 3) {
+        var s = 0;
+        var j = 0;
+        while (j < 3) {
+            s = f64_add(s, f64_mul(vec_get(m, i * 3 + j), vec_get(d, j)));
+            j = j + 1;
+        }
+        vec_set(o, i, s);
+        i = i + 1;
+    }
+    return o;
+}
+
+# a 1-frame buffer of k channels holding vec v
+fn frame_buf(v, k) {
+    var s = zv(k);
+    var i = 0;
+    while (i < k) {
+        vec_set(s, i, vec_get(v, i));
+        i = i + 1;
+    }
+    return dhvani_buffer_from_interleaved(s, k, 48000);
+}
+
+# a fresh 3-vec (x, y, z)
+fn v3(x, y, z) {
+    var v = zv(3);
+    vec_set(v, 0, x);
+    vec_set(v, 1, y);
+    vec_set(v, 2, z);
+    return v;
+}
+
+# a vec of the azimuths (which = 0) or elevations (which = 1) of the unit directions of the
+# n 3-vecs in the vec of vecs pts
+fn angles(pts, n, which) {
+    var o = zv(n);
+    var i = 0;
+    while (i < n) {
+        var p = vec_get(pts, i);
+        var r = f64_sqrt(dot3(p, p));
+        if (which == 0) {
+            vec_set(o, i, f64_atan2(vec_get(p, 1), vec_get(p, 0)));
+        } else {
+            vec_set(o, i, f64_atan2(vec_get(p, 2), f64_sqrt(f64_add(f64_mul(vec_get(p, 0), vec_get(p, 0)),
+                    f64_mul(vec_get(p, 1), vec_get(p, 1))))));
+        }
+        i = i + 1;
+    }
+    return o;
+}
+
+# the octahedron's 6 vertices (a spherical 3-design), a vec of 3-vecs
+fn oct_pts() {
+    var oct = vec_new();
+    vec_push(oct, v3(1.0, 0, 0));
+    vec_push(oct, v3(f64_neg(1.0), 0, 0));
+    vec_push(oct, v3(0, 1.0, 0));
+    vec_push(oct, v3(0, f64_neg(1.0), 0));
+    vec_push(oct, v3(0, 0, 1.0));
+    vec_push(oct, v3(0, 0, f64_neg(1.0)));
+    return oct;
+}
+
+# the icosahedron's 12 vertices (0, +-1, +-phi) and their cyclic shifts (a 5-design)
+fn ico_pts() {
+    var gphi = f64_div(f64_add(1.0, f64_sqrt(5.0)), 2.0);
+    var ico = vec_new();
+    var s1 = 0;
+    while (s1 < 4) {
+        var a = 1.0;
+        if (s1 % 2 == 1) { a = f64_neg(1.0); }
+        var b = gphi;
+        if (s1 >= 2) { b = f64_neg(gphi); }
+        vec_push(ico, v3(0, a, b));
+        vec_push(ico, v3(a, b, 0));
+        vec_push(ico, v3(b, 0, a));
+        s1 = s1 + 1;
+    }
+    return ico;
+}
+
+# ---- layout ----
+# the layout group, as a function so its names stay local
+fn g_layout() {
+    assert_eq(dhvani_ambi_channels(0), 1, "order 0: 1 channel");
+    assert_eq(dhvani_ambi_channels(1), 4, "order 1: 4");
+    assert_eq(dhvani_ambi_channels(3), 16, "order 3: 16");
+    assert_eq(dhvani_ambi_channels(7), 64, "order 7: 64");
+    assert_eq(dhvani_ambi_channels(8), 0, "order 8: 0");
+    assert_eq(dhvani_ambi_channels(0 - 1), 0, "order -1: 0");
+    assert_eq(dhvani_ambi_channels(0 - 2), 0, "order -2: 0 (not (-1)^2)");
+    assert_eq(dhvani_ambi_order(1), 0, "1 channel: order 0");
+    assert_eq(dhvani_ambi_order(4), 1, "4: order 1");
+    assert_eq(dhvani_ambi_order(64), 7, "64: order 7");
+    assert_eq(dhvani_ambi_order(5), 0 - 1, "5: no layout");
+    assert_eq(dhvani_ambi_order(81), 0 - 1, "81 (order 8): none");
+    assert_eq(dhvani_ambi_order(0), 0 - 1, "0: none");
+    assert_eq(dhvani_ambi_acn(0, 0), 0, "ACN(0, 0) = 0 (W)");
+    assert_eq(dhvani_ambi_acn(1, 0 - 1), 1, "ACN(1, -1) = 1 (Y)");
+    assert_eq(dhvani_ambi_acn(1, 0), 2, "ACN(1, 0) = 2 (Z)");
+    assert_eq(dhvani_ambi_acn(1, 1), 3, "ACN(1, 1) = 3 (X)");
+    assert_eq(dhvani_ambi_acn(3, 0 - 3), 9, "ACN(3, -3) = 9");
+    assert_eq(dhvani_ambi_acn(7, 7), 63, "ACN(7, 7) = 63");
+    assert_eq(dhvani_ambi_acn(1, 2), 0 - 1, "|m| > n: -1");
+    assert_eq(dhvani_ambi_acn(1, 0 - 2), 0 - 1, "m < -n: -1");
+    assert_eq(dhvani_ambi_acn(8, 0), 0 - 1, "n = 8: -1");
+    assert_eq(dhvani_ambi_acn(0 - 1, 0), 0 - 1, "n < 0: -1");
+    assert_eq(dhvani_ambi_acn_order(0), 0, "channel 0: order 0");
+    assert_eq(dhvani_ambi_acn_order(3), 1, "3: order 1");
+    assert_eq(dhvani_ambi_acn_order(4), 2, "4: order 2");
+    assert_eq(dhvani_ambi_acn_order(63), 7, "63: order 7");
+    assert_eq(dhvani_ambi_acn_order(64), 0 - 1, "64: -1");
+    assert_eq(dhvani_ambi_acn_order(0 - 1), 0 - 1, "-1: -1");
+    var lok = 1;
+    var lc = 0;
+    while (lc < 64) {
+        var ln = dhvani_ambi_acn_order(lc);
+        if (dhvani_ambi_acn(ln, lc - ln * ln - ln) != lc) { lok = 0; }
+        lc = lc + 1;
+    }
+    assert_eq(lok, 1, "every channel 0 .. 63: acn(order(c), degree(c)) = c");
+    return 0;
+}
+
+# ---- closed_forms: hand values and the AmbiX table ----
+# the closed_forms group, as a function so its names stay local
+fn g_closed_forms() {
+    var cf = zv(16);
+    assert_eq(dhvani_ambi_sh(3, 0, 0, cf), 0, "front, order 3");
+    var cfr = zv(16);
+    vec_set(cfr, 0, 1.0);
+    vec_set(cfr, 3, 1.0);
+    vec_set(cfr, 6, f64_neg(0.5));
+    vec_set(cfr, 8, f64_div(f64_sqrt(3.0), 2.0));
+    vec_set(cfr, 13, f64_neg(f64_sqrt(f64_div(3.0, 8.0))));
+    vec_set(cfr, 15, f64_sqrt(f64_div(5.0, 8.0)));
+    assert(f64_le(maxdiff(cf, cfr, 16), 0x3CC0000000000000) == 1,
+      "front: W 1, X 1, R -1/2, U sqrt(3)/2, ACN 13 -sqrt(3/8), ACN 15 sqrt(5/8), the rest 0 (5e-16)");
+    var cl = zv(16);
+    dhvani_ambi_sh(3, f64_div(F64_PI, 2.0), 0, cl);
+    assert(near(vec_get(cl, 1), 1.0, 0x3CC0000000000000) == 1, "left: Y = 1");
+    assert(near(vec_get(cl, 3), 0, 0x3CC0000000000000) == 1, "left: X = 0");
+    assert(near(vec_get(cl, 8), f64_neg(f64_div(f64_sqrt(3.0), 2.0)), 0x3CC0000000000000) == 1, "left: U = -sqrt(3)/2");
+    assert(near(vec_get(cl, 9), f64_neg(f64_sqrt(f64_div(5.0, 8.0))), 0x3CC0000000000000) == 1,
+      "left: ACN 9 = sqrt(5/8) sin(3 pi / 2) = -sqrt(5/8)");
+    var cu = zv(64);
+    dhvani_ambi_sh(7, 0.3, f64_div(F64_PI, 2.0), cu);
+    var cuok = 1;
+    var cuc = 0;
+    while (cuc < 64) {
+        var cun = dhvani_ambi_acn_order(cuc);
+        var cum = cuc - cun * cun - cun;
+        var want = 0;
+        if (cum == 0) { want = 1.0; }
+        if (near(vec_get(cu, cuc), want, 0x3D10000000000000) == 0) { cuok = 0; }
+        cuc = cuc + 1;
+    }
+    assert_eq(cuok, 1, "straight up (el = pi/2, cos el = 6e-17), order 7: m = 0 channels 1, the rest within 1.4e-14");
+    var cx = zv(64);
+    dhvani_ambi_sh_xyz(7, 0, 0, 1.0, cx);
+    var cxok = 1;
+    var cxc = 0;
+    while (cxc < 64) {
+        var cxn = dhvani_ambi_acn_order(cxc);
+        var cxw = 0;
+        if (cxc == cxn * cxn + cxn) { cxw = 1.0; }
+        if (f64_eq(vec_get(cx, cxc), cxw) == 0) { cxok = 0; }
+        cxc = cxc + 1;
+    }
+    assert_eq(cxok, 1, "the exact pole (0, 0, 1): m = 0 channels exactly 1, every other exactly 0");
+    var cd = zv(64);
+    dhvani_ambi_sh(7, 1.1, f64_neg(f64_div(F64_PI, 2.0)), cd);
+    var cdok = 1;
+    cuc = 0;
+    while (cuc < 64) {
+        var cdn = dhvani_ambi_acn_order(cuc);
+        var cdm = cuc - cdn * cdn - cdn;
+        var cw = 0;
+        if (cdm == 0) {
+            cw = 1.0;
+            if (cdn % 2 == 1) { cw = f64_neg(1.0); }
+        }
+        if (near(vec_get(cd, cuc), cw, 0x3D10000000000000) == 0) { cdok = 0; }
+        cuc = cuc + 1;
+    }
+    assert_eq(cdok, 1, "straight down: m = 0 channels (-1)^n, the rest within 1.4e-14");
+    var cfok = 1;
+    var cfi = 0;
+    var cft = zv(16);
+    var cfa = zv(16);
+    while (cfi < 50) {
+        var th = f64_mul(F64_PI, urand());
+        var ph = rangle();
+        ref_sh3(th, ph, cft);
+        dhvani_ambi_sh(3, ph, f64_sub(f64_div(F64_PI, 2.0), th), cfa);
+        if (f64_le(maxdiff(cft, cfa, 16), 0x3D10000000000000) == 0) { cfok = 0; }
+        cfi = cfi + 1;
+    }
+    assert_eq(cfok, 1, "50 random directions: orders 0 .. 3 equal the AmbiX closed forms within 1.5e-14");
+    return 0;
+}
+
+# ---- addition theorem, every order ----
+# the addition_theorem group, as a function so its names stay local
+fn g_addition_theorem() {
+    var atok = 1;
+    var atn1 = 1;
+    var atu = zv(3);
+    var atv = zv(3);
+    var ati = 0;
+    while (ati < 40) {
+        rdir(atu);
+        rdir(atv);
+        var ya = shv(7, atu);
+        var yb = shv(7, atv);
+        var c = dot3(atu, atv);
+        var n = 0;
+        while (n <= 7) {
+            var s = 0;
+            var s2 = 0;
+            var m = 0 - n;
+            while (m <= n) {
+                var a = dhvani_ambi_acn(n, m);
+                s = f64_add(s, f64_mul(vec_get(ya, a), vec_get(yb, a)));
+                s2 = f64_add(s2, f64_mul(vec_get(ya, a), vec_get(ya, a)));
+                m = m + 1;
+            }
+            if (near(s, leg(n, c), 0x3D50000000000000) == 0) { atok = 0; }
+            if (near(s2, 1.0, 0x3D50000000000000) == 0) { atn1 = 0; }
+            n = n + 1;
+        }
+        ati = ati + 1;
+    }
+    assert_eq(atok, 1, "40 pairs, orders 0 .. 7: sum_m Y(n,m)(u) Y(n,m)(v) = P_n(u . v) within 2.3e-13");
+    assert_eq(atn1, 1, "and each order's channels of one direction have unit norm (SN3D)");
+    return 0;
+}
+
+# ---- orthogonality by exact quadrature, order 7 ----
+# the orthogonality group, as a function so its names stay local
+fn g_orthogonality() {
+    # 8-point Gauss-Legendre in z (exact to degree 15) by Newton, test-side
+    var gx = zv(8);
+    var gw = zv(8);
+    var gi = 0;
+    while (gi < 8) {
+        var x = f64_cos(f64_div(f64_mul(F64_PI, f64_sub(f64_from(gi + 1), 0.25)), 8.5));
+        var it = 0;
+        while (it < 50) {
+            var p8 = leg(8, x);
+            var p7 = leg(7, x);
+            var dp = f64_div(f64_mul(8.0, f64_sub(f64_mul(x, p8), p7)), f64_sub(f64_mul(x, x), 1.0));
+            x = f64_sub(x, f64_div(p8, dp));
+            it = it + 1;
+        }
+        var p7b = leg(7, x);
+        var dpb = f64_div(f64_mul(8.0, f64_sub(f64_mul(x, leg(8, x)), p7b)), f64_sub(f64_mul(x, x), 1.0));
+        vec_set(gx, gi, x);
+        vec_set(gw, gi, f64_div(2.0, f64_mul(f64_sub(1.0, f64_mul(x, x)), f64_mul(dpb, dpb))));
+        gi = gi + 1;
+    }
+    var gram = zv(64 * 64);
+    var qd = zv(3);
+    gi = 0;
+    while (gi < 8) {
+        var z = vec_get(gx, gi);
+        var rz = f64_sqrt(f64_sub(1.0, f64_mul(z, z)));
+        var aj = 0;
+        while (aj < 15) {
+            var az = f64_div(f64_mul(f64_mul(2.0, F64_PI), f64_from(aj)), 15.0);
+            vec_set(qd, 0, f64_mul(rz, f64_cos(az)));
+            vec_set(qd, 1, f64_mul(rz, f64_sin(az)));
+            vec_set(qd, 2, z);
+            var y = shv(7, qd);
+            var w = f64_div(vec_get(gw, gi), 30.0);   # weight * (2 pi / 15) / (4 pi)
+            var a = 0;
+            while (a < 64) {
+                var b = 0;
+                while (b < 64) {
+                    var gp = dh_vec_data(gram) + (a * 64 + b) * 8;
+                    store64(gp, f64_add(load64(gp), f64_mul(w, f64_mul(vec_get(y, a), vec_get(y, b)))));
+                    b = b + 1;
+                }
+                a = a + 1;
+            }
+            aj = aj + 1;
+        }
+        gi = gi + 1;
+    }
+    var gok = 1;
+    var ga = 0;
+    while (ga < 64) {
+        var gb = 0;
+        while (gb < 64) {
+            var gwant = 0;
+            if (ga == gb) { gwant = f64_div(1.0, f64_from(2 * dhvani_ambi_acn_order(ga) + 1)); }
+            if (near(vec_get(gram, ga * 64 + gb), gwant, 0x3D30000000000000) == 0) { gok = 0; }
+            gb = gb + 1;
+        }
+        ga = ga + 1;
+    }
+    assert_eq(gok, 1, "all 64 x 64 pairs of order 7: (1/4pi) int Y_a Y_b = [a = b] / (2n + 1) within 6e-14");
+    return 0;
+}
+
+# ---- sh_xyz and refusals ----
+# the sh_forms group, as a function so its names stay local
+fn g_sh_forms() {
+    var sxa = zv(16);
+    var sxb = zv(16);
+    var sxc = zv(16);
+    dhvani_ambi_sh(3, 0.7, f64_neg(0.4), sxa);
+    var sxd = zv(3);
+    dh_ambi_unit(0.7, f64_neg(0.4), dh_vec_data(sxd));
+    dhvani_ambi_sh_xyz(3, f64_mul(vec_get(sxd, 0), 1000.0), f64_mul(vec_get(sxd, 1), 1000.0),
+      f64_mul(vec_get(sxd, 2), 1000.0), sxb);
+    dhvani_ambi_sh_xyz(3, f64_mul(vec_get(sxd, 0), 0.001), f64_mul(vec_get(sxd, 1), 0.001),
+      f64_mul(vec_get(sxd, 2), 0.001), sxc);
+    assert(f64_le(maxdiff(sxa, sxb, 16), 0x3CD0000000000000) == 1, "sh_xyz of a long vector = sh of its angles");
+    assert(f64_le(maxdiff(sxa, sxc, 16), 0x3CD0000000000000) == 1, "and of a short one");
+    assert_eq(dhvani_ambi_sh(8, 0, 0, zv(81)), 0 - 1, "sh: order 8");
+    assert_eq(dhvani_ambi_sh(0 - 1, 0, 0, zv(4)), 0 - 1, "sh: order -1");
+    assert_eq(dhvani_ambi_sh(3, DH_NAN, 0, zv(16)), 0 - 1, "sh: NaN azimuth");
+    assert_eq(dhvani_ambi_sh(3, 0, DH_POS_INF, zv(16)), 0 - 1, "sh: infinite elevation");
+    assert_eq(dhvani_ambi_sh(3, 0, 0, zv(15)), 0 - 1, "sh: dst one short");
+    assert_eq(dhvani_ambi_sh(3, 0, 0, 0), 0 - 1, "sh: null dst");
+    assert_eq(dhvani_ambi_sh_xyz(3, 0, 0, 0, zv(16)), 0 - 1, "sh_xyz: the zero vector");
+    assert_eq(dhvani_ambi_sh_xyz(3, DH_NAN, 1.0, 0, zv(16)), 0 - 1, "sh_xyz: NaN");
+    assert_eq(dhvani_ambi_sh_xyz(3, DH_POS_INF, 1.0, 0, zv(16)), 0 - 1, "sh_xyz: infinite");
+    assert_eq(dhvani_ambi_sh_xyz(3, 1.0, 0, 0, zv(15)), 0 - 1, "sh_xyz: dst short");
+    assert_eq(dhvani_ambi_sh_xyz(8, 1.0, 0, 0, zv(81)), 0 - 1, "sh_xyz: order 8");
+    return 0;
+}
+
+# ---- rotation: R applied to the encoding of d = the encoding of R d ----
+# the rotation group, as a function so its names stay local
+fn g_rotation() {
+    var rok = 1;
+    var rmok = 1;
+    var rord = 0;
+    var rd = zv(3);
+    while (rord <= 7) {
+        var k = dhvani_ambi_channels(rord);
+        var ri = 0;
+        while (ri < 12) {
+            var yw = rangle();
+            var pt = rangle();
+            var rl = rangle();
+            rdir(rd);
+            var rot = dhvani_ambi_rot_new(rord);
+            dhvani_ambi_rot_set_ypr(rot, yw, pt, rl);
+            var b = frame_buf(shv(rord, rd), k);
+            dhvani_ambi_rot_process(rot, b);
+            var want = shv(rord, mv(rmat(yw, pt, rl), rd));
+            if (f64_le(maxdiff(dhvani_buffer_samples(b), want, k), 0x3D90000000000000) == 0) { rok = 0; }
+            var rot2 = dhvani_ambi_rot_new(rord);
+            dhvani_ambi_rot_set_matrix(rot2, rmat(yw, pt, rl));
+            var b2 = frame_buf(shv(rord, rd), k);
+            dhvani_ambi_rot_process(rot2, b2);
+            if (f64_le(maxdiff(dhvani_buffer_samples(b2), want, k), 0x3D90000000000000) == 0) { rmok = 0; }
+            ri = ri + 1;
+        }
+        rord = rord + 1;
+    }
+    assert_eq(rok, 1, "orders 0 .. 7, 12 random rotations each: rotate(Y(d)) = Y(R d) within 3.6e-12");
+    assert_eq(rmok, 1, "and set_matrix with the same R gives the same");
+    # the angles' meaning, at order 1 (W Y Z X)
+    var rq = dhvani_ambi_rot_new(1);
+    var rf = zv(3);
+    vec_set(rf, 0, 1.0);
+    dhvani_ambi_rot_set_ypr(rq, f64_div(F64_PI, 2.0), 0, 0);
+    var rb1 = frame_buf(shv(1, rf), 4);
+    dhvani_ambi_rot_process(rq, rb1);
+    assert(near(vec_get(dhvani_buffer_samples(rb1), 1), 1.0, 0x3CB0000000000000) == 1,
+      "yaw +90: a source in front moves left (Y = 1)");
+    assert(near(vec_get(dhvani_buffer_samples(rb1), 3), 0, 0x3CB0000000000000) == 1, "and X = 0");
+    var rq2 = dhvani_ambi_rot_new(1);
+    dhvani_ambi_rot_set_ypr(rq2, 0, f64_div(F64_PI, 2.0), 0);
+    var rb2 = frame_buf(shv(1, rf), 4);
+    dhvani_ambi_rot_process(rq2, rb2);
+    assert(near(vec_get(dhvani_buffer_samples(rb2), 2), 1.0, 0x3CB0000000000000) == 1,
+      "pitch +90: a source in front moves up (Z = 1)");
+    var rq3 = dhvani_ambi_rot_new(1);
+    dhvani_ambi_rot_set_ypr(rq3, 0, 0, f64_div(F64_PI, 2.0));
+    var rleft = zv(3);
+    vec_set(rleft, 1, 1.0);
+    var rb3 = frame_buf(shv(1, rleft), 4);
+    dhvani_ambi_rot_process(rq3, rb3);
+    assert(near(vec_get(dhvani_buffer_samples(rb3), 2), 1.0, 0x3CB0000000000000) == 1,
+      "roll +90: a source on the left moves up");
+    var rq4 = dhvani_ambi_rot_new(1);
+    dhvani_ambi_rot_set_head(rq4, f64_div(F64_PI, 2.0), 0, 0);
+    var rb4 = frame_buf(shv(1, rf), 4);
+    dhvani_ambi_rot_process(rq4, rb4);
+    assert(near(vec_get(dhvani_buffer_samples(rb4), 1), f64_neg(1.0), 0x3CB0000000000000) == 1,
+      "head turned left 90: the source in front is now on the right (Y = -1)");
+    # head compensation undoes the same field rotation, at order 5
+    var hcok = 1;
+    var hci = 0;
+    while (hci < 10) {
+        var hy = rangle();
+        var hp = rangle();
+        var hr = rangle();
+        rdir(rd);
+        var ha = dhvani_ambi_rot_new(5);
+        var hb = dhvani_ambi_rot_new(5);
+        dhvani_ambi_rot_set_ypr(ha, hy, hp, hr);
+        dhvani_ambi_rot_set_head(hb, hy, hp, hr);
+        var y0 = shv(5, rd);
+        var hbuf = frame_buf(y0, 36);
+        dhvani_ambi_rot_process(ha, hbuf);
+        dhvani_ambi_rot_process(hb, hbuf);
+        if (f64_le(maxdiff(dhvani_buffer_samples(hbuf), y0, 36), 0x3D50000000000000) == 0) { hcok = 0; }
+        hci = hci + 1;
+    }
+    assert_eq(hcok, 1, "order 5: set_head(a) after set_ypr(a) is the identity within 2.4e-13, 10 random a");
+    var rw = dhvani_ambi_rot_new(7);
+    dhvani_ambi_rot_set_ypr(rw, 1.0, 2.0, 3.0);
+    var rwb = frame_buf(shv(7, rf), 64);
+    vec_set(dhvani_buffer_samples(rwb), 0, 0.25);
+    dhvani_ambi_rot_process(rw, rwb);
+    assert_eq(vec_get(dhvani_buffer_samples(rwb), 0), 0.25, "W passes untouched (bit for bit)");
+    return 0;
+}
+
+# ---- rotation ramp ----
+# the rotation_ramp group, as a function so its names stay local
+fn g_rotation_ramp() {
+    var rf = v3(1.0, 0, 0);
+    var rr = dhvani_ambi_rot_new(2);
+    dhvani_ambi_rot_set_ypr(rr, 0.5, 0, 0);
+    var rrin = shv(2, rf);
+    var rrs = zv(9 * 4);
+    var rri = 0;
+    while (rri < 36) {
+        vec_set(rrs, rri, vec_get(rrin, rri % 9));
+        rri = rri + 1;
+    }
+    var rrb = dhvani_buffer_from_interleaved(rrs, 9, 48000);
+    assert_eq(dhvani_ambi_rot_process(rr, rrb), 4, "4 frames");
+    var rra = shv(2, mv(rmat(0.5, 0, 0), rf));
+    var rrfirst = 1;
+    rri = 0;
+    while (rri < 36) {
+        if (near(vec_get(rrs, rri), vec_get(rra, rri % 9), 0x3CD0000000000000) == 0) { rrfirst = 0; }
+        rri = rri + 1;
+    }
+    assert_eq(rrfirst, 1, "the first block after new starts on the target: no ramp from no rotation");
+    var rrsteady = zv(9);
+    rri = 0;
+    while (rri < 9) {
+        vec_set(rrsteady, rri, vec_get(rrs, 27 + rri));
+        rri = rri + 1;
+    }
+    dhvani_ambi_rot_set_ypr(rr, 1.5, 0, 0);
+    rri = 0;
+    while (rri < 36) {
+        vec_set(rrs, rri, vec_get(rrin, rri % 9));
+        rri = rri + 1;
+    }
+    dhvani_ambi_rot_process(rr, rrb);
+    var rrnew = shv(2, mv(rmat(1.5, 0, 0), rf));
+    var rrend = 1;
+    var rrmid = 1;
+    rri = 0;
+    while (rri < 9) {
+        if (near(vec_get(rrs, 27 + rri), vec_get(rrnew, rri), 0x3CD0000000000000) == 0) { rrend = 0; }
+        var mid = f64_mul(0.5, f64_add(vec_get(rrsteady, rri), vec_get(rrnew, rri)));
+        if (near(vec_get(rrs, 9 + rri), mid, 0x3CD0000000000000) == 0) { rrmid = 0; }
+        rri = rri + 1;
+    }
+    assert_eq(rrend, 1, "a new rotation ramps: the block's last frame is the new rotation");
+    assert_eq(rrmid, 1, "frame 1 of 4 (t = 1/2) is the mean of the old and new rotations");
+    assert(f64_gt(f64_abs(f64_sub(vec_get(rrs, 1), vec_get(rrnew, 1))), 0x3F50624DD2F1A9FC) == 1,
+      "and frame 0 is still away from the new one");
+    rri = 0;
+    while (rri < 36) {
+        vec_set(rrs, rri, vec_get(rrin, rri % 9));
+        rri = rri + 1;
+    }
+    dhvani_ambi_rot_process(rr, rrb);
+    var rrhold = 1;
+    rri = 0;
+    while (rri < 36) {
+        if (near(vec_get(rrs, rri), vec_get(rrnew, rri % 9), 0x3CD0000000000000) == 0) { rrhold = 0; }
+        rri = rri + 1;
+    }
+    assert_eq(rrhold, 1, "the next block, unchanged, holds the new rotation throughout");
+    dhvani_ambi_rot_set_ypr(rr, 2.5, 0, 0);
+    rri = 0;
+    while (rri < 36) {
+        vec_set(rrs, rri, vec_get(rrin, rri % 9));
+        rri = rri + 1;
+    }
+    dhvani_ambi_rot_process(rr, rrb);
+    var rr3 = shv(2, mv(rmat(2.5, 0, 0), rf));
+    var rr3ok = 1;
+    rri = 0;
+    while (rri < 9) {
+        var rm3 = f64_mul(0.5, f64_add(vec_get(rrnew, rri), vec_get(rr3, rri)));
+        if (near(vec_get(rrs, 9 + rri), rm3, 0x3CD0000000000000) == 0) { rr3ok = 0; }
+        rri = rri + 1;
+    }
+    assert_eq(rr3ok, 1, "a second move ramps from where the first ended (frame 1 = mean of yaw 1.5 and 2.5)");
+    dhvani_ambi_rot_set_ypr(rr, 0.5, 0, 0);
+    dhvani_ambi_rot_reset(rr);
+    rri = 0;
+    while (rri < 36) {
+        vec_set(rrs, rri, vec_get(rrin, rri % 9));
+        rri = rri + 1;
+    }
+    dhvani_ambi_rot_process(rr, rrb);
+    assert(near(vec_get(rrs, 1), vec_get(rra, 1), 0x3CD0000000000000) == 1,
+      "after reset the block jumps: frame 0 is the target");
+    return 0;
+}
+
+# ---- rotation refusals ----
+# the rotation_refusals group, as a function so its names stay local
+fn g_rotation_refusals() {
+    var rf = v3(1.0, 0, 0);
+    var rid = dhvani_ambi_rot_new(3);
+    var ridv = shv(3, v3(0.3, f64_neg(0.5), 0.8));
+    var ridb = frame_buf(ridv, 16);
+    dhvani_ambi_rot_process(rid, ridb);
+    assert(f64_le(maxdiff(dhvani_buffer_samples(ridb), ridv, 16), 0x3CB0000000000000) == 1,
+      "a new rotator, never set, passes the field unchanged (no rotation)");
+    var rsh = zv(9);
+    vec_set(rsh, 0, 1.0);
+    vec_set(rsh, 1, 0.1);
+    vec_set(rsh, 4, 1.0);
+    vec_set(rsh, 8, 1.0);
+    assert_eq(dhvani_ambi_rot_new(8), 0, "order 8");
+    assert_eq(dhvani_ambi_rot_new(0 - 1), 0, "order -1");
+    var rx = dhvani_ambi_rot_new(1);
+    var rsc = rmat(0.3, 0.2, 0.1);
+    var rk = 0;
+    while (rk < 9) {
+        vec_set(rsc, rk, f64_mul(vec_get(rsc, rk), 1.001));
+        rk = rk + 1;
+    }
+    assert_eq(dhvani_ambi_rot_set_matrix(rx, rsc), DHVANI_ERR_INVALID_PARAMETER, "a scaled matrix (x 1.001)");
+    var rfl = zv(9);
+    vec_set(rfl, 0, 1.0);
+    vec_set(rfl, 4, 1.0);
+    vec_set(rfl, 8, f64_neg(1.0));
+    assert_eq(dhvani_ambi_rot_set_matrix(rx, rfl), DHVANI_ERR_INVALID_PARAMETER, "a reflection (det -1)");
+    assert_eq(dhvani_ambi_rot_set_matrix(rx, rsh), DHVANI_ERR_INVALID_PARAMETER, "a shear (det 1, not orthogonal)");
+    var rnan = rmat(0.3, 0.2, 0.1);
+    vec_set(rnan, 4, DH_NAN);
+    assert_eq(dhvani_ambi_rot_set_matrix(rx, rnan), DHVANI_ERR_INVALID_PARAMETER, "a NaN entry");
+    assert_eq(dhvani_ambi_rot_set_matrix(rx, zv(8)), DHVANI_ERR_INVALID_PARAMETER, "8 entries");
+    assert_eq(dhvani_ambi_rot_set_matrix(rx, 0), DHVANI_ERR_INVALID_PARAMETER, "a null vec");
+    assert_eq(dhvani_ambi_rot_set_matrix(0, rmat(0, 0, 0)), DHVANI_ERR_INVALID_PARAMETER, "a null rotator");
+    var rpt = rmat(0.3, 0.2, 0.1);
+    vec_set(rpt, 0, f64_add(vec_get(rpt, 0), 0x3E45798EE2308C3A));
+    assert_eq(dhvani_ambi_rot_set_matrix(rx, rpt), DHVANI_ERR_NONE, "off by 1e-8: taken");
+    assert_eq(dhvani_ambi_rot_set_ypr(rx, DH_NAN, 0, 0), DHVANI_ERR_INVALID_PARAMETER, "ypr: NaN yaw");
+    assert_eq(dhvani_ambi_rot_set_ypr(rx, 0, DH_POS_INF, 0), DHVANI_ERR_INVALID_PARAMETER, "ypr: infinite pitch");
+    assert_eq(dhvani_ambi_rot_set_ypr(rx, 0, 0, DH_NAN), DHVANI_ERR_INVALID_PARAMETER, "ypr: NaN roll");
+    assert_eq(dhvani_ambi_rot_set_head(rx, DH_NAN, 0, 0), DHVANI_ERR_INVALID_PARAMETER, "head: NaN");
+    assert_eq(dhvani_ambi_rot_set_ypr(0, 0, 0, 0), DHVANI_ERR_INVALID_PARAMETER, "ypr: null");
+    assert_eq(dhvani_ambi_rot_set_head(0, 0, 0, 0), DHVANI_ERR_INVALID_PARAMETER, "head: null");
+    # the refused settings changed nothing: rx still applies rpt
+    var rxb = frame_buf(shv(1, rf), 4);
+    dhvani_ambi_rot_process(rx, rxb);
+    assert(near(vec_get(dhvani_buffer_samples(rxb), 3), vec_get(rpt, 0), 0x3CD0000000000000) == 1,
+      "after the refusals the rotator applies the last good matrix");
+    var r16 = dhvani_buffer_silence(9, 4, 48000);
+    assert_eq(dhvani_ambi_rot_process(rx, r16), 0 - 1, "process: 9 channels into an order-1 rotator");
+    assert_eq(dhvani_ambi_rot_process(rx, 0), 0 - 1, "process: null buffer");
+    assert_eq(dhvani_ambi_rot_process(0, rxb), 0 - 1, "process: null rotator");
+    var rlie = dhvani_buffer_silence(4, 4, 48000);
+    DhAudioBuffer_set_frames(rlie, 5);
+    assert_eq(dhvani_ambi_rot_process(rx, rlie), 0 - 1, "process: frames past the storage");
+    assert_eq(dhvani_ambi_rot_process(rx, dhvani_buffer_silence(4, 0, 48000)), 0, "0 frames: 0");
+    assert_eq(dhvani_ambi_rot_reset(0), 0 - 1, "reset: null");
+    return 0;
+}
+
+# ---- encoder ----
+# the encoder group, as a function so its names stay local
+fn g_encoder() {
+    var en = dhvani_ambi_enc_new(3);
+    assert_eq(dhvani_ambi_enc_set_dir(en, 0.4, 0.2), DHVANI_ERR_NONE, "set_dir");
+    var esv = zv(4);
+    vec_set(esv, 0, 1.0);
+    var esrc = dhvani_buffer_from_interleaved(esv, 1, 48000);
+    var edst = dhvani_buffer_silence(16, 4, 48000);
+    assert_eq(dhvani_ambi_enc_process(en, esrc, edst), 4, "4 frames");
+    var eg = zv(16);
+    dhvani_ambi_sh(3, 0.4, 0.2, eg);
+    var eok = 1;
+    var ei = 0;
+    while (ei < 64) {
+        var ew = 0;
+        if (ei < 16) { ew = vec_get(eg, ei); }
+        if (f64_eq(vec_get(dhvani_buffer_samples(edst), ei), ew) == 0) { eok = 0; }
+        ei = ei + 1;
+    }
+    assert_eq(eok, 1, "an impulse: frame 0 the direction's gains (first block, no ramp), the rest 0");
+    dhvani_ambi_enc_set_dir(en, f64_neg(1.0), 0.5);
+    var eg2 = zv(16);
+    dhvani_ambi_sh(3, f64_neg(1.0), 0.5, eg2);
+    var ec = zv(4);
+    ei = 0;
+    while (ei < 4) {
+        vec_set(ec, ei, 1.0);
+        ei = ei + 1;
+    }
+    var ecs = dhvani_buffer_from_interleaved(ec, 1, 48000);
+    dhvani_ambi_enc_process(en, ecs, edst);
+    var erok = 1;
+    var ef = 0;
+    while (ef < 4) {
+        var et = f64_div(f64_from(ef + 1), 4.0);
+        var ec2 = 0;
+        while (ec2 < 16) {
+            var ewant = f64_add(f64_mul(f64_sub(1.0, et), vec_get(eg, ec2)), f64_mul(et, vec_get(eg2, ec2)));
+            if (near(vec_get(dhvani_buffer_samples(edst), ef * 16 + ec2), ewant, 0x3CB0000000000000) == 0) { erok = 0; }
+            ec2 = ec2 + 1;
+        }
+        ef = ef + 1;
+    }
+    assert_eq(erok, 1, "a move ramps the gains linearly across the block");
+    var elast = 1;
+    ei = 0;
+    while (ei < 16) {
+        if (f64_eq(vec_get(dhvani_buffer_samples(edst), 48 + ei), vec_get(eg2, ei)) == 0) { elast = 0; }
+        ei = ei + 1;
+    }
+    assert_eq(elast, 1, "and lands on the new gains exactly at the block's last frame");
+    # a second move ramps from the first move's end
+    var eg3 = zv(16);
+    dhvani_ambi_sh(3, 2.0, f64_neg(0.4), eg3);
+    dhvani_ambi_enc_set_dir(en, 2.0, f64_neg(0.4));
+    dhvani_ambi_enc_process(en, ecs, edst);
+    var e3ok = 1;
+    ei = 0;
+    while (ei < 16) {
+        var e3m = f64_mul(0.5, f64_add(vec_get(eg2, ei), vec_get(eg3, ei)));
+        if (near(vec_get(dhvani_buffer_samples(edst), 16 + ei), e3m, 0x3CB0000000000000) == 0) { e3ok = 0; }
+        ei = ei + 1;
+    }
+    assert_eq(e3ok, 1, "a second move ramps from where the first ended (frame 1 of 4 = the mean)");
+    dhvani_ambi_enc_set_dir(en, f64_neg(1.0), 0.5);
+    dhvani_ambi_enc_process(en, ecs, edst);
+    # mix adds
+    var emix = dhvani_buffer_silence(16, 4, 48000);
+    ei = 0;
+    while (ei < 64) {
+        vec_set(dhvani_buffer_samples(emix), ei, 2.0);
+        ei = ei + 1;
+    }
+    assert_eq(dhvani_ambi_enc_mix(en, ecs, emix), 4, "mix: 4 frames");
+    assert(near(vec_get(dhvani_buffer_samples(emix), 3), f64_add(2.0, vec_get(eg2, 3)), 0x3CB0000000000000) == 1,
+      "mix adds the source onto what was there");
+    # xyz
+    var ex = dhvani_ambi_enc_new(2);
+    var exu = zv(3);
+    dh_ambi_unit(2.0, f64_neg(0.3), dh_vec_data(exu));
+    dhvani_ambi_enc_set_xyz(ex, f64_mul(5.0, vec_get(exu, 0)), f64_mul(5.0, vec_get(exu, 1)),
+      f64_mul(5.0, vec_get(exu, 2)));
+    var exd = dhvani_buffer_silence(9, 4, 48000);
+    dhvani_ambi_enc_process(ex, esrc, exd);
+    var exg = zv(9);
+    dhvani_ambi_sh(2, 2.0, f64_neg(0.3), exg);
+    assert(f64_le(maxdiff(dhvani_buffer_samples(exd), exg, 9), 0x3CD0000000000000) == 1,
+      "set_xyz aims as set_dir does");
+    # NaN samples stay in their frame
+    var enan = zv(2);
+    vec_set(enan, 0, DH_NAN);
+    vec_set(enan, 1, 1.0);
+    var enb = dhvani_buffer_silence(9, 2, 48000);
+    dhvani_ambi_enc_process(ex, dhvani_buffer_from_interleaved(enan, 1, 48000), enb);
+    assert_eq(dh_is_nan(vec_get(dhvani_buffer_samples(enb), 4)), 1, "a NaN sample: its frame is NaN");
+    assert_eq(f64_eq(vec_get(dhvani_buffer_samples(enb), 9 + 4), vec_get(exg, 4)), 1, "the next frame is clean");
+    # refusals
+    assert_eq(dhvani_ambi_enc_new(8), 0, "new: order 8");
+    assert_eq(dhvani_ambi_enc_set_dir(en, DH_NAN, 0), DHVANI_ERR_INVALID_PARAMETER, "set_dir: NaN");
+    assert_eq(dhvani_ambi_enc_set_dir(en, 0, DH_POS_INF), DHVANI_ERR_INVALID_PARAMETER, "set_dir: infinite");
+    assert_eq(dhvani_ambi_enc_set_dir(0, 0, 0), DHVANI_ERR_INVALID_PARAMETER, "set_dir: null");
+    assert_eq(dhvani_ambi_enc_set_xyz(en, 0, 0, 0), DHVANI_ERR_INVALID_PARAMETER, "set_xyz: zero");
+    assert_eq(dhvani_ambi_enc_set_xyz(en, DH_NAN, 0, 1.0), DHVANI_ERR_INVALID_PARAMETER, "set_xyz: NaN");
+    assert_eq(dhvani_ambi_enc_set_xyz(0, 1.0, 0, 0), DHVANI_ERR_INVALID_PARAMETER, "set_xyz: null");
+    dhvani_ambi_enc_process(en, ecs, edst);
+    assert_eq(f64_eq(vec_get(dhvani_buffer_samples(edst), 3), vec_get(eg2, 3)), 1,
+      "after the refused settings the encoder holds its last good direction (no ramp)");
+    var est = dhvani_buffer_silence(2, 4, 48000);
+    assert_eq(dhvani_ambi_enc_process(en, est, edst), 0 - 1, "a stereo src");
+    assert_eq(dhvani_ambi_enc_process(en, ecs, dhvani_buffer_silence(9, 4, 48000)), 0 - 1,
+      "a 9-channel dst for order 3");
+    assert_eq(dhvani_ambi_enc_process(en, ecs, dhvani_buffer_silence(16, 5, 48000)), 0 - 1, "frames differ");
+    assert_eq(dhvani_ambi_enc_process(0, ecs, edst), 0 - 1, "null encoder");
+    assert_eq(dhvani_ambi_enc_process(en, 0, edst), 0 - 1, "null src");
+    assert_eq(dhvani_ambi_enc_mix(en, ecs, 0), 0 - 1, "mix: null dst");
+    assert_eq(dhvani_ambi_enc_reset(0), 0 - 1, "reset: null");
+    # 0 frames do not use up a ramp
+    var ez = dhvani_ambi_enc_new(1);
+    dhvani_ambi_enc_process(ez, dhvani_buffer_from_interleaved(zv(1), 1, 48000), dhvani_buffer_silence(4, 1, 48000));
+    dhvani_ambi_enc_set_dir(ez, f64_div(F64_PI, 2.0), 0);
+    var ez0 = dhvani_buffer_from_interleaved(zv(0), 1, 48000);
+    assert_eq(dhvani_ambi_enc_process(ez, ez0, dhvani_buffer_silence(4, 0, 48000)), 0,
+      "0 frames: 0");
+    var ezd = dhvani_buffer_silence(4, 2, 48000);
+    var ezs = zv(2);
+    vec_set(ezs, 0, 1.0);
+    vec_set(ezs, 1, 1.0);
+    dhvani_ambi_enc_process(ez, dhvani_buffer_from_interleaved(ezs, 1, 48000), ezd);
+    assert(near(vec_get(dhvani_buffer_samples(ezd), 1), 0.5, 0x3CB0000000000000) == 1,
+      "the ramp from front to left still runs after a 0-frame block: Y = 1/2 at frame 0 of 2");
+    var ere = dhvani_ambi_enc_new(1);
+    dhvani_ambi_enc_process(ere, dhvani_buffer_from_interleaved(zv(1), 1, 48000), dhvani_buffer_silence(4, 1, 48000));
+    dhvani_ambi_enc_set_dir(ere, f64_div(F64_PI, 2.0), 0);
+    dhvani_ambi_enc_reset(ere);
+    var ered = dhvani_buffer_silence(4, 2, 48000);
+    dhvani_ambi_enc_process(ere, dhvani_buffer_from_interleaved(ezs, 1, 48000), ered);
+    assert(near(vec_get(dhvani_buffer_samples(ered), 1), 1.0, 0x3CB0000000000000) == 1,
+      "reset: the block starts on the target");
+    return 0;
+}
+
+# ---- decoder weights ----
+# the weights group, as a function so its names stay local
+fn g_weights() {
+    assert_eq(dhvani_ambi_weight(3, DH_AMBI_BASIC, 2), 1.0, "basic: 1");
+    assert(near(dhvani_ambi_weight(1, DH_AMBI_MAX_RE, 1), f64_div(1.0, f64_sqrt(3.0)), 0x3CB0000000000000) == 1,
+      "max-rE order 1: 1/sqrt(3) (the zero of P_2)");
+    assert(near(dhvani_ambi_weight(2, DH_AMBI_MAX_RE, 1), f64_sqrt(0.6), 0x3CB0000000000000) == 1,
+      "order 2: a1 = sqrt(3/5)");
+    assert(near(dhvani_ambi_weight(2, DH_AMBI_MAX_RE, 2), 0.4, 0x3CC0000000000000) == 1, "order 2: a2 = 0.4");
+    assert(near(dhvani_ambi_weight(3, DH_AMBI_MAX_RE, 1), 0.8611363115940526, 0x3CD0000000000000) == 1,
+      "order 3: a1 = 0.8611363115940526 (the 4-point Gauss-Legendre node)");
+    var wre = 1;
+    var wbig = 1;
+    var wpn = 1;
+    var wap = 1;
+    var wn = 0;
+    while (wn <= 7) {
+        var r = dhvani_ambi_weight(wn, DH_AMBI_MAX_RE, 1);
+        if (wn == 0) { r = 0; }
+        if (wn > 0) {
+            if (near(leg(wn + 1, r), 0, 0x3D10000000000000) == 0) { wre = 0; }
+            var xs = 1;
+            while (xs <= 20) {
+                var xx = f64_add(r, f64_mul(f64_sub(1.0, r), f64_div(f64_from(xs), 20.0)));
+                if (f64_gt(leg(wn + 1, xx), 0) == 0) { wbig = 0; }
+                xs = xs + 1;
+            }
+            var ap = f64_cos(f64_div(2.4062, f64_add(f64_from(wn), 1.51)));
+            if (near(r, ap, 0.01) == 0) { wap = 0; }
+            var wk = 2;
+            while (wk <= wn) {
+                if (near(dhvani_ambi_weight(wn, DH_AMBI_MAX_RE, wk), leg(wk, r), 0x3CE0000000000000) == 0) { wpn = 0; }
+                wk = wk + 1;
+            }
+        }
+        wn = wn + 1;
+    }
+    assert_eq(wre, 1, "orders 1 .. 7: a1 = r_E is a zero of P_(N+1) within 1.4e-14");
+    assert_eq(wbig, 1, "the largest: P_(N+1) > 0 on (r_E, 1]");
+    assert_eq(wpn, 1, "and a_n = P_n(r_E) (two recurrences, within 1.8e-15)");
+    assert_eq(wap, 1, "and within 0.01 of the book's cos(137.9 deg / (N + 1.51))");
+    assert(near(dhvani_ambi_weight(1, DH_AMBI_IN_PHASE, 1), f64_div(1.0, 3.0), 0x3CA0000000000000) == 1,
+      "in-phase order 1: 1/3");
+    assert(near(dhvani_ambi_weight(3, DH_AMBI_IN_PHASE, 3), f64_div(1.0, 35.0), 0x3CA0000000000000) == 1,
+      "order 3: a3 = 1/35");
+    var wip = 1;
+    wn = 1;
+    while (wn <= 7) {
+        var top = 0;
+        var n = 0;
+        while (n <= wn) {
+            top = f64_add(top, f64_mul(f64_from(2 * n + 1), dhvani_ambi_weight(wn, DH_AMBI_IN_PHASE, n)));
+            n = n + 1;
+        }
+        var ci = 0;
+        while (ci <= 20) {
+            var c = f64_sub(f64_div(f64_from(ci), 10.0), 1.0);
+            var pat = 0;
+            n = 0;
+            while (n <= wn) {
+                var wt = f64_mul(f64_from(2 * n + 1), dhvani_ambi_weight(wn, DH_AMBI_IN_PHASE, n));
+                pat = f64_add(pat, f64_mul(wt, leg(n, c)));
+                n = n + 1;
+            }
+            var want = 1.0;
+            var h = f64_mul(0.5, f64_add(1.0, c));
+            var q = 0;
+            while (q < wn) {
+                want = f64_mul(want, h);
+                q = q + 1;
+            }
+            if (near(f64_div(pat, top), want, 0x3D10000000000000) == 0) { wip = 0; }
+            ci = ci + 1;
+        }
+        wn = wn + 1;
+    }
+    assert_eq(wip, 1, "in-phase, orders 1 .. 7: the pattern is ((1 + cos g) / 2)^N (no rear lobes)");
+    assert_eq(dh_is_nan(dhvani_ambi_weight(8, DH_AMBI_BASIC, 0)), 1, "order 8: NaN");
+    assert_eq(dh_is_nan(dhvani_ambi_weight(2, DH_AMBI_BASIC, 3)), 1, "n > N: NaN");
+    assert_eq(dh_is_nan(dhvani_ambi_weight(2, DH_AMBI_BASIC, 0 - 1)), 1, "n < 0: NaN");
+    assert_eq(dh_is_nan(dhvani_ambi_weight(2, 3, 0)), 1, "weighting 3: NaN");
+    assert_eq(dhvani_ambi_weight(0, DH_AMBI_MAX_RE, 0), 1.0, "order 0 max-rE: a0 = 1");
+    return 0;
+}
+
+# ---- decoder ----
+# the decoder group, as a function so its names stay local
+fn g_decoder() {
+    var rd = zv(3);
+    # stereo cardioids: speakers at +-90, in-phase, order 1 -> L = (W + Y) / 2, R = (W - Y) / 2
+    var saz = zv(2);
+    vec_set(saz, 0, f64_div(F64_PI, 2.0));
+    vec_set(saz, 1, f64_neg(f64_div(F64_PI, 2.0)));
+    var sel = zv(2);
+    var sdec = dhvani_ambi_dec_new(1, saz, sel, DH_AMBI_IN_PHASE);
+    assert(sdec != 0, "a stereo decoder");
+    assert(near(dhvani_ambi_dec_gain(sdec, 0, 0), 0.5, 0x3CB0000000000000) == 1, "L from W: 1/2");
+    assert(near(dhvani_ambi_dec_gain(sdec, 0, 1), 0.5, 0x3CB0000000000000) == 1, "L from Y: 1/2");
+    assert(near(dhvani_ambi_dec_gain(sdec, 1, 1), f64_neg(0.5), 0x3CB0000000000000) == 1, "R from Y: -1/2");
+    assert(near(dhvani_ambi_dec_gain(sdec, 0, 3), 0, 0x3CB0000000000000) == 1, "L from X: 0");
+    assert(near(dhvani_ambi_dec_gain(sdec, 0, 2), 0, 0x3CB0000000000000) == 1, "L from Z: 0");
+    # t-designs: the octahedron (3-design) at order 1, the icosahedron (5-design) at order 2
+    var oct = oct_pts();
+    var ico = ico_pts();
+    var tdok = 1;
+    var tdre = 1;
+    var tde = 1;
+    var tdset = 0;
+    while (tdset < 2) {
+        var pts = oct;
+        var np = 6;
+        var ord = 1;
+        if (tdset == 1) {
+            pts = ico;
+            np = 12;
+            ord = 2;
+        }
+        var tdec = dhvani_ambi_dec_new(ord, angles(pts, np, 0), angles(pts, np, 1), DH_AMBI_MAX_RE);
+        var tk = dhvani_ambi_channels(ord);
+        var rE = dhvani_ambi_weight(ord, DH_AMBI_MAX_RE, 1);
+        var ewant = 0;
+        var n = 0;
+        while (n <= ord) {
+            var an = dhvani_ambi_weight(ord, DH_AMBI_MAX_RE, n);
+            ewant = f64_add(ewant, f64_mul(f64_from(2 * n + 1), f64_mul(an, an)));
+            n = n + 1;
+        }
+        ewant = f64_div(ewant, f64_from(np));
+        var tr = 0;
+        while (tr < 20) {
+            rdir(rd);
+            var src = frame_buf(shv(ord, rd), tk);
+            var out = dhvani_buffer_silence(np, 1, 48000);
+            dhvani_ambi_dec_process(tdec, src, out);
+            var gs = 0;
+            var e = 0;
+            var rv = zv(3);
+            var sp = 0;
+            while (sp < np) {
+                var g = vec_get(dhvani_buffer_samples(out), sp);
+                gs = f64_add(gs, g);
+                e = f64_add(e, f64_mul(g, g));
+                var pv = vec_get(pts, sp);
+                var pl = f64_sqrt(dot3(pv, pv));
+                var q = 0;
+                while (q < 3) {
+                    vec_set(rv, q, f64_add(vec_get(rv, q), f64_mul(f64_mul(g, g), f64_div(vec_get(pv, q), pl))));
+                    q = q + 1;
+                }
+                sp = sp + 1;
+            }
+            if (near(gs, 1.0, 0x3D10000000000000) == 0) { tdok = 0; }
+            if (near(e, ewant, 0x3D10000000000000) == 0) { tde = 0; }
+            var q2 = 0;
+            while (q2 < 3) {
+                var rq = f64_div(vec_get(rv, q2), e);
+                if (near(rq, f64_mul(rE, vec_get(rd, q2)), 0x3D10000000000000) == 0) { tdre = 0; }
+                q2 = q2 + 1;
+            }
+            tr = tr + 1;
+        }
+        tdset = tdset + 1;
+    }
+    assert_eq(tdok, 1, "octahedron (order 1) and icosahedron (order 2), max-rE: a source's gains sum to 1");
+    assert_eq(tde, 1, "its energy is (1/L) sum (2n + 1) a_n^2 from every direction");
+    assert_eq(tdre, 1, "and its energy vector points at it with the length r_E");
+    # process = the matrix, and refusals
+    var dd = dhvani_ambi_dec_new(2, angles(ico, 12, 0), angles(ico, 12, 1), DH_AMBI_BASIC);
+    var dsv = zv(9 * 3);
+    var dsi = 0;
+    while (dsi < 27) {
+        vec_set(dsv, dsi, f64_sub(urand(), 0.5));
+        dsi = dsi + 1;
+    }
+    var dsrc = dhvani_buffer_from_interleaved(dsv, 9, 48000);
+    var ddst = dhvani_buffer_silence(12, 3, 48000);
+    assert_eq(dhvani_ambi_dec_process(dd, dsrc, ddst), 3, "decode 3 frames");
+    var dmok = 1;
+    var dfr = 0;
+    while (dfr < 3) {
+        var ds = 0;
+        while (ds < 12) {
+            var acc = 0;
+            var dc = 0;
+            while (dc < 9) {
+                acc = f64_add(acc, f64_mul(dhvani_ambi_dec_gain(dd, ds, dc), vec_get(dsv, dfr * 9 + dc)));
+                dc = dc + 1;
+            }
+            if (f64_eq(acc, vec_get(dhvani_buffer_samples(ddst), dfr * 12 + ds)) == 0) { dmok = 0; }
+            ds = ds + 1;
+        }
+        dfr = dfr + 1;
+    }
+    assert_eq(dmok, 1, "each output sample is its row of gains times the frame");
+    assert_eq(dhvani_ambi_dec_process(dd, dsrc, dhvani_buffer_silence(11, 3, 48000)), 0 - 1, "dst of 11 channels");
+    assert_eq(dhvani_ambi_dec_process(dd, dsrc, dhvani_buffer_silence(12, 2, 48000)), 0 - 1, "dst frames differ");
+    assert_eq(dhvani_ambi_dec_process(dd, dhvani_buffer_silence(4, 3, 48000), ddst), 0 - 1, "src of 4 channels");
+    assert_eq(dhvani_ambi_dec_process(0, dsrc, ddst), 0 - 1, "null decoder");
+    assert_eq(dh_is_nan(dhvani_ambi_dec_gain(dd, 12, 0)), 1, "gain: speaker 12 of 12: NaN");
+    assert_eq(dh_is_nan(dhvani_ambi_dec_gain(dd, 0, 9)), 1, "gain: channel 9 of 9: NaN");
+    assert_eq(dh_is_nan(dhvani_ambi_dec_gain(dd, 0 - 1, 0)), 1, "gain: speaker -1: NaN");
+    assert_eq(dh_is_nan(dhvani_ambi_dec_gain(dd, 0, 0 - 1)), 1, "gain: channel -1: NaN");
+    assert_eq(dh_is_nan(dhvani_ambi_dec_gain(0, 0, 0)), 1, "gain: null: NaN");
+    assert_eq(dhvani_ambi_dec_new(8, saz, sel, 0), 0, "new: order 8");
+    assert_eq(dhvani_ambi_dec_new(1, zv(0), zv(0), 0), 0, "new: no speakers");
+    assert_eq(dhvani_ambi_dec_new(1, zv(65), zv(65), 0), 0, "new: 65 speakers");
+    assert(dhvani_ambi_dec_new(1, zv(64), zv(64), 0) != 0, "new: 64 speakers taken");
+    assert_eq(dhvani_ambi_dec_new(1, saz, zv(3), 0), 0, "new: 2 azimuths, 3 elevations");
+    assert_eq(dhvani_ambi_dec_new(1, saz, sel, 3), 0, "new: weighting 3");
+    assert_eq(dhvani_ambi_dec_new(1, 0, sel, 0), 0, "new: null azimuths");
+    assert_eq(dhvani_ambi_dec_new(1, saz, 0, 0), 0, "new: null elevations");
+    var snan = zv(2);
+    vec_set(snan, 1, DH_NAN);
+    assert_eq(dhvani_ambi_dec_new(1, snan, sel, 0), 0, "new: a NaN azimuth");
+    assert_eq(dhvani_ambi_dec_new(1, saz, snan, 0), 0, "new: a NaN elevation");
+    return 0;
+}
+
+# ---- normalization and FuMa ----
+# the conversions group, as a function so its names stay local
+fn g_conversions() {
+    var rf = v3(1.0, 0, 0);
+    var rd = zv(3);
+    rdir(rd);
+    var nb = frame_buf(shv(3, rd), 16);
+    var nbefore = zv(16);
+    var ni = 0;
+    while (ni < 16) {
+        vec_set(nbefore, ni, vec_get(dhvani_buffer_samples(nb), ni));
+        ni = ni + 1;
+    }
+    assert_eq(dhvani_ambi_sn3d_to_n3d(nb), 0, "SN3D -> N3D");
+    var nok = 1;
+    ni = 0;
+    while (ni < 16) {
+        var nw = f64_mul(vec_get(nbefore, ni), f64_sqrt(f64_from(2 * dhvani_ambi_acn_order(ni) + 1)));
+        if (near(vec_get(dhvani_buffer_samples(nb), ni), nw, 0x3CB0000000000000) == 0) { nok = 0; }
+        ni = ni + 1;
+    }
+    assert_eq(nok, 1, "each channel times sqrt(2n + 1)");
+    assert_eq(dhvani_ambi_n3d_to_sn3d(nb), 0, "N3D -> SN3D");
+    assert(f64_le(maxdiff(dhvani_buffer_samples(nb), nbefore, 16), 0x3CB0000000000000) == 1, "and back");
+    var n3 = zv(9 * 3);
+    var n3i = 0;
+    while (n3i < 27) {
+        vec_set(n3, n3i, 1.0);
+        n3i = n3i + 1;
+    }
+    dhvani_ambi_sn3d_to_n3d(dhvani_buffer_from_interleaved(n3, 9, 48000));
+    var n3ok = 1;
+    n3i = 0;
+    while (n3i < 27) {
+        var n3w = f64_sqrt(f64_from(2 * dhvani_ambi_acn_order(n3i % 9) + 1));
+        if (near(vec_get(n3, n3i), n3w, 0x3CB0000000000000) == 0) { n3ok = 0; }
+        n3i = n3i + 1;
+    }
+    assert_eq(n3ok, 1, "3 frames of order 2: every frame's channel c scaled by sqrt(2n + 1)");
+    assert_eq(dhvani_ambi_sn3d_to_n3d(dhvani_buffer_silence(5, 2, 48000)), 0 - 1, "5 channels: no layout");
+    assert_eq(dhvani_ambi_n3d_to_sn3d(0), 0 - 1, "null");
+    var fb = frame_buf(shv(1, rf), 4);
+    assert_eq(dhvani_ambi_ambix_to_fuma(fb), 0, "AmbiX -> FuMa");
+    assert(near(vec_get(dhvani_buffer_samples(fb), 0), f64_div(1.0, f64_sqrt(2.0)), 0x3CA0000000000000) == 1,
+      "a source in front: FuMa W = 1/sqrt(2)");
+    assert(near(vec_get(dhvani_buffer_samples(fb), 1), 1.0, 0x3CA0000000000000) == 1, "FuMa X (channel 1) = 1");
+    var fv = zv(4);
+    vec_set(fv, 0, 0.1); vec_set(fv, 1, 0.2); vec_set(fv, 2, 0.3); vec_set(fv, 3, 0.4);
+    var fbb = dhvani_buffer_from_interleaved(fv, 4, 48000);
+    dhvani_ambi_fuma_to_ambix(fbb);
+    assert(near(vec_get(fv, 0), f64_mul(0.1, f64_sqrt(2.0)), 0x3CA0000000000000) == 1,
+      "FuMa W X Y Z -> AmbiX: W x sqrt 2");
+    assert_eq(vec_get(fv, 1), 0.3, "AmbiX Y = FuMa Y");
+    assert_eq(vec_get(fv, 2), 0.4, "AmbiX Z = FuMa Z");
+    assert_eq(vec_get(fv, 3), 0.2, "AmbiX X = FuMa X");
+    dhvani_ambi_ambix_to_fuma(fbb);
+    assert(near(vec_get(fv, 0), 0.1, 0x3C90000000000000) == 1, "and back");
+    assert_eq(vec_get(fv, 1), 0.2, "X back in channel 1");
+    assert_eq(dhvani_ambi_fuma_to_ambix(dhvani_buffer_silence(9, 1, 48000)), 0 - 1, "FuMa: 9 channels refused");
+    assert_eq(dhvani_ambi_ambix_to_fuma(0), 0 - 1, "FuMa: null");
+    return 0;
+}
+
+# ---- alloc_free ----
+# the alloc_free group, as a function so its names stay local
+fn g_alloc_free() {
+    var ico = ico_pts();
+    var ae = dhvani_ambi_enc_new(3);
+    var ar = dhvani_ambi_rot_new(3);
+    var ad = dhvani_ambi_dec_new(2, angles(ico, 12, 0), angles(ico, 12, 1), DH_AMBI_MAX_RE);
+    var asrc = dhvani_buffer_silence(1, 512, 48000);
+    var abus = dhvani_buffer_silence(16, 512, 48000);
+    var ab9 = dhvani_buffer_silence(9, 512, 48000);
+    var aout = dhvani_buffer_silence(12, 512, 48000);
+    var ash = zv(64);
+    var a0 = alloc_used();
+    dhvani_ambi_enc_set_dir(ae, 0.3, 0.1);
+    dhvani_ambi_enc_process(ae, asrc, abus);
+    dhvani_ambi_enc_set_xyz(ae, 1.0, 2.0, 3.0);
+    dhvani_ambi_enc_mix(ae, asrc, abus);
+    dhvani_ambi_rot_set_ypr(ar, 0.1, 0.2, 0.3);
+    dhvani_ambi_rot_process(ar, abus);
+    dhvani_ambi_rot_set_head(ar, 0.2, 0.1, 0);
+    dhvani_ambi_rot_process(ar, abus);
+    dhvani_ambi_dec_process(ad, ab9, aout);
+    dhvani_ambi_sh(7, 0.1, 0.2, ash);
+    dhvani_ambi_sh_xyz(7, 1.0, 0, 0, ash);
+    dhvani_ambi_sn3d_to_n3d(abus);
+    assert_eq(alloc_used() - a0, 0, "set, encode, mix, rotate (ramped), decode, sh and convert 512 frames: 0 bytes");
+    return 0;
+}
+
+test_group("layout");
+g_layout();
+test_group("closed_forms");
+g_closed_forms();
+test_group("addition_theorem");
+g_addition_theorem();
+test_group("orthogonality");
+g_orthogonality();
+test_group("sh_forms");
+g_sh_forms();
+test_group("rotation");
+g_rotation();
+test_group("rotation_ramp");
+g_rotation_ramp();
+test_group("rotation_refusals");
+g_rotation_refusals();
+test_group("encoder");
+g_encoder();
+test_group("weights");
+g_weights();
+test_group("decoder");
+g_decoder();
+test_group("conversions");
+g_conversions();
+test_group("alloc_free");
+g_alloc_free();
+
+var rc = assert_summary();
+syscall(60, rc);

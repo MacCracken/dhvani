@@ -51,6 +51,7 @@ modules = [
     "src/waveform.cyr",
     "src/zcr.cyr",
     "src/pan.cyr",
+    "src/ambisonics.cyr",       # 2.11.1: AmbiX (ACN / SN3D) layouts, encode, rotate, decode (buffer)
     "src/svf.cyr",
     "src/biquad.cyr",
     "src/routing.cyr",

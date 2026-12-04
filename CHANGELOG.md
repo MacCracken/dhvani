@@ -7,6 +7,84 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.11.1] — Ambisonic channel layouts: AmbiX at orders 0–7, encode, rotate, decode
+
+Ambisonics in the AmbiX layout (ADR 022), for game audio: ACN channel order with SN3D
+normalization, at orders 0–7. The roadmap asked for first-order encode, decode and rotation
+"with higher orders on the same layout". All three are general in the order by construction,
+and each has an exact identity to test at every order, so they ship for orders 0–7. No
+dependency or toolchain change (cyrius 6.7.18).
+
+**83 suites, 6,699 assertions, all green headless** (2.11.0: 82 / 6,502). New:
+`tests/ambisonics.tcyr` (192); `tests/acoustics.tcyr` +3, `tests/bundle.tcyr` +2. `cyrius audit`
+passes whole: fmt, lint, docs, tests and benches.
+
+### Added — `src/ambisonics.cyr` (ADR 022)
+
+- **Layout:**
+  - `dhvani_ambi_channels(order)`, `_order(channels)`, `_acn(n, m)` and `_acn_order(acn)`;
+  - in place: `dhvani_ambi_sn3d_to_n3d` / `_n3d_to_sn3d` (× √(2n + 1)) and first-order
+    `dhvani_ambi_fuma_to_ambix` / `_ambix_to_fuma`.
+  - Frame: x front, y left, z up. Azimuth is left-positive and elevation up-positive, in
+    radians.
+- **Spherical harmonics:** `dhvani_ambi_sh(order, az, el, dst)` and `_sh_xyz(order, x, y, z,
+  dst)`. They take no trigonometry and are exact at the poles.
+- **Encoder:** `dhvani_ambi_enc_new(order)`, `_set_dir`, `_set_xyz`, `_reset`, `_process`
+  (overwrite) and `_mix` (add, for a shared bus). A move ramps the gains linearly across the
+  next block, exact at its end, so a moving source does not click.
+- **Rotator:** `dhvani_ambi_rot_new(order)`, `_set_matrix`, `_set_ypr`, `_set_head`, `_reset`
+  and `_process` (in place).
+  - Higher bands come from the Ivanic–Ruedenberg recursion.
+  - `_set_matrix` refuses a matrix that is not a rotation within 1e-6, a reflection among
+    them.
+  - `_set_head` compensates a listener's head orientation.
+  - A change crossfades the matrix across the next block.
+- **Decoder:** `dhvani_ambi_dec_new(order, az, el, weighting)`, `_process` and `_gain`.
+  - It is the sampling decoder for up to 64 loudspeakers.
+  - Weightings: `DH_AMBI_BASIC`, `DH_AMBI_MAX_RE` (a_n = P_n(r_E), r_E the largest zero of
+    P_(N+1)) and `DH_AMBI_IN_PHASE`. `dhvani_ambi_weight` exposes the weights.
+- Setters refuse non-finite angles, zero vectors and non-rotations, and change nothing. Process
+  calls check their buffers' shapes and allocate nothing. The processors hold no signal state.
+- **In the bundle:** `[lib].modules` lists `src/ambisonics.cyr` after `src/pan.cyr`.
+  `tests/bundle.tcyr` encodes the front.
+
+### Tests
+
+- **`tests/ambisonics.tcyr`** (192 assertions, 13 groups). The oracles are identities, with
+  the Legendre, Gauss-Legendre and rotation code on the test side:
+  - the addition theorem at orders 0–7;
+  - exact quadrature orthogonality of all 64 × 64 pairs;
+  - the AmbiX closed forms to order 3, and hand values;
+  - rotate(Y(d)) = Y(R·d) for 12 random rotations at every order;
+  - the in-phase pattern ((1 + cos γ)/2)^N;
+  - max-rE's r_E as the largest zero of P_(N+1);
+  - on the octahedron and the icosahedron: gains that sum to 1, constant energy, and an
+    energy vector of length r_E;
+  - the ramps, the conversions, refusals and alloc-free calls.
+- **`tests/acoustics.tcyr`** +3: goonj's `spherical_harmonics(3)` equals `dhvani_ambi_sh(3)`.
+  goonj's B-Format through `dhvani_acoustics_decode_bformat_stereo` equals twice the in-phase
+  stereo decode.
+- **`tests/bundle.tcyr`** +2.
+- **Mutation check:** 120 mutants, 115 caught on the first run (ADR 022). Of the 5
+  survivors: one test gap, now closed (the rescale's frame stride, now tested over three
+  frames); two pieces of dead code, now removed (band 0's stored 1.0 and a redundant
+  finiteness loop); and two equivalent.
+
+### Benchmarks
+
+- Three new `bench_dsp.bcyr` rows, per 512-frame block:
+  - a moving source encoded at order 3, about 50 µs;
+  - an order-3 bus rotated for a turning head, about 440 µs;
+  - order 2 decoded to 12 loudspeakers, about 220 µs.
+
+  That is 0.5%, 4.1% and 2.1% of real time at 48 kHz (`BENCHMARKS.md`).
+
+### Not done (demand-gated; roadmap)
+
+- AllRAD and energy-preserving decoders for uneven layouts, binaural decoding, mixed-order and
+  2D layouts, FuMa above first order, mirroring and zoom, and a slerped rotation for large
+  jumps within a block.
+
 ## [2.11.0] — DSD over PCM (DoP): pack, unpack, detect, idle, and the device write
 
 DSD for DACs that take it as DoP (ADR 021), from the DoP open standard v1.1. This is the

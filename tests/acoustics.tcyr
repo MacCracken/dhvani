@@ -12,6 +12,7 @@ include "lib/goonj.cyr"
 include "src/error.cyr"
 include "src/simd.cyr"
 include "src/buffer.cyr"
+include "src/ambisonics.cyr"
 include "src/fft.cyr"
 include "src/analysis.cyr"
 include "src/convolution.cyr"
@@ -293,6 +294,61 @@ var ir12 = impulse_response_new(const_vec(4, 0.5), 0 - 1, 0.1);
 assert_eq(dhvani_acoustics_export_ir_wav(ir12), 0,
   "export_ir_wav(negative sample rate) -> 0 (was a negative goonj code)");
 assert_eq(dhvani_acoustics_generate_ir(1.0, 1.0, 1.0, 1.5, 1.0, 1.0, 0, cfg(10, 0.05)), 0, "generate_ir(room 0) -> 0");
+
+# ---- goonj_cross_check (2.11.1) ----
+# goonj's ambisonics (a port of its rust-old, from the AmbiX paper's closed forms) against
+# dhvani's own ACN / SN3D module: two implementations, one convention.
+test_group("goonj_cross_check");
+var gx_ok = 1;
+var gx_v = dh_vec_zeros(16);
+var gx_i = 0;
+while (gx_i < 30) {
+    var gx_th = f64_mul(F64_PI, f64_div(f64_add(f64_from(gx_i * 7 % 30), 0.5), 30.0));
+    var gx_ph = f64_mul(F64_PI, f64_sub(f64_div(f64_from(gx_i * 11 % 30), 15.0), 1.0));
+    var gx_g = spherical_harmonics(3, gx_th, gx_ph);
+    dhvani_ambi_sh(3, gx_ph, f64_sub(f64_div(F64_PI, 2.0), gx_th), gx_v);
+    var gx_c = 0;
+    while (gx_c < 16) {
+        var gx_e = f64_abs(f64_sub(load64(gx_g + gx_c * 8), vec_get(gx_v, gx_c)));
+        if (f64_le(gx_e, 0x3D10000000000000) == 0) { gx_ok = 0; }
+        gx_c = gx_c + 1;
+    }
+    gx_i = gx_i + 1;
+}
+assert_eq(gx_ok, 1, "30 directions: goonj's spherical_harmonics(3) = dhvani_ambi_sh(3) within 1.4e-14");
+# goonj's B-Format IR (W X Y Z) through dhvani's stereo decode = twice the AmbiX in-phase decoder
+# at +-90 degrees (cardioids L = (W + Y) / 2, R = (W - Y) / 2)
+var gx_ir = new_bformat_ir(8, 48000);
+encode_bformat(0.7, hvec3_new(0.48, 0.6, 0.64), 3, gx_ir);
+var gx_st = dhvani_acoustics_decode_bformat_stereo(gx_ir);
+var gx_ab = dhvani_buffer_silence(4, 8, 48000);
+var gx_f = 0;
+while (gx_f < 8) {
+    var gx_s = dhvani_buffer_samples(gx_ab);
+    vec_set(gx_s, gx_f * 4, vec_get(BFormatIr_w(gx_ir), gx_f));
+    vec_set(gx_s, gx_f * 4 + 1, vec_get(BFormatIr_y(gx_ir), gx_f));
+    vec_set(gx_s, gx_f * 4 + 2, vec_get(BFormatIr_z(gx_ir), gx_f));
+    vec_set(gx_s, gx_f * 4 + 3, vec_get(BFormatIr_x(gx_ir), gx_f));
+    gx_f = gx_f + 1;
+}
+var gx_az = dh_vec_zeros(2);
+vec_set(gx_az, 0, f64_div(F64_PI, 2.0));
+vec_set(gx_az, 1, f64_neg(f64_div(F64_PI, 2.0)));
+var gx_dec = dhvani_ambi_dec_new(1, gx_az, dh_vec_zeros(2), DH_AMBI_IN_PHASE);
+var gx_out = dhvani_buffer_silence(2, 8, 48000);
+dhvani_ambi_dec_process(gx_dec, gx_ab, gx_out);
+var gx_same = 1;
+gx_f = 0;
+while (gx_f < 16) {
+    var gx_two = f64_mul(2.0, vec_get(dhvani_buffer_samples(gx_out), gx_f));
+    var gx_d = f64_sub(vec_get(dhvani_buffer_samples(gx_st), gx_f), gx_two);
+    if (f64_le(f64_abs(gx_d), 0x3CC0000000000000) == 0) { gx_same = 0; }
+    gx_f = gx_f + 1;
+}
+assert_eq(gx_same, 1,
+  "a reflection at frame 3: goonj B-Format -> dhvani_acoustics stereo = 2 x the AmbiX in-phase decode");
+assert(f64_gt(f64_abs(vec_get(dhvani_buffer_samples(gx_out), 6)), 0.1) == 1,
+  "(and the reflection is there: L at frame 3)");
 
 var rc = assert_summary();
 syscall(60, rc);

@@ -19,8 +19,9 @@
 # MTC and two MPE Mode 4 rows added in 2.9.1, the two UMP rows added in 2.9.2, the Mixed
 # Data Set and identity rows added in 2.9.3, the two MIDI-CI rows added in 2.9.4, and the two
 # channel-locked vocoder rows added in 2.10.0, the two transient vocoder rows added in
-# 2.10.1, the two formant-preserving vocoder rows added in 2.10.2, and the two DoP rows added
-# in 2.11.0: drop those to run the file on an older tree. Inputs
+# 2.10.1, the two formant-preserving vocoder rows added in 2.10.2, the two DoP rows added in
+# 2.11.0, and the three ambisonics rows added in 2.11.1: drop those to run the file on an older
+# tree. Inputs
 # are in-band sines so the in-place, repeated processing stays bounded. Links abaco +
 # the assembled bundle, as a consumer does.
 
@@ -105,6 +106,14 @@ var _dopp = 0;     # a DoP packer, stereo, S32_LE (2.11.0)
 var _dsrc = 0;     # 1 s of stereo DSD64: 352,800 bytes a channel, interleaved
 var _ddst = 0;     # its 176,400 DoP frames (1.4 MB)
 var _dback = 0;    # the DSD unpacked again
+var _aenc = 0;     # an order-3 ambisonic encoder (2.11.1)
+var _arot = 0;     # an order-3 rotator
+var _adec = 0;     # an order-2 decoder to the 12 icosahedron vertices, max-rE
+var _amono = 0;    # 512 mono frames (the encoder input)
+var _abus = 0;     # 512 frames of order 3 (16 channels)
+var _abus2 = 0;    # 512 frames of order 2 (9 channels)
+var _aspk = 0;     # 512 frames for 12 loudspeakers
+var _astep = 0;    # a counter that moves the source and the rotation every call
 var _hr768 = 0;    # 1 s mono at 768 kHz (a 1 kHz sine at 0.5)
 var _hr441 = 0;    # 1 s mono at 44.1 kHz (the same)
 var _rr48 = 0;     # streaming resampler 44.1 -> 48 kHz stereo GOOD, primed (2.8.0)
@@ -327,6 +336,21 @@ fn b_g7ai() { dhvani_convert_i16_to_alaw(_g7i, _g7c); return dhvani_convert_alaw
 fn b_dopp() { return dhvani_dop_pack(_dopp, _dsrc, 352800, _ddst, 176400 * 8); }
 # row: those frames unpacked to DSD bytes again, every marker checked
 fn b_dopu() { return dhvani_dop_unpack(_ddst, 176400, 2, DH_DOP_STD, 32, 4, _dback, 705600); }
+# row: a moving source encoded at order 3: 512 mono frames into 16 channels, the gains ramped
+# from the last block's direction (2.11.1)
+fn b_aenc() {
+    _astep = _astep + 1;
+    dhvani_ambi_enc_set_dir(_aenc, f64_mul(0.01, f64_from(_astep % 600)), 0.2);
+    return dhvani_ambi_enc_process(_aenc, _amono, _abus);
+}
+# row: a turning head at order 3: 512 frames of 16 channels rotated, the matrix ramped
+fn b_arot() {
+    _astep = _astep + 1;
+    dhvani_ambi_rot_set_head(_arot, f64_mul(0.01, f64_from(_astep % 600)), 0.1, 0);
+    return dhvani_ambi_rot_process(_arot, _abus);
+}
+# row: 512 frames of order 2 decoded to 12 loudspeakers
+fn b_adec() { return dhvani_ambi_dec_process(_adec, _abus2, _aspk); }
 # row: 1 s stereo 44.1 -> 48 kHz, multistage GOOD (compare `resample 1s st 48k`, the sinc path)
 fn b_rhq()  { return dhvani_resample_multistage(_st1s, 48000, DH_RESAMPLE_GOOD); }
 # row: 1 s mono 768 -> 44.1 kHz, multistage GOOD
@@ -537,6 +561,48 @@ fn main() {
         dsi = dsi + 1;
     }
     dhvani_dop_pack(_dopp, _dsrc, 352800, _ddst, 176400 * 8);
+    _aenc = dhvani_ambi_enc_new(3);
+    _arot = dhvani_ambi_rot_new(3);
+    var aaz = vec_new();
+    var ael = vec_new();
+    var aph = f64_div(f64_add(1.0, f64_sqrt(5.0)), 2.0);
+    var ai = 0;
+    while (ai < 12) {
+        var aa = 1.0;
+        if (ai % 2 == 1) { aa = f64_neg(1.0); }
+        var ab = aph;
+        if ((ai / 2) % 2 == 1) { ab = f64_neg(aph); }
+        var ax = 0;
+        var ay = aa;
+        var az = ab;
+        if (ai >= 4) {
+            ax = aa;
+            ay = ab;
+            az = 0;
+        }
+        if (ai >= 8) {
+            ax = ab;
+            ay = 0;
+            az = aa;
+        }
+        vec_push(aaz, f64_atan2(ay, ax));
+        vec_push(ael, f64_atan2(az, f64_sqrt(f64_add(f64_mul(ax, ax), f64_mul(ay, ay)))));
+        ai = ai + 1;
+    }
+    _adec = dhvani_ambi_dec_new(2, aaz, ael, DH_AMBI_MAX_RE);
+    _amono = dhvani_buffer_silence(1, 512, 48000);
+    ai = 0;
+    while (ai < 512) {
+        vec_set(dhvani_buffer_samples(_amono), ai, f64_mul(0.5, f64_sin(f64_mul(0.05, f64_from(ai)))));
+        ai = ai + 1;
+    }
+    _abus = dhvani_buffer_silence(16, 512, 48000);
+    _abus2 = dhvani_buffer_silence(9, 512, 48000);
+    _aspk = dhvani_buffer_silence(12, 512, 48000);
+    dhvani_ambi_enc_process(_aenc, _amono, _abus);
+    var aenc2 = dhvani_ambi_enc_new(2);
+    dhvani_ambi_enc_set_dir(aenc2, 0.7, 0.3);
+    dhvani_ambi_enc_process(aenc2, _amono, _abus2);
     var hrv = vec_new();
     var hri = 0;
     while (hri < 768000) {
@@ -655,6 +721,9 @@ fn main() {
     bench_block("g711 alaw i16 rt 4096", &b_g7ai, 2000);
     bench_block("dop pack 1s dsd64 st ", &b_dopp, 20);
     bench_block("dop unpack 1s dsd64 st", &b_dopu, 20);
+    bench_block("ambi enc o3 moving 512", &b_aenc, 2000);
+    bench_block("ambi rot o3 head 512 ", &b_arot, 2000);
+    bench_block("ambi dec o2 12 spk 512", &b_adec, 2000);
     bench_block("rs hq 1s st 48k      ", &b_rhq, 10);
     bench_block("rs hq 768k->44.1k 1s ", &b_rhqd, 10);
     bench_block("rs sinc 768k->44.1k 1s", &b_rsnd, 3);

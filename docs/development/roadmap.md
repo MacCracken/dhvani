@@ -3,7 +3,7 @@
 > Open work only, in release order. What shipped is in [`CHANGELOG.md`](../../CHANGELOG.md):
 > the 2.4.x through 2.10.x lines are done (2.7.0 – 2.7.2 paid the debt; 2.8.3 closed the
 > live path, 2.9.5 the MIDI line and 2.10.3 the vocoder line, each with its sweep), and
-> 2.11.0 (DSD over PCM) opened the formats line. Live
+> 2.11.0 (DSD over PCM) and 2.11.1 (ambisonic layouts) opened the formats line. Live
 > state is in
 > [`state.md`](state.md), per-module parity in
 > [`port-audit.md`](port-audit.md), and each module's decisions in
@@ -45,9 +45,6 @@
 
 ## 2.11.x — Formats and spatial audio
 
-- **2.11.1 — Ambisonic channel layouts,** for game audio. ACN order with SN3D
-  normalization. First-order encode, decode and rotation, with higher orders on the same
-  layout.
 - **2.11.2 — G.711 extras** (ADR 016). No consumer has asked for these yet:
   - Appendix I packet-loss concealment;
   - µ-law ↔ A-law transcoding by Tables 3 and 4;
@@ -76,6 +73,11 @@ says who would ask.
   into playback). It builds on 2.8.0, for a consumer that runs two clocks at once.
 - **8× oversampling and beyond** (ADR 018), for a stage whose harmonics 4× cannot hold.
 - **G.711.1 wideband** (ADR 016). It is a codec of its own, for a telephony consumer.
+- **Ambisonics extras** (ADR 022), for game audio (kiran):
+  - AllRAD or energy-preserving decoders for uneven layouts (5.1, 7.1, hemispheres);
+  - binaural decoding (an HRIR set, a convolution per virtual speaker);
+  - mixed-order and horizontal-only (2D) layouts, and FuMa above first order;
+  - mirroring and zoom effects, and a slerped rotation for large jumps within a block.
 - **DSD extras** (ADR 021), for a media player (jalwa):
   - native DSD output (ALSA `DSD_U8` / `DSD_U16` / `DSD_U32`), once vani has those format
     codes;

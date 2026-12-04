@@ -25,6 +25,7 @@ dhvani is the **audio processing core** — it owns the audio math so nobody els
 | **Analysis** | FFT spectrum, STFT, EBU R128 loudness, dynamics (true peak), chromagram, onset/beat/key detection |
 | **Synthesis** | Subtractive, FM, additive, wavetable, granular, physical modeling, drum, vocoder, sampler (via [naad](https://github.com/MacCracken/naad)/[nidhi](https://github.com/MacCracken/nidhi)) |
 | **Voice synthesis** | Glottal source, formant filtering, phoneme sequencing, prosody (via [svara](https://github.com/MacCracken/svara)) |
+| **Spatial audio** | Ambisonics in AmbiX (ACN / SN3D) at orders 0–7: encoding of moving sources, sound-field rotation (head tracking), sampling decoders (basic / max-rE / in-phase), SN3D ↔ N3D and FuMa conversion |
 | **Acoustics** | Room IR generation, convolution/FDN reverb, ambisonics decode, room presets (via [goonj](https://github.com/MacCracken/goonj)) |
 | **MIDI** | MIDI 1.0/2.0, voice management, clip operations, routing, translation |
 | **Transport clock** | Sample-accurate position, tempo/beats, PTS timestamps for A/V sync |

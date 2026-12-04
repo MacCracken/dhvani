@@ -1,0 +1,898 @@
+# ambisonics.cyr -- Ambisonic channel layouts: AmbiX (ACN order, SN3D normalization), with
+# encoding, rotation and decoding at orders 0 .. 7. New in 2.11.1; rust-old has no ambisonics of
+# its own (it re-exported goonj's IR types), so there is no oracle. The references:
+# - the AmbiX format: Nachbar, Zotter, Deleflie, Sontacchi, "ambiX -- A Suggested Ambisonics
+#   Format", Ambisonics Symposium 2011 (ACN, SN3D, no Condon-Shortley phase);
+# - Zotter and Frank, "Ambisonics", Springer 2019 (open access): the sampling decoder (eq. 4.36),
+#   max-rE weights (appendix A, eqs. A.46-A.47) and the rotation matrix of section 5.2.2;
+# - Ivanic and Ruedenberg, "Rotation Matrices for Real Spherical Harmonics. Direct Determination
+#   by Recursion", J. Phys. Chem. 100 (1996) 6342, with the corrections of 102 (1998) 9099.
+# goonj's closed forms (orders 0 .. 3) and Google's Resonance Audio rotator are cross-checks.
+# Design: docs/decisions/022-ambisonics.md.
+#
+# Frame: x front, y left, z up. Azimuth is counterclockwise from the front (left positive),
+# elevation up from the horizontal plane, both in radians. A signal of order N has (N + 1)^2
+# channels; channel ACN = n^2 + n + m holds the harmonic of order n (0 .. N) and degree m
+# (-n .. n):
+#   Y(n, m) = N(n, |m|) P(n, |m|)(sin el) cos(m az)      for m >= 0,
+#   Y(n, m) = N(n, |m|) P(n, |m|)(sin el) sin(|m| az)    for m < 0,
+#   N(n, m) = sqrt((2 - [m = 0]) (n - m)! / (n + m)!)    (SN3D),
+# P the associated Legendre function without the Condon-Shortley phase. So a source of unit
+# amplitude gives W = 1 and first-order channels (Y, Z, X) equal to its direction's cosines.
+#
+# Signals are AudioBuffers, interleaved, one channel per ACN. The processors are alloc-free and
+# hold no signal state: a NaN sample comes out where it went in and goes no further.
+
+var DH_AMBI_MAX_ORDER = 7;      # orders 0 .. 7: up to 64 channels
+var DH_AMBI_MAX_SPEAKERS = 64;  # loudspeakers a decoder takes
+var DH_AMBI_BASIC = 0;          # decoder weighting: none (a_n = 1)
+var DH_AMBI_MAX_RE = 1;         # max-rE: a_n = P_n(r_E), r_E the largest zero of P_(N+1)
+var DH_AMBI_IN_PHASE = 2;       # in-phase: no rear lobes, the pattern ((1 + cos g) / 2)^N
+var DH_AMBI_ORTHO_TOL = 0x3EB0C6F7A0B5ED8D; # 1e-6: how far a rotation matrix may be from orthonormal
+
+# ── Layout ──────────────────────
+
+# Channels of an order-N signal, (N + 1)^2; 0 for an order outside 0 .. DH_AMBI_MAX_ORDER.
+fn dhvani_ambi_channels(order) {
+    if (order < 0) { return 0; }
+    if (order > DH_AMBI_MAX_ORDER) { return 0; }
+    return (order + 1) * (order + 1);
+}
+
+# The order N of a signal of `channels` channels, when that is (N + 1)^2 with N in
+# 0 .. DH_AMBI_MAX_ORDER; else -1.
+fn dhvani_ambi_order(channels) {
+    var n = 0;
+    while (n <= DH_AMBI_MAX_ORDER) {
+        if ((n + 1) * (n + 1) == channels) { return n; }
+        n = n + 1;
+    }
+    return 0 - 1;
+}
+
+# The ACN of order n, degree m: n^2 + n + m. -1 for n outside 0 .. DH_AMBI_MAX_ORDER or
+# |m| > n.
+fn dhvani_ambi_acn(n, m) {
+    if (n < 0) { return 0 - 1; }
+    if (n > DH_AMBI_MAX_ORDER) { return 0 - 1; }
+    if (m < 0 - n) { return 0 - 1; }
+    if (m > n) { return 0 - 1; }
+    return n * n + n + m;
+}
+
+# The order n of channel `acn` (its degree is acn - n^2 - n); -1 for a channel outside the
+# largest layout.
+fn dhvani_ambi_acn_order(acn) {
+    if (acn < 0) { return 0 - 1; }
+    var n = 0;
+    while (n <= DH_AMBI_MAX_ORDER) {
+        if (acn < (n + 1) * (n + 1)) { return n; }
+        n = n + 1;
+    }
+    return 0 - 1;
+}
+
+# Frames of `buf` when it has exactly `ch` channels and its storage holds them all; else -1
+# (also for a null buffer).
+fn dh_ambi_frames(buf, ch) {
+    if (buf == 0) { return 0 - 1; }
+    if (dhvani_buffer_channels(buf) != ch) { return 0 - 1; }
+    var f = dhvani_buffer_frames(buf);
+    if (f < 0) { return 0 - 1; }
+    if (f > vec_len(dhvani_buffer_samples(buf)) / ch) { return 0 - 1; }
+    return f;
+}
+
+# Multiply every channel of order n in `buf` by sqrt(2n + 1) (up = 1) or divide by it (up = 0).
+# -1 when buf's channel count is no ambisonic layout.
+fn dh_ambi_rescale(buf, up) {
+    if (buf == 0) { return 0 - 1; }
+    var k = dhvani_buffer_channels(buf);
+    var order = dhvani_ambi_order(k);
+    if (order < 0) { return 0 - 1; }
+    var frames = dh_ambi_frames(buf, k);
+    if (frames < 0) { return 0 - 1; }
+    var p = dh_vec_data(dhvani_buffer_samples(buf));
+    var c = 0;
+    while (c < k) {
+        var g = f64_sqrt(f64_from(2 * dhvani_ambi_acn_order(c) + 1));
+        if (up == 0) { g = f64_div(1.0, g); }
+        var q = p + c * 8;
+        var f = 0;
+        while (f < frames) {
+            store64(q, f64_mul(load64(q), g));
+            q = q + k * 8;
+            f = f + 1;
+        }
+        c = c + 1;
+    }
+    return 0;
+}
+
+# SN3D -> N3D in place: channel ACN of order n times sqrt(2n + 1). 0, or -1 for a buffer whose
+# channel count is no layout of orders 0 .. DH_AMBI_MAX_ORDER.
+fn dhvani_ambi_sn3d_to_n3d(buf) { return dh_ambi_rescale(buf, 1); }
+
+# N3D -> SN3D in place, the inverse of dhvani_ambi_sn3d_to_n3d. 0 or -1.
+fn dhvani_ambi_n3d_to_sn3d(buf) { return dh_ambi_rescale(buf, 0); }
+
+# First-order FuMa (W X Y Z, W at 1/sqrt 2) -> AmbiX (W Y Z X, W at 1) in place. 0, or -1 for
+# a buffer without exactly 4 channels.
+fn dhvani_ambi_fuma_to_ambix(buf) {
+    var frames = dh_ambi_frames(buf, 4);
+    if (frames < 0) { return 0 - 1; }
+    var g = f64_sqrt(2.0);
+    var p = dh_vec_data(dhvani_buffer_samples(buf));
+    var f = 0;
+    while (f < frames) {
+        var w = load64(p);
+        var x = load64(p + 8);
+        var y = load64(p + 16);
+        var z = load64(p + 24);
+        store64(p, f64_mul(w, g));
+        store64(p + 8, y);
+        store64(p + 16, z);
+        store64(p + 24, x);
+        p = p + 32;
+        f = f + 1;
+    }
+    return 0;
+}
+
+# First-order AmbiX (W Y Z X) -> FuMa (W X Y Z, W at 1/sqrt 2) in place. 0 or -1.
+fn dhvani_ambi_ambix_to_fuma(buf) {
+    var frames = dh_ambi_frames(buf, 4);
+    if (frames < 0) { return 0 - 1; }
+    var g = f64_div(1.0, f64_sqrt(2.0));
+    var p = dh_vec_data(dhvani_buffer_samples(buf));
+    var f = 0;
+    while (f < frames) {
+        var w = load64(p);
+        var y = load64(p + 8);
+        var z = load64(p + 16);
+        var x = load64(p + 24);
+        store64(p, f64_mul(w, g));
+        store64(p + 8, x);
+        store64(p + 16, y);
+        store64(p + 24, z);
+        p = p + 32;
+        f = f + 1;
+    }
+    return 0;
+}
+
+# ── Spherical harmonics ──────────────────────
+
+# SN3D normalization of order n, degree m >= 0: sqrt((2 - [m = 0]) (n - m)! / (n + m)!).
+fn dh_ambi_norm(n, m) {
+    var r = 1.0;
+    var k = n - m + 1;
+    while (k <= n + m) {
+        r = f64_div(r, f64_from(k));
+        k = k + 1;
+    }
+    if (m > 0) { r = f64_mul(r, 2.0); }
+    return f64_sqrt(r);
+}
+
+# The (order + 1)^2 SN3D harmonics of the unit vector (x, y, z) into raw f64 storage dst, in
+# ACN order. Per degree m: (x + iy)^m gives cos^m(el) cos(m az) and its sine; the associated
+# Legendre function divided by cos^m(el) runs up the orders by the three-term recurrence from
+# (2m - 1)!!. No trigonometry, no division by cos(el), so the poles are exact.
+fn dh_ambi_sh_unit(order, x, y, z, dst) {
+    var c = 1.0;
+    var s = 0;
+    var pmm = 1.0;
+    var m = 0;
+    while (m <= order) {
+        var p1 = 0;
+        var p2 = 0;
+        var n = m;
+        while (n <= order) {
+            var p = pmm;
+            if (n > m) {
+                p = f64_div(f64_sub(f64_mul(f64_mul(f64_from(2 * n - 1), z), p1),
+                    f64_mul(f64_from(n + m - 1), p2)), f64_from(n - m));
+            }
+            var a = f64_mul(dh_ambi_norm(n, m), p);
+            var base = n * n + n;
+            store64(dst + (base + m) * 8, f64_mul(a, c));
+            if (m > 0) { store64(dst + (base - m) * 8, f64_mul(a, s)); }
+            p2 = p1;
+            p1 = p;
+            n = n + 1;
+        }
+        var cn = f64_sub(f64_mul(c, x), f64_mul(s, y));
+        s = f64_add(f64_mul(c, y), f64_mul(s, x));
+        c = cn;
+        pmm = f64_mul(pmm, f64_from(2 * m + 1));
+        m = m + 1;
+    }
+    return 0;
+}
+
+# The unit vector of (az, el) into out[0 .. 2]: (cos el cos az, cos el sin az, sin el).
+fn dh_ambi_unit(az, el, out) {
+    var ce = f64_cos(el);
+    store64(out, f64_mul(ce, f64_cos(az)));
+    store64(out + 8, f64_mul(ce, f64_sin(az)));
+    store64(out + 16, f64_sin(el));
+    return 0;
+}
+
+# (x, y, z) scaled to unit length into out[0 .. 2]: 0, or -1 (nothing written) for a zero or
+# non-finite vector.
+fn dh_ambi_normalize(x, y, z, out) {
+    var r = f64_sqrt(f64_add(f64_add(f64_mul(x, x), f64_mul(y, y)), f64_mul(z, z)));
+    if (dhvani_is_finite(r) == 0) { return 0 - 1; }
+    if (f64_gt(r, 0) == 0) { return 0 - 1; }
+    store64(out, f64_div(x, r));
+    store64(out + 8, f64_div(y, r));
+    store64(out + 16, f64_div(z, r));
+    return 0;
+}
+
+# The (order + 1)^2 SN3D gains of direction (az, el) into the vec dst, in ACN order: what a
+# unit source there puts in each channel. 0, or -1 for an order outside 0 .. 7, a non-finite
+# angle, or a null dst or one shorter than (order + 1)^2. Allocates nothing.
+fn dhvani_ambi_sh(order, az, el, dst) {
+    var k = dhvani_ambi_channels(order);
+    if (k == 0) { return 0 - 1; }
+    if (dhvani_is_finite(az) == 0) { return 0 - 1; }
+    if (dhvani_is_finite(el) == 0) { return 0 - 1; }
+    if (dst == 0) { return 0 - 1; }
+    if (vec_len(dst) < k) { return 0 - 1; }
+    return dh_ambi_sh_at(order, az, el, dst);
+}
+
+# dhvani_ambi_sh's body, with the unit vector on a small stack array.
+fn dh_ambi_sh_at(order, az, el, dst) {
+    var u[24];
+    dh_ambi_unit(az, el, &u);
+    return dh_ambi_sh_unit(order, load64(&u), load64(&u + 8), load64(&u + 16), dh_vec_data(dst));
+}
+
+# The same gains for the direction of the vector (x, y, z), any length but 0. 0, or -1 as
+# dhvani_ambi_sh, or for a zero or non-finite vector.
+fn dhvani_ambi_sh_xyz(order, x, y, z, dst) {
+    var k = dhvani_ambi_channels(order);
+    if (k == 0) { return 0 - 1; }
+    if (dst == 0) { return 0 - 1; }
+    if (vec_len(dst) < k) { return 0 - 1; }
+    var u[24];
+    if (dh_ambi_normalize(x, y, z, &u) < 0) { return 0 - 1; }
+    return dh_ambi_sh_unit(order, load64(&u), load64(&u + 8), load64(&u + 16), dh_vec_data(dst));
+}
+
+# ── Encoder ──────────────────────
+
+# A mono-to-ambisonic encoder. k channels of order `order`; g0 the gains the last block ended
+# on, g1 the target; fresh = no block yet since new / reset (the next one starts on the target);
+# moving = the target changed since the last block (that block ramps g0 -> g1).
+#derive(accessors)
+struct DhAmbiEnc { order; k; g0; g1; fresh; moving; }
+
+# An encoder of order 0 .. 7 for a source in front (az 0, el 0). 0 for another order or a
+# refused allocation.
+#must_use
+fn dhvani_ambi_enc_new(order) {
+    var k = dhvani_ambi_channels(order);
+    if (k == 0) { return 0; }
+    var g0 = alloc(8 * k);
+    if (g0 == 0) { return 0; }
+    var g1 = alloc(8 * k);
+    if (g1 == 0) { return 0; }
+    var self = alloc(sizeof(DhAmbiEnc));
+    if (self == 0) { return 0; }
+    DhAmbiEnc_set_order(self, order);
+    DhAmbiEnc_set_k(self, k);
+    DhAmbiEnc_set_g0(self, g0);
+    DhAmbiEnc_set_g1(self, g1);
+    dh_ambi_sh_unit(order, 1.0, 0, 0, g1);
+    DhAmbiEnc_set_fresh(self, 1);
+    DhAmbiEnc_set_moving(self, 0);
+    return self;
+}
+
+# Aim at the unit vector u (3 f64): new target gains; the next block ramps to them.
+fn dh_ambi_enc_aim(self, u) {
+    dh_ambi_sh_unit(DhAmbiEnc_order(self), load64(u), load64(u + 8), load64(u + 16), DhAmbiEnc_g1(self));
+    DhAmbiEnc_set_moving(self, 1);
+    return DHVANI_ERR_NONE;
+}
+
+# Move the source to (az, el), radians. The next block ramps the gains there, frame by frame,
+# so a moving source does not click; the first block after new or reset starts there.
+# DHVANI_ERR_NONE, or DHVANI_ERR_INVALID_PARAMETER (nothing changed) for a null encoder or a
+# non-finite angle.
+fn dhvani_ambi_enc_set_dir(self, az, el) {
+    if (self == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (dhvani_is_finite(az) == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (dhvani_is_finite(el) == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    var u[24];
+    dh_ambi_unit(az, el, &u);
+    return dh_ambi_enc_aim(self, &u);
+}
+
+# Move the source to the direction of (x, y, z) (x front, y left, z up; any length but 0), as
+# dhvani_ambi_enc_set_dir. DHVANI_ERR_INVALID_PARAMETER for a null encoder or a zero or
+# non-finite vector.
+fn dhvani_ambi_enc_set_xyz(self, x, y, z) {
+    if (self == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    var u[24];
+    if (dh_ambi_normalize(x, y, z, &u) < 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    return dh_ambi_enc_aim(self, &u);
+}
+
+# Forget the ramp: the next block starts on the current target. 0, or -1 for null.
+fn dhvani_ambi_enc_reset(self) {
+    if (self == 0) { return 0 - 1; }
+    DhAmbiEnc_set_fresh(self, 1);
+    return 0;
+}
+
+# Encode mono `src` into ambisonic `dst` (k channels, the same frames), overwriting it
+# (add = 0) or adding to it (add = 1). Frames, or -1 for a null encoder, a src that is not mono,
+# a dst that is not k channels, or frame counts that differ.
+fn dh_ambi_enc_run(self, src, dst, add) {
+    if (self == 0) { return 0 - 1; }
+    var k = DhAmbiEnc_k(self);
+    var frames = dh_ambi_frames(src, 1);
+    if (frames < 0) { return 0 - 1; }
+    if (dh_ambi_frames(dst, k) != frames) { return 0 - 1; }
+    if (frames == 0) { return 0; }
+    var g0 = DhAmbiEnc_g0(self);
+    var g1 = DhAmbiEnc_g1(self);
+    if (DhAmbiEnc_fresh(self) == 1) {
+        memcpy(g0, g1, 8 * k);
+        DhAmbiEnc_set_fresh(self, 0);
+        DhAmbiEnc_set_moving(self, 0);
+    }
+    var ramp = DhAmbiEnc_moving(self);
+    var sp = dh_vec_data(dhvani_buffer_samples(src));
+    var dp = dh_vec_data(dhvani_buffer_samples(dst));
+    var fr = f64_from(frames);
+    var f = 0;
+    while (f < frames) {
+        var x = load64(sp + f * 8);
+        var t = f64_div(f64_from(f + 1), fr);
+        var u = f64_sub(1.0, t);
+        var q = dp + f * k * 8;
+        var c = 0;
+        while (c < k) {
+            var g = load64(g1 + c * 8);
+            if (ramp == 1) { g = f64_add(f64_mul(u, load64(g0 + c * 8)), f64_mul(t, g)); }
+            var v = f64_mul(g, x);
+            if (add == 1) { v = f64_add(load64(q), v); }
+            store64(q, v);
+            q = q + 8;
+            c = c + 1;
+        }
+        f = f + 1;
+    }
+    if (ramp == 1) {
+        memcpy(g0, g1, 8 * k);
+        DhAmbiEnc_set_moving(self, 0);
+    }
+    return frames;
+}
+
+# Encode mono `src` into `dst` ((order + 1)^2 channels, the same frames), overwriting it. Frames,
+# or -1 (dst untouched) for a null encoder or a src / dst of another shape. Alloc-free.
+fn dhvani_ambi_enc_process(self, src, dst) { return dh_ambi_enc_run(self, src, dst, 0); }
+
+# As dhvani_ambi_enc_process, adding into dst: many sources mix onto one ambisonic bus.
+fn dhvani_ambi_enc_mix(self, src, dst) { return dh_ambi_enc_run(self, src, dst, 1); }
+
+# ── Rotator ──────────────────────
+
+# Start of band n in a block-diagonal rotation: the bands below it hold sum (2b + 1)^2 =
+# n (4n^2 - 1) / 3 entries.
+fn dh_ambi_off(n) { return (n * (4 * n * n - 1)) / 3; }
+
+# Entry (i, j) of band n, rows and columns centred (-n .. n), of the rotation at mat.
+fn dh_ambi_el(mat, n, i, j) {
+    return load64(mat + (dh_ambi_off(n) + (i + n) * (2 * n + 1) + (j + n)) * 8);
+}
+
+# Ivanic and Ruedenberg's P (Table 2, corrected 1998): from band 1 and band l - 1 of mat.
+fn dh_ambi_ir_p(mat, i, a, b, l) {
+    if (b == l) {
+        return f64_sub(f64_mul(dh_ambi_el(mat, 1, i, 1), dh_ambi_el(mat, l - 1, a, l - 1)),
+          f64_mul(dh_ambi_el(mat, 1, i, 0 - 1), dh_ambi_el(mat, l - 1, a, 1 - l)));
+    }
+    if (b == 0 - l) {
+        return f64_add(f64_mul(dh_ambi_el(mat, 1, i, 1), dh_ambi_el(mat, l - 1, a, 1 - l)),
+          f64_mul(dh_ambi_el(mat, 1, i, 0 - 1), dh_ambi_el(mat, l - 1, a, l - 1)));
+    }
+    return f64_mul(dh_ambi_el(mat, 1, i, 0), dh_ambi_el(mat, l - 1, a, b));
+}
+
+# Ivanic and Ruedenberg's V for row m, column n of band l. The m < 0 case is the corrected
+# form P(1, m + 1)(1 - d) + P(-1, -m - 1) sqrt(1 + d), as Resonance Audio derives it.
+fn dh_ambi_ir_v(mat, m, n, l) {
+    if (m == 0) {
+        return f64_add(dh_ambi_ir_p(mat, 1, 1, n, l), dh_ambi_ir_p(mat, 0 - 1, 0 - 1, n, l));
+    }
+    if (m > 0) {
+        if (m == 1) { return f64_mul(dh_ambi_ir_p(mat, 1, 0, n, l), f64_sqrt(2.0)); }
+        return f64_sub(dh_ambi_ir_p(mat, 1, m - 1, n, l), dh_ambi_ir_p(mat, 0 - 1, 1 - m, n, l));
+    }
+    if (m == 0 - 1) { return f64_mul(dh_ambi_ir_p(mat, 0 - 1, 0, n, l), f64_sqrt(2.0)); }
+    return f64_add(dh_ambi_ir_p(mat, 1, m + 1, n, l), dh_ambi_ir_p(mat, 0 - 1, 0 - m - 1, n, l));
+}
+
+# Ivanic and Ruedenberg's W for row m (not 0), column n of band l.
+fn dh_ambi_ir_w(mat, m, n, l) {
+    if (m > 0) {
+        return f64_add(dh_ambi_ir_p(mat, 1, m + 1, n, l), dh_ambi_ir_p(mat, 0 - 1, 0 - m - 1, n, l));
+    }
+    return f64_sub(dh_ambi_ir_p(mat, 1, m - 1, n, l), dh_ambi_ir_p(mat, 0 - 1, 1 - m, n, l));
+}
+
+# Entry (m, n) of band l from bands 1 and l - 1 (Ivanic and Ruedenberg, Table 1): u U + v V + w W,
+# each term taken only where its coefficient is not 0 (elsewhere its P would read outside a
+# band).
+fn dh_ambi_ir_entry(mat, m, n, l) {
+    var am = m;
+    if (am < 0) { am = 0 - m; }
+    var an = n;
+    if (an < 0) { an = 0 - n; }
+    var den = (l + n) * (l - n);
+    if (an == l) { den = 2 * l * (2 * l - 1); }
+    var dfl = f64_from(den);
+    var r = 0;
+    if ((l + m) * (l - m) > 0) {
+        var u = f64_sqrt(f64_div(f64_from((l + m) * (l - m)), dfl));
+        r = f64_mul(u, dh_ambi_ir_p(mat, 0, m, n, l));
+    }
+    var vv = f64_mul(0.5, f64_sqrt(f64_div(f64_from((l + am - 1) * (l + am)), dfl)));
+    if (m == 0) { vv = f64_mul(0.5, f64_sqrt(f64_div(f64_from(2 * (l - 1) * l), dfl))); }
+    if (m == 0) { vv = f64_neg(vv); }
+    r = f64_add(r, f64_mul(vv, dh_ambi_ir_v(mat, m, n, l)));
+    if (m != 0) {
+        if ((l - am - 1) * (l - am) > 0) {
+            var w = f64_neg(f64_mul(0.5, f64_sqrt(f64_div(f64_from((l - am - 1) * (l - am)), dfl))));
+            r = f64_add(r, f64_mul(w, dh_ambi_ir_w(mat, m, n, l)));
+        }
+    }
+    return r;
+}
+
+# The coordinate (0 x, 1 y, 2 z) of first-order row i (-1 .. 1): ACN 1, 2, 3 are Y, Z, X.
+fn dh_ambi_cart(i) {
+    if (i < 0) { return 1; }
+    if (i == 0) { return 2; }
+    return 0;
+}
+
+# Fill the block-diagonal rotation of orders 1 .. order at mat from the 3x3 rotation r
+# (row-major, acting on (x, y, z) column vectors): band 1 is r in ACN row order, each band above
+# by the recursion. Band 0 (W) is the identity; its slot is never read, since W passes as is.
+fn dh_ambi_bands(mat, order, r) {
+    if (order < 1) { return 0; }
+    var i = 0 - 1;
+    while (i <= 1) {
+        var j = 0 - 1;
+        while (j <= 1) {
+            store64(mat + (1 + (i + 1) * 3 + (j + 1)) * 8, load64(r + (dh_ambi_cart(i) * 3 + dh_ambi_cart(j)) * 8));
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    var l = 2;
+    while (l <= order) {
+        var m = 0 - l;
+        while (m <= l) {
+            var n = 0 - l;
+            while (n <= l) {
+                store64(mat + (dh_ambi_off(l) + (m + l) * (2 * l + 1) + (n + l)) * 8, dh_ambi_ir_entry(mat, m, n, l));
+                n = n + 1;
+            }
+            m = m + 1;
+        }
+        l = l + 1;
+    }
+    return 0;
+}
+
+# 1 iff the 9 f64 at r form a rotation: rows orthonormal and determinant 1, each within
+# DH_AMBI_ORTHO_TOL. A reflection (determinant -1) is not one. A NaN or infinite entry fails
+# the tolerance tests, which ask for the deviation to be at most it.
+fn dh_ambi_is_rotation(r) {
+    var a = 0;
+    while (a < 3) {
+        var b = 0;
+        while (b < 3) {
+            var d = 0;
+            var c = 0;
+            while (c < 3) {
+                d = f64_add(d, f64_mul(load64(r + (a * 3 + c) * 8), load64(r + (b * 3 + c) * 8)));
+                c = c + 1;
+            }
+            if (a == b) { d = f64_sub(d, 1.0); }
+            if (f64_le(f64_abs(d), DH_AMBI_ORTHO_TOL) == 0) { return 0; }
+            b = b + 1;
+        }
+        a = a + 1;
+    }
+    var det = f64_sub(f64_mul(load64(r), f64_sub(f64_mul(load64(r + 32), load64(r + 64)),
+          f64_mul(load64(r + 40), load64(r + 56)))), f64_mul(load64(r + 8), f64_sub(f64_mul(load64(r + 24),
+            load64(r + 64)), f64_mul(load64(r + 40), load64(r + 48)))));
+    det = f64_add(det, f64_mul(load64(r + 16), f64_sub(f64_mul(load64(r + 24), load64(r + 56)),
+          f64_mul(load64(r + 32), load64(r + 48)))));
+    if (f64_le(f64_abs(f64_sub(det, 1.0)), DH_AMBI_ORTHO_TOL) == 0) { return 0; }
+    return 1;
+}
+
+# A sound-field rotator of order `order`. m0 the rotation the last block ended on, m1 the target
+# (block-diagonal, dh_ambi_off(order + 1) entries each); r the target 3x3, ra two 3x3 of scratch
+# (dh_ambi_mat3_ypr's), rb one more; tmp one frame; fresh and moving as in the encoder.
+#derive(accessors)
+struct DhAmbiRot { order; k; m0; m1; r; ra; rb; tmp; fresh; moving; }
+
+# A rotator of order 0 .. 7, at no rotation. 0 for another order or a refused allocation.
+#must_use
+fn dhvani_ambi_rot_new(order) {
+    var k = dhvani_ambi_channels(order);
+    if (k == 0) { return 0; }
+    var sz = dh_ambi_off(order + 1) * 8;
+    var m0 = alloc(sz);
+    var m1 = alloc(sz);
+    var r = alloc(72 * 4 + 8 * k);
+    var self = alloc(sizeof(DhAmbiRot));
+    if (self == 0) { return 0; }
+    if (r == 0) { return 0; }
+    if (m1 == 0) { return 0; }
+    if (m0 == 0) { return 0; }
+    DhAmbiRot_set_order(self, order);
+    DhAmbiRot_set_k(self, k);
+    DhAmbiRot_set_m0(self, m0);
+    DhAmbiRot_set_m1(self, m1);
+    DhAmbiRot_set_r(self, r);
+    DhAmbiRot_set_ra(self, r + 72);
+    DhAmbiRot_set_rb(self, r + 216);
+    DhAmbiRot_set_tmp(self, r + 288);
+    dh_ambi_mat3_ypr(r, 0, 0, 0, r + 72);
+    dh_ambi_bands(m1, order, r);
+    DhAmbiRot_set_fresh(self, 1);
+    DhAmbiRot_set_moving(self, 0);
+    return self;
+}
+
+# out = a b, 3x3 row-major (out must not be a or b).
+fn dh_ambi_mat3_mul(a, b, out) {
+    var i = 0;
+    while (i < 3) {
+        var j = 0;
+        while (j < 3) {
+            var s = 0;
+            var c = 0;
+            while (c < 3) {
+                s = f64_add(s, f64_mul(load64(a + (i * 3 + c) * 8), load64(b + (c * 3 + j) * 8)));
+                c = c + 1;
+            }
+            store64(out + (i * 3 + j) * 8, s);
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+# Store the 3x3 rows (a b c / d e f / g h i) at out.
+fn dh_ambi_mat3_set(out, a, b, c, d, e, f, g, h, i) {
+    store64(out, a); store64(out + 8, b); store64(out + 16, c);
+    store64(out + 24, d); store64(out + 32, e); store64(out + 40, f);
+    store64(out + 48, g); store64(out + 56, h); store64(out + 64, i);
+    return 0;
+}
+
+# out = Rz(yaw) Ry(pitch) Rx(roll), using scratch s (18 f64): roll first, then pitch, then yaw.
+# Positive yaw turns a source in front to the left (about z), positive pitch lifts a source in
+# front (front -> up, the matrix of section 5.2.2's y rotation), positive roll lifts a source
+# on the left (about x).
+fn dh_ambi_mat3_ypr(out, yaw, pitch, roll, s) {
+    var cy = f64_cos(yaw);
+    var sy = f64_sin(yaw);
+    var cp = f64_cos(pitch);
+    var sp = f64_sin(pitch);
+    var cr = f64_cos(roll);
+    var sr = f64_sin(roll);
+    dh_ambi_mat3_set(s, cp, 0, f64_neg(sp), 0, 1.0, 0, sp, 0, cp);
+    dh_ambi_mat3_set(s + 72, 1.0, 0, 0, 0, cr, f64_neg(sr), 0, sr, cr);
+    dh_ambi_mat3_set(out, cy, f64_neg(sy), 0, sy, cy, 0, 0, 0, 1.0);
+    var t[72];
+    dh_ambi_mat3_mul(s, s + 72, &t);
+    memcpy(s, out, 72);
+    dh_ambi_mat3_mul(s, &t, out);
+    return 0;
+}
+
+# Aim the rotator at the rotation in its r scratch: new target bands; the next block ramps.
+fn dh_ambi_rot_aim(self) {
+    dh_ambi_bands(DhAmbiRot_m1(self), DhAmbiRot_order(self), DhAmbiRot_r(self));
+    DhAmbiRot_set_moving(self, 1);
+    return DHVANI_ERR_NONE;
+}
+
+# Rotate the field by the 3x3 matrix in the vec m (9 f64, row-major, acting on direction column
+# vectors): a source at d is heard at m d. The next block ramps to it; the first block after new
+# or reset starts there. DHVANI_ERR_NONE, or DHVANI_ERR_INVALID_PARAMETER (nothing changed) for a
+# null rotator, a vec that is not 9 long, or a matrix that is not a rotation within 1e-6.
+fn dhvani_ambi_rot_set_matrix(self, m) {
+    if (self == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (m == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (vec_len(m) != 9) { return DHVANI_ERR_INVALID_PARAMETER; }
+    var p = dh_vec_data(m);
+    if (dh_ambi_is_rotation(p) == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    memcpy(DhAmbiRot_r(self), p, 72);
+    return dh_ambi_rot_aim(self);
+}
+
+# Rotate the field by yaw, then pitch, then roll as dh_ambi_mat3_ypr defines them (applied roll
+# first): R = Rz(yaw) Ry(pitch) Rx(roll). DHVANI_ERR_INVALID_PARAMETER for a null rotator or a
+# non-finite angle.
+fn dhvani_ambi_rot_set_ypr(self, yaw, pitch, roll) {
+    if (self == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (dhvani_is_finite(yaw) == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (dhvani_is_finite(pitch) == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (dhvani_is_finite(roll) == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    dh_ambi_mat3_ypr(DhAmbiRot_r(self), yaw, pitch, roll, DhAmbiRot_ra(self));
+    return dh_ambi_rot_aim(self);
+}
+
+# Compensate a listener's head turned by (yaw, pitch, roll) (the same angles): the field rotates
+# by the inverse, R^T, so a source keeps its place in the world as the head turns. Errors as
+# dhvani_ambi_rot_set_ypr.
+fn dhvani_ambi_rot_set_head(self, yaw, pitch, roll) {
+    if (self == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (dhvani_is_finite(yaw) == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (dhvani_is_finite(pitch) == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (dhvani_is_finite(roll) == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    var h = DhAmbiRot_rb(self);
+    dh_ambi_mat3_ypr(h, yaw, pitch, roll, DhAmbiRot_ra(self));
+    var r = DhAmbiRot_r(self);
+    var i = 0;
+    while (i < 3) {
+        var j = 0;
+        while (j < 3) {
+            store64(r + (i * 3 + j) * 8, load64(h + (j * 3 + i) * 8));
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return dh_ambi_rot_aim(self);
+}
+
+# Forget the ramp: the next block starts on the current target. 0, or -1 for null.
+fn dhvani_ambi_rot_reset(self) {
+    if (self == 0) { return 0 - 1; }
+    DhAmbiRot_set_fresh(self, 1);
+    return 0;
+}
+
+# Rotate the ambisonic `buf` ((order + 1)^2 channels) in place. When the rotation changed since
+# the last block, the matrix ramps from the old to the new across this block, entry by entry
+# ((1 - t) M0 + t M1, t = (f + 1) / frames): a crossfade of the two rotated fields, exact at the
+# block's last frame. Frames, or -1 (buf untouched) for a null rotator or a buffer of another
+# channel count. Alloc-free.
+fn dhvani_ambi_rot_process(self, buf) {
+    if (self == 0) { return 0 - 1; }
+    var k = DhAmbiRot_k(self);
+    var frames = dh_ambi_frames(buf, k);
+    if (frames < 0) { return 0 - 1; }
+    if (frames == 0) { return 0; }
+    var order = DhAmbiRot_order(self);
+    var m0 = DhAmbiRot_m0(self);
+    var m1 = DhAmbiRot_m1(self);
+    var sz = dh_ambi_off(order + 1) * 8;
+    if (DhAmbiRot_fresh(self) == 1) {
+        memcpy(m0, m1, sz);
+        DhAmbiRot_set_fresh(self, 0);
+        DhAmbiRot_set_moving(self, 0);
+    }
+    var ramp = DhAmbiRot_moving(self);
+    var tmp = DhAmbiRot_tmp(self);
+    var p = dh_vec_data(dhvani_buffer_samples(buf));
+    var fr = f64_from(frames);
+    var f = 0;
+    while (f < frames) {
+        var t = f64_div(f64_from(f + 1), fr);
+        var u = f64_sub(1.0, t);
+        memcpy(tmp, p, k * 8);
+        var n = 1;
+        while (n <= order) {
+            var w = 2 * n + 1;
+            var base = n * n;
+            var off = dh_ambi_off(n) * 8;
+            var i = 0;
+            while (i < w) {
+                var acc = 0;
+                var j = 0;
+                while (j < w) {
+                    var e = load64(m1 + off);
+                    if (ramp == 1) { e = f64_add(f64_mul(u, load64(m0 + off)), f64_mul(t, e)); }
+                    acc = f64_add(acc, f64_mul(e, load64(tmp + (base + j) * 8)));
+                    off = off + 8;
+                    j = j + 1;
+                }
+                store64(p + (base + i) * 8, acc);
+                i = i + 1;
+            }
+            n = n + 1;
+        }
+        p = p + k * 8;
+        f = f + 1;
+    }
+    if (ramp == 1) {
+        memcpy(m0, m1, sz);
+        DhAmbiRot_set_moving(self, 0);
+    }
+    return frames;
+}
+
+# ── Decoder ──────────────────────
+
+# P_n(x), the Legendre polynomial, by the three-term recurrence.
+fn dh_ambi_legendre(n, x) {
+    if (n == 0) { return 1.0; }
+    var p0 = 1.0;
+    var p1 = x;
+    var k = 2;
+    while (k <= n) {
+        var p = f64_div(f64_sub(f64_mul(f64_mul(f64_from(2 * k - 1), x), p1), f64_mul(f64_from(k - 1), p0)),
+          f64_from(k));
+        p0 = p1;
+        p1 = p;
+        k = k + 1;
+    }
+    return p1;
+}
+
+# The largest zero of P_n (n >= 1): Newton's method from cos(0.75 pi / (n + 0.5)), the
+# Gauss-Legendre estimate of that root, with P_n' = n (x P_n - P_(n-1)) / (x^2 - 1).
+fn dh_ambi_re_root(n) {
+    var x = f64_cos(f64_div(f64_mul(0.75, F64_PI), f64_add(f64_from(n), 0.5)));
+    var it = 0;
+    while (it < 40) {
+        var pn = dh_ambi_legendre(n, x);
+        var pm = dh_ambi_legendre(n - 1, x);
+        var d = f64_div(f64_mul(f64_from(n), f64_sub(f64_mul(x, pn), pm)), f64_sub(f64_mul(x, x), 1.0));
+        var nx = f64_sub(x, f64_div(pn, d));
+        if (f64_eq(nx, x) == 1) { return nx; }
+        x = nx;
+        it = it + 1;
+    }
+    return x;
+}
+
+# Weight a_n of order n in an order-N decoder: 1 (basic); P_n(r_E), r_E the largest zero of
+# P_(N+1) (max-rE, Zotter and Frank eq. A.47); N! (N+1)! / ((N+n+1)! (N-n)!) (in-phase). NaN for
+# an order outside 0 .. 7, n outside 0 .. N, or another weighting.
+fn dhvani_ambi_weight(order, weighting, n) {
+    if (dhvani_ambi_channels(order) == 0) { return DH_NAN; }
+    if (n < 0) { return DH_NAN; }
+    if (n > order) { return DH_NAN; }
+    if (weighting == DH_AMBI_BASIC) { return 1.0; }
+    if (weighting == DH_AMBI_MAX_RE) { return dh_ambi_legendre(n, dh_ambi_re_root(order + 1)); }
+    if (weighting != DH_AMBI_IN_PHASE) { return DH_NAN; }
+    # N! (N+1)! / ((N+n+1)! (N-n)!) = prod_{k=N-n+1}^{N} k / prod_{k=N+2}^{N+n+1} k
+    var r = 1.0;
+    var k = order - n + 1;
+    while (k <= order) {
+        r = f64_mul(r, f64_from(k));
+        k = k + 1;
+    }
+    k = order + 2;
+    while (k <= order + n + 1) {
+        r = f64_div(r, f64_from(k));
+        k = k + 1;
+    }
+    return r;
+}
+
+# A decoder: l loudspeakers from k channels of order `order`; d the l x k gains, row-major.
+#derive(accessors)
+struct DhAmbiDec { order; k; l; d; }
+
+# A sampling decoder (Zotter and Frank eq. 4.36) of order 0 .. 7 to the loudspeakers at the
+# azimuths `az` and elevations `el` (vecs of radians, the same length, 1 .. DH_AMBI_MAX_SPEAKERS),
+# weighted DH_AMBI_BASIC, DH_AMBI_MAX_RE or DH_AMBI_IN_PHASE. Loudspeaker s gets
+#   sum over ACN of (1 / L) (2n + 1) a_n Y(n, m)(s) times channel ACN,
+# the (2n + 1) because the input is SN3D. On a t-design with t >= N the gains of a source sum to
+# 1 from any direction, and with t >= 2N its energy is the same from any direction. Speakers of
+# an uneven layout get uneven loudness: this is the sampling decoder, not AllRAD. 0 for another
+# order, layout or weighting, a non-finite angle, or a refused allocation.
+#must_use
+fn dhvani_ambi_dec_new(order, az, el, weighting) {
+    var k = dhvani_ambi_channels(order);
+    if (k == 0) { return 0; }
+    if (az == 0) { return 0; }
+    if (el == 0) { return 0; }
+    var l = vec_len(az);
+    if (vec_len(el) != l) { return 0; }
+    if (l < 1) { return 0; }
+    if (l > DH_AMBI_MAX_SPEAKERS) { return 0; }
+    if (dhvani_is_finite(dhvani_ambi_weight(order, weighting, 0)) == 0) { return 0; }
+    var s = 0;
+    while (s < l) {
+        if (dhvani_is_finite(vec_get(az, s)) == 0) { return 0; }
+        if (dhvani_is_finite(vec_get(el, s)) == 0) { return 0; }
+        s = s + 1;
+    }
+    var d = alloc(8 * l * k);
+    if (d == 0) { return 0; }
+    var a[64];
+    var n = 0;
+    while (n <= order) {
+        var g = f64_div(f64_mul(f64_from(2 * n + 1), dhvani_ambi_weight(order, weighting, n)), f64_from(l));
+        store64(&a + n * 8, g);
+        n = n + 1;
+    }
+    var u[24];
+    s = 0;
+    while (s < l) {
+        var row = d + s * k * 8;
+        dh_ambi_unit(vec_get(az, s), vec_get(el, s), &u);
+        dh_ambi_sh_unit(order, load64(&u), load64(&u + 8), load64(&u + 16), row);
+        var c = 0;
+        while (c < k) {
+            store64(row + c * 8, f64_mul(load64(row + c * 8), load64(&a + dhvani_ambi_acn_order(c) * 8)));
+            c = c + 1;
+        }
+        s = s + 1;
+    }
+    var self = alloc(sizeof(DhAmbiDec));
+    if (self == 0) { return 0; }
+    DhAmbiDec_set_order(self, order);
+    DhAmbiDec_set_k(self, k);
+    DhAmbiDec_set_l(self, l);
+    DhAmbiDec_set_d(self, d);
+    return self;
+}
+
+# The gain from channel `acn` to loudspeaker s, or NaN out of range or for a null decoder.
+fn dhvani_ambi_dec_gain(self, s, acn) {
+    if (self == 0) { return DH_NAN; }
+    if (s < 0) { return DH_NAN; }
+    if (s >= DhAmbiDec_l(self)) { return DH_NAN; }
+    if (acn < 0) { return DH_NAN; }
+    if (acn >= DhAmbiDec_k(self)) { return DH_NAN; }
+    return load64(DhAmbiDec_d(self) + (s * DhAmbiDec_k(self) + acn) * 8);
+}
+
+# Decode ambisonic `src` ((order + 1)^2 channels) into `dst` (one channel per loudspeaker, the
+# same frames), overwriting it. Frames, or -1 (dst untouched) for a null decoder or a src / dst
+# of another shape. Alloc-free.
+fn dhvani_ambi_dec_process(self, src, dst) {
+    if (self == 0) { return 0 - 1; }
+    var k = DhAmbiDec_k(self);
+    var l = DhAmbiDec_l(self);
+    var frames = dh_ambi_frames(src, k);
+    if (frames < 0) { return 0 - 1; }
+    if (dh_ambi_frames(dst, l) != frames) { return 0 - 1; }
+    var d = DhAmbiDec_d(self);
+    var sp = dh_vec_data(dhvani_buffer_samples(src));
+    var dp = dh_vec_data(dhvani_buffer_samples(dst));
+    var f = 0;
+    while (f < frames) {
+        var row = d;
+        var s = 0;
+        while (s < l) {
+            var acc = 0;
+            var c = 0;
+            while (c < k) {
+                acc = f64_add(acc, f64_mul(load64(row + c * 8), load64(sp + c * 8)));
+                c = c + 1;
+            }
+            store64(dp + s * 8, acc);
+            row = row + k * 8;
+            s = s + 1;
+        }
+        sp = sp + k * 8;
+        dp = dp + l * 8;
+        f = f + 1;
+    }
+    return frames;
+}

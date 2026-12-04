@@ -132,6 +132,27 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.11.1 — ambisonics (three new rows)
+
+Three new `bench_dsp.bcyr` rows for `src/ambisonics.cyr`, each a 512-frame block. Each call
+moves the source or the head, so the ramped path is the one measured. They ran five times on
+their own at a load average near 3.3; ranges are the per-run minimums.
+
+| row | what | time | share of 10.7 ms (48 kHz) |
+|-----|------|-----:|------:|
+| `ambi enc o3 moving 512` | a mono source encoded at order 3 (16 channels), its gains ramped to a new direction | 50.3–50.6 µs | 0.5% |
+| `ambi rot o3 head 512` | an order-3 bus rotated in place for a turning head, the matrix ramped | 441–444 µs | 4.1% |
+| `ambi dec o2 12 spk 512` | order 2 (9 channels) decoded to the 12 icosahedron loudspeakers, max-rE | 220–221 µs | 2.1% |
+
+- **The rotator dominates.** Each frame multiplies 1 + 9 + 25 + 49 = 84 entries, every one
+  interpolated between the old and the new matrix while the head moves: about 10 ns an
+  entry. At first order it is 9 entries. Two places to look if a consumer needs it faster:
+  - a steady head takes the unramped loop, which skips the interpolation;
+  - the per-band products are short dot rows, a fit for the `dh_simd_row_*` kernels.
+- Encoding is 16 gains a frame; decoding is a 12 × 9 matrix a frame, about 4 ns a
+  multiply-add.
+- None of the three allocates (`tests/ambisonics.tcyr`).
+
 ## 2.11.0 — DSD over PCM (two new rows)
 
 Two new `bench_dsp.bcyr` rows for `src/dop.cyr`, on one second of stereo DSD64 (352,800
