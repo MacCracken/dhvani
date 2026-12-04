@@ -46,6 +46,14 @@ var DH_PV_SINC_HALF = 16;       # pitch resampler: windowed-sinc half-width, in 
 var DH_PV_SINC_RES = 1024;      # kernel table entries per zero crossing (2.4.1)
 var DH_PV_MAX_REACH = 64;       # taps either side at the steepest read-back (factor 4: 16 / (1/4))
 var _dh_pv_sinc_tab = 0;        # the kernel table, built once by dh_pv_sinc_table()
+# the transient detector (2.10.1, Rubber Band's real-time rule on a magnitude share): a bin
+# above ONSET_ZERO is not silent; it has risen when its magnitude grew by ONSET_RISE (10^0.15,
+# 3 dB); a frame is a transient when the risen bins' share of the magnitude passes ONSET_MIN
+# and ONSET_GROW x the last frame's
+var DH_PV_ONSET_ZERO = 0x3E45798EE2308C3A;   # 1e-8
+var DH_PV_ONSET_RISE = 0x3FF699C0F7E86E10;   # 10^0.15
+var DH_PV_ONSET_MIN = 0x3FD6666666666666;    # 0.35
+var DH_PV_ONSET_GROW = 0x3FF199999999999A;   # 1.1
 
 # mag / phase_cur: one row of N/2 + 1 per channel (2.10.0: the channel lock needs every
 # channel's analysis at once); cmag: the channels' magnitudes summed, where the lock finds
@@ -134,12 +142,13 @@ fn dh_pv_region_end(mp, p, q) {
     return hi;
 }
 
-# psp (the previous frame's synthesis phases) -> this frame's, with identity phase locking.
-# Reads mag / phase_cur (this frame) and php (the previous frame's analysis phases); ha is
-# the analysis hop into this frame (>= 1). php / psp are one channel's phase rows (nb).
-fn dh_pv_lock(sc, nb, ha, hs, bin_w, php, psp) {
-    var magp = dh_vec_data(DhPvScratch_mag(sc));
-    var curp = dh_vec_data(DhPvScratch_phase_cur(sc));
+# psp (the previous frame's synthesis phases) -> this frame's, with identity phase locking,
+# for channel c alone. Reads row c of mag / phase_cur (this frame) and php (the previous
+# frame's analysis phases); ha is the analysis hop into this frame (>= 1). php / psp are
+# channel c's phase rows (nb).
+fn dh_pv_lock(sc, nb, c, ha, hs, bin_w, php, psp) {
+    var magp = dh_vec_data(DhPvScratch_mag(sc)) + c * nb * 8;
+    var curp = dh_vec_data(DhPvScratch_phase_cur(sc)) + c * nb * 8;
     var pkp = dh_vec_data(DhPvScratch_peaks(sc));
     var ppp = dh_vec_data(DhPvScratch_peak_psi(sc));
     var step = f64_div(f64_from(hs), f64_from(ha));
@@ -270,29 +279,29 @@ fn dh_pv_resynth(sc, nw, c, psp) {
     return 0;
 }
 
-# one frame of the vocoder on one channel alone, its phase rows php / psp (nb = N/2 + 1
-# each). On entry the scratch `real` holds the windowed analysis frame (imag is
-# overwritten); on exit it holds the synthesized frame, windowed and scaled, ready to
-# overlap-add. `first` = 1 for a stream's first frame (it keeps its analysis phases); ha is
-# the analysis hop into this frame otherwise. Shared by the offline and the streaming
-# paths, so both compute the same bits. It uses row 0 of the scratch's channel rows.
-fn dh_pv_synth(sc, nw, php, psp, first, ha) {
-    var nb = nw / 2 + 1;
-    dh_pv_analyze(sc, nw, 0);
-    if (first == 1) {
-        dh_pv_keep_first(sc, nb, 0, psp);
-    } else {
-        dh_pv_lock(sc, nb, ha, nw / 4, f64_div(F64_TAU, f64_from(nw)), php, psp);
+# the channels' magnitudes summed into the scratch cmag, bin by bin (rows 0 .. ch - 1, in
+# channel order; one channel's are copied): where the lock finds its peaks and the
+# transient detector looks
+fn dh_pv_sum_mags(sc, nb, ch) {
+    var magp = dh_vec_data(DhPvScratch_mag(sc));
+    var cmp = dh_vec_data(DhPvScratch_cmag(sc));
+    var row = nb * 8;
+    var k = 0;
+    while (k < nb) {
+        var sum = load64(magp + k * 8);
+        var c = 1;
+        while (c < ch) { sum = f64_add(sum, load64(magp + c * row + k * 8)); c = c + 1; }
+        store64(cmp + k * 8, sum);
+        k = k + 1;
     }
-    dh_pv_store(sc, nb, 0, php, psp);
-    dh_pv_resynth(sc, nw, 0, psp);
     return 0;
 }
 
 # The channel lock (2.10.0): the phase locking of every channel at once, after
-# dh_pv_analyze has filled rows 0 .. ch - 1. phb / psb are the channels' phase rows, nb
-# apart (channel c at phb + c * nb * 8). Identity phase locking gives each bin its region
-# peak's rotation, psi_p - phi_p, added to the bin's own analysis phase. Here the regions
+# dh_pv_analyze has filled rows 0 .. ch - 1 and dh_pv_sum_mags the summed magnitudes.
+# phb / psb are the channels' phase rows, nb apart (channel c at phb + c * nb * 8).
+# Identity phase locking gives each bin its region peak's rotation, psi_p - phi_p, added
+# to the bin's own analysis phase. Here the regions
 # are found once, on the channels' summed magnitudes; each peak's rotation is propagated
 # from the channel loudest at that bin (the first of equals); and every channel's bins in
 # the region take that one rotation: psi_c,k = psi_p + phi_c,k - phi_r,p. So each channel
@@ -309,17 +318,9 @@ fn dh_pv_lock_all(sc, nb, ch, ha, hs, bin_w, phb, psb) {
     var prp = dh_vec_data(DhPvScratch_peak_ref(sc));
     var step = f64_div(f64_from(hs), f64_from(ha));
     var row = nb * 8;
-    var k = 0;
-    while (k < nb) {
-        var sum = load64(magp + k * 8);
-        var c = 1;
-        while (c < ch) { sum = f64_add(sum, load64(magp + c * row + k * 8)); c = c + 1; }
-        store64(cmp + k * 8, sum);
-        k = k + 1;
-    }
     # peaks of the summed magnitudes, as dh_pv_lock finds them on one channel's
     var np = 0;
-    k = 0;
+    var k = 0;
     while (k < nb) {
         if (dh_pv_is_peak(cmp, k, nb) == 1) {
             # the peak's reference: the loudest channel at this bin
@@ -375,21 +376,203 @@ fn dh_pv_lock_all(sc, nb, ch, ha, hs, bin_w, phb, psb) {
     return 0;
 }
 
-# the phase step of a locked frame of ch channels whose analyses fill rows 0 .. ch - 1:
-# the first frame keeps its analysis phases, any other takes dh_pv_lock_all; then every
-# channel's rows are stored (dh_pv_store). dh_pv_resynth then makes each channel's frame.
-fn dh_pv_lock_frame(sc, nw, ch, phb, psb, first, ha) {
+# the phase step of a frame of ch channels, after dh_pv_analyze has filled rows 0 .. ch - 1
+# and dh_pv_sum_mags the summed magnitudes. reset = 1 (a stream's first frame, or a
+# transient, 2.10.1) keeps every channel's analysis phases; otherwise the channels are
+# locked together (lock = 1, two or more channels: dh_pv_lock_all) or each locked alone
+# (dh_pv_lock). Then every channel's rows are stored (dh_pv_store). dh_pv_resynth then
+# makes each channel's frame. phb / psb are the channels' phase rows, nb apart.
+fn dh_pv_phase_step(sc, nw, ch, phb, psb, reset, ha, lock) {
     var nb = nw / 2 + 1;
     var row = nb * 8;
+    var hs = nw / 4;
+    var bin_w = f64_div(F64_TAU, f64_from(nw));
     var c = 0;
-    if (first == 1) {
+    if (reset == 1) {
         while (c < ch) { dh_pv_keep_first(sc, nb, c, psb + c * row); c = c + 1; }
+    } elif (ch > 1 && lock == 1) {
+        dh_pv_lock_all(sc, nb, ch, ha, hs, bin_w, phb, psb);
     } else {
-        dh_pv_lock_all(sc, nb, ch, ha, nw / 4, f64_div(F64_TAU, f64_from(nw)), phb, psb);
+        while (c < ch) { dh_pv_lock(sc, nb, c, ha, hs, bin_w, phb + c * row, psb + c * row); c = c + 1; }
     }
     c = 0;
     while (c < ch) { dh_pv_store(sc, nb, c, phb + c * row, psb + c * row); c = c + 1; }
     return 0;
+}
+
+# 1 iff a bin's magnitude m rose by 3 dB (x 10^0.15) or more from pm, the transient
+# detector's test (2.10.1): m above 1e-8, and not under pm x 10^0.15 (so a bin rising from
+# silence has risen)
+#must_use
+fn dh_pv_rose(m, pm) {
+    if (f64_gt(m, DH_PV_ONSET_ZERO) == 0) { return 0; }
+    if (f64_lt(m, f64_mul(pm, DH_PV_ONSET_RISE)) == 1) { return 0; }
+    return 1;
+}
+
+# The transient detector (2.10.1): the share of the summed magnitudes (dh_pv_sum_mags,
+# bins 1 .. N/2) that sits in bins that rose by 3 dB or more (dh_pv_rose) since the
+# previous frame's, prev (nb, updated here to this frame's); 0 when every bin is silent
+# (a bin at 1e-8 or under never rises). The risen bins are flagged (1, else 0) in the scratch peak_ref row, for
+# dh_pv_onset_offset. Rubber Band's real-time "percussive" curve counts the risen bins
+# instead; on a steady tone its far leakage bins, which swing with the tone's phase, made a
+# third of the count rise at random (25 false transients in 2 s of a 440 Hz sine), where
+# their magnitude makes no share (1, the tone's own start).
+#must_use
+fn dh_pv_onset(sc, nb, prev) {
+    var cmp = dh_vec_data(DhPvScratch_cmag(sc));
+    var flp = dh_vec_data(DhPvScratch_peak_ref(sc));
+    var rise = 0;
+    var live = 0;
+    store64(flp, 0);
+    var k = 1;
+    while (k < nb) {
+        var m = load64(cmp + k * 8);
+        var up = dh_pv_rose(m, load64(prev + k * 8));
+        live = f64_add(live, m);
+        if (up == 1) { rise = f64_add(rise, m); }
+        store64(flp + k * 8, up);
+        store64(prev + k * 8, m);
+        k = k + 1;
+    }
+    if (f64_gt(live, 0) == 0) { return 0; }
+    return f64_div(rise, live);
+}
+
+# where the frame's new energy sits, in samples from the frame's centre (2.10.1): the phase
+# slope across the bins dh_pv_onset flagged as risen, every channel's, each pair of
+# neighbours weighted by its magnitudes. A click n0 samples into the frame turns bin k by
+# -2 pi k n0 / N, so neighbours differ by -2 pi n0 / N; the weighted sum's angle gives n0
+# (Roebel 2003 locates a transient by the same group delay), and the result is n0 - N/2.
+# 0 when no flagged pair carries energy. Reads the analysis rows 0 .. ch - 1.
+#must_use
+fn dh_pv_onset_offset(sc, nw, ch) {
+    var nb = nw / 2 + 1;
+    var magp = dh_vec_data(DhPvScratch_mag(sc));
+    var curp = dh_vec_data(DhPvScratch_phase_cur(sc));
+    var flp = dh_vec_data(DhPvScratch_peak_ref(sc));
+    var sr = 0;
+    var si = 0;
+    var c = 0;
+    while (c < ch) {
+        var mrow = magp + c * nb * 8;
+        var crow = curp + c * nb * 8;
+        var k = 1;
+        while (k < nb - 1) {
+            if (load64(flp + k * 8) == 1) {
+                var w = f64_mul(load64(mrow + k * 8), load64(mrow + (k + 1) * 8));
+                var dp = f64_sub(load64(crow + (k + 1) * 8), load64(crow + k * 8));
+                sr = f64_add(sr, f64_mul(w, f64_cos(dp)));
+                si = f64_add(si, f64_mul(w, f64_sin(dp)));
+            }
+            k = k + 1;
+        }
+        c = c + 1;
+    }
+    if (f64_gt(f64_hypot(sr, si), 0) == 0) { return 0; }
+    # the angle is -2 pi n0 / N, wrapped: n0 = -angle N / (2 pi), into [0, N)
+    var n0 = f64_div(f64_mul(f64_neg(f64_atan2(si, sr)), f64_from(nw)), F64_TAU);
+    if (f64_lt(n0, 0) == 1) { n0 = f64_add(n0, f64_from(nw)); }
+    return f64_sub(n0, f64_from(nw / 2));
+}
+
+# where the frame's new energy first rises, in samples from its centre (2.10.1). The new
+# energy is in the bins dh_pv_onset flagged, and in those that rose by 3 dB from prev (its
+# frame's summed magnitudes) to this frame's: a frame that only just reached an attack can
+# flag its far bins and not its loudest, and an inverse FFT without those would spread them
+# over the whole frame. Back in time (each channel's analysis row with only those bins),
+# their energy summed over the channels in blocks of 16 samples: the onset is where the
+# first block that holds a quarter of the largest block's fills. A frame centred near an
+# attack gives its onset here, where the phase slope (dh_pv_onset_offset) gives the centre
+# of its energy, later by its decay. 0 when the bins carry none. Reads the analysis rows
+# 0 .. ch - 1; overwrites the scratch real / imag, cmag (the nw / 16 blocks) and the flags.
+#must_use
+fn dh_pv_onset_at(sc, nw, ch, prev) {
+    var half = nw / 2;
+    var nb = half + 1;
+    var re = DhPvScratch_real(sc);
+    var im = DhPvScratch_imag(sc);
+    var rp = dh_vec_data(re);
+    var ip = dh_vec_data(im);
+    var flp = dh_vec_data(DhPvScratch_peak_ref(sc));
+    var ep = dh_vec_data(DhPvScratch_cmag(sc));
+    dh_pv_sum_mags(sc, nb, ch);
+    var k = 1;
+    while (k < nb) {
+        if (dh_pv_rose(load64(ep + k * 8), load64(prev + k * 8)) == 1) { store64(flp + k * 8, 1); }
+        k = k + 1;
+    }
+    var nblk = nw / 16;
+    var b = 0;
+    while (b < nblk) { store64(ep + b * 8, 0); b = b + 1; }
+    var c = 0;
+    while (c < ch) {
+        var mrow = dh_vec_data(DhPvScratch_mag(sc)) + c * nb * 8;
+        var crow = dh_vec_data(DhPvScratch_phase_cur(sc)) + c * nb * 8;
+        k = 0;
+        while (k < nb) {
+            var yr = 0;
+            var yi = 0;
+            if (load64(flp + k * 8) == 1) {
+                yr = f64_mul(load64(mrow + k * 8), f64_cos(load64(crow + k * 8)));
+                yi = f64_mul(load64(mrow + k * 8), f64_sin(load64(crow + k * 8)));
+            }
+            if (k == half) { yi = 0; }
+            # inverse transform by conjugation, as dh_pv_resynth; only the real part is used
+            store64(rp + k * 8, yr);
+            store64(ip + k * 8, f64_neg(yi));
+            if (k > 0 && k < half) {
+                store64(rp + (nw - k) * 8, yr);
+                store64(ip + (nw - k) * 8, yi);
+            }
+            k = k + 1;
+        }
+        dhvani_fft_in_place(re, im);
+        var i = 0;
+        while (i < nw) {
+            var x = load64(rp + i * 8);
+            store64(ep + (i / 16) * 8, f64_add(load64(ep + (i / 16) * 8), f64_mul(x, x)));
+            i = i + 1;
+        }
+        c = c + 1;
+    }
+    var mx = 0;
+    b = 0;
+    while (b < nblk) {
+        if (f64_gt(load64(ep + b * 8), mx) == 1) { mx = load64(ep + b * 8); }
+        b = b + 1;
+    }
+    if (f64_gt(mx, 0) == 0) { return 0; }
+    var thr = f64_mul(mx, 0.25);
+    b = 0;
+    while (b < nblk) {
+        var e1 = load64(ep + b * 8);
+        if (f64_ge(e1, thr) == 1) {
+            # within the block: a step from the block before's level to the block after's
+            # that fills fraction fr of this one starts 16 (1 - fr) into it
+            var e0 = 0;
+            if (b > 0) { e0 = load64(ep + (b - 1) * 8); }
+            var e2 = e1;
+            if (b + 1 < nblk) { e2 = load64(ep + (b + 1) * 8); }
+            var fr = 1.0;
+            if (f64_gt(f64_sub(e2, e0), 0) == 1) { fr = f64_div(f64_sub(e1, e0), f64_sub(e2, e0)); }
+            if (f64_gt(fr, 1.0) == 1) { fr = 1.0; }
+            return b * 16 + f64_to(f64_floor(f64_add(f64_mul(16.0, f64_sub(1.0, fr)), F64_HALF))) - half;
+        }
+        b = b + 1;
+    }
+    return 0;
+}
+
+# 1 iff a frame whose onset value is df (dh_pv_onset), after a frame's prev_df, at analysis
+# position a, is a transient (Rubber Band's real-time rule, 2.10.1): df over 0.35 and over
+# 1.1 x prev_df, at least `gap` input samples (50 ms) after the last transient, at last.
+#must_use
+fn dh_pv_transient(df, prev_df, a, last, gap) {
+    if (f64_gt(df, DH_PV_ONSET_MIN) == 0) { return 0; }
+    if (f64_gt(df, f64_mul(prev_df, DH_PV_ONSET_GROW)) == 0) { return 0; }
+    if (a - last < gap) { return 0; }
+    return 1;
 }
 
 # The read-back kernel as a table (2.4.1): the Blackman-Harris windowed sinc

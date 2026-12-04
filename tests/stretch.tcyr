@@ -412,8 +412,8 @@ fn ref_add(sc, base, nw) {
 # the whole-buffer time stretch, frame by frame into output-long accumulators, every
 # channel of a frame before the next: each channel alone when lock is 0 (the 2.6.3 loop,
 # and the offline calls' default), the channels' phases locked when it is 1 (the
-# *_locked_win calls, 2.10.0)
-fn ref_stretch_l(buf, ratio, nw, lock) {
+# *_locked_win calls, 2.10.0); the phases reset at transients when trans is 1 (2.10.1)
+fn ref_stretch_lt(buf, ratio, nw, lock, trans) {
     var ch = DhAudioBuffer_channels(buf);
     var sr = DhAudioBuffer_sample_rate(buf);
     var n = DhAudioBuffer_frames(buf);
@@ -431,6 +431,10 @@ fn ref_stretch_l(buf, ratio, nw, lock) {
     var sc = dh_pv_scratch_new(nw, ch);
     var phb = dh_vec_data(dh_vec_zeros(ch * nb));
     var psb = dh_vec_data(dh_vec_zeros(ch * nb));
+    var tprev = dh_vec_data(dh_vec_zeros(nb));
+    var tdf = 0;
+    var tgap = (sr + 19) / 20;
+    var tlast = 0 - tgap;
     var wp = dh_vec_data(DhPvScratch_window(sc));
     var np = dh_vec_data(norm);
     var m = 0;
@@ -452,22 +456,21 @@ fn ref_stretch_l(buf, ratio, nw, lock) {
     while (m < nframes) {
         var a = ref_apos(m, hs, ratio);
         var c = 0;
-        if (ch > 1 && lock == 1) {
-            while (c < ch) { ref_frame_in(sc, sp, ch, c, n, a, nw); dh_pv_analyze(sc, nw, c); c = c + 1; }
-            dh_pv_lock_frame(sc, nw, ch, phb, psb, m == 0, a - a_prev);
-            c = 0;
-            while (c < ch) {
-                dh_pv_resynth(sc, nw, c, psb + c * nb * 8);
-                ref_add(sc, ap + (c * span + m * hs) * 8, nw);
-                c = c + 1;
-            }
-        } else {
-            while (c < ch) {
-                ref_frame_in(sc, sp, ch, c, n, a, nw);
-                dh_pv_synth(sc, nw, phb + c * nb * 8, psb + c * nb * 8, m == 0, a - a_prev);
-                ref_add(sc, ap + (c * span + m * hs) * 8, nw);
-                c = c + 1;
-            }
+        while (c < ch) { ref_frame_in(sc, sp, ch, c, n, a, nw); dh_pv_analyze(sc, nw, c); c = c + 1; }
+        dh_pv_sum_mags(sc, nb, ch);
+        var df = dh_pv_onset(sc, nb, tprev);
+        var reset = 0;
+        if (m == 0) { reset = 1; }
+        if (reset == 0 && trans == 1) {
+            if (dh_pv_transient(df, tdf, a, tlast, tgap) == 1) { reset = 1; tlast = a; }
+        }
+        tdf = df;
+        dh_pv_phase_step(sc, nw, ch, phb, psb, reset, a - a_prev, lock);
+        c = 0;
+        while (c < ch) {
+            dh_pv_resynth(sc, nw, c, psb + c * nb * 8);
+            ref_add(sc, ap + (c * span + m * hs) * 8, nw);
+            c = c + 1;
         }
         a_prev = a;
         m = m + 1;
@@ -490,6 +493,8 @@ fn ref_stretch_l(buf, ratio, nw, lock) {
     DhAudioBuffer_set_sample_rate(ob, sr);
     return ob;
 }
+# ref_stretch_lt without the transient resets (as before 2.10.1)
+fn ref_stretch_l(buf, ratio, nw, lock) { return ref_stretch_lt(buf, ratio, nw, lock, 0); }
 # the whole-buffer time stretch as the offline calls run it by default, each channel alone
 fn ref_stretch(buf, ratio, nw) { return ref_stretch_l(buf, ratio, nw, 0); }
 # the whole-buffer pitch shift: stretch by factor (locked as ref_stretch_l), then read the
@@ -866,6 +871,382 @@ assert_eq(dhvani_time_stretch_locked_win(sl_e, DH_NAN, 1024), 0, "empty, ratio N
 assert_eq(dhvani_pitch_shift_ratio_locked_win(sl_e, DH_NAN, 1024), 0, "empty, factor NaN: refused");
 assert_eq(dhvani_pitch_shift_ratio_locked_win(sl_e, 1.5, 1000), 0, "empty, window 1000: refused too");
 assert(dhvani_time_stretch_locked_win(sl_e, 1.5, 1024) != 0, "empty with good arguments: an empty buffer");
+
+# ---- transients_2_10_1 ----
+test_group("transients_2_10_1");
+# DH_PV_OPT_TRANSIENTS (ADR 008, 2.10.1): a transient's frame keeps its analysis phases, moved
+# so the attack plays on the grid, and the window after it holds ratio 1; the frames after
+# pay the time back. The probe: a mono noise (or tone) burst decaying over 50 ms every
+# 0.5 s from 0.25 s, over a steady 200 Hz at level bed and white noise at level fl. Each
+# attack's envelope (|x| max per ms, 5 ms either side) is compared with the input's, its
+# place (the first sample past lvl + 0.3 after 10 ms under lvl + 0.15, lvl the bed's or
+# the floor's level) with the grid's, frame * ratio, and the 30 ms before it with the
+# input's (pre-echo).
+# n mono frames: bursts of noise (kind 0), a 1 kHz tone (1) or a 150 Hz kick (2), over a
+# 200 Hz at level bed and white noise at level fl
+fn tb_buf(n, kind, bed, fl) {
+    var v = dh_vec_zeros(n);
+    var i = 0;
+    while (i < n) {
+        var y = f64_mul(bed, f64_sin(f64_div(f64_mul(f64_mul(F64_TAU, 200.0), f64_from(i)), f64_from(SR))));
+        if (f64_gt(fl, 0) == 1) { y = f64_add(y, f64_mul(fl, f64_mul(2.0, noise()))); }
+        var j = i - SR / 4;
+        if (j >= 0) {
+            var k = j % (SR / 2);
+            var env = f64_mul(0.8, f64_exp(f64_neg(f64_div(f64_from(k), f64_from(SR / 20)))));
+            var x = f64_mul(2.0, noise());
+            var hz = 1000.0;
+            if (kind == 2) { hz = 150.0; }
+            if (kind > 0) { x = f64_sin(f64_div(f64_mul(f64_mul(F64_TAU, hz), f64_from(k)), f64_from(SR))); }
+            y = f64_add(y, f64_mul(env, x));
+        }
+        vec_set(v, i, y);
+        i = i + 1;
+    }
+    return dhvani_buffer_from_interleaved(v, 1, SR);
+}
+# the attack nearest frame `at` of mono b over a bed or floor at level bed: the first sample
+# past bed + 0.3 within 40 ms either side whose 10 ms before (but the last) stay under
+# bed + 0.15; -1 if none
+fn tb_find(b, at, bed) {
+    var sp = dhvani_buffer_samples(b);
+    var i = at - SR * 40 / 1000;
+    while (i < at + SR * 40 / 1000) {
+        if (f64_gt(f64_abs(vec_get(sp, i)), f64_add(bed, 0.3)) == 1) {
+            var mx = 0;
+            var k = i - SR * 10 / 1000;
+            while (k < i - SR / 1000) {
+                if (f64_gt(f64_abs(vec_get(sp, k)), mx) == 1) { mx = f64_abs(vec_get(sp, k)); }
+                k = k + 1;
+            }
+            if (f64_lt(mx, f64_add(bed, 0.15)) == 1) { return i; }
+        }
+        i = i + 1;
+    }
+    return 0 - 1;
+}
+# the largest |envelope difference| (|x| max per ms, each attack mid-ms) over 5 ms either
+# side of two attacks
+fn tb_env(a, ia, b, ib) {
+    var sa = dhvani_buffer_samples(a);
+    var sb = dhvani_buffer_samples(b);
+    var ms = SR / 1000;
+    var mx = 0;
+    var q = 0 - 5;
+    while (q < 5) {
+        var ea = 0;
+        var eb = 0;
+        var i = 0;
+        while (i < ms) {
+            var xa = f64_abs(vec_get(sa, ia - ms / 2 + q * ms + i));
+            var xb = f64_abs(vec_get(sb, ib - ms / 2 + q * ms + i));
+            if (f64_gt(xa, ea) == 1) { ea = xa; }
+            if (f64_gt(xb, eb) == 1) { eb = xb; }
+            i = i + 1;
+        }
+        var d = f64_abs(f64_sub(ea, eb));
+        if (f64_gt(d, mx) == 1) { mx = d; }
+        q = q + 1;
+    }
+    return mx;
+}
+# the first sample past bed + 0.3 of mono b within 5 ms either side of frame at; -1 if none
+fn tb_near(b, at, bed) {
+    var sp = dhvani_buffer_samples(b);
+    var i = at - SR * 5 / 1000;
+    while (i < at + SR * 5 / 1000) {
+        if (f64_gt(f64_abs(vec_get(sp, i)), f64_add(bed, 0.3)) == 1) { return i; }
+        i = i + 1;
+    }
+    return 0 - 1;
+}
+# the largest |x| of mono b over the 30 ms up to 1 ms before frame at
+fn tb_pre(b, at) {
+    var sp = dhvani_buffer_samples(b);
+    var mx = 0;
+    var i = at - SR * 30 / 1000;
+    while (i < at - SR / 1000) {
+        if (f64_gt(f64_abs(vec_get(sp, i)), mx) == 1) { mx = f64_abs(vec_get(sp, i)); }
+        i = i + 1;
+    }
+    return mx;
+}
+var tb_worst_env = 0;
+var tb_worst_ms = 0;
+var tb_worst_pre = 0;
+# stretch b (over a bed or floor at level bed) by r (options opts) and fold its attacks
+# 1..3 into tb_worst_env (the envelope difference at the grid's place), tb_worst_ms (the
+# attack's place off the grid, in ms; 99 when none is within 5 ms) and tb_worst_pre (how
+# far the 30 ms before it pass the input's: pre-echo); 0, or 1 when the input's attack is
+# not found
+fn tb_check(b, r, opts, bed) {
+    tb_worst_env = 0;
+    tb_worst_ms = 0;
+    tb_worst_pre = 0;
+    var o = dhvani_time_stretch_opts(b, r, 2048, opts);
+    var q = 1;
+    while (q < 4) {
+        var ia = tb_find(b, SR / 4 + q * (SR / 2), bed);
+        if (ia < 0) { return 1; }
+        var grid = f64_to(f64_floor(f64_add(f64_mul(f64_from(ia), r), F64_HALF)));
+        tb_worst_env = f64_max(tb_worst_env, tb_env(b, ia, o, grid));
+        var ib = tb_near(o, grid, bed);
+        var off = 99.0;
+        if (ib >= 0) { off = f64_abs(f64_div(f64_mul(f64_from(ib - grid), 1000.0), f64_from(SR))); }
+        tb_worst_ms = f64_max(tb_worst_ms, off);
+        tb_worst_pre = f64_max(tb_worst_pre, f64_sub(tb_pre(o, grid), tb_pre(b, ia)));
+        q = q + 1;
+    }
+    return 0;
+}
+var tb_n = tb_buf(SR * 2, 0, 0, 0);
+var tb_t = tb_buf(SR * 2, 1, 0, 0);
+var tb_r = 0;
+while (tb_r < 3) {
+    var tb_x = 1.5;
+    if (tb_r == 1) { tb_x = 2.0; }
+    if (tb_r == 2) { tb_x = 1.25; }
+    tb_check(tb_n, tb_x, DH_PV_OPT_TRANSIENTS, 0);
+    assert_flt(tb_worst_env, 0.1, "noise bursts, transients on: the attacks' envelope within 0.1 of the input's");
+    assert_flt(tb_worst_ms, 0.5, "each within 0.5 ms of the grid");
+    assert_flt(tb_worst_pre, 0.05, "and no pre-echo (the 30 ms before within 0.05)");
+    tb_check(tb_n, tb_x, 0, 0);
+    assert(f64_gt(tb_worst_env, 0.5), "off: smeared (the envelope over 0.5 off)");
+    assert(f64_gt(tb_worst_pre, 0.3), "with pre-echo over 0.3");
+    tb_check(tb_t, tb_x, DH_PV_OPT_TRANSIENTS, 0);
+    assert_flt(tb_worst_env, 0.1, "1 kHz bursts, on: the envelope within 0.1");
+    assert_flt(tb_worst_ms, 0.5, "within 0.5 ms of the grid");
+    assert_flt(tb_worst_pre, 0.05, "no pre-echo");
+    tb_check(tb_t, tb_x, 0, 0);
+    assert(f64_gt(tb_worst_env, 0.4), "off: smeared (over 0.4 off)");
+    tb_r = tb_r + 1;
+}
+# the speed-up pays its time back, and finish() pays the rest: at 0.5, the last burst (at
+# 1.75 s) is on the grid
+var tb_q = dhvani_time_stretch_opts(tb_n, 0.5, 2048, DH_PV_OPT_TRANSIENTS);
+var tb_qa = tb_find(tb_n, SR / 4 + 3 * (SR / 2), 0);
+assert(tb_near(tb_q, tb_qa / 2, 0) >= 0, "stretch 0.5: the last attack within 5 ms of the grid");
+# over a steady tone, the attack is found from the bins that rose alone: with the tone's
+# own, its onset hides under the tone (a bed at 0.5 holds over a quarter of the energy)
+var tb_b = tb_buf(SR * 2, 0, 0.5, 0);
+var tb_bi = 0;
+while (tb_bi < 2) {
+    tb_check(tb_b, f64_add(1.5, f64_mul(0.5, f64_from(tb_bi))), DH_PV_OPT_TRANSIENTS, 0.5);
+    assert_flt(tb_worst_ms, 0.5, "noise bursts over a 200 Hz bed at 0.5, 1.5x and 2x: within 0.5 ms of the grid");
+    assert_flt(tb_worst_env, 0.25, "the envelope within 0.25");
+    assert_flt(tb_worst_pre, 0.05, "no pre-echo");
+    tb_bi = tb_bi + 1;
+}
+# over a noise floor, the first frame to pass the detector can hold mostly floor: its bins
+# that rose by chance pull the energy's centre to the frame's centre (5 to 9 ms early), so
+# the onset is found again from a frame centred there. A 150 Hz kick rises over 1.7 ms.
+var tb_f = tb_buf(SR * 2, 0, 0, 0.02);
+var tb_k = tb_buf(SR * 2, 2, 0, 0.02);
+tb_bi = 0;
+while (tb_bi < 2) {
+    var tb_fr = f64_add(1.5, f64_mul(0.5, f64_from(tb_bi)));
+    tb_check(tb_f, tb_fr, DH_PV_OPT_TRANSIENTS, 0.02);
+    assert_flt(tb_worst_ms, 0.5, "noise bursts over a noise floor at 0.02, 1.5x and 2x: within 0.5 ms");
+    assert_flt(tb_worst_env, 0.3, "the envelope within 0.3 (a 0.3 ms shift moves noise's per-ms peaks)");
+    assert_flt(tb_worst_pre, 0.05, "no pre-echo");
+    tb_check(tb_k, tb_fr, DH_PV_OPT_TRANSIENTS, 0.02);
+    assert_flt(tb_worst_ms, 1.0, "150 Hz kicks over it: within 1 ms");
+    assert_flt(tb_worst_env, 0.4, "the envelope within 0.4 (0.4 ms on a 150 Hz rise is 0.3)");
+    assert_flt(tb_worst_pre, 0.05, "no pre-echo");
+    tb_bi = tb_bi + 1;
+}
+# at stretch 1 there is nothing to hold or move: transients on is the plain vocoder, to
+# rounding (the frame the attack was looked for in, centred on it, is not the one played)
+var tb_1 = dhvani_time_stretch_opts(tb_n, 1.0, 2048, DH_PV_OPT_TRANSIENTS);
+assert_flt(max_diff(tb_1, dhvani_time_stretch_win(tb_n, 1.0, 2048)), 0.000000001,
+  "stretch 1: transients on is the plain vocoder, to 1e-9");
+# the rules, at their edges: a bin rose at exactly 10^0.15 x, from silence only above 1e-8;
+# a transient passes 0.35 and 1.1 x the frame before, at least the gap after the last
+assert_eq(dh_pv_rose(f64_mul(0.5, DH_PV_ONSET_RISE), 0.5), 1, "rose: exactly 3 dB up");
+assert_eq(dh_pv_rose(f64_mul(0.4999999, DH_PV_ONSET_RISE), 0.5), 0, "rose: just under");
+assert_eq(dh_pv_rose(0.000001, 0), 1, "rose: from silence");
+assert_eq(dh_pv_rose(0.000000001, 0), 0, "not: 1e-9 is silence");
+assert_eq(dh_pv_transient(0.35, 0, 5000, 0, 2205), 0, "a transient: not at 0.35 exactly");
+assert_eq(dh_pv_transient(f64_mul(0.4, DH_PV_ONSET_GROW), 0.4, 5000, 0, 2205), 0, "not at 1.1 x the last exactly");
+assert_eq(dh_pv_transient(0.5, 0.4, 5000, 0, 2205), 1, "0.5 after 0.4: one");
+assert_eq(dh_pv_transient(0.5, 0.4, 2205, 0, 2205), 1, "the gap exactly after the last: one");
+assert_eq(dh_pv_transient(0.5, 0.4, 2204, 0, 2205), 0, "a sample short of it: none");
+# the attack's two estimates on frames built here (window 2048, mono, every bin flagged)
+# the frame x (nw samples), windowed, analysed into channel 0 of scratch sc
+fn tu_frame(sc, x, nw) {
+    var rp = dh_vec_data(DhPvScratch_real(sc));
+    var ip = dh_vec_data(DhPvScratch_imag(sc));
+    var wp = dh_vec_data(DhPvScratch_window(sc));
+    var i = 0;
+    while (i < nw) {
+        store64(rp + i * 8, f64_mul(vec_get(x, i), load64(wp + i * 8)));
+        store64(ip + i * 8, 0);
+        i = i + 1;
+    }
+    dh_pv_analyze(sc, nw, 0);
+    return 0;
+}
+# flag every bin 1 .. N/2 of scratch sc v (the transient detector's row)
+fn tu_flags(sc, nw, v) {
+    var fp = dh_vec_data(DhPvScratch_peak_ref(sc));
+    var k = 1;
+    while (k <= nw / 2) { store64(fp + k * 8, v); k = k + 1; }
+    return 0;
+}
+# n samples of the Nyquist square (+a, -a, ...): the same energy in every sample. Its level
+# is 0 before `from`, rises linearly over `ramp` samples (0: a step) to `hi`, from `lo`.
+fn tu_square(n, from, ramp, lo, hi) {
+    var v = dh_vec_zeros(n);
+    var i = 0;
+    while (i < n) {
+        var a = lo;
+        if (i >= from) {
+            a = hi;
+            if (ramp > 0) {
+                a = f64_mul(hi, f64_min(1.0, f64_div(f64_from(i - from), f64_from(ramp))));
+            }
+        }
+        if (i % 2 == 1) { a = f64_neg(a); }
+        vec_set(v, i, a);
+        i = i + 1;
+    }
+    return v;
+}
+var tu_n = 2048;
+var tu_sc = dh_pv_scratch_new(tu_n, 1);
+var tu_prev = dh_vec_zeros(tu_n / 2 + 1);
+# the centre of the new energy weighs each bin by its magnitude: a 150 Hz kick from 600 past
+# the centre over noise at 0.01 sits at +683; counted alike, the noise's bins put it at +28
+var tu_x = dh_vec_zeros(tu_n);
+var tu_i = 0;
+while (tu_i < tu_n) {
+    var tu_y = f64_mul(0.01, f64_mul(2.0, noise()));
+    var tu_k = tu_i - (tu_n / 2 + 600);
+    if (tu_k >= 0) {
+        var tu_e = f64_mul(0.8, f64_exp(f64_neg(f64_div(f64_from(tu_k), 2205.0))));
+        var tu_ph = f64_div(f64_mul(f64_mul(F64_TAU, 150.0), f64_from(tu_k)), 44100.0);
+        tu_y = f64_add(tu_y, f64_mul(tu_e, f64_sin(tu_ph)));
+    }
+    vec_set(tu_x, tu_i, tu_y);
+    tu_i = tu_i + 1;
+}
+tu_frame(tu_sc, tu_x, tu_n);
+tu_flags(tu_sc, tu_n, 1);
+assert(f64_gt(dh_pv_onset_offset(tu_sc, tu_n, 1), 500.0) == 1,
+  "a kick 600 past the centre over noise: its energy past +500");
+# the onset is where the energy first holds a quarter of its peak's: a ramp from 64 before
+# the centre over 256 samples reaches half its level (a quarter of the energy) at +54
+tu_frame(tu_sc, tu_square(tu_n, tu_n / 2 - 64, 256, 0, 1.0), tu_n);
+tu_flags(tu_sc, tu_n, 1);
+var tu_r = dh_pv_onset_at(tu_sc, tu_n, 1, dh_vec_data(tu_prev));
+assert(tu_r >= 40 && tu_r <= 72,
+  "a 256-sample ramp: its onset at half its level, +54 (a half or a sixteenth: +103, -5)");
+# within the block, from the level before it to the level after: a step from 0.45 to 1 at
+# +8 is found at +8 exactly (taken from silence, +6)
+tu_frame(tu_sc, tu_square(tu_n, tu_n / 2 + 8, 0, 0.45, 1.0), tu_n);
+tu_flags(tu_sc, tu_n, 1);
+assert_eq(dh_pv_onset_at(tu_sc, tu_n, 1, dh_vec_data(tu_prev)), 8, "a step from 0.45 to 1 at +8: +8 exactly");
+# no bin flagged or risen: no energy, offset 0 (not the frame's start)
+var tu_big = dh_vec_zeros(tu_n / 2 + 1);
+tu_i = 0;
+while (tu_i <= tu_n / 2) { vec_set(tu_big, tu_i, 1000000000.0); tu_i = tu_i + 1; }
+tu_flags(tu_sc, tu_n, 0);
+assert_eq(dh_pv_onset_at(tu_sc, tu_n, 1, dh_vec_data(tu_big)), 0, "no new energy: 0");
+# lengths are exact
+var tb_li = 0;
+var tb_lbad = 0;
+while (tb_li < 6) {
+    var tb_lr = f64_add(0.4, f64_mul(0.5, f64_from(tb_li)));
+    var tb_lb = noise_buf(3000 + 777 * tb_li, 1, SR);
+    var tb_lo = dhvani_time_stretch_opts(tb_lb, tb_lr, 512, DH_PV_OPT_TRANSIENTS);
+    var tb_lw = f64_to(f64_floor(f64_add(f64_mul(f64_from(3000 + 777 * tb_li), tb_lr), F64_HALF)));
+    if (DhAudioBuffer_frames(tb_lo) != tb_lw) { tb_lbad = tb_lbad + 1; }
+    tb_li = tb_li + 1;
+}
+assert_eq(tb_lbad, 0, "transients on: every length round(frames x ratio), ratios 0.4 .. 2.9");
+# the detector: a steady tone and a vibrato chord give one transient (their own start), white
+# noise none; counted on a stretcher
+# the transients a 1.5x stretch of mono b takes
+fn tb_count(b) {
+    var st = dhvani_stretcher_new(1, SR, 2048, DhAudioBuffer_frames(b));
+    dhvani_stretcher_set_transients(st, 1);
+    dhvani_stretcher_set_stretch(st, 1.5);
+    dhvani_stretcher_push(st, b);
+    dhvani_stretcher_finish(st);
+    var out = dhvani_buffer_silence(1, 4096, SR);
+    while (dhvani_stretcher_pull(st, out) > 0) { out = out; }
+    return dhvani_stretcher_transient_count(st);
+}
+assert_eq(tb_count(sine_buf(440.0, AMP, SR * 2, 1, SR)), 1, "a steady 440 Hz: one, its start");
+var tb_cv = dh_vec_zeros(SR * 2);
+var tb_ci = 0;
+var tb_p1 = 0;
+var tb_p2 = 0;
+var tb_p3 = 0;
+while (tb_ci < SR * 2) {
+    var tb_vt = f64_div(f64_mul(f64_mul(F64_TAU, 5.0), f64_from(tb_ci)), f64_from(SR));
+    var tb_vib = f64_add(1.0, f64_mul(0.01, f64_sin(tb_vt)));
+    var tb_st = f64_div(f64_mul(F64_TAU, tb_vib), f64_from(SR));
+    tb_p1 = f64_add(tb_p1, f64_mul(262.0, tb_st));
+    tb_p2 = f64_add(tb_p2, f64_mul(330.0, tb_st));
+    tb_p3 = f64_add(tb_p3, f64_mul(392.0, tb_st));
+    vec_set(tb_cv, tb_ci, f64_mul(0.2, f64_add(f64_sin(tb_p1), f64_add(f64_sin(tb_p2), f64_sin(tb_p3)))));
+    tb_ci = tb_ci + 1;
+}
+assert_eq(tb_count(dhvani_buffer_from_interleaved(tb_cv, 1, SR)), 1, "a chord with 5 Hz vibrato: one, its start");
+assert_eq(tb_count(noise_buf(SR * 2, 1, SR)), 0, "white noise: none");
+assert_eq(tb_count(tb_n), 4, "the four noise bursts: four");
+# two equal channels stay equal, the lock on or off
+var tb_dv = dh_vec_zeros(SR * 2 * 2);
+tb_ci = 0;
+while (tb_ci < SR * 2) {
+    var tb_dx = vec_get(dhvani_buffer_samples(tb_n), tb_ci);
+    vec_set(tb_dv, tb_ci * 2, tb_dx);
+    vec_set(tb_dv, tb_ci * 2 + 1, tb_dx);
+    tb_ci = tb_ci + 1;
+}
+var tb_db = dhvani_buffer_from_interleaved(tb_dv, 2, SR);
+# 1 iff the two channels of stereo b hold the same bits
+fn tb_equal(b) {
+    var sp = dhvani_buffer_samples(b);
+    var i = 0;
+    while (i < DhAudioBuffer_frames(b)) {
+        if (vec_get(sp, i * 2) != vec_get(sp, i * 2 + 1)) { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+assert_eq(tb_equal(dhvani_time_stretch_opts(tb_db, 1.5, 2048, DH_PV_OPT_TRANSIENTS)), 1,
+  "two equal channels with transients: still equal");
+assert_eq(tb_equal(dhvani_time_stretch_opts(tb_db, 1.5, 2048, DH_PV_OPT_TRANSIENTS + DH_PV_OPT_LOCK)), 1,
+  "locked too");
+# the options word
+var tb_o = noise_buf(4000, 2, SR);
+assert_eq(same_bits(dhvani_time_stretch_opts(tb_o, 1.3, 512, 0), dhvani_time_stretch_win(tb_o, 1.3, 512)), 1,
+  "options 0: time_stretch_win, bit for bit");
+assert_eq(same_bits(dhvani_time_stretch_opts(tb_o, 1.3, 512, DH_PV_OPT_LOCK),
+    dhvani_time_stretch_locked_win(tb_o, 1.3, 512)), 1, "DH_PV_OPT_LOCK: the locked call");
+assert_eq(same_bits(dhvani_pitch_shift_ratio_opts(tb_o, 0.8, 512, DH_PV_OPT_LOCK),
+    dhvani_pitch_shift_ratio_locked_win(tb_o, 0.8, 512)), 1, "the pitch shift too");
+assert_eq(dhvani_time_stretch_opts(tb_o, 1.3, 512, 4), 0, "option 4: refused");
+assert_eq(dhvani_time_stretch_opts(tb_o, 1.3, 512, 0 - 1), 0, "option -1: refused");
+assert_eq(dhvani_pitch_shift_ratio_opts(tb_o, 0.8, 512, 8), 0, "pitch, option 8: refused");
+assert_eq(dhvani_time_stretch_opts(tb_o, 9.0, 512, 0), 0, "ratio 9: refused");
+assert_eq(dhvani_time_stretch_opts(tb_o, 1.3, 500, 0), 0, "window 500: refused");
+assert_eq(dhvani_time_stretch_opts(0, 1.3, 512, 0), 0, "no buffer: refused");
+assert_eq(dhvani_pitch_shift_ratio_opts(tb_o, 0.1, 512, 0), 0, "factor 0.1: refused");
+assert_eq(dhvani_pitch_shift_ratio_opts(tb_o, 0.8, 300, 0), 0, "window 300: refused");
+assert_eq(dhvani_pitch_shift_ratio_opts(0, 0.8, 512, 0), 0, "no buffer: refused");
+# a refusal allocates nothing (the bump allocator would keep a stretcher built for it)
+var tb_au = alloc_used();
+var tb_ar = dhvani_pitch_shift_ratio_opts(tb_o, 0.1, 512, DH_PV_OPT_TRANSIENTS);
+tb_ar = tb_ar + dhvani_time_stretch_opts(tb_o, 9.0, 512, DH_PV_OPT_TRANSIENTS);
+tb_ar = tb_ar + dhvani_time_stretch_opts(tb_o, 1.3, 512, 0 - 2);
+tb_ar = tb_ar + dhvani_pitch_shift_ratio_opts(tb_o, 0.8, 512, 1 << 40);
+assert_eq(tb_ar, 0, "refused: a factor 0.1, a ratio 9, options -2 and 2^40");
+assert_eq(alloc_used() - tb_au, 0, "and none of them allocated");
+assert_eq(all_finite(dhvani_pitch_shift_ratio_opts(tb_db, 1.5, 2048, DH_PV_OPT_TRANSIENTS)), 1,
+  "a pitch shift with transients: finite");
 
 var rc = assert_summary();
 syscall(60, rc);

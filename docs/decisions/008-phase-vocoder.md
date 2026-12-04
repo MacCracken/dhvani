@@ -3,7 +3,8 @@
 ## Status
 **Accepted** (2026-11-20, 2.4.0). **Amended by ADR 009** (2.4.1): the per-frame code is
 shared with the real-time stretcher, and the pitch read-back reads its kernel from a table.
-Amended in 2.6.3, 2.7.0, 2.7.1 and 2.10.0 (an opt-in lock of the channels' phases). This is the first item of the 2.4.x "Advanced DSP" line
+Amended in 2.6.3, 2.7.0, 2.7.1, 2.10.0 (an opt-in lock of the channels' phases) and 2.10.1
+(transients, ADR 009). This is the first item of the 2.4.x "Advanced DSP" line
 (`roadmap.md`). rust-old has no time stretch or pitch shift, so there is no oracle. This
 ADR is the reference that `src/stretch.cyr` and `tests/stretch.tcyr` hold to.
 
@@ -87,7 +88,8 @@ roadmap. dhvani already has the parts a frequency-domain method needs:
 - **Known limits, all demand-gated follow-ups:**
   - Transients smear by about one window (46 ms at the default 2048 / 44.1 kHz); a
     smaller window trades tone smoothness for sharper attacks.
-  - There is no transient detection or phase reset.
+  - There is no transient detection or phase reset. (2.10.1 adds both, with a ratio-1
+    hold, as an option: ADR 009.)
   - Stereo phase is not locked across channels, so a wide image can wobble slightly.
     (2.10.0 adds the lock as an option, with a trade-off: see below.)
   - Formants move with the pitch, so there is no formant preservation.
@@ -247,3 +249,18 @@ needs mono compatibility (broadcast, DJ use) turns it on.
   first of equally loud channels as reference, and mono through the locked path.
 - **Cost** (`BENCHMARKS.md`, 2.10.0): the default path is within noise of 2.9.5, and the
   lock costs nothing measurable (141.7 ms locked against 141.8 ms for 1 s of stereo).
+
+## Amended in 2.10.1 (the offline options)
+
+- **`dhvani_time_stretch_opts(buf, ratio, window_size, opts)` and
+  `dhvani_pitch_shift_ratio_opts(buf, factor, window_size, opts)`** take the vocoder's
+  options as one word: `DH_PV_OPT_LOCK` (the channel lock, 2.10.0) and
+  `DH_PV_OPT_TRANSIENTS` (attacks kept as played: ADR 009's 2.10.1 section), or-ed. Options
+  0 is `*_win` and `DH_PV_OPT_LOCK` is `*_locked_win`, bit for bit; an unknown bit is
+  refused.
+- **The frame code** gains the transient detector (`dh_pv_rose`, `dh_pv_onset`,
+  `dh_pv_transient`), the attack's two estimates (`dh_pv_onset_offset`, the centre of its
+  energy; `dh_pv_onset_at`, its onset) and one phase step for every case
+  (`dh_pv_phase_step`: a reset, the lock across channels, or each channel alone).
+  `dh_pv_synth` and `dh_pv_lock_frame` are gone; with transients off every path is
+  2.10.0's, bit for bit.

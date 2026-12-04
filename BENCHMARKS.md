@@ -132,6 +132,40 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.10.1 — transients (A/B, two new rows)
+
+The engine's pump gained the transient detector, the onset's two looks, the hold and its
+payback, all behind `set_transients`. Off, the output is 2.10.0's bit for bit. The A/B runs
+the vocoder rows, with two untouched controls, alone: the 2.10.0 bundle (the release)
+against 2.10.1's, six rounds alternating which goes first, at a load average of 1.6–2.3.
+Each cell is the minimum over the rounds; the last column is the median of the per-round
+ratios.
+
+| row | 2.10.0 | 2.10.1 | min ratio | median ratio |
+|-----|------:|------:|------:|------:|
+| `stretch 1s st 1.25x` | 131.73 ms | 131.25 ms | 1.00 | 0.99 |
+| `pitch 1s st +3 st` | 171.67 ms | 164.09 ms | 0.96 | 0.99 |
+| `rt pitch +3 st 512` | 1.690 ms | 1.666 ms | 0.99 | 0.99 |
+| `rt stretch 1.25 512` | 1.230 ms | 1.213 ms | 0.99 | 1.00 |
+| `stretch 1s st locked` | 136.39 ms | 130.30 ms | 0.96 | 1.00 |
+| `rt stretch lock 512` | 1.223 ms | 1.201 ms | 0.98 | 1.00 |
+| `mbcomp 3b st 512` (untouched) | 207.41 µs | 206.06 µs | 0.99 | 0.99 |
+| `denoise stereo 512` (untouched) | 426.19 µs | 413.88 µs | 0.97 | 0.98 |
+
+- **Off, it costs nothing measurable.** The first A/B did not show that. The pump summed
+  the magnitudes and ran the detector on every frame, transients on or off, and every
+  vocoder row came out 0.7–1.2% slower than 2.10.0, the locked offline row 2.9%, in every
+  round, at a load of 1.1–1.8. The detector now runs only while transients are on, and the
+  magnitudes are summed only for it or for the lock across channels.
+- **On, the detector costs 0.4–2.4% on steady input.** It sums the channels' magnitudes and
+  scores each frame. An attack adds three FFTs per channel (the frame centred on it, the
+  risen bins back in time, the moved frame), which these rows do not reach:
+
+| row | 2.10.1 | off |
+|-----|------:|------:|
+| `stretch 1s st trans` (offline 1.25x, 1 s stereo, `DH_PV_OPT_TRANSIENTS`) | 134.45 ms | 131.25 ms |
+| `rt stretch trans 512` (real time 1.25, push 512 and pull, `set_transients(1)`) | 1.218 ms | 1.213 ms |
+
 ## 2.10.0 — the stereo phase lock (A/B, two new rows)
 
 The vocoder's frame code was split (analysis, phase step, resynthesis) and the engine's

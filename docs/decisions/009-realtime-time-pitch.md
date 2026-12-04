@@ -259,3 +259,104 @@ ADR 019 has the detail.
   lock across them, then each channel's synthesis and overlap-add. Unlocked, or with one
   channel, it runs each channel alone, as before. Both allocate nothing.
 - **The graph's pitch node** keeps the default (unlocked).
+
+## Amended in 2.10.1 (transients)
+
+### What smears, and what does not fix it
+
+A frame places everything it holds at its own output position: an attack t0 that frame m
+analysed at a_m plays at m · hs + (t0 − a_m). At any ratio but 1 those places drift apart
+by hs − ha a frame, so the four or so frames that hold an attack play it four or so times,
+spread over about a window: the smear (46 ms at 2048 and 44.1 kHz).
+
+The roadmap planned to detect transients and reset the phase there, as Rubber Band's
+"crisp" mode does. Measured on a prototype, that does nothing for the smear. At 1.5× a
+noise burst's attack ramps in over about 8 ms, with energy 10 ms early, whether its frame
+resets or not: the reset fixes one frame's phases, and the smear is the frames' places.
+
+What fixes it is the other half of Rubber Band's approach, its stretch calculator: the
+frames across the transient hold ratio 1, so every one places the attack where the reset
+frame did. The prototype then rebuilt the attack as played. Doing that in this engine
+meant reworking its frame positions (a user decision, 2026-12-03: "build it properly").
+
+### Decision
+
+- **Opt-in:** `set_transients(1)`, and `DH_PV_OPT_TRANSIENTS` in the offline `*_opts`
+  calls (ADR 008). Off, the engine is 2.10.0's bit for bit, and the detector does not run.
+  Switched on mid-stream, the next frame only primes the detector, which did not follow
+  the frames while off, so the switch is never taken for a transient.
+- **The detector**, on every channel's magnitudes summed, against the previous frame's:
+  the share of the magnitude in bins 1 .. N/2 that rose by 3 dB or more (from silence, a
+  bin rises once it passes 1e-8).
+  - This is Rubber Band's real-time "percussive" curve with each bin weighted by its
+    magnitude. Rubber Band counts the risen bins, and on a steady 440 Hz sine its far
+    leakage bins, which swing with the tone's phase, made a third of the count rise at
+    random: 25 false transients in 2 s. Weighted, they make no share: 1 (the tone's own
+    start), and 1 on a vibrato chord, 0 on white noise, all four of four noise bursts.
+  - **The decision is Rubber Band's real-time rule:** a frame is a transient when its
+    share passes 0.35 and 1.1 × the previous frame's, at least 50 ms (of input) after the
+    last.
+- **At a transient** every channel keeps its analysis phases (a reset), and:
+  - **its frame moves so that the attack plays on the grid.** From the reset frame an
+    attack d samples past the frame's centre plays d after the frame's output position,
+    where the grid wants it pv × d after, so the frame re-reads −(pv − 1) × d on, at most
+    half a window either way. d is the attack's onset, found in two steps:
+    - **roughly,** in the frame that passed the detector: the centre of its new energy,
+      from the phase slope across the risen bins, energy-weighted (a click n0 samples into
+      a frame turns bin k by −2π k n0 / N: the group delay Röbel 2003 locates transients
+      by);
+    - **then exactly,** in a frame centred there: those bins, and the ones that rose from
+      the first frame to this one, back in time (an inverse FFT of each channel), their
+      energy in blocks of 16 samples. The onset is where the first block that holds a
+      quarter of the largest fills, interpolated within it;
+  - **the window after it holds ratio 1:** the next 4 frames advance by hs, the synthesis
+    hop. Each puts the attack where the reset frame did.
+- **Why two steps.** Neither estimate holds alone (measured on noise bursts, 1.5× and 2×):
+  - The first frame to reach an attack can hold only its first samples, under the window's
+    tail. Over a noise floor 32 dB down, the floor's bins that rose by chance pulled the
+    energy's centre to the frame's middle, and attacks played 5–9 ms early.
+  - A frame centred on an attack gives the centre of its energy, which trails the onset
+    by the attack's decay: 2.4 ms late at 1.5× and 4.9 ms at 2×, on 50 ms bursts.
+  - The second frame's own risen bins matter on tones. A first frame that holds 34 samples
+    of a 1 kHz burst flags its far bins, risen from near silence, but not the tone's own;
+    back in time, the missing lobe spreads over the whole frame, before the onset too, and
+    put the onset 243 samples early.
+  - The onset, from the centred frame, lands every case within 0.7 ms (below).
+- **The time is paid back.** A hold moves the input position off the nominal grid, by
+  hs − hs / pv a frame, kept as a deviation beside the grid (`dh_str_tpos`). The frames
+  after the hold pay it back in equal steps: at least 8 of them, each hop between half the
+  nominal hop and a whole window, so no input is read twice or skipped.
+  - **Bounds:** ahead of the grid by at most a window; behind it by at most what two
+    whole-window hops repay. A hold that would pass them is shortened, so near a 4×
+    speed-up it shrinks to nothing (the reset stays).
+  - **`finish()`** pays a deviation behind the grid at whole-window hops, so the input's
+    end still plays.
+- **Latency:** `latency_frames()` grows by 1.5 windows while transients are on (a hold's
+  lead, and a moved frame's half window). The input FIFO keeps half a window more behind
+  the next frame, for a frame that moves back. Its size is unchanged at four windows and
+  a block: the pump takes a frame as soon as its window is in hand, so it never holds more
+  than three windows and a block.
+- **`output_delay()`** stays the nominal delay: around a transient the output runs off the
+  grid by the deviation, then returns.
+
+### Consequences
+
+- **Measured** (`tests/stretch.tcyr`, `transients_2_10_1`, stretches 1.25, 1.5 and 2): the
+  envelope (|x| largest per ms) 5 ms either side of an attack against the input's, as the
+  largest difference (0 to 1); where the attack lands against the grid; and pre-echo, the
+  30 ms before it above the input's:
+
+  | Input | Transients on | Off |
+  | --- | --- | --- |
+  | Noise bursts | 0.05, within 0.11 ms, no pre-echo | 0.79–0.96, 4.1–4.9 ms early, 0.64–0.86 |
+  | 1 kHz tone bursts | 0.06, within 0.14 ms, none | 0.50–0.62, 1.6–3.3 ms early, 0.44–0.59 |
+  | Noise bursts over a 200 Hz bed at 0.5 | 0.12, within 0.3 ms, none | |
+  | Noise bursts over noise at 0.02 | 0.02, within 0.07 ms, none | |
+  | 150 Hz kicks over noise at 0.02 | 0.22, within 0.41 ms, none | |
+
+  Probed further, beds up to 0.7 and floors 0.005–0.05 under the bursts: every attack
+  within 0.7 ms. A kick's envelope is the loosest: 0.4 ms on a 150 Hz rise is 0.3.
+  Lengths stay round(frames × ratio).
+- **The stream equals the offline calls bit for bit** with transients on, locked or not,
+  for any blocks; primed, `process()` gives full blocks at pitches 0.25–4 on bursts; no
+  allocation per block.

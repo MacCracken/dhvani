@@ -843,5 +843,187 @@ while (lk_k < 60) {
 assert_eq(alloc_used() - lk_u, 0, "locked process, toggled: 0 bytes");
 assert_eq(lk_bad, 0, "finite throughout");
 
+# ---- transients_2_10_1 ----
+test_group("transients_2_10_1");
+# set_transients (ADR 009, 2.10.1): off by default; on, a transient's frame keeps its analysis
+# phases and the window after it holds ratio 1, then the frames pay the time back
+# n frames of ch-channel noise bursts, each decaying over 50 ms, every 0.25 s from 0.1 s
+fn tr_bursts(n, ch) {
+    var v = dh_vec_zeros(n * ch);
+    var i = 0;
+    while (i < n) {
+        var j = i - SR / 10;
+        if (j >= 0) {
+            var k = j % (SR / 4);
+            var env = f64_mul(0.8, f64_exp(f64_neg(f64_div(f64_from(k), f64_from(SR / 20)))));
+            var c = 0;
+            while (c < ch) { vec_set(v, i * ch + c, f64_mul(env, f64_mul(2.0, noise()))); c = c + 1; }
+        }
+        i = i + 1;
+    }
+    return dhvani_buffer_from_interleaved(v, ch, SR);
+}
+var tr = dhvani_stretcher_new(2, SR, W, 512);
+assert_eq(dhvani_stretcher_transients(tr), 0, "off by default");
+var tr_l0 = dhvani_stretcher_latency_frames(tr);
+assert_eq(dhvani_stretcher_set_transients(tr, 1), DHVANI_ERR_NONE, "on");
+assert_eq(dhvani_stretcher_transients(tr), 1, "reads 1");
+assert_eq(dhvani_stretcher_latency_frames(tr) - tr_l0, W + W / 2, "the latency grows by 1.5 windows");
+assert_eq(dhvani_stretcher_set_transients(tr, 2), DHVANI_ERR_INVALID_PARAMETER, "2: refused");
+assert_eq(dhvani_stretcher_set_transients(tr, 0 - 1), DHVANI_ERR_INVALID_PARAMETER, "-1: refused");
+assert_eq(dhvani_stretcher_transients(tr), 1, "still 1");
+assert_eq(dhvani_stretcher_transient_count(tr), 0, "none taken yet");
+# 1 iff streaming src with options opts at stretch r and pitch p equals the offline call
+fn tr_matches(src, r, p, opts, ps, pull) {
+    var st = dhvani_stretcher_new(DhAudioBuffer_channels(src), SR, W, 4096);
+    dhvani_stretcher_set_transients(st, (opts >> 1) & 1);
+    dhvani_stretcher_set_channel_lock(st, opts & 1);
+    dhvani_stretcher_set_stretch(st, r);
+    dhvani_stretcher_set_pitch(st, p);
+    var want = 0;
+    if (f64_eq(p, 1.0) == 1) { want = dhvani_time_stretch_opts(src, r, W, opts); }
+    else { want = dhvani_pitch_shift_ratio_opts(src, p, W, opts); }
+    return same_bits(stream_run(st, src, ps, pull), want);
+}
+var tr_src = tr_bursts(SR, 2);
+assert_eq(tr_matches(tr_src, 1.5, 1.0, DH_PV_OPT_TRANSIENTS, sizes3(7, 300, 1), 64), 1,
+  "transients, stretch 1.5, ragged blocks: the offline call, bit for bit");
+assert_eq(tr_matches(tr_src, 0.6, 1.0, DH_PV_OPT_TRANSIENTS, sizes3(3000, 17, 900), 4096), 1, "stretch 0.6");
+assert_eq(tr_matches(tr_src, 1.0, 1.4, DH_PV_OPT_TRANSIENTS + DH_PV_OPT_LOCK, sizes3(512, 512, 512), 512), 1,
+  "pitch 1.4, locked too");
+assert_eq(tr_matches(tr_src, 3.0, 1.0, DH_PV_OPT_TRANSIENTS, sizes3(64, 1000, 5), 300), 1, "stretch 3");
+# primed with transients on, every process() block comes back full on bursts
+# the short process() blocks, primed at pitch p with transients on, b-frame blocks
+fn tr_full(p, b, blocks) {
+    var st = dhvani_stretcher_new(2, SR, W, b);
+    dhvani_stretcher_set_transients(st, 1);
+    dhvani_stretcher_set_pitch(st, p);
+    dhvani_stretcher_prime(st);
+    var src = tr_bursts(b * blocks, 2);
+    var short = 0;
+    var k = 0;
+    while (k < blocks) {
+        if (dhvani_stretcher_process(st, slice(src, k * b, b)) != b) { short = short + 1; }
+        k = k + 1;
+    }
+    return short;
+}
+assert_eq(tr_full(1.5, 256, 120), 0, "transients, pitch 1.5, 256-frame blocks: all full");
+assert_eq(tr_full(0.5, 480, 60), 0, "pitch 0.5, 480-frame blocks");
+assert_eq(tr_full(2.0, 128, 200), 0, "pitch 2, 128-frame blocks");
+assert_eq(tr_full(0.25, 64, 400), 0, "pitch 0.25, 64-frame blocks");
+assert_eq(tr_full(4.0, 1000, 30), 0, "pitch 4, 1000-frame blocks");
+# the transients are taken, the count is kept until reset(), and nothing is allocated
+var tr_s = dhvani_stretcher_new(2, SR, 2048, 512);
+dhvani_stretcher_set_transients(tr_s, 1);
+dhvani_stretcher_set_pitch(tr_s, 1.3);
+dhvani_stretcher_prime(tr_s);
+var tr_blk = tr_bursts(512 * 90, 2);
+var tr_bl = vec_new();
+var tr_k = 0;
+while (tr_k < 90) { vec_push(tr_bl, slice(tr_blk, tr_k * 512, 512)); tr_k = tr_k + 1; }
+var tr_u = alloc_used();
+tr_k = 0;
+while (tr_k < 90) {
+    if (tr_k == 40) { dhvani_stretcher_set_transients(tr_s, 0); }
+    if (tr_k == 50) { dhvani_stretcher_set_transients(tr_s, 1); }
+    dhvani_stretcher_process(tr_s, vec_get(tr_bl, tr_k));
+    tr_k = tr_k + 1;
+}
+assert_eq(alloc_used() - tr_u, 0, "process with transients, toggled: 0 bytes");
+assert(dhvani_stretcher_transient_count(tr_s) >= 3, "the bursts were taken (at least 3)");
+dhvani_stretcher_reset(tr_s);
+assert_eq(dhvani_stretcher_transient_count(tr_s), 0, "reset clears the count");
+assert_eq(dhvani_stretcher_transients(tr_s), 1, "and keeps the setting");
+# switched on mid-stream, the first frame only primes the detector: a steady tone is not taken
+# for a transient at the switch (its magnitudes against the zeros the detector held)
+var tp = dhvani_stretcher_new(1, SR, 2048, 512);
+dhvani_stretcher_set_stretch(tp, 1.5);
+var tp_src = sine_buf(440.0, 0.5, 512 * 60, 1, SR);
+var tp_out = dhvani_buffer_silence(1, 4096, SR);
+var tp_k = 0;
+while (tp_k < 60) {
+    if (tp_k == 30) { dhvani_stretcher_set_transients(tp, 1); }
+    dhvani_stretcher_push(tp, slice(tp_src, tp_k * 512, 512));
+    while (dhvani_stretcher_pull(tp, tp_out) > 0) { tp_k = tp_k; }
+    tp_k = tp_k + 1;
+}
+assert_eq(dhvani_stretcher_transient_count(tp), 0, "a steady tone, transients switched on mid-stream: none taken");
+# the placement, the hold and the payback, step by step (the stretcher's own fields; window
+# 2048, so hs = 512): at stretch 1.5 the analysis hop is 341.3 and a held frame adds 170.7
+var th = dhvani_stretcher_new(1, SR, 2048, 512);
+dhvani_stretcher_set_transients(th, 1);
+dhvani_stretcher_set_stretch(th, 1.5);
+assert_eq(dh_str_place(th, 800.0), 0 - 400, "an attack 800 past the centre: the frame reads 400 back");
+assert_eq(dh_str_place(th, 3000.0), 0 - 1024, "at most half a window back");
+assert_eq(dh_str_place(th, f64_neg(3000.0)), 1024, "or on");
+assert_eq(dh_str_hold_len(th), 4, "on the grid: a 4-frame hold");
+DhStretcher_set_tdev(th, 1500.0);
+assert_eq(dh_str_hold_len(th), 3, "1500 ahead: 3 frames, so it stays within a window ahead");
+dhvani_stretcher_set_stretch(th, 0.4);
+DhStretcher_set_tdev(th, f64_neg(200.0));
+assert_eq(dh_str_hold_len(th), 1, "stretch 0.4, 200 behind: 1 frame (a held frame takes 768, the bound is 1536)");
+# a third of 1000 ahead: 8 equal steps (the least), the last onto the grid exactly
+dhvani_stretcher_set_stretch(th, 1.5);
+var th_t = f64_div(1000.0, 3.0);
+DhStretcher_set_tdev(th, th_t);
+dh_str_repay(th);
+assert_eq(DhStretcher_trep(th), 8, "paid back over 8 frames");
+assert(f64_eq(DhStretcher_tstep(th), f64_div(th_t, 8.0)) == 1, "in steps of an eighth");
+var th_k = 0;
+while (th_k < 7) { dh_str_tstep(th); th_k = th_k + 1; }
+assert(f64_lt(f64_abs(f64_sub(DhStretcher_tdev(th), f64_div(th_t, 8.0))), 0.000001) == 1,
+  "7 frames on: an eighth left");
+dh_str_tstep(th);
+assert_eq(DhStretcher_tdev(th), 0, "the 8th lands on the grid, bit for bit (7 subtractions leave 1.4e-14)");
+assert_eq(DhStretcher_trep(th), 0, "and the payback is done");
+# the last held frame adds its 170.7 and starts the payback
+DhStretcher_set_thold(th, 1);
+dh_str_tstep(th);
+assert(f64_lt(f64_abs(f64_sub(DhStretcher_tdev(th), f64_sub(512.0, f64_div(512.0, 1.5)))), 0.000001) == 1,
+  "a held frame adds hs - hs / pv");
+assert_eq(DhStretcher_trep(th), 8, "and the hold's end starts the payback");
+# behind the grid, a step is at most a whole window's hop (here N - ha = 341.3 < ha / 2)
+dhvani_stretcher_set_stretch(th, 0.3);
+DhStretcher_set_tdev(th, f64_neg(3000.0));
+dh_str_repay(th);
+assert_eq(DhStretcher_trep(th), 9, "stretch 0.3, 3000 behind: 9 steps of at most 341.3");
+# after finish(), a debt behind is paid at whole-window hops; a hold in progress ends
+var tf = dhvani_stretcher_new(1, SR, 2048, 512);
+dhvani_stretcher_set_transients(tf, 1);
+dhvani_stretcher_set_stretch(tf, 0.5);
+DhStretcher_set_tdev(tf, f64_neg(3000.0));
+DhStretcher_set_thold(tf, 2);
+dhvani_stretcher_finish(tf);
+assert_eq(DhStretcher_thold(tf), 0, "finish() during a hold: the hold ends");
+assert_eq(DhStretcher_trep(tf), 3, "stretch 0.5, 3000 behind: paid in 3 hops of N - ha = 1024 (not 8)");
+# transients off while the frames still run ahead: the lookahead keeps a window
+var tl = dhvani_stretcher_new(1, SR, 2048, 512);
+var tl_0 = dhvani_stretcher_latency_frames(tl);
+dhvani_stretcher_set_transients(tl, 1);
+DhStretcher_set_tdev(tl, 100.0);
+dhvani_stretcher_set_transients(tl, 0);
+assert_eq(dhvani_stretcher_latency_frames(tl) - tl_0, 2048, "off, 100 ahead of the grid: a window more");
+DhStretcher_set_tdev(tl, f64_neg(100.0));
+assert_eq(dhvani_stretcher_latency_frames(tl), tl_0, "behind it: none");
+# the input FIFO keeps a whole window before the next frame (a transient's frame may read
+# half a window back), checked after every 64-frame push once it drops any
+var tk = dhvani_stretcher_new(1, SR, 2048, 64);
+dhvani_stretcher_set_transients(tk, 1);
+dhvani_stretcher_set_stretch(tk, 1.5);
+var tk_src = tr_bursts(SR, 1);
+var tk_out = dhvani_buffer_silence(1, 4096, SR);
+var tk_bad = 0;
+var tk_at = 0;
+while (tk_at + 64 <= SR) {
+    dhvani_stretcher_push(tk, slice(tk_src, tk_at, 64));
+    var tk_b = DhStretcher_in_base(tk);
+    if (tk_b > 0 && tk_b > dh_str_tpos(tk, DhStretcher_frame(tk)) - 2048) { tk_bad = tk_bad + 1; }
+    while (dhvani_stretcher_pull(tk, tk_out) > 0) { tk_at = tk_at; }
+    tk_at = tk_at + 64;
+}
+assert_eq(tk_bad, 0, "the FIFO keeps a window before the next frame, at every push");
+assert(DhStretcher_in_base(tk) > 0, "and drops what is older");
+
 var rc = assert_summary();
 syscall(60, rc);

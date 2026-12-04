@@ -7,6 +7,158 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.10.1] — transients kept as played: an opt-in detector, phase reset and ratio-1 hold
+
+The second release of the 2.10.x phase-vocoder line (ADRs 008, 009 amended). The vocoder
+can keep attacks as they were played. It finds the onsets as it streams, resets the phase
+there, holds ratio 1 across the attack, and makes the time up in the steady frames after
+it. The attacks keep the input's envelope and land on the beat grid within 0.15 ms, or
+0.7 ms under a steady tone or a noise floor. Without it they smear over about a window
+(46 ms at 2048 and 44.1 kHz) and ramp in 1.6–4.9 ms early. It is opt-in, offline and in real
+time, with or without the channel lock (a user decision, 2026-12-03). Off, the output is
+2.10.0's bit for bit.
+
+No dependency or toolchain change (cyrius 6.7.18).
+
+**81 suites, 6,198 assertions, all green headless** (2.10.0: 81 / 6,074).
+
+### Added — transients (ADR 009)
+
+- **The detector** streams, one frame at a time, on every channel's magnitudes summed. A
+  frame's score is the share of its magnitude in bins that rose by 3 dB or more since the
+  last frame. It is a transient when that share passes 0.35 and 1.1 × the previous
+  frame's, at least 50 ms (of input) after the last one: Rubber Band's real-time rule.
+  - Rubber Band counts the risen bins instead. On a steady 440 Hz sine that count took 25
+    false transients in 2 s: the far leakage bins swing with the tone's phase. Weighted by
+    magnitude, they count for nothing.
+  - **Measured:** a steady sine gives 1 (its own start), a vibrato chord 1, white noise 0,
+    and four noise bursts 4.
+- **At a transient** every channel keeps its analysis phases (the phase reset), the frame
+  is moved so the attack plays on the grid, and the next 4 frames hold ratio 1. They
+  advance the input by the synthesis hop, so each places the attack where the reset frame
+  did.
+- **Finding the onset takes two looks.** The frame that passed the detector gives the
+  centre of the new energy, from the phase slope across its risen bins (the group delay
+  Röbel's 2003 transient detector reads). A frame centred there gives the onset: those
+  bins, and the ones that rose since, back in time, and the first 16-sample block that
+  holds a quarter of the largest one's energy. The reset frame then re-reads the input
+  −(pv − 1) × that offset on, at most half a window either way.
+- **The time is paid back.** A hold moves the input position off the nominal grid. The
+  frames after it pay that back in equal steps, at least 8 of them, each hop between half
+  the nominal hop and a whole window, so no input is read twice or skipped.
+  - The deviation is bounded: a window ahead, or what two whole-window hops repay behind.
+    A hold that would pass those bounds is shortened, so near a 4× speed-up only the reset
+    is left.
+  - `finish()` pays back a deviation behind the grid at whole-window hops, so the end of
+    the input still plays.
+- **The real-time stretcher:** `dhvani_stretcher_set_transients(st, on)`, `_transients(st)`
+  and `_transient_count(st)`, the transients taken since `new()` or `reset()`. It is a
+  setting, kept through `reset()`, like the channel lock. The detector runs only while it
+  is on; switched on mid-stream, the next frame only primes it, so the switch is never
+  taken for a transient.
+- **Offline: `dhvani_time_stretch_opts(buf, ratio, window_size, opts)` and
+  `dhvani_pitch_shift_ratio_opts(buf, factor, window_size, opts)`** take the options as one
+  word, `DH_PV_OPT_LOCK | DH_PV_OPT_TRANSIENTS`. Options 0 and `DH_PV_OPT_LOCK` are the
+  `*_win` and `*_locked_win` calls, bit for bit, and an unknown bit is refused.
+- **Latency:** while transients are on, `latency_frames()` grows by 1.5 windows: a hold's
+  lead, plus half a window for a moved frame. `output_delay()` stays the nominal delay.
+  Around a transient the output runs off the grid by the deviation, then comes back.
+
+### Why it is built this way (measured, window 2048, 44.1 kHz, stretch 1.5 unless noted)
+
+- **A phase reset alone changes nothing visible.** The roadmap planned one at onsets. On a
+  prototype, a noise burst's attack ramped in over about 8 ms, with energy 10 ms early,
+  reset or not. A frame plays everything it holds at its own output position. At any
+  ratio but 1 those positions drift apart, so the four or so frames that hold an attack
+  play it four times, spread over a window. The reset fixes one frame's phases. The smear
+  comes from where the frames sit, which is what the hold fixes.
+- **Neither look at the onset is enough alone:**
+  - The first frame to reach an attack may hold only its first samples, under the
+    window's tail. Over a noise floor 32 dB down, the floor's bins that rose by chance
+    pulled the energy's centre to the frame's middle: attacks played 5–9 ms early.
+  - In a frame centred on an attack, the energy's centre trails the onset by the decay:
+    2.4 ms late at 1.5× and 4.9 ms at 2×, on 50 ms bursts.
+  - A first frame that holds 34 samples of a 1 kHz burst flags its far bins but not the
+    tone's own. Without those, the inverse FFT spreads the missing lobe over the frame and
+    put the onset 243 samples early. Hence the bins that rose between the two frames.
+
+### Measured (`tests/stretch.tcyr`, `transients_2_10_1`, stretches 1.25, 1.5 and 2)
+
+The table compares the envelope (largest |x| per ms) within 5 ms either side of an attack
+to the input's, as the largest difference (0–1); gives where the attack lands relative to
+the grid; and gives the pre-echo, how far the 30 ms before it rise above the input's:
+
+| Input | Transients on | Transients off |
+| --- | --- | --- |
+| Noise bursts | 0.05, within 0.11 ms, no pre-echo | 0.79–0.96, 4.1–4.9 ms early, 0.64–0.86 |
+| 1 kHz tone bursts | 0.06, within 0.14 ms, none | 0.50–0.62, 1.6–3.3 ms early, 0.44–0.59 |
+| Noise bursts over a 200 Hz bed at 0.5 | 0.12, within 0.3 ms, none | |
+| Noise bursts over noise at 0.02 | 0.02, within 0.07 ms, none | |
+| 150 Hz kicks over noise at 0.02 | 0.22, within 0.41 ms, none | |
+
+Probed further (beds up to 0.7, noise floors 0.005–0.05), every attack landed within
+0.7 ms. Lengths stay round(frames × ratio).
+
+### Changed
+
+- **One phase step for every case** (`dh_pv_phase_step`): a reset, the lock across
+  channels, or each channel alone. `dh_pv_synth` and `dh_pv_lock_frame` are gone.
+- **The real-time input FIFO** keeps half a window more behind the next frame while
+  transients are on, for a frame that moves back. Its size is unchanged.
+- **The default output is 2.10.0's bit for bit:** 391,140 samples hashed through both
+  bundles (1–3 channels, offline and streamed, with a pitch change mid-stream).
+
+### Tests
+
+- **+124 assertions:**
+  - `tests/stretch.tcyr` +82 (195), `transients_2_10_1`:
+    - noise and 1 kHz bursts at 1.25, 1.5 and 2, with the envelope, timing and pre-echo
+      bounds both ways;
+    - bursts over a 200 Hz bed and over a noise floor, and kicks over the floor;
+    - the last attack at 0.5×; exact lengths; stretch 1 equal to the plain vocoder;
+    - the detector's counts, and its rules at their exact edges;
+    - the onset's two estimates on frames built in the test: the energy's centre weighed
+      by magnitude, the quarter-energy threshold, the interpolation within a block, and no
+      energy giving 0;
+    - dual mono staying equal;
+    - the options word, with refusals that allocate nothing.
+  - `tests/stretch_rt.tcyr` +42 (171):
+    - the setter, the default and the count; latency + 1.5 windows;
+    - streaming in any blocks equal to the `*_opts` calls at stretches 0.6, 1.5 and 3 and
+      at pitch 1.4 locked;
+    - full blocks at pitches 0.25–4 on bursts; 0 bytes allocated while toggled;
+      `reset()` clearing the count; a steady tone switched on mid-stream taking none;
+    - the placement clamp, the hold's bounds, the payback's steps (the last exactly onto
+      the grid), `finish()` mid-hold, the lookahead after transients are switched off, and
+      the FIFO's margin at every push.
+- **Mutation check:** 65 mutants on the final code: 63 caught, 1 equivalent, and 1 that
+  showed a redundant guard, now removed.
+  - **The first run**, on the first design (47 mutants), left 20. Most were the hold and
+    payback arithmetic, which the burst tests cannot see from outside. White-box tests now
+    pin the placement clamp, the hold's bounds, every payback step and the FIFO's margin.
+    Two survivors showed redundant code (an options check, a guard in the rise test), now
+    gone. Another showed the input FIFO did not need to grow, so it is back at 2.10.0's
+    size.
+  - **The second run** left 7. Five were in the onset estimates: the magnitude weighting,
+    the quarter-energy threshold (raised or lowered), the interpolation's floor term, and
+    the no-energy guard. Frames built in the test now pin them. The sixth was a redundant
+    guard on the detector's total, now removed.
+  - **The three on the detector's gating** (below, Bench) were caught: the priming, and
+    the summed magnitudes the lock across channels still needs.
+  - **The equivalent kept:** the options check as a mask, or as a bound, refuses the same
+    words, because a negative word comes back negative and the caller refuses it.
+
+### Bench
+
+- **Off, the vocoder is within noise of 2.10.0** (`BENCHMARKS.md`, 2.10.1). The first
+  A/B found the detector running with transients off: every vocoder row 0.7–1.2% slower,
+  the locked offline row 2.9%. It now runs only while transients are on, and the
+  magnitudes are summed only for it or the lock across channels.
+- **On, the detector costs 0.4–2.4% on steady input:** a 1 s stereo stretch takes 134.45 ms
+  against 131.25 ms off, and a real-time block 1.218 ms against 1.213 ms. An attack adds
+  three FFTs per channel.
+- **New rows:** `stretch 1s st trans` and `rt stretch trans 512`.
+
 ## [2.10.0] — an opt-in stereo phase lock for the phase vocoder
 
 The first release of the 2.10.x phase-vocoder line (ADRs 008, 009 amended). The vocoder

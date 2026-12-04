@@ -3,7 +3,7 @@
 # (roadmap 2.4.x); the offline calls moved here from stretch.cyr in 2.7.0. No rust-old
 # oracle; the designs are docs/decisions/008-phase-vocoder.md and
 # 009-realtime-time-pitch.md. L2: deps error + simd + buffer + fft + resample + stretch
-# (dh_pv_synth, the read-back kernel).
+# (the frame code: dh_pv_analyze, dh_pv_phase_step, dh_pv_resynth; the read-back kernel).
 #
 # The caller pushes input frames and pulls output frames, in blocks of any size; tempo
 # (`stretch`, output duration / input duration) and pitch can change between calls.
@@ -13,7 +13,7 @@
 #   - Every frame, phase row and FIFO is allocated in new(): push, pull, process and the
 #     setters allocate nothing.
 #   - With fixed settings, the output is the 2.4.0 whole-buffer vocoder's bit for bit, for
-#     any block sizes: the same frame positions, the same per-frame code (dh_pv_synth), the
+#     any block sizes: the same frame positions, the same per-frame code (stretch.cyr), the
 #     same read-back (dh_pv_read_one). tests/stretch.tcyr keeps that whole-buffer loop as
 #     the reference for the offline calls, and tests/stretch_rt.tcyr checks that any push
 #     and pull blocks give the offline calls' output.
@@ -38,6 +38,7 @@ struct DhStretcher {
     frame; seg_m0; seg_p0; a_prev;
     st_buf; st_cap; st_head; st_len; st_base; st_limit;
     q_seg0; j_seg0; o_seg0; x_seg0; out_total; out_limit; glide; gfs; greach; out_fin; lock;
+    trans; t_prime; t_prev; t_df; t_last; t_gap; t_count; tdev; thold; trep; tstep;
 }
 
 # ---- positions ----
@@ -55,9 +56,17 @@ fn dh_str_pos(self, m) {
     return f64_add(DhStretcher_seg_p0(self), d);
 }
 
-# rounded input position (the analysis centre) of frame m
+# rounded input position (the analysis centre) of frame m, on the nominal grid
 #must_use
 fn dh_str_apos(self, m) { return f64_to(f64_floor(f64_add(dh_str_pos(self, m), F64_HALF))); }
+
+# rounded input position of the next frame (m = frame), the deviation the transient holds
+# leave (tdev, 2.10.1) added to the nominal grid; with transients off tdev is 0 and this is
+# dh_str_apos, bit for bit
+#must_use
+fn dh_str_tpos(self, m) {
+    return f64_to(f64_floor(f64_add(f64_add(dh_str_pos(self, m), DhStretcher_tdev(self)), F64_HALF)));
+}
 
 # stretched-stream position of output frame j: q_seg0 + (j - j_seg0) * pitch. During a
 # glide (2.8.3, dh_str_reseg_glide) the span before the break o_seg0 reads at the glide
@@ -123,12 +132,18 @@ fn dh_str_reseg_out(self) {
 }
 
 # input lookahead for a read-back reach of `reach` taps at the current settings:
-# ceil((reach + N/2) / (stretch * pitch) + 0.5) + N/2 (latency_frames' bound)
+# ceil((reach + N/2) / (stretch * pitch) + 0.5) + N/2 (latency_frames' bound), plus 1.5
+# windows with transients on (2.10.1): a hold runs the frames up to N ahead of the grid, and
+# a transient's frame may move N/2 on (dh_str_place)
 #must_use
 fn dh_str_lookahead(self, reach) {
     var half = DhStretcher_nw(self) / 2;
     var x = f64_add(f64_div(f64_from(reach + half), dh_str_pv(self)), F64_HALF);
-    return f64_to(f64_ceil(x)) + half;
+    var extra = 0;
+    # a hold's lead (2.10.1), and while frames still run ahead of the grid after it
+    if (DhStretcher_trans(self) == 1) { extra = DhStretcher_nw(self) + half; }
+    elif (f64_gt(DhStretcher_tdev(self), 0) == 1) { extra = DhStretcher_nw(self); }
+    return f64_to(f64_ceil(x)) + half + extra;
 }
 
 # 1 when reading the sq stretched samples ahead of the read point at rate r, with a
@@ -243,6 +258,15 @@ fn dh_str_clear(self) {
     dh_str_fill0(DhStretcher_ph_out(self), ch * (nw / 2 + 1));
     dh_str_fill0(DhStretcher_acc(self), ch * nw);
     dh_str_fill0(DhStretcher_norm(self), nw);
+    dh_str_fill0(DhStretcher_t_prev(self), nw / 2 + 1);
+    DhStretcher_set_t_df(self, 0);
+    DhStretcher_set_t_prime(self, 0);
+    DhStretcher_set_t_last(self, 0 - DhStretcher_t_gap(self));
+    DhStretcher_set_t_count(self, 0);
+    DhStretcher_set_tdev(self, 0);
+    DhStretcher_set_thold(self, 0);
+    DhStretcher_set_trep(self, 0);
+    DhStretcher_set_tstep(self, 0);
     DhStretcher_set_first(self, 1);
     DhStretcher_set_in_head(self, 0);
     DhStretcher_set_in_len(self, 0);
@@ -320,6 +344,10 @@ fn dh_str_build(channels, sample_rate, window_size, max_block) {
     DhStretcher_set_reach(self, dh_pv_read_reach(1.0));
     DhStretcher_set_sc(self, sc);
     DhStretcher_set_lock(self, 0);
+    DhStretcher_set_trans(self, 0);
+    DhStretcher_set_t_prev(self, dh_str_zeros(nb));
+    # Rubber Band's least gap between transients, about 50 ms, in input samples
+    DhStretcher_set_t_gap(self, (sample_rate + 19) / 20);
     DhStretcher_set_ph_in(self, dh_str_zeros(channels * nb));
     DhStretcher_set_ph_out(self, dh_str_zeros(channels * nb));
     DhStretcher_set_wrow(self, dh_str_zeros(2 * DH_PV_MAX_REACH + 1));
@@ -329,6 +357,7 @@ fn dh_str_build(channels, sample_rate, window_size, max_block) {
     DhStretcher_set_in_cap(self, in_cap);
     DhStretcher_set_st_buf(self, dh_str_zeros(st_cap * channels));
     DhStretcher_set_st_cap(self, st_cap);
+    if (DhStretcher_t_prev(self) == 0) { return 0; }
     if (DhStretcher_ph_in(self) == 0) { return 0; }
     if (DhStretcher_ph_out(self) == 0) { return 0; }
     if (DhStretcher_wrow(self) == 0) { return 0; }
@@ -346,7 +375,8 @@ fn dh_str_build(channels, sample_rate, window_size, max_block) {
 # left to the front of the storage when the free tail is short of `want` frames.
 fn dh_str_in_compact(self, want) {
     var half = DhStretcher_nw(self) / 2;
-    var keep_from = dh_str_apos(self, DhStretcher_frame(self)) - half;
+    var keep_from = dh_str_tpos(self, DhStretcher_frame(self)) - half;
+    if (DhStretcher_trans(self) == 1) { keep_from = keep_from - half; }   # dh_str_place may read back
     var base = DhStretcher_in_base(self);
     var len = DhStretcher_in_len(self);
     var drop = keep_from - base;
@@ -413,9 +443,13 @@ fn dh_str_pump(self) {
     var half = nw / 2;
     var ch = DhStretcher_channels(self);
     var m = DhStretcher_frame(self);
-    var a = dh_str_apos(self, m);
+    var a = dh_str_tpos(self, m);
     if (DhStretcher_finished(self) == 0) {
-        if (a + half > DhStretcher_in_total(self)) { return 0; }
+        # with transients on, half a window more: a transient's frame may move that far on
+        # (dh_str_place)
+        var need = a + half;
+        if (DhStretcher_trans(self) == 1) { need = need + half; }
+        if (need > DhStretcher_in_total(self)) { return 0; }
     } else {
         var lim = DhStretcher_st_limit(self);
         if (DhStretcher_st_base(self) + DhStretcher_st_len(self) >= lim) { return 0; }
@@ -435,32 +469,68 @@ fn dh_str_pump(self) {
     var ilen = DhStretcher_in_len(self);
     var phb = dh_vec_data(DhStretcher_ph_in(self));
     var psb = dh_vec_data(DhStretcher_ph_out(self));
-    var first = DhStretcher_first(self);
     var ha = a - DhStretcher_a_prev(self);
+    # every channel's analysis, the transient check on their summed magnitudes, the phase
+    # step (a reset, the lock across channels, or each channel alone), each one's synthesis
     var c = 0;
-    if (ch > 1 && DhStretcher_lock(self) == 1) {
-        # the channel lock (2.10.0): every channel's analysis, one lock across them, then
-        # each channel's synthesis
-        while (c < ch) {
-            dh_str_frame_in(rp, ip, wp, ibp, ioff, ilen, ch, c, nw);
-            dh_pv_analyze(sc, nw, c);
-            c = c + 1;
+    while (c < ch) {
+        dh_str_frame_in(rp, ip, wp, ibp, ioff, ilen, ch, c, nw);
+        dh_pv_analyze(sc, nw, c);
+        c = c + 1;
+    }
+    # the summed magnitudes: the detector's, and the lock's across channels
+    var trans = DhStretcher_trans(self);
+    if (trans == 1 || (ch > 1 && DhStretcher_lock(self) == 1)) { dh_pv_sum_mags(sc, nb, ch); }
+    var df = 0;
+    if (trans == 1) {
+        df = dh_pv_onset(sc, nb, dh_vec_data(DhStretcher_t_prev(self)));
+        # switched on mid-stream: this frame only primes the detector, scoring 0
+        if (DhStretcher_t_prime(self) == 1) { DhStretcher_set_t_prime(self, 0); df = 0; }
+    }
+    var reset = DhStretcher_first(self);
+    if (reset == 0 && trans == 1) {
+        if (dh_pv_transient(df, DhStretcher_t_df(self), a, DhStretcher_t_last(self), DhStretcher_t_gap(self)) == 1) {
+            reset = 1;
+            # where the attack is: roughly, the centre of the new energy (the first frame
+            # to reach an attack can hold mostly a noise floor, whose bins rise by chance);
+            # then its onset, from a frame centred there, where it outweighs that floor
+            var r1 = f64_to(f64_floor(f64_add(dh_pv_onset_offset(sc, nw, ch), F64_HALF)));
+            if (r1 != 0) {
+                c = 0;
+                while (c < ch) {
+                    dh_str_frame_in(rp, ip, wp, ibp, ioff + r1, ilen, ch, c, nw);
+                    dh_pv_analyze(sc, nw, c);
+                    c = c + 1;
+                }
+            }
+            var d = f64_from(r1 + dh_pv_onset_at(sc, nw, ch, dh_vec_data(DhStretcher_t_prev(self))));
+            # the frame that keeps the attack moves so that it plays on the grid
+            var mv = dh_str_place(self, d);
+            if (mv != 0) {
+                a = a + mv;
+                ioff = ioff + mv;
+                DhStretcher_set_tdev(self, f64_add(DhStretcher_tdev(self), f64_from(mv)));
+            }
+            if (mv != r1) {
+                c = 0;
+                while (c < ch) {
+                    dh_str_frame_in(rp, ip, wp, ibp, ioff, ilen, ch, c, nw);
+                    dh_pv_analyze(sc, nw, c);
+                    c = c + 1;
+                }
+            }
+            DhStretcher_set_t_last(self, a);
+            DhStretcher_set_t_count(self, DhStretcher_t_count(self) + 1);
+            DhStretcher_set_thold(self, dh_str_hold_len(self));
         }
-        dh_pv_lock_frame(sc, nw, ch, phb, psb, first, ha);
-        c = 0;
-        while (c < ch) {
-            dh_pv_resynth(sc, nw, c, psb + c * nb * 8);
-            dh_str_frame_add(ap + c * nw * 8, rp, nw);
-            c = c + 1;
-        }
-    } else {
-        # each channel alone (one channel, or the lock off)
-        while (c < ch) {
-            dh_str_frame_in(rp, ip, wp, ibp, ioff, ilen, ch, c, nw);
-            dh_pv_synth(sc, nw, phb + c * nb * 8, psb + c * nb * 8, first, ha);
-            dh_str_frame_add(ap + c * nw * 8, rp, nw);
-            c = c + 1;
-        }
+    }
+    DhStretcher_set_t_df(self, df);
+    dh_pv_phase_step(sc, nw, ch, phb, psb, reset, ha, DhStretcher_lock(self));
+    c = 0;
+    while (c < ch) {
+        dh_pv_resynth(sc, nw, c, psb + c * nb * 8);
+        dh_str_frame_add(ap + c * nw * 8, rp, nw);
+        c = c + 1;
     }
     var np = dh_vec_data(DhStretcher_norm(self));
     var k = 0;
@@ -500,7 +570,101 @@ fn dh_str_pump(self) {
     DhStretcher_set_first(self, 0);
     DhStretcher_set_a_prev(self, a);
     DhStretcher_set_frame(self, m + 1);
+    dh_str_tstep(self);
     return 1;
+}
+
+# ---- transient holds (2.10.1) ----
+#
+# A phase reset alone leaves an attack smeared: each frame that holds it places it at
+# m * hs + (t0 - a_m), and those places drift apart by hs - ha a frame. So after a
+# transient's reset the next frames hold ratio 1 (their analysis hop is hs) and every one
+# places the attack where the reset frame did: it is rebuilt as played. That puts the
+# input position off the nominal grid by tdev (hs - hs / pv a held frame); the frames
+# after the hold pay it back, in equal steps, so attacks stay on the grid.
+#   - A hold is 4 frames (one window), shortened so tdev stays within its bounds: ahead
+#     of the grid (slowing down) by at most a window, which latency_frames() counts; behind
+#     it (speeding up) by at most what two hops of a whole window repay, so the stream's end
+#     is reached (near 4x speed-up a hold shrinks to nothing).
+#   - The payback steps keep every hop between half the nominal hop and a whole window:
+#     no input is read twice or skipped. They take at least 8 frames.
+
+# how far a transient's frame moves (2.10.1): the attack d samples from its centre plays,
+# from the reset frame, d after the frame's output position, where the grid wants it
+# pv x d after: so the frame reads -(pv - 1) x d on, which puts the attack on the grid.
+# Rounded, and held within half a window (the input the pump keeps either side), so past
+# that the attack is late or early by the excess.
+#must_use
+fn dh_str_place(self, d) {
+    var half = f64_from(DhStretcher_nw(self) / 2);
+    var mv = f64_mul(f64_neg(f64_sub(dh_str_pv(self), 1.0)), d);
+    if (f64_gt(mv, half) == 1) { mv = half; }
+    if (f64_lt(mv, f64_neg(half)) == 1) { mv = f64_neg(half); }
+    return f64_to(f64_floor(f64_add(mv, F64_HALF)));
+}
+
+# the frames a hold starting now may take: 4, fewer to keep tdev within its bounds
+#must_use
+fn dh_str_hold_len(self) {
+    var nw = DhStretcher_nw(self);
+    var hs = f64_from(nw / 4);
+    var ha = f64_div(hs, dh_str_pv(self));
+    var per = f64_sub(hs, ha);            # tdev a held frame adds
+    var t = DhStretcher_tdev(self);
+    var room = 0;
+    if (f64_gt(per, 0) == 1) {
+        room = f64_div(f64_sub(f64_from(nw), t), per);
+    } elif (f64_lt(per, 0) == 1) {
+        var cap = f64_min(f64_from(nw), f64_mul(2.0, f64_sub(f64_from(nw), ha)));
+        room = f64_div(f64_add(cap, t), f64_neg(per));
+    }
+    var k = f64_to(f64_floor(room));
+    if (k > 4) { k = 4; }
+    if (k < 0) { k = 0; }
+    return k;
+}
+
+# after a frame ran: move tdev for the next one. A hold frame adds hs - hs / pv; when the
+# hold ends the payback starts (dh_str_repay); a payback frame takes its step, and the last
+# one lands on the grid exactly.
+fn dh_str_tstep(self) {
+    var hold = DhStretcher_thold(self);
+    if (hold > 0) {
+        var hs = f64_from(DhStretcher_nw(self) / 4);
+        DhStretcher_set_tdev(self, f64_add(DhStretcher_tdev(self), f64_sub(hs, f64_div(hs, dh_str_pv(self)))));
+        DhStretcher_set_thold(self, hold - 1);
+        if (hold == 1) { dh_str_repay(self); }
+        return 0;
+    }
+    var rep = DhStretcher_trep(self);
+    if (rep > 0) {
+        if (rep == 1) { DhStretcher_set_tdev(self, 0); }
+        else { DhStretcher_set_tdev(self, f64_sub(DhStretcher_tdev(self), DhStretcher_tstep(self))); }
+        DhStretcher_set_trep(self, rep - 1);
+    }
+    return 0;
+}
+
+# start paying tdev back: J equal steps, J at least 8 and enough that a step stays within
+# half the nominal hop and, behind the grid, within a whole window's hop. After finish()
+# a debt behind the grid is paid at the largest step, so the input's end is reached.
+fn dh_str_repay(self) {
+    var t = DhStretcher_tdev(self);
+    if (f64_eq(t, 0) == 1) { DhStretcher_set_trep(self, 0); return 0; }
+    var nw = f64_from(DhStretcher_nw(self));
+    var ha = f64_div(f64_from(DhStretcher_nw(self) / 4), dh_str_pv(self));
+    var lim = f64_mul(ha, F64_HALF);
+    if (f64_lt(t, 0) == 1) { lim = f64_min(lim, f64_sub(nw, ha)); }
+    var j = f64_to(f64_ceil(f64_div(f64_abs(t), lim)));
+    if (DhStretcher_finished(self) == 0) {
+        if (j < 8) { j = 8; }
+    } elif (f64_lt(t, 0) == 1) {
+        j = f64_to(f64_ceil(f64_div(f64_abs(t), f64_sub(nw, ha))));
+    }
+    if (j < 1) { j = 1; }
+    DhStretcher_set_tstep(self, f64_div(t, f64_from(j)));
+    DhStretcher_set_trep(self, j);
+    return 0;
 }
 
 # channel c's analysis frame into the scratch rows rp / ip: input sample ioff + i of the
@@ -745,6 +909,11 @@ fn dhvani_stretcher_finish(self) {
     DhStretcher_set_out_limit(self, lim);
     DhStretcher_set_out_fin(self, DhStretcher_out_total(self));
     DhStretcher_set_finished(self, 1);
+    # a hold or payback in progress: pay tdev back now (behind the grid, at the largest step)
+    if (DhStretcher_thold(self) > 0 || DhStretcher_trep(self) > 0) {
+        DhStretcher_set_thold(self, 0);
+        dh_str_repay(self);
+    }
     return 0;
 }
 
@@ -795,6 +964,34 @@ fn dhvani_stretcher_set_channel_lock(self, on) {
 # channel_lock() -- 1 when the channels' phases are locked (set_channel_lock), else 0.
 #must_use
 fn dhvani_stretcher_channel_lock(self) { return DhStretcher_lock(self); }
+
+# set_transients(on) -- 1 keeps attacks as they were played (2.10.1, ADR 009). A transient
+# is a frame where more than 0.35 of the magnitude (every channel's, summed) sits in bins
+# that rose by 3 dB, rising 10% on the last frame's share (Rubber Band's real-time rule on
+# a magnitude-weighted curve), at least 50 ms after the last. Its frame keeps its analysis
+# phases in every channel, and the window after it runs at ratio 1, so the attack is
+# rebuilt as played instead of smeared over a window; the frames after pay the time back
+# so attacks stay on the grid. latency_frames() grows by 1.5 windows while it is on.
+# 0, the default, changes nothing. It takes effect from the next vocoder frame; switched on
+# mid-stream, that frame only primes the detector (it does not follow the frames while
+# off), so the switch itself is never taken for a transient.
+# DHVANI_ERR_INVALID_PARAMETER (nothing changed) for on other than 0 or 1.
+fn dhvani_stretcher_set_transients(self, on) {
+    if (on != 0) { if (on != 1) { return DHVANI_ERR_INVALID_PARAMETER; } }
+    if (on == 1 && DhStretcher_trans(self) == 0 && DhStretcher_frame(self) > 0) {
+        DhStretcher_set_t_prime(self, 1);
+    }
+    DhStretcher_set_trans(self, on);
+    return DHVANI_ERR_NONE;
+}
+
+# transients() -- 1 when attacks are kept (set_transients), else 0.
+#must_use
+fn dhvani_stretcher_transients(self) { return DhStretcher_trans(self); }
+
+# transient_count() -- the transients taken (phase resets) since new() or reset().
+#must_use
+fn dhvani_stretcher_transient_count(self) { return DhStretcher_t_count(self); }
 
 # set_pitch(factor) -- every frequency times factor (0.25 .. 4), with the same rule on
 # stretch * pitch as set_stretch. DHVANI_ERR_INVALID_PARAMETER (nothing changed) otherwise.
@@ -896,10 +1093,10 @@ fn dhvani_stretcher_is_drained(self) {
 
 # buf stretched by `stretch` with every frequency times `pitch` (one of them 1; buf,
 # both factors and window nw checked by the caller), each channel alone when lock is 0 and
-# the channels' phases locked when it is 1: a new buffer of round(frames * stretch)
-# frames, or 0.
+# the channels' phases locked when it is 1, the phases reset at transients when trans is 1
+# (set_transients): a new buffer of round(frames * stretch) frames, or 0.
 #must_use
-fn dh_pv_offline(buf, stretch, pitch, nw, lock) {
+fn dh_pv_offline(buf, stretch, pitch, nw, lock, trans) {
     var ch = DhAudioBuffer_channels(buf);
     var sr = DhAudioBuffer_sample_rate(buf);
     var n = DhAudioBuffer_frames(buf);
@@ -912,6 +1109,7 @@ fn dh_pv_offline(buf, stretch, pitch, nw, lock) {
     if (dhvani_stretcher_set_stretch(self, stretch) != DHVANI_ERR_NONE) { return 0; }
     if (dhvani_stretcher_set_pitch(self, pitch) != DHVANI_ERR_NONE) { return 0; }
     DhStretcher_set_lock(self, lock);
+    DhStretcher_set_trans(self, trans);
     var out = dh_vec_zeros(out_frames * ch);
     if (vec_len(out) != out_frames * ch) { return 0; }
     var sp = dh_vec_data(DhAudioBuffer_samples(buf));
@@ -946,7 +1144,7 @@ fn dhvani_time_stretch_win(buf, ratio, window_size) {
     if (dh_pv_buf_ok(buf) == 0) { return 0; }
     if (dh_pv_factor_ok(ratio) == 0) { return 0; }
     if (dh_pv_window_ok(window_size) == 0) { return 0; }
-    return dh_pv_offline(buf, ratio, 1.0, window_size, 0);
+    return dh_pv_offline(buf, ratio, 1.0, window_size, 0, 0);
 }
 
 # time_stretch_locked_win(buf, ratio, window_size) -- time_stretch_win with the channels'
@@ -958,7 +1156,7 @@ fn dhvani_time_stretch_locked_win(buf, ratio, window_size) {
     if (dh_pv_buf_ok(buf) == 0) { return 0; }
     if (dh_pv_factor_ok(ratio) == 0) { return 0; }
     if (dh_pv_window_ok(window_size) == 0) { return 0; }
-    return dh_pv_offline(buf, ratio, 1.0, window_size, 1);
+    return dh_pv_offline(buf, ratio, 1.0, window_size, 1, 0);
 }
 
 # time_stretch(buf, ratio) -- time_stretch_win with the default 2048-sample window.
@@ -972,7 +1170,7 @@ fn dhvani_pitch_shift_ratio_win(buf, factor, window_size) {
     if (dh_pv_buf_ok(buf) == 0) { return 0; }
     if (dh_pv_factor_ok(factor) == 0) { return 0; }
     if (dh_pv_window_ok(window_size) == 0) { return 0; }
-    return dh_pv_offline(buf, 1.0, factor, window_size, 0);
+    return dh_pv_offline(buf, 1.0, factor, window_size, 0, 0);
 }
 
 # pitch_shift_ratio_locked_win(buf, factor, window_size) -- pitch_shift_ratio_win with the
@@ -982,7 +1180,44 @@ fn dhvani_pitch_shift_ratio_locked_win(buf, factor, window_size) {
     if (dh_pv_buf_ok(buf) == 0) { return 0; }
     if (dh_pv_factor_ok(factor) == 0) { return 0; }
     if (dh_pv_window_ok(window_size) == 0) { return 0; }
-    return dh_pv_offline(buf, 1.0, factor, window_size, 1);
+    return dh_pv_offline(buf, 1.0, factor, window_size, 1, 0);
+}
+
+# options for the *_opts offline calls (2.10.1), or-ed together: DH_PV_OPT_LOCK locks the
+# channels' phases (set_channel_lock), DH_PV_OPT_TRANSIENTS keeps attacks as played
+# (set_transients)
+var DH_PV_OPT_LOCK = 1;
+var DH_PV_OPT_TRANSIENTS = 2;
+
+# the vocoder settings an options word asks for, as lock + 2 x transients; -1 for a bit
+# that is not an option (a negative word has them all)
+#must_use
+fn dh_pv_opts_ok(opts) {
+    if ((opts & (0 - 1 - DH_PV_OPT_LOCK - DH_PV_OPT_TRANSIENTS)) != 0) { return 0 - 1; }
+    return opts;
+}
+
+# time_stretch_opts(buf, ratio, window_size, opts) -- time_stretch_win with options
+# (DH_PV_OPT_*, or-ed; 0 is time_stretch_win itself). 0 on bad arguments, an unknown option
+# among them.
+#must_use
+fn dhvani_time_stretch_opts(buf, ratio, window_size, opts) {
+    if (dh_pv_buf_ok(buf) == 0) { return 0; }
+    if (dh_pv_factor_ok(ratio) == 0) { return 0; }
+    if (dh_pv_window_ok(window_size) == 0) { return 0; }
+    if (dh_pv_opts_ok(opts) < 0) { return 0; }
+    return dh_pv_offline(buf, ratio, 1.0, window_size, opts & DH_PV_OPT_LOCK, (opts >> 1) & 1);
+}
+
+# pitch_shift_ratio_opts(buf, factor, window_size, opts) -- pitch_shift_ratio_win with
+# options, as time_stretch_opts. 0 on bad arguments.
+#must_use
+fn dhvani_pitch_shift_ratio_opts(buf, factor, window_size, opts) {
+    if (dh_pv_buf_ok(buf) == 0) { return 0; }
+    if (dh_pv_factor_ok(factor) == 0) { return 0; }
+    if (dh_pv_window_ok(window_size) == 0) { return 0; }
+    if (dh_pv_opts_ok(opts) < 0) { return 0; }
+    return dh_pv_offline(buf, 1.0, factor, window_size, opts & DH_PV_OPT_LOCK, (opts >> 1) & 1);
 }
 
 # pitch_shift_ratio(buf, factor) -- with the default 2048-sample window.
