@@ -1,12 +1,9 @@
 # dhvani — Roadmap
 
-> Open work only, in release order. What shipped is in [`CHANGELOG.md`](../../CHANGELOG.md):
-> the 2.4.x through 2.11.x lines are done (2.7.0 – 2.7.2 paid the debt; 2.8.3 closed the
-> live path, 2.9.5 the MIDI line, 2.10.3 the vocoder line and 2.11.3 the formats line, each
-> with its sweep). **Every line scheduled on 2026-12-01 has shipped.** No release is
-> scheduled now: the next is chosen from the demand-gated list below, when a consumer asks
-> or the line is planned. Live state is in
-> [`state.md`](state.md), per-module parity in
+> Open work only. What shipped is in [`CHANGELOG.md`](../../CHANGELOG.md): every line from
+> 2.4.x through 2.11.x is done, and 2.11.3 closed the last with its sweep. **Next is the
+> review and gap analysis below.** No release is scheduled until it reports. Live state is
+> in [`state.md`](state.md), per-module parity in
 > [`port-audit.md`](port-audit.md), and each module's decisions in
 > [`docs/decisions/`](../decisions/).
 >
@@ -14,8 +11,10 @@
 > - **No oracle.** None of it exists in `rust-old/`, so each new module gets an ADR that
 >   names its reference, as ADR 007 does for the multiband compressor. Work on an existing
 >   module amends that module's ADR.
-> - **Reorderable.** The versions are targets. A consumer's demand can reorder the lines,
->   and each release's scope is fixed when it starts.
+> - **Ordered by who uses it.** A line that a consumer's code touches goes before one that
+>   nothing uses yet. Within a line, foundations go before what builds on them. The
+>   versions are targets: a consumer's demand can reorder the lines, and each release's
+>   scope is fixed when it starts.
 > - **One change at a time.** Every bullet is its own change, tested and benched before
 >   the next.
 > - **Each feature line closes with a sweep:** a P(-1) audit of everything the line added,
@@ -26,33 +25,57 @@
 > - **Shipped work leaves this file.** When a release ships, its entry goes to the
 >   CHANGELOG and comes out of here.
 
-## How the order is set
+## Next: a review and gap analysis (scheduled 2026-12-04)
 
-1. **By who uses it.** Consumer use was checked in each consumer's code on 2026-12-01:
-   - **shruti (DAW):** its Rust code uses `dsp`, `buffer`, `meter`, `graph` and
-     `capture`, and a little `midi`.
-   - **aethersafta (compositor):** `dsp` and `graph`.
-   - **jalwa (media player, on the bundle):** the graphic EQ and buffer helpers.
-   - **Nothing uses the phase vocoder yet.**
-   - **kiran (game audio):** nothing to check yet.
+Two passes over the engine as it stands at 2.11.3: 75 source files, about 29.8k lines and
+1,268 public functions, nearly three times what the 2.3.3 sweep read. Each sweep since
+(2.6.3, 2.8.3, 2.9.5, 2.10.3, 2.11.3) audited only what was added after the one before it.
+Nothing has audited the whole since 2.3.3, and the 2.7.x debt line's changes fell between
+two sweeps. The review goes first, since fixes come before new work.
 
-   So the work goes in this order:
-   - the graph and live rate conversion, which existing use touches;
-   - MIDI, which shruti uses;
-   - vocoder quality, a feature already shipped that nothing uses yet;
-   - new formats, which no consumer has asked for.
-2. **Within a line, foundations before what builds on them.** Each line says which item
-   waits on which.
+1. **Review: a P(-1) audit of the whole engine,** by the sweep method: parallel read-only
+   audits, every claim proved with a probe on the 2.11.3 bundle, and every fix with a test
+   that fails on 2.11.3. It looks for what a sweep of one line can miss:
+   - **the cross-cutting rules, on every public entry point:**
+     - bounds that reject NaN (`dh_in_range`);
+     - no bad sample kept in state past its block (ADR 005);
+     - no allocation per sample or per block on a hot path;
+     - no path to `vec_get`'s `exit(1)`;
+     - packed SIMD only through the `dh_simd_row_*` helpers;
+   - **the seams between modules:**
+     - the graph-node forms over each processor (ADR 019);
+     - the playback and capture glue;
+     - each feature-gated layer's calls, resolving to the sibling bundle they mean (a
+       deleted name rebinds silently);
+   - **the 2.7.x debt line's changes,** which no sweep has read;
+   - **the docs against the code:** the ADRs' claims, `state.md`, `port-audit.md`, the
+     README and the guides;
+   - **a full benchmark run,** as the baseline the next line measures against.
+2. **Gap analysis: what the engine lacks, against four references:**
+   - **`rust-old`:** every public function and `#[test]` accounted for, as ported, dropped
+     with its reason, or blocked (bhava).
+   - **The consumers.** Each call shruti and aethersafta make into the Rust dhvani mapped to
+     the bundle, so their ports find nothing missing. On 2026-12-01 shruti used `dsp`,
+     `buffer`, `meter`, `graph`, `capture` and a little `midi`, and aethersafta `dsp` and
+     `graph`. For jalwa: what moving its pin from 2.3.0 to the current release needs.
+   - **The Goal** (`CLAUDE.md`): each area it names checked for what an engine consumer
+     would expect and not find. The areas are buffers, formats, mixing, resampling, DSP,
+     MIDI, analysis, the graph, metering, device I/O and the synthesis layers.
+   - **Upstream:** the waits below (the cyrius AVX2 issue, packed min / max verbs, bhava),
+     and newer tags of each dependency (`dependency-watch.md`).
+
+**What it produces:** a findings ledger in `docs/development/`.
+- Defects ship as 2.11.x patches from 2.11.4, each by the usual release process.
+- Gaps re-rank the demand-gated list below, and the line at its top is scheduled here.
+- The write-up rides with the first release that follows.
 
 ## Later, demand-gated
 
-These are unscheduled until a consumer asks. They are listed most likely first, and each
-says who would ask.
+These are unscheduled until a consumer asks, or until the gap analysis schedules one. They
+are listed most likely first, and each says who would ask.
 
-- **Multiband dynamics extras** (ADRs 007, 011), for a DAW mixer (shruti):
+- **Multiband dynamics extras** (ADR 011), for a DAW mixer (shruti):
   - per-band lookahead;
-  - a sidechain input;
-  - band solo / mute for metering UIs;
   - a stereo-linked key from a different channel count.
 - **MIDI extras** (ADRs 012–015, 020), for a DAW (shruti) or an instrument (kiran); each
   ADR's "Not done" list says why it waits:
@@ -86,7 +109,8 @@ says who would ask.
 ## 2.x.x — waiting on something outside dhvani
 
 These are listed by how soon each could unblock. The cyrius items come first, since that
-toolchain is the most active upstream.
+toolchain is the most active upstream. Each was rechecked on 2026-12-04: cyrius is still at
+6.7.18 with neither fix, and bhava is still Rust.
 
 | Item | Waits on | Then |
 |------|----------|------|
@@ -99,7 +123,8 @@ toolchain is the most active upstream.
 | CoreAudio / WASAPI / WASM | Cyrius FFI and those targets | backends beside vani. |
 
 Consumers on the bundle:
-- **jalwa** pins dhvani 2.2.4. It calls only the graphic EQ, a few buffer helpers and
+- **jalwa** pins dhvani 2.3.0, on cyrius 6.7.9 and abaco 2.5.0 (it moved from 2.2.4 on
+  2026-12-04). It calls only the graphic EQ, a few buffer helpers and
   `dhvani_analysis_suggest_gain`; its decoding and resampling go through tarang. Moving
   it to 2.3.4 or later means bumping its pins to cyrius 6.7.18 and abaco 2.8.0; that is
   jalwa-side work.

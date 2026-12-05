@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Docs
+
+- **`roadmap.md` schedules a review and gap analysis next** (2026-12-04):
+  - a P(-1) review of the whole engine, the first since 2.3.3, which also reads the 2.7.x
+    debt line's changes, never swept;
+  - then a gap analysis against `rust-old`, the consumers' calls, the Goal in `CLAUDE.md`
+    and upstream.
+
+  Defects it finds ship as 2.11.x patches from 2.11.4. Gaps re-rank the demand-gated list.
+- **Completed items leave the roadmap:**
+  - the 2026-12-01 ordering, whose lines have all shipped (its rule is kept in the rules
+    list);
+  - the multiband sidechain and band solo / mute, which shipped in 2.4.3 but were still
+    listed as demand-gated.
+- **jalwa's pin is 2.3.0,** on cyrius 6.7.9 (it moved from 2.2.4 on 2026-12-04), in
+  `roadmap.md` and `state.md`. Its calls into dhvani are unchanged.
+
 ## [2.11.3] — the 2.11.x close-out: a P(-1) sweep of DoP, ambisonics and the G.711 extras
 
 The last release of the 2.11.x formats line. It sweeps what the line added: DoP (2.11.0),

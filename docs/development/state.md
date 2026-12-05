@@ -656,8 +656,9 @@ Direct (declared in `cyrius.cyml`):
 
 ## Consumers
 
-- **jalwa** (media player) is on the Cyrius bundle. It pins dhvani **2.2.4**'s
-  `dist/dhvani.cyr`, with cyrius 6.6.3 and abaco 2.4.6.
+- **jalwa** (media player) is on the Cyrius bundle. It pins dhvani **2.3.0**'s
+  `dist/dhvani.cyr`, with cyrius 6.7.9 and abaco 2.5.0 (moved from 2.2.4 on 2026-12-04; its
+  calls are unchanged).
   - **Its surface** is 17 functions: `dhvani_geq_*` (new, process, reset, set_enabled,
     set_settings, band_name, settings_default / band / set_band / enabled / is_flat),
     `dhvani_buffer_{from_interleaved, silence, samples, rms, peak}` and
@@ -872,46 +873,26 @@ tests, dropped while only the scalar path existed, are ported since 2.3.2.
 
 ## Next
 
-The release lines are in [`roadmap.md`](roadmap.md). The 2.4.x, 2.5.x and 2.6.x lines are
-done (2.6.3 closed 2.6.x). Five lines were scheduled on 2026-12-01, in this order (the
-roadmap says why):
-- **2.7.x, debt** (no sweep): phase-vocoder offline memory, the 2.6.3 sweep's untaken
-  refactors, then the docs debt;
-- **2.8.x, the live path:** a streaming resampler, low-latency filter options, then
-  graph-node forms;
-- **2.9.x, MIDI completeness;**
-- **2.10.x, phase-vocoder quality;**
-- **2.11.x, formats and spatial audio.**
+The release lines are in [`roadmap.md`](roadmap.md). Every line from 2.4.x through 2.11.x
+is done; the CHANGELOG has each release. Each sweep audited what was added after the one
+before it (2.3.3, 2.6.3, 2.8.3, 2.9.5, 2.10.3, 2.11.3), and the 2.7.x debt line's changes
+fell between two of them.
 
-Each feature line closes with a sweep. The 2.7.x debt line is done: 2.7.0 (the vocoder's
-window-sized scratch), 2.7.1 (the untaken refactors and the docs debt) and 2.7.2 (the
-hardening gaps the docs pass found), and `cyrius audit` passes whole. 2.8.0, the streaming
-resampler, opened the 2.8.x live path, 2.8.1 added the low-latency options (the
-resampler's, the oversampler's and the crossover's), and 2.8.2 the graph-node forms, on
-nodes that report their latency live. 2.8.3 closed the line with its sweep. 2.9.0, SMF
-extras, opened the 2.9.x MIDI line; 2.9.1 filled the MIDI 1.0 gaps (Modes 3 / 4, data
-increment / decrement, reverse-play MTC, MTC cueing and user bits), 2.9.2 put the system
-messages on UMP, and 2.9.3 added SysEx content (the Mixed Data Set, the universal SysEx
-catalogue, device inquiry), and 2.9.4 added MIDI-CI (discovery, profile configuration, the
-MPE Profile). 2.9.5 closed the line with its sweep. 2.10.0, the opt-in stereo phase lock,
-opened the 2.10.x vocoder line, 2.10.1 added transients (detection, phase reset and a
-ratio-1 hold, opt-in), and 2.10.2 formant preservation (opt-in). 2.10.3 closed the line
-with its sweep, which rebuilt the transients and moved the vocoder to real-input
-transforms. 2.11.0, DSD over PCM (DoP), opened the 2.11.x formats line, 2.11.1 added
-ambisonic layouts (AmbiX, orders 0–7), and 2.11.2 the G.711 extras (µ-law ↔ A-law
-transcoding, µ-law zero suppression, Appendix I packet-loss concealment). 2.11.3 closed the
-line with its sweep.
+**Next: a review and gap analysis**, scheduled 2026-12-04 (`roadmap.md` has its scope):
+1. **a P(-1) review of the whole engine,** the first since 2.3.3: the cross-cutting rules on
+   every public entry point, the seams between modules, the 2.7.x changes, the docs against
+   the code, and a full benchmark baseline;
+2. **a gap analysis** against `rust-old`, the consumers' calls, the Goal and upstream.
 
-**Every line scheduled on 2026-12-01 has shipped.** No release is scheduled. The next is
-chosen from `roadmap.md`'s demand-gated list, when a consumer asks or a new line is
-planned.
+Defects it finds ship as 2.11.x patches from 2.11.4. Gaps re-rank the demand-gated list,
+and the line at its top is scheduled. No release is scheduled until it reports.
 
-Waiting on something outside dhvani (2.x.x):
+Waiting on something outside dhvani (2.x.x), each rechecked on 2026-12-04:
 - `voice_synth/bhava_bridge`, until bhava ports;
 - the stdlib AVX2 fix, which lets dhvani drop its local check;
 - packed min/max/compare verbs for `peak_abs` / `clamp` / `noise_gate`;
 - JACK and the FFI-gated backends;
-- consumers: jalwa is on the bundle at 2.2.4, and its pin move is jalwa-side work.
+- consumers: jalwa is on the bundle at 2.3.0, and its pin move is jalwa-side work.
   shruti, aethersafta and kiran are still Rust.
 
 Not planned: `ffi`, and `capture/pw` (superseded by vani, ADR 004).
