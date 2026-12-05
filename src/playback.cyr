@@ -390,7 +390,9 @@ fn dhvani_playback_write_dop(dev, dop, src, n) {
     var frames = dhvani_dop_frames_for(dop, n);
     if (frames < 0) { return 0 - 1; }
     if (frames == 0) { return dhvani_dop_pack(dop, src, n, 0, 0); }
+    if (src == 0) { return 0 - 1; }   # refused before the scratch grows (2.11.3)
     var fb = dh_dop_frame_bytes(dop);
+    if (frames > 0x7FFFFFFFFFFFFFFF / fb) { return 0 - 1; }   # frames * fb would wrap
     var pcm = dh_pb_scratch(frames * fb);
     if (pcm == 0) { return 0 - 1; }
     if (dhvani_dop_pack(dop, src, n, pcm, frames * fb) < 0) { return 0 - 1; }
@@ -405,6 +407,7 @@ fn dhvani_playback_idle_dop(dev, dop, frames) {
     if (frames < 0) { return 0 - 1; }
     if (frames == 0) { return 0; }
     var fb = dh_dop_frame_bytes(dop);
+    if (frames > 0x7FFFFFFFFFFFFFFF / fb) { return 0 - 1; }   # frames * fb would wrap (2.11.3)
     var pcm = dh_pb_scratch(frames * fb);
     if (pcm == 0) { return 0 - 1; }
     if (dhvani_dop_idle(dop, pcm, frames, frames * fb) < 0) { return 0 - 1; }

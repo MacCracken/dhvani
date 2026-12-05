@@ -513,5 +513,40 @@ dhvani_dop_detect(adst, 1024, 4, 24, 4);
 dhvani_dop_unpack(adst, 1023, 4, DH_DOP_PAIR, 24, 4, aback, 4096 * 2);
 assert_eq(alloc_used() - a0, 0, "pack, idle, detect and unpack of 1024 frames: 0 bytes");
 
+# ---- sweep_2_11_3 ----
+# 2.11.3: detect checks the channel count before its first read. A 0-channel stream of 32
+# frames is 0 bytes long; here it ends at a page with no access, so a read there faults.
+fn g_sweep_2_11_3() {
+    test_group("sweep_2_11_3");
+    var g = syscall(9, 0, 8192, 3, 0x22, 0 - 1, 0);   # mmap two pages, read / write, private
+    var gend = g + 4096;
+    assert_eq(syscall(10, gend, 4096, 0), 0, "the second page has no access");
+    assert_eq(dhvani_dop_detect(gend, 32, 0, 24, 3), 0, "detect refuses 0 channels without reading");
+    assert_eq(dhvani_dop_detect(gend, 32, 0 - 2, 32, 4), 0, "and a negative count");
+    assert_eq(dhvani_dop_detect(gend, 32, 129, 24, 4), 0, "and 129 channels, past 2 x 64");
+    assert_eq(dhvani_dop_detect(gend, 32, 2, 24, 5), 0, "and a container no DoP stream has");
+    # the family's own rule after the marker is read: every word of 32 frames of 3 channels
+    # carries PAIR's markers, but PAIR needs an even count
+    var p3 = alloc(32 * 3 * 3);
+    var f = 0;
+    while (f < 32) {
+        var m = 0x06;
+        if (f % 2 == 1) { m = 0xF9; }
+        var c = 0;
+        while (c < 3) {
+            var w = p3 + (f * 3 + c) * 3;
+            store8(w, 0x69);
+            store8(w + 1, 0x69);
+            store8(w + 2, m);
+            c = c + 1;
+        }
+        f = f + 1;
+    }
+    assert_eq(dhvani_dop_detect(p3, 32, 3, 24, 3), 0, "PAIR markers on 3 channels: not DoP");
+    assert_eq(dhvani_dop_detect(p3, 32, 1, 24, 3), 0, "nor read as 1 channel of PAIR");
+    return 0;
+}
+g_sweep_2_11_3();
+
 var rc = assert_summary();
 syscall(60, rc);

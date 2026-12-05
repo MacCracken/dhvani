@@ -132,6 +132,35 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.11.3 — the 2.11.x close-out sweep (A/B, no new rows)
+
+The sweep changed two benched paths:
+- **The ambisonic decoder** now compares its source and destination once a frame, to decode
+  a copy in place.
+- **DoP detection** checks the layout before its first read. Detection is not benched; the
+  pack and unpack rows run the unchanged code.
+
+The device writers' new checks run before any device call, so no row reaches them. The
+direction fix scales only vectors outside [2^-500, 2^500], and the encoder row aims by
+angles.
+
+The A/B was the 2.11.2 bundle against the 2.11.3 bundle, row-filtered, with old and new
+alternating. Another session's jobs held the machine (load average 8, then 6 falling to 3).
+
+| row | 6 rounds, 5 rows (median) | 10 rounds, 2 rows (median, min) |
+|-----|------:|------:|
+| `ambi dec o2 12 spk 512` | +2.2% | +2.7%, +3.0% |
+| `dop unpack 1s dsd64 st` (code unchanged) | +2.2% | +2.1%, +2.7% |
+| `dop pack 1s dsd64 st` (unchanged) | −0.3% | — |
+| `ambi enc o3 moving 512` (unchanged path) | −0.8% | — |
+| `ambi rot o3 head 512` (unchanged) | −0.5% | — |
+
+- **The decoder's check costs nothing measurable.** It moved with `dop unpack`, whose code did
+  not change: about 2% in both runs, which comes from the new bundle's layout, not the
+  change. The per-frame compare is one branch against 108 multiply-adds at order 2 to 12
+  loudspeakers.
+- No row allocates.
+
 ## 2.11.2 — G.711 extras (three new rows)
 
 Three new `bench_dsp.bcyr` rows for the 2.11.2 additions to `src/g711.cyr`. Another job held
@@ -168,7 +197,8 @@ their own at a load average near 3.3; ranges are the per-run minimums.
 | `ambi rot o3 head 512` | an order-3 bus rotated in place for a turning head, the matrix ramped | 441–444 µs | 4.1% |
 | `ambi dec o2 12 spk 512` | order 2 (9 channels) decoded to the 12 icosahedron loudspeakers, max-rE | 220–221 µs | 2.1% |
 
-- **The rotator dominates.** Each frame multiplies 1 + 9 + 25 + 49 = 84 entries, every one
+- **The rotator dominates.** Each frame multiplies 9 + 25 + 49 = 83 entries (W passes as is; 2.11.3
+  corrected "1 + 9 + 25 + 49 = 84"), every one
   interpolated between the old and the new matrix while the head moves: about 10 ns an
   entry. At first order it is 9 entries. Two places to look if a consumer needs it faster:
   - a steady head takes the unramped loop, which skips the interpolation;

@@ -1211,5 +1211,132 @@ g_conversions();
 test_group("alloc_free");
 g_alloc_free();
 
+# ---- sweep_2_11_3 ----
+# 2.11.3: a direction of any finite length but 0 gives the gains of its unit vector. 2.11.1
+# squared it unscaled: under about 1e-154 the squares went subnormal and the gains were off
+# (X 1.035 at 2.3e-162, ACN 63 x 3.9), and over about 1e154 or under 1e-200 it was refused.
+# A decode in place equals the decode into another buffer (2.11.1 read the frame it wrote).
+fn g_sweep_2_11_3() {
+    test_group("sweep_2_11_3");
+    var want = dh_vec_zeros(64);
+    var got = dh_vec_zeros(64);
+    var lens = vec_new();
+    vec_push(lens, 0x1E38000000000000);   # 1.5 x 2^-540, about 5e-163
+    vec_push(lens, 0x0000000000000001);   # the least subnormal, 5e-324
+    vec_push(lens, 0x6078000000000000);   # 1.5 x 2^520, about 5e156
+    vec_push(lens, 0x7FEFFFFFFFFFFFFF);   # the largest finite double
+    vec_push(lens, 0x6028000000000000);   # 1.5 x 2^515: its square overflows unscaled
+    vec_push(lens, 0x1FC9E3779B97F4A7);   # ~1.6 x 2^-515, full mantissa: unscaled, its square rounds subnormal
+    var bad = 0;
+    var i = 0;
+    while (i < vec_len(lens)) {
+        var v = vec_get(lens, i);
+        var ax = 0;
+        while (ax < 3) {
+            var x = 0;
+            var y = 0;
+            var z = 0;
+            if (ax == 0) { x = v; }
+            if (ax == 1) { y = f64_neg(v); }
+            if (ax == 2) { z = v; }
+            if (dhvani_ambi_sh_xyz(7, x, y, z, got) != 0) { bad = bad + 100; }
+            var ux = 0;
+            var uy = 0;
+            var uz = 0;
+            if (ax == 0) { ux = 1.0; }
+            if (ax == 1) { uy = f64_neg(1.0); }
+            if (ax == 2) { uz = 1.0; }
+            dhvani_ambi_sh_xyz(7, ux, uy, uz, want);
+            var c = 0;
+            while (c < 64) {
+                if (vec_get(got, c) != vec_get(want, c)) { bad = bad + 1; }
+                c = c + 1;
+            }
+            ax = ax + 1;
+        }
+        i = i + 1;
+    }
+    assert_eq(bad, 0, "on each axis, 5e-324 .. 1.8e308 give the unit vector's 64 gains bit for bit");
+    # off an axis: a tiny and a huge diagonal give (1, 1, 0)'s gains to rounding
+    dhvani_ambi_sh_xyz(7, 1.0, 1.0, 0, want);
+    assert_eq(dhvani_ambi_sh_xyz(7, 0x1E38000000000000, 0x1E38000000000000, 0, got), 0, "tiny diagonal taken");
+    assert(f64_lt(maxdiff(got, want, 64), 0x3CD203AF9EE75616), "tiny diagonal: (1, 1, 0)'s gains within 1e-15");
+    assert_eq(dhvani_ambi_sh_xyz(7, 0x6078000000000000, 0x6078000000000000, 0, got), 0, "huge diagonal taken");
+    assert(f64_lt(maxdiff(got, want, 64), 0x3CD203AF9EE75616), "huge diagonal: (1, 1, 0)'s gains within 1e-15");
+    assert_eq(dhvani_ambi_sh_xyz(1, 0, 0, 0, got), 0 - 1, "the zero vector is still refused");
+    var nf = 0;
+    var p = 0;
+    while (p < 3) {
+        var q = 0;
+        while (q < 2) {
+            var w = DH_NAN;
+            if (q == 1) { w = f64_neg(DH_POS_INF); }
+            var cx = 1.0;
+            var cy = 1.0;
+            var cz = 1.0;
+            if (p == 0) { cx = w; }
+            if (p == 1) { cy = w; }
+            if (p == 2) { cz = w; }
+            if (dhvani_ambi_sh_xyz(1, cx, cy, cz, got) != 0 - 1) { nf = nf + 1; }
+            q = q + 1;
+        }
+        p = p + 1;
+    }
+    assert_eq(nf, 0, "a NaN or infinite x, y or z is still refused");
+    # the encoder takes the same directions
+    var e = dhvani_ambi_enc_new(1);
+    assert_eq(dhvani_ambi_enc_set_xyz(e, 0x1E38000000000000, 0, 0), 0, "encoder: a tiny vector is a direction");
+    var mono = dhvani_buffer_from_interleaved(dh_vec_zeros(1), 1, 48000);
+    vec_set(dhvani_buffer_samples(mono), 0, 1.0);
+    var bus = dhvani_buffer_silence(4, 1, 48000);
+    dhvani_ambi_enc_process(e, mono, bus);
+    assert_eq(vec_get(dhvani_buffer_samples(bus), 3), 1.0, "and encodes X = 1 exactly");
+    assert_eq(dhvani_ambi_enc_set_xyz(e, 0x6078000000000000, 0x6078000000000000, 0), 0,
+      "encoder: a huge vector is a direction");
+    # in place: order 1 to 4 loudspeakers, and order 2 to 9, over 3 frames each
+    var ord = 1;
+    while (ord <= 2) {
+        var k = dhvani_ambi_channels(ord);
+        var az = dh_vec_zeros(k);
+        var el = dh_vec_zeros(k);
+        var s = 0;
+        while (s < k) {
+            vec_set(az, s, f64_mul(f64_from(s), f64_div(F64_TAU, f64_from(k))));
+            vec_set(el, s, f64_mul(f64_from(s % 3 - 1), 0.4));
+            s = s + 1;
+        }
+        var dec = dhvani_ambi_dec_new(ord, az, el, DH_AMBI_MAX_RE);
+        var a = dh_vec_zeros(3 * k);
+        var b = dh_vec_zeros(3 * k);
+        var one = dh_vec_zeros(k);
+        var f = 0;
+        while (f < 3) {
+            dhvani_ambi_sh(ord, f64_mul(f64_from(f + 1), 0.7), f64_mul(f64_from(f), 0.2), one);
+            var c2 = 0;
+            while (c2 < k) {
+                vec_set(a, f * k + c2, vec_get(one, c2));
+                vec_set(b, f * k + c2, vec_get(one, c2));
+                c2 = c2 + 1;
+            }
+            f = f + 1;
+        }
+        var ba = dhvani_buffer_from_interleaved(a, k, 48000);
+        var bb = dhvani_buffer_from_interleaved(b, k, 48000);
+        var out = dhvani_buffer_silence(k, 3, 48000);
+        assert_eq(dhvani_ambi_dec_process(dec, ba, out), 3, "decode into another buffer");
+        assert_eq(dhvani_ambi_dec_process(dec, bb, bb), 3, "decode in place");
+        var diff = 0;
+        var j = 0;
+        while (j < 3 * k) {
+            if (vec_get(dhvani_buffer_samples(bb), j) != vec_get(dhvani_buffer_samples(out), j)) { diff = diff + 1; }
+            j = j + 1;
+        }
+        assert_eq(diff, 0, "in place equals the other buffer's decode bit for bit");
+        ord = ord + 1;
+    }
+    return 0;
+}
+g_sweep_2_11_3();
+
 var rc = assert_summary();
 syscall(60, rc);

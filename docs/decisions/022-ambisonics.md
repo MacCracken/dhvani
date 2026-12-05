@@ -165,8 +165,8 @@ Gauss-Legendre and 3 × 3 rotation code is written apart from the module's.
   - rotating an order-3 bus, ramped every block: about 440 µs (4.1%);
   - decoding order 2 to 12 loudspeakers: about 220 µs (2.1%).
 
-  The rotator is the heavy one: 84 matrix entries a frame, each interpolated. At first order
-  it is 9.
+  The rotator is the heavy one: 9 + 25 + 49 = 83 matrix entries a frame at order 3, each
+  interpolated (W passes as is). At first order it is 9. *(2.11.3 corrected "84".)*
 - **Not done, demand-gated:**
   - **AllRAD and energy-preserving decoders** for uneven layouts (5.1, 7.1, hemispheres).
   - **Binaural decoding.** It needs an HRIR set and a convolution per virtual speaker.
@@ -174,3 +174,72 @@ Gauss-Legendre and 3 × 3 rotation code is written apart from the module's.
   - **FuMa above first order.** Its channel order and maxN weights differ per order.
   - **Mirroring** (§5.2.2: sign flips of channel groups) and **zoom / warping** effects.
   - **A slerped rotation** for large jumps within one block (decision 5).
+
+## Amended in 2.11.3 (the 2.11.x close-out sweep)
+
+A read-only audit of the module and this ADR, with every claim proved by a probe on the
+2.11.2 bundle. It found these sound:
+- the SN3D normalization and the harmonics' recurrences;
+- the Ivanic–Ruedenberg terms, against Resonance Audio's;
+- the yaw / pitch / roll convention, against the book's §5.2.2;
+- max-rE and in-phase weights;
+- the conversions and the ramps (a 0-frame block, consecutive moves);
+- NaN containment;
+- huge angles;
+- allocation-free setters at order 7.
+
+It found two defects, both fixed:
+- **A direction vector was normalized by its unscaled length.**
+  - √(x² + y² + z²) went wrong at both ends of the range:
+    - under about 1.5e-154 the squares were subnormal, and the "unit" vector was not unit
+      length: X = 1.035 at 2.3e-162, and ACN 63 at order 7 off by ×3.9, which `_set_xyz`
+      stored;
+    - over about 1.3e154, or under 1e-200, the length overflowed or underflowed to a
+      refusal of a valid vector.
+  - Decision 3's "any length but 0" was not true.
+  - **The fix:** a vector whose largest coordinate is outside [2^-500, 2^500] is first scaled
+    by 2^600 or 2^-600. That is exact, so every finite nonzero vector, from 5e-324 to
+    1.8e308, gives its unit vector's gains. Inside the range nothing is scaled, so those
+    results keep their 2.11.2 bits.
+  - Each coordinate is checked finite first.
+- **The decoder was not safe in place.** With as many loudspeakers as channels (4, 9 or 16
+  at orders 1–3), `dhvani_ambi_dec_process(dec, buf, buf)` was accepted, but it read the
+  frame it was overwriting.
+  - **The fix:** each frame is copied to a one-frame scratch before it is decoded, when
+    source and destination share storage. A decode in place now equals the decode into
+    another buffer, bit for bit. The decoder holds the scratch, allocated in `dec_new`; a
+    separate destination takes no copy.
+
+**Corrected text:**
+- the rotator's entry count above (83, not 84), and in `BENCHMARKS.md`;
+- `_set_ypr`'s comment: it turns about the fixed axes by roll, pitch, then yaw;
+- the decoder's comment on uneven layouts: a source's loudness and direction vary;
+- the 2.11.1 CHANGELOG's "they take no trigonometry and are exact at the poles". That holds
+  for `_sh_xyz` and the harmonic recursion. `dhvani_ambi_sh`'s angle form builds its unit
+  vector with cos and sin, and cos(π/2) is 6.1e-17 in floating point. Decision 3 already
+  says this rightly.
+
+### Verification
+
+`sweep_2_11_3` in `tests/ambisonics.tcyr`:
+- **Axis vectors** of 1.5·2^-540, 5e-324, 1.5·2^520, the largest double, 1.5·2^515 (whose
+  square overflows) and a full-mantissa 1.6·2^-515 (whose square rounds subnormal), along
+  +x, −y and +z: each gives the unit vector's 64 order-7 gains bit for bit.
+- **Off-axis:** a tiny and a huge diagonal are each within 1e-15 of (1, 1, 0)'s gains.
+- **Refusals still hold:** zero, and NaN or infinity in any coordinate.
+- **The encoder** takes tiny and huge vectors.
+- **In place:** at order 1 to 4 loudspeakers and order 2 to 9, over 3 frames, an in-place
+  decode equals the decode into another buffer.
+
+On 2.11.2 the group fails 9 of its checks.
+
+**Mutation:** 15 mutants of the changed lines, 13 caught. Two are equivalent by design:
+- **raising the 2^-500 threshold.** Scaling by a power of two is exact, so a vector scaled
+  that need not be gives the same bits;
+- **copying every frame, not only in place,** which gives the same arithmetic on the same
+  values.
+
+The 2^515 and 2^-515 vectors were added before the run, to pin the thresholds. The first run
+still left one more alive, a test gap now closed: the 1.5·2^-515 vector's square is exact
+even as a subnormal (9·2^-1032), so it is now a full-mantissa 1.6·2^-515.
+

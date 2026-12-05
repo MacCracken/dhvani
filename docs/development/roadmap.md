@@ -1,10 +1,11 @@
 # dhvani — Roadmap
 
 > Open work only, in release order. What shipped is in [`CHANGELOG.md`](../../CHANGELOG.md):
-> the 2.4.x through 2.10.x lines are done (2.7.0 – 2.7.2 paid the debt; 2.8.3 closed the
-> live path, 2.9.5 the MIDI line and 2.10.3 the vocoder line, each with its sweep), and
-> 2.11.0 – 2.11.2 shipped the formats line's items (DSD over PCM, ambisonic layouts, the
-> G.711 extras); its sweep is next. Live state is in
+> the 2.4.x through 2.11.x lines are done (2.7.0 – 2.7.2 paid the debt; 2.8.3 closed the
+> live path, 2.9.5 the MIDI line, 2.10.3 the vocoder line and 2.11.3 the formats line, each
+> with its sweep). **Every line scheduled on 2026-12-01 has shipped.** No release is
+> scheduled now: the next is chosen from the demand-gated list below, when a consumer asks
+> or the line is planned. Live state is in
 > [`state.md`](state.md), per-module parity in
 > [`port-audit.md`](port-audit.md), and each module's decisions in
 > [`docs/decisions/`](../decisions/).
@@ -42,11 +43,6 @@
    - new formats, which no consumer has asked for.
 2. **Within a line, foundations before what builds on them.** Each line says which item
    waits on which.
-
-## 2.11.x — Formats and spatial audio
-
-- **2.11.3 — Close-out sweep.** A P(-1) audit of what 2.11.0 – 2.11.2 added: DoP, ambisonics
-  and the G.711 extras.
 
 ## Later, demand-gated
 

@@ -317,7 +317,9 @@ fn dh_dop_layout_ok(channels, mode, bit_depth, bytes) {
 fn dhvani_dop_detect(src, frames, channels, bit_depth, bytes) {
     if (src == 0) { return 0; }
     if (frames < DH_DOP_RUN) { return 0; }
-    if (dh_dop_container_ok(bit_depth, bytes) == 0) { return 0; }
+    # the channel count and container before the first read (2.11.3: a count of 0 read a byte
+    # of a 0-byte stream); the family's own rule (PAIR: even counts) once its marker is known
+    if (dh_dop_layout_ok(channels, DH_DOP_STD, bit_depth, bytes) == 0) { return 0; }
     var o = dh_dop_moff(bit_depth);
     var m = load8(src + o);
     var mode = dh_dop_family(m);

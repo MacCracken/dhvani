@@ -7,6 +7,110 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.11.3] — the 2.11.x close-out: a P(-1) sweep of DoP, ambisonics and the G.711 extras
+
+The last release of the 2.11.x formats line. It sweeps what the line added: DoP (2.11.0),
+ambisonics (2.11.1) and the G.711 extras (2.11.2), about 1,800 lines in `src/dop.cyr`,
+`src/ambisonics.cyr`, `src/g711.cyr` and the DoP glue in `src/playback.cyr`.
+- **The method:** three read-only audits, each claim proved with a probe on the 2.11.2
+  bundle.
+- **What they found:**
+  - **one P-1:** a direction vector under about 1e-154 gave wrong ambisonic gains;
+  - **four P-2s:** a refused DoP write could allocate up to 2 GiB; DoP detection read before
+    it checked the channel count; valid huge or tiny direction vectors were refused; and an
+    in-place ambisonic decode was accepted but wrong;
+  - **text errors in all three ADRs,** among them a false claim in 2.11.2's own amendment.
+- **Found sound:**
+  - DoP's packer, detector and unpacker, against the standard, MPD and squeezelite;
+  - the ambisonic harmonics, rotation, weights and conversions;
+  - the G.711 concealment, against `lowcfe.c` on 7,300 random scenarios;
+  - the transcoding tables.
+
+Every line scheduled on 2026-12-01 has now shipped (`roadmap.md`). No dependency or toolchain
+change (cyrius 6.7.18).
+
+**83 suites, 6,853 assertions, all green headless** (2.11.2: 83 / 6,821). `tests/dop.tcyr`
+134 → 141, `tests/playback.tcyr` 138 → 147, `tests/ambisonics.tcyr` 192 → 208. Each new
+`sweep_2_11_3` group fails on the 2.11.2 sources.
+
+### Fixed — DoP device glue and detection (ADR 021)
+
+- **A refused DoP write no longer allocates.**
+  - `dhvani_playback_write_dop` and `_idle_dop` sized the module's scratch
+    (`frames × bytes`) before the packer checked anything, and that scratch only grows.
+  - So a null source of 16 Mi bytes allocated 64 MiB, and a frame count whose bytes wrap
+    past 2^64 allocated what the wrap came to, up to 2 GiB, each before the call was
+    refused.
+  - Now a null source is refused first, and both writers bound the count by division
+    before they multiply.
+- **`dhvani_dop_detect` checks the channel count and container before its first read.** With
+  0 channels the stream is 0 bytes long, and 2.11.2 read a byte of it (a fault at a
+  no-access page). A PAIR stream still needs an even count, checked once the marker is read.
+
+### Fixed — ambisonic directions and in-place decoding (ADR 022)
+
+- **Any finite direction vector but 0 now gives its unit vector's gains.**
+  `dhvani_ambi_sh_xyz` and `dhvani_ambi_enc_set_xyz` normalized by an unscaled
+  √(x² + y² + z²):
+  - **under about 1.5e-154** the squares went subnormal and the gains were wrong: X = 1.035
+    at 2.3e-162, and ACN 63 at order 7 ×3.9;
+  - **over about 1.3e154, or under 1e-200,** a valid vector was refused.
+
+  A vector whose largest coordinate is outside [2^-500, 2^500] is now scaled by 2^600 or
+  2^-600 first, which is exact. Inside that range nothing changes, bit for bit.
+- **The decoder works in place.** With as many loudspeakers as channels,
+  `dhvani_ambi_dec_process(dec, buf, buf)` was accepted but read the frame it was
+  overwriting. It now copies such a frame first, to a one-frame scratch the decoder holds.
+
+### Corrected — docs
+
+- **ADR 021:** its mutation note called the negative idle count's guard harmless and
+  unreachable. It is reachable, and without it a wrapped count grows the scratch.
+- **ADR 022 and `BENCHMARKS.md`:** the order-3 rotator touches 83 matrix entries a frame,
+  not 84 (W passes as is).
+- **The 2.11.1 entry above** says `dhvani_ambi_sh` and `_sh_xyz` "take no trigonometry and
+  are exact at the poles". That holds for `_sh_xyz`. The angle form builds its unit vector
+  with cos and sin, and cos(π/2) is 6.1e-17.
+- **ADR 016's 2.11.2 amendment, and the module's comment:** the reference's overlap-add
+  clamps were said to "cannot act". They do, by a few ulps on a full-scale history.
+  Truncation gives the same integer, so no output sample changes, but the argument is now
+  stated correctly.
+- **More ADR 016 corrections:**
+  - seven comparisons per table, not eight;
+  - not every piece boundary meets its neighbour: the 2.11.2 entry's "the pieces meet at
+    their knots" is narrowed to the eight boundaries the mutants moved;
+  - a loss pattern had been listed as a signal;
+  - the `f32_to_u8` NaN note, fixed in 2.6.3, is marked so.
+- **Module comments:** `_set_ypr` turns about the fixed axes by roll, pitch, then yaw. The
+  pitch search compares the last 20 ms with windows 40 to 120 samples back. On an uneven
+  layout, a source's loudness varies with its direction.
+
+### Tests
+
+- **`sweep_2_11_3` groups:**
+  - **`dop`:** detect at a no-access page with 0, negative and 129 channels and a bad
+    container; PAIR markers on an odd count.
+  - **`playback`:** four refused DoP writes, smallest first, each allocating nothing.
+  - **`ambisonics`:**
+    - axis vectors from 5e-324 to 1.8e308, including the two just past each threshold, with
+      the unit vector's 64 gains bit for bit;
+    - tiny and huge diagonals;
+    - NaN or infinity in each coordinate;
+    - the encoder;
+    - in-place decodes at orders 1 and 2.
+- **Mutation check:** 22 mutants of the changed lines, 20 caught.
+  - Two are equivalent by design: raising the scale-up threshold (scaling by a power of two
+    is exact), and copying every decoded frame, not only in place.
+  - The first run left two more alive, each a test gap now closed: PAIR markers on an odd
+    count, and a test vector whose square is exact even as a subnormal.
+
+### Benchmarks
+
+- No new rows. A row-filtered A/B of the 2.11.2 bundle against 2.11.3, under another session's
+  load: the decoder row moved +2.2–2.7% median, together with `dop unpack`, whose code did
+  not change (+2.1–2.2%). That is the new bundle's layout; the decoder's added compare costs
+  nothing measurable (`BENCHMARKS.md`).
+
 ## [2.11.2] — G.711 extras: µ-law ↔ A-law transcoding, zero suppression, Appendix I packet-loss concealment
 
 The three G.711 extras ADR 016 had left demand-gated, as the formats line scheduled them (ADR

@@ -551,5 +551,37 @@ assert_eq(dhvani_playback_write_dop(fd24, gdop24, dsrc, 32), 0 - 1, "write_dop: 
 assert(alloc_used() - db0 < 64, "write_dop steady state: no per-call PCM allocation");
 assert_eq(dhvani_playback_idle_dop(fd24, gdop24, 2), 0 - 1, "idle_dop: the fake write fails cleanly");
 
+# ---- sweep_2_11_3 ----
+# 2.11.3: the DoP writers refuse a null source before sizing their scratch, and divide
+# before they multiply, so a refused call allocates nothing (2.11.0 grew the module scratch:
+# 64 MB for a null source of 16 Mi bytes, or whatever a wrapped frames x bytes came to).
+fn g_sweep_2_11_3() {
+    test_group("sweep_2_11_3");
+    var fd = fake_dev(2, 24, vani_alsa_for(24, 1));
+    var dop = dhvani_dop_new(2, DH_DOP_STD, 24, 4);
+    var src = alloc(64);
+    memset(src, 0x69, 64);
+    # smallest first: the module scratch only grows, so each case below would have to grow it
+    var a0 = alloc_used();
+    assert_eq(dhvani_playback_idle_dop(fd, dop, 0 - 0x2000000000000000 + 0x100000), 0 - 1,
+      "idle_dop: a negative count, whose bytes wrap to 8 MiB, is refused");
+    assert_eq(alloc_used() - a0, 0, "without allocating");
+    a0 = alloc_used();
+    assert_eq(dhvani_playback_idle_dop(fd, dop, 0x2000000000000000 + 0x200000), 0 - 1,
+      "idle_dop: 2^61 + 2^21 frames, whose bytes wrap to 16 MiB, are refused");
+    assert_eq(alloc_used() - a0, 0, "without allocating the wrapped size");
+    a0 = alloc_used();
+    assert_eq(dhvani_playback_write_dop(fd, dop, src, 0x4000000000000000 + 0x800000), 0 - 1,
+      "write_dop: 2^61 + 2^22 frames, whose bytes wrap to 32 MiB, are refused");
+    assert_eq(alloc_used() - a0, 0, "without allocating the wrapped size");
+    a0 = alloc_used();
+    assert_eq(dhvani_playback_write_dop(fd, dop, 0, 16 * 1024 * 1024), 0 - 1,
+      "write_dop: a null source of 16 Mi bytes (64 MiB of frames) is refused");
+    assert_eq(alloc_used() - a0, 0, "before the scratch is sized");
+    assert_eq(dhvani_dop_pending(dop), 0, "the packer is untouched");
+    return 0;
+}
+g_sweep_2_11_3();
+
 var rc = assert_summary();
 syscall(60, rc);
