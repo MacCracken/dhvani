@@ -1,4 +1,4 @@
-# meter.cyr -- lock-free audio metering + block-accumulating level meter.
+# meter.cyr -- shared peak levels + a block-accumulating peak / RMS / LUFS level meter.
 # Ports rust-old/src/meter/mod.rs. L1: deps error + simd + buffer + math (F64_*)
 # + ganita (f64_pow) + abaco (not required here; log10 done inline via F64_LN10).
 #
@@ -23,8 +23,8 @@
 # single-threaded -- shared_meter_bank just builds a MeterBank), and the
 # threaded store/load test (ported as a plain sequential store then load).
 #
-# FLOAT TRAPS: negative float literals via f64_neg (-200.0, -0.691, -70/10,
-# -10/10); the decay/gate powers via f64_pow; log10(x)=ln(x)/F64_LN10.
+# FLOATS: the constants below hold their f64 bit patterns, the value beside each; the
+# decay and gate powers go through f64_pow, and log10(x) = ln(x) / F64_LN10.
 
 # ---- constants (was module-level `const`) ----
 # DB_FLOOR = -200.0 (silence sentinel for dB conversion).
@@ -40,7 +40,7 @@ var DH_METER_PEAK_DECAY = 0x3FEFFBE76C8B4396;      # 0.9995
 # MAX_LUFS_BLOCKS = 1500 (~10 min of 400ms blocks).
 var DH_METER_MAX_LUFS_BLOCKS = 1500;
 
-# log10(x) = ln(x)/ln(10); the stdlib has no f64_log10.
+# log10(x) = ln(x)/ln(10), as dh_log10 (analysis.cyr).
 #must_use
 fn dhvani_meter_log10(x) { return f64_div(f64_ln(x), F64_LN10); }
 

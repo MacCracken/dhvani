@@ -1437,4 +1437,4 @@ assert_eq(dhvani_mtc_count_to_samples(25, 0x4000000000000000, DH_MTC_25), 0 - 1,
 assert_eq(dhvani_mtc_to_samples(tc1, 0x4000000000000000, DH_MTC_30), 0 - 1, "to_samples at 2^62: refused");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

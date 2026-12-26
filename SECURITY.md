@@ -4,8 +4,8 @@
 
 | Version | Supported |
 |---------|-----------|
-| 1.x | Yes |
-| < 1.0 | No |
+| 2.x, the newest release | Yes |
+| 1.x and older (the Rust crate, frozen in `rust-old/`) | No |
 
 ## Reporting a Vulnerability
 
@@ -19,26 +19,26 @@ If you discover a security vulnerability in dhvani:
 
 ## Scope
 
-Dhvani is an audio processing library. Security-relevant areas include:
+Dhvani is an audio processing library in Cyrius, with no FFI. Memory access is by raw
+address: the length checks below are the bounds checks. Security-relevant areas include:
 
 | Area | Risk | Mitigation |
 |------|------|-----------|
-| SIMD kernels | Buffer overflow in remainder loops | Unaligned loads, scalar tail handling |
-| `unsafe` code | Memory safety in FFI and intrinsics | All blocks have `// SAFETY:` comments |
+| Samples from outside | NaN / Inf in, garbage or a latched state out | Effects sanitize or refuse them; the rule is that no filter, ring or meter keeps one past the block it came in ([ADR 005](docs/decisions/005-hardening-divergences.md)) |
+| Parameters | NaN or out-of-range values | Range checks that a NaN fails (`dh_in_range`) |
 | Integer overflow | Frame count / sample rate calculations | Validated at construction time |
-| NaN/Inf propagation | Garbage output from malformed input | DSP effects check `is_finite()`, clamp output |
-| PipeWire capture | Device access, buffer handling | Feature-gated, daemon assumed trusted |
-| FFI boundary | Null/invalid pointer from C callers | All functions check for null |
+| Parsers | Damaged Standard MIDI Files, SysEx, MIDI-CI, DoP frames | Every length checked against the bytes that are there; what is malformed is refused with an error code (the lenient SMF reader repairs it and records each repair) |
+| SIMD kernels | A write past the row, or an instruction the CPU has not | Row helpers that pass whole lanes only; the 256-bit path opens only where CPUID and XCR0 allow it |
+| Device I/O (vani, `/dev/snd`) | A transfer sized for another format | Sized from the device's negotiated format; a mismatch is refused before any transfer |
 
 ## Security Practices
 
-- All `unsafe` blocks annotated with `// SAFETY:` explaining the invariants
-- CI runs `cargo audit` (dependency vulnerability scanning)
-- CI runs `cargo deny` (license and supply chain validation)
-- CI runs `cargo vet` (supply chain verification)
-- Fuzz targets test mix, resample, and DSP chains with random input
-- Property-based testing with `proptest` for edge case discovery
-- No panicking paths in production code (assertions replaced with graceful returns)
+- Property tests feed random input to the engine (`tests/proptest.tcyr`), and each fault that
+  is repaired gets a regression test
+- Dependencies are pinned by tag and hash-locked in `cyrius.lock`; `lib/` is committed, so an
+  upgrade shows as a diff
+- A bad argument returns an error code, 0 or NaN; no public function is meant to end the
+  process (ADR 005)
 
 ## Threat Model
 

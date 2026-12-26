@@ -9,7 +9,7 @@ include "src/midi_v2.cyr"
 
 alloc_init();
 
-# u32::MAX = 4294967295 (plain integer, fits an i64 slot -- no float trap).
+# u32::MAX = 4294967295 (a plain integer; it fits an i64 slot).
 var U32_MAX = 4294967295;
 
 # ---- note_on_v2_creation ----
@@ -71,4 +71,4 @@ assert_eq(dhvani_midi2_pitch_bend_position(hgb), 17, "pb pos");
 assert_eq(dhvani_midi2_pitch_bend_value(hgb), 0x80000000, "pb value");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

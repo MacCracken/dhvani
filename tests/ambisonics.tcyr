@@ -1339,4 +1339,4 @@ fn g_sweep_2_11_3() {
 g_sweep_2_11_3();
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

@@ -515,4 +515,4 @@ if (sm3_h3 != 0x1245c983b2f15488) { sm3_hok = 0; }
 assert_eq(sm3_hok, 1, "finite input: 96 -> 48 BEST, 48 -> 44.1 GOOD, 768 -> 44.1 DRAFT: 2.8.2's bits");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

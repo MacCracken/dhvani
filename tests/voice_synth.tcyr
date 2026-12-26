@@ -315,4 +315,4 @@ assert_eq(dhvani_vsynth_render_vocal_tract_into(0, vtb, vib), DHVANI_ERR_INVALID
   "render_vocal_tract_into(null source) -> invalid");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

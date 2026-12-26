@@ -156,4 +156,4 @@ dhvani_noise_reducer_process(nr9, z11, 0.5);
 assert_eq(vec_len(dhvani_buffer_samples(z11)), 0, "0-channel buffer is a no-op");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

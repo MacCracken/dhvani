@@ -1,6 +1,8 @@
 # error.cyr -- dhvani error codes + shared f64 tolerances/sentinels + base helpers.
 # L0 base module: included FIRST by every build/test entry. Modules never
-# `include` each other -- the entry file orders them.
+# `include` each other -- the entry file orders them. The two that need a stdlib leaf
+# outside the base set include it (here freelist, for dh_keep_alloc; simd.cyr has simd),
+# so the bundle brings them and names them in dist/dhvani.deps.
 #
 # Ports rust-old/src/error.rs (the `NadaError` enum, 9 variants). Rust carried
 # a String/int payload per variant; the Cyrius port uses integer codes --
@@ -16,6 +18,8 @@
 # FLOATS: dhvani's Rust stored f32 samples; the Cyrius port is f64 throughout
 # (the audio-stack math is f64-only). DH_EPSILON preserves the f32::EPSILON
 # (2^-23) tolerance the Rust tests used, promoted to f64.
+
+include "lib/freelist.cyr"
 
 # ================================================================
 # Error codes (was `enum NadaError`). One per Rust variant, in order.
@@ -113,6 +117,16 @@ fn dh_vec_at_or(v, i, missing) {
     return vec_get(v, i);
 }
 
+# dh_keep_alloc(size) -- memory for something dhvani keeps in a global for the life of the
+# process (a table built once, a grow-only scratch), or 0 when size <= 0 or the system
+# refuses. It comes from the freelist, not from alloc(). A caller may route alloc() to an
+# arena of its own (alloc_push, cyrius 6.7.19) and take the arena back after the call; a
+# table that a first call inside the scope had built then went with it, while the global
+# still pointed there, and dhvani read whatever the caller put in its place (2.11.4).
+# alloc_reset() did the same. Neither reaches the freelist. fl_free() gives a block back.
+#must_use
+fn dh_keep_alloc(size) { return fl_alloc(size); }
+
 # A phase that a step took out of [0, 1) wrapped back in: x - floor(x), whether the
 # step went past 1 by any number of cycles or below 0, and 0 for a NaN or +-Inf. For x
 # in [1, 2) that is x - 1 exactly, the oracle's single subtract, so a frequency below
@@ -128,9 +142,9 @@ fn dh_wrap01(x) {
     return r;
 }
 
-# tan(x) = sin(x)/cos(x). The stdlib exposes f64_sin/f64_cos but not f64_tan
-# (only f64_tanh); the filter modules (svf, biquad) need tangent for coefficient
-# design. Defined here in the L0 base so both share one definition.
+# tan(x) = sin(x)/cos(x), for the filter modules (svf, biquad), which need it to design
+# their coefficients. Defined here in the L0 base so both share one definition. The
+# stdlib has an f64_tan too; it rounds differently, so it would move the coefficients.
 #must_use
 fn dhvani_tan(x) {
     return f64_div(f64_sin(x), f64_cos(x));

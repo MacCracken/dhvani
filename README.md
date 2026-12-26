@@ -30,7 +30,7 @@ dhvani is the **audio processing core** — it owns the audio math so nobody els
 | **MIDI** | MIDI 1.0/2.0, voice management, clip operations, routing, translation |
 | **Transport clock** | Sample-accurate position, tempo/beats, PTS timestamps for A/V sync |
 | **Audio graph** | RT-safe graph with topological execution, per-path latency compensation delays (reported for the host to apply), double-buffered plan swap; nodes report latency live and a plan says when it is stale; node forms of the compressor, limiter, saturator, convolution, denoiser, oversampler, pitch shift and multiband compressor |
-| **Metering** | Lock-free peak/RMS/LUFS metering via atomics, peak hold with decay |
+| **Metering** | Peak/RMS/LUFS metering, peak hold with decay |
 | **Device I/O** | ALSA PCM via [vani](https://github.com/MacCracken/vani) (raw `/dev/snd` ioctls, no FFI) — device enumeration, blocking play/record, lock-free RT ring player/recorder, DoP to a DSD DAC |
 
 ---
@@ -42,7 +42,7 @@ Build against the consumer bundle:
 ```sh
 cyrius deps                              # resolve/vendor deps into lib/
 cyrius build src/main.cyr build/dhvani   # compile
-cyrius test                              # run tests/*.tcyr
+cyrius test                              # run every suite under tests/
 ```
 
 ```cyr
@@ -59,15 +59,14 @@ vec_push(sources, drums)
 var mixed = dhvani_buffer_mix(sources)
 
 # Compress: (threshold_db, ratio, attack_ms, release_ms, makeup_db, knee_db, mix).
-# Negative float literals use f64_neg (a bare -18.0 mis-parses in Cyrius).
-var params = dhvani_compparams_new(f64_neg(18.0), 4.0, 10.0, 100.0, 3.0, 6.0, 1.0)
+var params = dhvani_compparams_new(-18.0, 4.0, 10.0, 100.0, 3.0, 6.0, 1.0)
 var comp = dhvani_comp_new(params, 44100)
 dhvani_comp_process(comp, mixed)
 dhvani_dsp_normalize(mixed, 0.95)
 
 # Analyze
 var spectrum = dhvani_fft_spectrum(mixed, 4096)
-var lufs = dhvani_ops_normalize_to_lufs(mixed, f64_neg(16.0))
+var lufs = dhvani_ops_normalize_to_lufs(mixed, -16.0)
 
 # Resample for output
 var output = dhvani_buffer_resample_linear(mixed, 48000)
@@ -77,8 +76,8 @@ var output = dhvani_buffer_resample_linear(mixed, 48000)
 
 ## Layers
 
-There are no Cargo-style feature flags. Every ported module ships in the single
-`dist/dhvani.cyr` bundle; the synthesis/voice/acoustics layers are wrappers that
+There are no Cargo-style feature flags. Every ported module but `device.cyr` ships in the
+single `dist/dhvani.cyr` bundle; the synthesis/voice/acoustics layers are wrappers that
 **externalize** their sibling bundles (naad, svara, …). A consumer links only the
 sibling bundles it uses, and unused wrapper refs DCE-prune. The layers:
 
@@ -88,7 +87,7 @@ sibling bundles it uses, and unused wrapper refs DCE-prune. The layers:
 | DSP | — | EQ, compressor, multiband compressor, limiter, reverb, convolution, delay, de-esser, time stretch, pitch shift, panner, oscillator, LFO, envelope, SVF, automation, routing |
 | Analysis | — | FFT, STFT, R128 loudness, dynamics, chromagram, onset/beat/key detection |
 | MIDI | — | MIDI 1.0/2.0 events, voice management, routing, translation, Standard MIDI File read/write (strict or salvaging broken files; per-track tempo maps), MIDI clock / SPP / MTC sync as bytes or UMP (forward and reverse play, cueing, user bits), SysEx (1.0 + UMP SysEx7 / SysEx8 / Mixed Data Set; universal message catalogue, device inquiry), MPE (zones, per-note expression, channel allocation, Modes 3 / 4, the MIDI-CI MPE Profile), MIDI-CI (discovery, profile configuration) |
-| Graph | — | RT-safe audio graph, lock-free metering |
+| Graph | — | RT-safe audio graph, metering |
 | Device I/O | [vani](https://github.com/MacCracken/vani) | ALSA PCM play/record, RT ring player/recorder, device enumeration |
 | Synthesis | [naad](https://github.com/MacCracken/naad) | Subtractive, FM, additive, wavetable, granular, drum, vocoder |
 | Voice | [svara](https://github.com/MacCracken/svara) | Glottal source, formant, phoneme, prosody |
@@ -98,10 +97,10 @@ sibling bundles it uses, and unused wrapper refs DCE-prune. The layers:
 | Sampler | [nidhi](https://github.com/MacCracken/nidhi) | Sample playback |
 | Acoustics | [goonj](https://github.com/MacCracken/goonj) | Room IR, convolution/FDN reverb, ambisonics, presets |
 
-> **Blocked** (dependency still Rust, not yet ported to Cyrius): personality/mood
-> voice mapping (via bhava). `g2p` (via shabda) is ported since 2.2.0. The buffer
-> kernels are SIMD-accelerated again since 2.3.2, on Cyrius's packed verbs (SSE2 /
-> AVX2 / NEON). See [`docs/guides/simd.md`](docs/guides/simd.md).
+> **Not ported yet:** personality/mood voice mapping (via bhava, itself in Cyrius since
+> its 3.0.0). `g2p` (via shabda) is ported since 2.2.0. The buffer kernels are
+> SIMD-accelerated again since 2.3.2, on Cyrius's packed verbs (SSE2 / AVX2 / NEON). See
+> [`docs/guides/simd.md`](docs/guides/simd.md).
 
 ---
 
@@ -116,7 +115,7 @@ src/                (flat bundle — one namespace, dhvani_* prefix)
 ├── midi.cyr …       MIDI 1.0/2.0, voice management, routing, translation
 ├── graph.cyr        RT-safe audio graph, topological execution, latency compensation
 ├── graph_nodes.cyr  Graph-node forms of the streaming processors (2.8.2)
-├── meter.cyr        Lock-free peak/RMS/LUFS metering
+├── meter.cyr        Peak/RMS/LUFS metering, shared peak levels
 ├── playback.cyr     AudioBuffer ↔ vani PCM (S16/S24/S32) play/record + RT ring player/recorder
 ├── device.cyr       ALSA device enumeration + default-open (via vani)
 ├── synthesis.cyr    Synth engines via naad (subtractive, FM, additive, wavetable, granular, drum, vocoder)
@@ -145,9 +144,10 @@ Full details: [docs/architecture/overview.md](docs/architecture/overview.md)
 
 ## Dependency stack
 
-Deps are vendored into `lib/` (committed) and `include`d in dependency order —
-not wired as auto-resolved `[deps]`. Consumers supply the sibling bundles for the
-layers they use, alongside `dist/dhvani.cyr`.
+Every dependency is a `[deps]` entry in `cyrius.cyml`, pinned by tag. `cyrius deps`
+puts them into `lib/` (committed) and locks their hashes in `cyrius.lock`. Consumers
+supply the sibling bundles for the layers they use, alongside `dist/dhvani.cyr`; the
+stdlib modules that bundle needs are named in `dist/dhvani.deps`.
 
 ```
 dhvani (audio engine)
@@ -160,8 +160,8 @@ dhvani (audio engine)
 ├── garjan (environmental sounds)                   → environment
 ├── ghurni (mechanical sounds)                      → mechanical
 ├── nidhi  (sample playback)                        → sampler
-├── sakshi · hisab · shravan  (shared support: WAV codec, math)
-└── shabda · bhava   (still Rust — g2p / bhava-voice blocked)
+├── shabda · shabdakosh · varna  (text to phonemes)  → g2p
+└── sakshi · hisab · shravan · sankoch · patra  (shared support: logging, math, audio codecs, compression, file reads)
 ```
 
 ---
@@ -174,16 +174,23 @@ cd dhvani
 
 cyrius deps                              # resolve/vendor deps into lib/
 cyrius build src/main.cyr build/dhvani   # compile
-cyrius test                              # run tests/*.tcyr (CI)
+cyrius test                              # run every suite under tests/ (CI)
 cyrius distlib                           # (re)build dist/dhvani.cyr consumer bundle
 ```
 
 Device I/O is via [vani](https://github.com/MacCracken/vani) — raw `/dev/snd`
 ALSA PCM through ioctls, no libpipewire/libasound, no FFI. Hardware tests live
-in `tests/hw/` and are local-only (they touch real devices); CI runs `tests/*.tcyr`.
+in `tests/hw/`. `cyrius test` runs them too; without a sound card they skip the
+parts that need one, by name.
 
 ---
 
 ## License
 
 GPL-3.0-only. See [LICENSE](LICENSE) for details.
+
+A program built with dhvani holds shabdakosh's English word list, even one that never uses the
+text-to-speech. The list comes from the
+[CMU Pronouncing Dictionary](https://github.com/cmusphinx/cmudict), Copyright (C) 1993-2015
+Carnegie Mellon University. Its licence asks a program's documentation to carry the notice: it is in
+[LICENSE-CMUDICT](LICENSE-CMUDICT), and has to stay with every copy of the program.

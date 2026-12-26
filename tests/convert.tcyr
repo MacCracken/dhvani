@@ -44,6 +44,17 @@ var b32 = dh_vec_zeros(3);
 dhvani_convert_f32_to_i32(f32v, b32);
 assert_eq(iroundtrip_ok(o32, b32, 3, 256), 1, "i32 roundtrip <=256");
 
+# ---- i32_f32_scale ----
+# src / 2^31 exactly: the round trip above has 256 codes of room, which hides a scale of
+# 2^31 - 1.
+test_group("i32_f32_scale");
+var x32 = vec_new(); vec_push(x32, 0 - 2147483648); vec_push(x32, 1073741824); vec_push(x32, 2147483647);
+var x32f = dh_vec_zeros(3);
+dhvani_convert_i32_to_f32(x32, x32f);
+assert_eq(vec_get(x32f, 0), f64_neg(1.0), "-2^31 -> -1.0");
+assert_eq(vec_get(x32f, 1), 0.5, "2^30 -> 0.5");
+assert_eq(vec_get(x32f, 2), f64_div(2147483647.0, 2147483648.0), "2^31 - 1 -> its quotient");
+
 # ---- f32_to_i16_clamps ----
 test_group("f32_to_i16_clamps");
 var ci16s = vec_new(); vec_push(ci16s, 2.0); vec_push(ci16s, f64_neg(2.0)); vec_push(ci16s, 0.5);
@@ -240,4 +251,4 @@ var cfdw = vec_get(DhAudioBuffer_samples(cfdg), 5);
 assert_eq(vec_get(DhAudioBuffer_samples(cfdm), 5), cfdw, "5.1: as the well-formed buffer");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

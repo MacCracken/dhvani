@@ -546,4 +546,4 @@ var cnxq = vec_bits_equal(DhAudioBuffer_samples(cnxa), DhAudioBuffer_samples(cnx
 assert_eq(cnxq, 1, "NaN / -Inf input samples = 0 there");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

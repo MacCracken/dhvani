@@ -108,4 +108,4 @@ while (kwi < 64) { vec_push(kw, 0.25); kwi = kwi + 1; }
 assert_eq(dhvani_key_detect(dhvani_buffer_from_interleaved(kw, 1, 44100), 0x20000000), 0, "window 2^29 -> 0, no abort");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

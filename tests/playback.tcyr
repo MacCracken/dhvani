@@ -456,37 +456,43 @@ assert_eq(dhvani_recorder_read_into(rr, mono1), 0 - 1, "read_into channel mismat
 
 # ---- device_glue_fake_handle (2.3.2) ----
 # A fake configured device (audio handle 0) lets the glue run to vani_play /
-# vani_record, which then fail before any ioctl. vani boxes each such Err in a
-# 16-byte allocation of its own, so "no PCM-sized allocation" is asserted as < 64.
+# vani_record, which then fail before any ioctl. The module scratch comes from the freelist
+# (2.11.4), which alloc_used() does not count: its size and address are checked beside it.
 test_group("device_glue_fake_handle");
 var pbuf2 = dhvani_buffer_from_interleaved(dh_vec_zeros(2048), 2, 48000);
 assert_eq(dhvani_playback_write(0, pbuf2), 0 - 1, "playback_write(dev=0) -> -1 (was SIGSEGV)");
 var fd16 = fake_dev(2, 16, vani_alsa_for(16, 1));
 assert_eq(dhvani_playback_write(fd16, 0), 0 - 1, "playback_write(buf=0) -> -1");
 var monob = dhvani_buffer_from_interleaved(dh_vec_zeros(1024), 1, 48000);
-var wa0 = alloc_used();
+var wa0 = alloc_used() + _dh_pb_scratch_cap;
 assert_eq(dhvani_playback_write(fd16, monob), 0 - 1, "mono buffer to a stereo device -> -1");
-var wa1 = alloc_used();
+var wa1 = alloc_used() + _dh_pb_scratch_cap;
 assert_eq(wa1 - wa0, 0, "channel mismatch refused before any transfer");
 var wr0 = dhvani_playback_write(fd16, pbuf2);
+var wbp = _dh_pb_scratch;
 var wb0 = alloc_used();
 assert_eq(dhvani_playback_write(fd16, pbuf2), 0 - 1, "fake device write fails cleanly");
 var wb1 = alloc_used();
 assert(wb1 - wb0 < 64, "playback_write steady state: no per-call PCM allocation");
+assert_eq(_dh_pb_scratch_cap, 4096, "its scratch holds one block, 1024 frames x 4 bytes");
+assert_eq(_dh_pb_scratch, wbp, "and is the one it had");
 var fd32 = fake_dev(2, 32, vani_alsa_for(32, 1));
-var ca0 = alloc_used();
+var ca0 = alloc_used() + _dh_cap_scratch_cap;
 assert_eq(dhvani_capture_read(fd32, 1024, 2, 48000), 0, "16-bit read of a 32-bit device -> 0 (P-1: kernel overrun)");
 assert_eq(dhvani_capture_read_fmt(fd16, 1024, 1, 48000, 16), 0, "1-channel read of a stereo device -> 0");
 assert_eq(dhvani_capture_read_fmt(fd16, 1024, 2, 48000, 24), 0, "24-bit read of a 16-bit device -> 0");
 assert_eq(dhvani_capture_read(0, 1024, 2, 48000), 0, "capture_read(dev=0) -> 0");
-var ca1 = alloc_used();
+var ca1 = alloc_used() + _dh_cap_scratch_cap;
 assert_eq(ca1 - ca0, 0, "mismatches refused before any transfer");
 var cib = dhvani_buffer_from_interleaved(dh_vec_zeros(2048), 2, 48000);
 var ci0 = dhvani_capture_read_into(fd16, cib);
+var ccp = _dh_cap_scratch;
 var cc0 = alloc_used();
 assert_eq(dhvani_capture_read_into(fd16, cib), 0 - 1, "fake device capture_read_into fails cleanly");
 var cc1 = alloc_used();
 assert(cc1 - cc0 < 64, "capture_read_into steady state: no per-call PCM allocation");
+assert_eq(_dh_cap_scratch_cap, 4096, "its scratch holds one block");
+assert_eq(_dh_cap_scratch, ccp, "and is the one it had");
 assert_eq(dhvani_capture_read_into(fd16, monob), 0 - 1, "read_into channel mismatch -> -1");
 
 # ---- pcm_into_forms (2.3.2) ----
@@ -520,7 +526,7 @@ var gdop243 = dhvani_dop_new(2, DH_DOP_STD, 24, 3);
 var gdop32 = dhvani_dop_new(2, DH_DOP_STD, 32, 4);
 var gdopm = dhvani_dop_new(1, DH_DOP_STD, 24, 4);
 var gdopp = dhvani_dop_new(1, DH_DOP_PAIR, 24, 4);
-var da0 = alloc_used();
+var da0 = alloc_used() + _dh_pb_scratch_cap;
 assert_eq(dhvani_playback_write_dop(0, gdop24, dsrc, 32), 0 - 1, "write_dop: dev 0");
 assert_eq(dhvani_playback_write_dop(fd24, 0, dsrc, 32), 0 - 1, "write_dop: null packer");
 assert_eq(dhvani_playback_write_dop(fd24, gdop243, dsrc, 32), 0 - 1,
@@ -531,7 +537,7 @@ assert_eq(dhvani_playback_write_dop(fd24, gdopm, dsrc, 32), 0 - 1, "a mono packe
 assert_eq(dhvani_playback_write_dop(fd16, gdop24, dsrc, 32), 0 - 1, "a 16-bit device");
 assert_eq(dhvani_playback_idle_dop(fd24, gdop243, 4), 0 - 1, "idle_dop: the same check");
 assert_eq(dhvani_playback_idle_dop(0, gdop24, 4), 0 - 1, "idle_dop: dev 0");
-assert_eq(alloc_used() - da0, 0, "mismatches refused before any packing or transfer");
+assert_eq(alloc_used() + _dh_pb_scratch_cap - da0, 0, "mismatches refused before any packing or transfer");
 assert_eq(dhvani_dop_pending(gdop243) + dhvani_dop_pending(gdop32) + dhvani_dop_pending(gdopm), 0,
   "and no packer moved");
 assert_eq(dhvani_playback_write_dop(fd24, gdop24, dsrc, 1), 0, "1 byte a channel: held, no device call: 0");
@@ -546,12 +552,16 @@ assert_eq(dhvani_playback_write_dop(fd24, gdopp, dsrc, 5), 0 - 1,
   "a PAIR mono packer (2 PCM channels) matches the stereo device; the fake write fails");
 assert_eq(dhvani_dop_pending(gdopp), 1, "it packed: 1 frame out, 1 byte pending");
 var dw0 = dhvani_playback_write_dop(fd24, gdop24, dsrc, 31);
+var dbp = _dh_pb_scratch;
 var db0 = alloc_used();
 assert_eq(dhvani_playback_write_dop(fd24, gdop24, dsrc, 32), 0 - 1, "write_dop: the fake write fails cleanly");
 assert(alloc_used() - db0 < 64, "write_dop steady state: no per-call PCM allocation");
+assert_eq(_dh_pb_scratch, dbp, "and the scratch it had");
 assert_eq(dhvani_playback_idle_dop(fd24, gdop24, 2), 0 - 1, "idle_dop: the fake write fails cleanly");
 
 # ---- sweep_2_11_3 ----
+# bytes the bump heap and the module scratch hold
+fn held() { return alloc_used() + _dh_pb_scratch_cap; }
 # 2.11.3: the DoP writers refuse a null source before sizing their scratch, and divide
 # before they multiply, so a refused call allocates nothing (2.11.0 grew the module scratch:
 # 64 MB for a null source of 16 Mi bytes, or whatever a wrapped frames x bytes came to).
@@ -562,26 +572,26 @@ fn g_sweep_2_11_3() {
     var src = alloc(64);
     memset(src, 0x69, 64);
     # smallest first: the module scratch only grows, so each case below would have to grow it
-    var a0 = alloc_used();
+    var a0 = held();
     assert_eq(dhvani_playback_idle_dop(fd, dop, 0 - 0x2000000000000000 + 0x100000), 0 - 1,
       "idle_dop: a negative count, whose bytes wrap to 8 MiB, is refused");
-    assert_eq(alloc_used() - a0, 0, "without allocating");
-    a0 = alloc_used();
+    assert_eq(held() - a0, 0, "without allocating");
+    a0 = held();
     assert_eq(dhvani_playback_idle_dop(fd, dop, 0x2000000000000000 + 0x200000), 0 - 1,
       "idle_dop: 2^61 + 2^21 frames, whose bytes wrap to 16 MiB, are refused");
-    assert_eq(alloc_used() - a0, 0, "without allocating the wrapped size");
-    a0 = alloc_used();
+    assert_eq(held() - a0, 0, "without allocating the wrapped size");
+    a0 = held();
     assert_eq(dhvani_playback_write_dop(fd, dop, src, 0x4000000000000000 + 0x800000), 0 - 1,
       "write_dop: 2^61 + 2^22 frames, whose bytes wrap to 32 MiB, are refused");
-    assert_eq(alloc_used() - a0, 0, "without allocating the wrapped size");
-    a0 = alloc_used();
+    assert_eq(held() - a0, 0, "without allocating the wrapped size");
+    a0 = held();
     assert_eq(dhvani_playback_write_dop(fd, dop, 0, 16 * 1024 * 1024), 0 - 1,
       "write_dop: a null source of 16 Mi bytes (64 MiB of frames) is refused");
-    assert_eq(alloc_used() - a0, 0, "before the scratch is sized");
+    assert_eq(held() - a0, 0, "before the scratch is sized");
     assert_eq(dhvani_dop_pending(dop), 0, "the packer is untouched");
     return 0;
 }
 g_sweep_2_11_3();
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

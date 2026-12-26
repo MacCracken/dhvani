@@ -249,4 +249,4 @@ assert_eq(dhvani_onset_position(orr, 0), 512, "position(0) reads");
 assert_eq(dhvani_onset_strength(orr, 0), 0.75, "strength(0) reads");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

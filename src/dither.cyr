@@ -7,7 +7,7 @@
 # masked to 32 bits (& 0xFFFFFFFF) or the sequence diverges. u32::MAX = 4294967295.
 
 # u32::MAX = 4294967295 (RNG normalization divisor). Stored as an integer and
-# converted with f64_from at use -- a decimal literal >= ~2^24 misparses.
+# converted with f64_from at use.
 var DH_U32_MAX = 4294967295;
 
 # xorshift32 step: advance a 32-bit state, return the next value.

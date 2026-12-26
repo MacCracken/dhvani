@@ -101,4 +101,4 @@ assert_eq(dhvani_buffer_from_interleaved(bd_v, 1, 768001), 0, "768001 Hz is not"
 assert_eq(DH_MAX_SAMPLE_RATE, 768000, "the maximum is 768 kHz");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

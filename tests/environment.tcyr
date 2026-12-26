@@ -129,4 +129,4 @@ assert_eq(dhvani_env_render_block_into(&rain_process_block, rain3, st2), DHVANI_
   "render_block_into on stereo -> invalid");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

@@ -856,22 +856,24 @@ fn dh_pv_formants(sc, nw, ch, p, lift, lock) {
 
 # The read-back kernel as a table (2.4.1): the Blackman-Harris windowed sinc
 # (dhvani_resample_windowed_sinc) at DH_PV_SINC_RES points per zero crossing over
-# [0, DH_PV_SINC_HALF], plus one 0 guard entry. A weight is a linear interpolation between
-# two entries, so a tap costs two loads instead of a sin and three cos; at a whole number
+# [0, DH_PV_SINC_HALF], both ends in it. A weight is a linear interpolation between two
+# entries, so a tap costs two loads instead of a sin and three cos; at a whole number
 # of crossings it is the table entry itself, the direct value bit for bit. The interpolation
 # error is under 4e-7 of the peak weight (h'' <= pi^2 / 3, step 1/1024). Built once per
-# process, on first use; the real-time processor builds it in new(), never in process.
+# process, on first use, in memory no allocation scope takes back (dh_keep_alloc); the
+# real-time processor builds it in new(), never in process. Returns the address of the
+# first entry, or 0 when there is no memory for the table.
 #must_use
 fn dh_pv_sinc_table() {
     if (_dh_pv_sinc_tab != 0) { return _dh_pv_sinc_tab; }
-    var n = DH_PV_SINC_HALF * DH_PV_SINC_RES + 2;
-    var t = dh_vec_zeros(n);
-    if (vec_len(t) != n) { return 0; }
+    var n = DH_PV_SINC_HALF * DH_PV_SINC_RES + 1;
+    var t = dh_keep_alloc(n * 8);
+    if (t == 0) { return 0; }
     var hw = f64_from(DH_PV_SINC_HALF);
     var res = f64_from(DH_PV_SINC_RES);
     var i = 0;
-    while (i < n - 1) {
-        vec_set(t, i, dhvani_resample_windowed_sinc(f64_div(f64_from(i), res), hw));
+    while (i < n) {
+        store64(t + i * 8, dhvani_resample_windowed_sinc(f64_div(f64_from(i), res), hw));
         i = i + 1;
     }
     _dh_pv_sinc_tab = t;
@@ -906,7 +908,7 @@ fn dh_pv_read_reach(fs) { return f64_to(f64_ceil(f64_div(f64_from(DH_PV_SINC_HAL
 # each output is normalized by their sum (0 when the sum is under 1e-6, or not finite).
 # Writes ch samples at op. Shared by the offline and the streaming paths.
 fn dh_pv_read_one(dp, d0, lo, hi, pos, fs, reach, wp, op, ch) {
-    var tp = dh_vec_data(_dh_pv_sinc_tab);
+    var tp = _dh_pv_sinc_tab;
     var centre = f64_to(f64_floor(pos));
     var first = centre - reach;
     if (first < lo) { first = lo; }

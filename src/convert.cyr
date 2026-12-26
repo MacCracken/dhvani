@@ -14,15 +14,15 @@ var DH_FRAC_1_SQRT_2 = F64_FRAC_1_SQRT2;   # 1/sqrt(2), ITU downmix coeff (exact
 
 # ---- i32 <-> f32 (same size, caller-out) ----
 
-# i32_to_f32(src, dst) -- src[i] / 2^31.
+# i32_to_f32(src, dst) -- src[i] / 2^31, as a multiply by 2^-31: the same bits.
 fn dhvani_convert_i32_to_f32(src, dst) {
     var len = dh_imin(vec_len(src), vec_len(dst));
-    var full = f64_from(2147483648);
+    var inv = f64_div(1.0, f64_from(2147483648));
     var s = dh_vec_data(src);
     var d = dh_vec_data(dst);
     var end = s + len * 8;
     while (s < end) {
-        store64(d, f64_div(f64_from(load64(s)), full));
+        store64(d, f64_mul(f64_from(load64(s)), inv));
         s = s + 8;
         d = d + 8;
     }
@@ -61,16 +61,17 @@ fn dh_convert_copy(src, dst) {
 # ---- i8 <-> f32 (same size, caller-out; new in 2.6.0, ADR 016) ----
 
 # i8_to_f32(src, dst) -- the low 8 bits of src[i] as signed (so -128..127 and the raw
-# bytes 0..255 both read right), / 128.
+# bytes 0..255 both read right), / 128, as a multiply by 2^-7: the same bits.
 fn dhvani_convert_i8_to_f32(src, dst) {
     var len = dh_imin(vec_len(src), vec_len(dst));
+    var inv = f64_div(1.0, 128.0);
     var s = dh_vec_data(src);
     var d = dh_vec_data(dst);
     var end = s + len * 8;
     while (s < end) {
         var x = load64(s) & 0xFF;
         if (x >= 0x80) { x = x - 0x100; }
-        store64(d, f64_div(f64_from(x), 128.0));
+        store64(d, f64_mul(f64_from(x), inv));
         s = s + 8;
         d = d + 8;
     }

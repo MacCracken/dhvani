@@ -39,8 +39,7 @@ fn dh_pcm_bytes(bit_depth) {
 }
 
 # ENCODE full scale, 2^(bits-1) - 1: rust-old's `clamp(-1,1) * 32767 / 8388607 /
-# 2147483647` then truncate. 32-bit is f64_from(): 2147483647 > 2^24, where a
-# decimal literal would misparse.
+# 2147483647` then truncate.
 fn dh_pcm_scale(bit_depth) {
     if (bit_depth == 16) { return 32767.0; }
     if (bit_depth == 24) { return 8388607.0; }
@@ -241,9 +240,10 @@ fn dhvani_capture_from_pcm_into(pcm, frames, bit_depth, buf) {
 # direction, reused by every dhvani_playback_write / dhvani_capture_read* call and
 # grown only when a call needs more than the high-water mark. Through 2.3.1 each
 # call allocated its PCM buffer, which the free-less bump allocator never reclaims
-# (4 KiB per 1024-frame S16 stereo block, unbounded over a stream). NOT REENTRANT:
-# drive each direction from one thread at a time. The ring player/recorder below own
-# their scratch per handle and carry no such restriction.
+# (4 KiB per 1024-frame S16 stereo block, unbounded over a stream). The blocks come from
+# dh_keep_alloc, so no allocation scope takes them back, and growing frees the block it
+# outgrew. NOT REENTRANT: drive each direction from one thread at a time. The ring
+# player/recorder below own their scratch per handle and carry no such restriction.
 var _dh_pb_scratch = 0;
 var _dh_pb_scratch_cap = 0;
 var _dh_cap_scratch = 0;
@@ -253,8 +253,9 @@ var _dh_cap_scratch_cap = 0;
 fn dh_pb_scratch(need) {
     if (need <= 0) { return 0; }
     if (_dh_pb_scratch_cap >= need) { return _dh_pb_scratch; }
-    var p = alloc(need);
+    var p = dh_keep_alloc(need);
     if (p == 0) { return 0; }
+    if (_dh_pb_scratch != 0) { fl_free(_dh_pb_scratch); }
     _dh_pb_scratch = p;
     _dh_pb_scratch_cap = need;
     return p;
@@ -264,8 +265,9 @@ fn dh_pb_scratch(need) {
 fn dh_cap_scratch(need) {
     if (need <= 0) { return 0; }
     if (_dh_cap_scratch_cap >= need) { return _dh_cap_scratch; }
-    var p = alloc(need);
+    var p = dh_keep_alloc(need);
     if (p == 0) { return 0; }
+    if (_dh_cap_scratch != 0) { fl_free(_dh_cap_scratch); }
     _dh_cap_scratch = p;
     _dh_cap_scratch_cap = need;
     return p;

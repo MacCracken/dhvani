@@ -77,4 +77,4 @@ dhvani_clock_advance(c9, 441);     # 10ms
 assert(near(dhvani_clock_position_ms(c9), 10.0, 0.1), "10ms after 441 frames");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

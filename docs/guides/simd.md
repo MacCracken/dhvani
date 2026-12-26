@@ -71,36 +71,39 @@ sweep. The sweep covers every kernel at sizes 0–20, 63–67, 511–513 and 102
 write past `vec_len`, using six canary slots inside the vec's capacity. It runs once
 on the widest path and once forced onto 128-bit lanes (`dh_simd_wide = 0`).
 
-## The no-tail trap
+## Row lengths and the row helpers
 
-The packed verbs step 2 (`f64v_*`) or 4 (`f64v256_*`) lanes and have **no scalar
-tail**. `f64v_add(out, a, b, 1)` writes *two* elements, one past a 1-long row. abaco
-shipped exactly that heap overrun through 2.4.8. Never call a verb with a raw length.
-Go through the row helpers in `src/simd.cyr` (`dh_simd_row_add`, `_scale`, `_dot`,
-`_sum`): they run the 256-bit prefix, then the 128-bit middle, then the odd last
-element in scalar code with the same rounding.
+The packed verbs step 2 (`f64v_*`) or 4 (`f64v256_*`) lanes. Since cyrius 6.7.19 a count
+that is no multiple of the lanes is exact. Before, it was rounded up:
+`f64v_add(out, a, b, 1)` wrote *two* elements, one past a 1-long row. abaco shipped
+exactly that heap overrun through 2.4.8.
+
+Go through the row helpers in `src/simd.cyr` all the same (`dh_simd_row_add`, `_scale`,
+`_dot`, `_sum`). They pass whole lanes only, so no toolchain writes past the row: the
+256-bit prefix, then the 128-bit middle, then the odd last element in scalar code with
+the same rounding. They also hold the runtime gate below, and the reductions' order of
+addition, which decides the last bits.
 
 ## Runtime dispatch
 
 `f64v256_*` is an illegal instruction unless the CPU has AVX2 **and** the OS saves the
 ymm state (SIGILL otherwise).
-- **The probe.** The 256-bit path opens only when both checks say yes. They are probed
-  once and cached in `dh_simd_wide`:
-  - the stdlib's `simd_has_avx2()`;
-  - dhvani's `dhvani_simd_avx2_usable()`, since 2.4.0.
-- **Why both.** The stdlib bit is CPUID.7.0:EBX bit 5 alone. dhvani adds the Intel SDM
-  check it skips: max leaf ≥ 7, OSXSAVE, AVX, and XCR0 & 6 == 6. Without that, the
-  stdlib gate opens under `qemu -cpu max,-xsave` and the kernel SIGILLs (cyrius issue
-  2026-11-19). Drop the local check once the stdlib has it.
-- **Other targets.** Both answer 0 on every non-x86 target, which then takes the 2-lane
+- **The probe.** The stdlib's `simd_has_avx2()`, asked once and cached in `dh_simd_wide`.
+  It applies the Intel SDM check: max leaf ≥ 7, OSXSAVE, AVX, XCR0 & 6 == 6, and
+  CPUID.7.0:EBX bit 5. `dhvani_simd_avx2_usable()` is the same answer.
+- **Through 2.11.3** dhvani made that check itself, beside the stdlib's: below cyrius
+  6.7.19 the stdlib read the CPU's feature bit alone, so the path opened under
+  `qemu -cpu max,-xsave` and the kernel died with SIGILL. `tests/simd.tcyr` still holds the
+  rule to eleven sets of register values, those two qemu machines among them.
+- **Other targets.** The answer is 0 on every non-x86 target, which then takes the 2-lane
   NEON or portable path. Rows under 64 elements stay on 128-bit lanes, since
-each 256-bit call pays a `vzeroupper` that loses on short rows (goonj ADR-0008).
+  each 256-bit call pays a `vzeroupper` that loses on short rows (goonj ADR-0008).
 
 ## Consuming the bundle
 
-`dist/dhvani.cyr` now calls `simd_has_avx2`, so a consumer that includes the bundle
-needs the stdlib `simd` leaf (`stdlib = [..., "simd"]`). The packed verbs are compiler
-builtins and need nothing.
+`dist/dhvani.cyr` calls `simd_has_avx2`, from the stdlib leaf `simd`. Since 2.11.4 the
+bundle includes that leaf itself (and `freelist`), and `dist/dhvani.deps` names both, so
+`cyrius deps` brings them. The packed verbs are compiler builtins and need nothing.
 
 ## Benchmarking
 

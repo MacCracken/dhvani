@@ -31,7 +31,7 @@ and `BENCHMARKS.md`.
 ## Benchmarking
 
 ```bash
-cyrius test tests/hotpath.bcyr    # hot-path .bcyr benches
+cyrius bench tests/hotpath.bcyr    # hot-path .bcyr benches
 ```
 
 Captured numbers live in [`BENCHMARKS.md`](../BENCHMARKS.md); the Rust-vs-Cyrius
@@ -66,5 +66,5 @@ bytes/sample.
    lock-free/alloc-free
 3. **Use the RT ring player/recorder** (`dhvani_player_*` / `dhvani_recorder_*`)
    — zero per-block allocation
-4. **Use the meter/graph** — the graph swaps plans without RT allocation
+4. **Use the meter/graph** — the graph reuses its buffers across plan swaps
 5. **Buffer size trade-off**: smaller = lower latency, larger = less overhead

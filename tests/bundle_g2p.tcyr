@@ -31,4 +31,4 @@ assert(ph != 0, "bundled text_to_phonemes ok");
 assert(vec_len(ph) > 0, "phonemes non-empty");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

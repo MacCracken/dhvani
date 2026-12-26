@@ -74,4 +74,4 @@ assert(zzero != 0, "0 channels: a result, as the oracle");
 assert_eq(dh_is_nan(dhvani_zcr_rate_hz(zzero)), 1, "0 channels: the oracle's 0 / 0 rate");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

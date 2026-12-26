@@ -1,0 +1,225 @@
+# alloc_scope.tcyr -- what dhvani keeps in a global outlives a caller's allocation scope.
+# alloc_push (cyrius 6.7.19) routes alloc() to an arena of the caller's, which the caller
+# takes back after the call and hands out again. Through 2.11.3 a table or scratch whose
+# first use fell inside the scope came from the arena, while dhvani's global went on pointing
+# there: the next call read whatever the caller had put in its place, or wrote over it.
+#
+# Every group needs the FIRST use in the process to be the one inside its scope, so nothing
+# here may use the tables before that, and the groups cannot move to the modules' own files.
+
+include "lib/patra.cyr"
+include "lib/yukti.cyr"
+include "lib/sakshi.cyr"
+include "lib/vani.cyr"
+include "src/error.cyr"
+include "src/simd.cyr"
+include "src/midi.cyr"
+include "src/voice.cyr"
+include "src/mpe.cyr"
+include "src/buffer.cyr"
+include "src/dop.cyr"
+include "lib/abaco.cyr"
+include "src/resample.cyr"
+include "src/analysis.cyr"
+include "src/fft.cyr"
+include "src/stretch.cyr"
+include "src/stretch_rt.cyr"
+include "src/midi_v2.cyr"
+include "src/sysex.cyr"
+include "src/midi_ci.cyr"
+include "src/playback.cyr"
+
+alloc_init();
+
+var CALLER_WORD = 0x4059000000000000;   # what the caller keeps: 100.0
+
+# the scope's arena taken back and handed out again, its first n words the caller's; the
+# block's address
+fn scope_reuse(al, n) {
+    reset_via(al);
+    var p = alloc_via(al, n * 8);
+    var i = 0;
+    while (i < n) { store64(p + i * 8, CALLER_WORD); i = i + 1; }
+    return p;
+}
+# 1 iff the caller's n words at p are as scope_reuse left them
+fn caller_words_ok(p, n) {
+    var i = 0;
+    while (i < n) { if (load64(p + i * 8) != CALLER_WORD) { return 0; } i = i + 1; }
+    return 1;
+}
+# 1 iff vecs a and b hold the same n > 0 values, bit for bit
+fn same_bits(a, b) {
+    var n = vec_len(a);
+    if (n == 0) { return 0; }
+    if (vec_len(b) != n) { return 0; }
+    var i = 0;
+    while (i < n) { if (vec_get(a, i) != vec_get(b, i)) { return 0; } i = i + 1; }
+    return 1;
+}
+# n samples of a 1 kHz sine at 48 kHz
+fn sine_vec(n) {
+    var v = dh_vec_zeros(n);
+    var i = 0;
+    while (i < n) {
+        vec_set(v, i, f64_sin(f64_div(f64_mul(F64_TAU, f64_from(i)), 48.0)));
+        i = i + 1;
+    }
+    return v;
+}
+
+# ---- fft_twiddles ----
+test_group("fft_twiddles");
+# the first transform of a size inside a scope; the scope's memory reused; the second one
+fn t_fft_twiddles() {
+    var n = 1024;
+    var x = sine_vec(n);
+    var re0 = dh_vec_copy(x);
+    var im0 = dh_vec_zeros(n);
+    dhvani_fft_in_place_scalar(re0, im0);          # the oracle: no table
+    var re1 = dh_vec_copy(x);
+    var im1 = dh_vec_zeros(n);
+    var re2 = dh_vec_copy(x);
+    var im2 = dh_vec_zeros(n);
+    var al = arena_allocator(65536);
+    assert_eq(alloc_push(al), 0, "the scope opens");
+    var ok = dhvani_fft_in_place(re1, im1);
+    assert_eq(alloc_scope_used(), 0, "the first transform of a size takes nothing from it");
+    alloc_pop();
+    assert_eq(ok, 1, "it ran");
+    assert(same_bits(re1, re0) & same_bits(im1, im0), "and gave the oracle's bits");
+    var mine = scope_reuse(al, 4096);
+    assert_eq(dhvani_fft_in_place(re2, im2), 1, "the scope's memory handed out again: the next one runs");
+    assert(same_bits(re2, re0) & same_bits(im2, im0), "with the same bits");
+    assert_eq(caller_words_ok(mine, 4096), 1, "the caller's memory untouched");
+    return 0;
+}
+t_fft_twiddles();
+
+# ---- pitch_kernel ----
+test_group("pitch_kernel");
+# how many of the kernel table's entries at tp, one per 1/DH_PV_SINC_RES of a crossing from 0
+# to DH_PV_SINC_HALF, are not the windowed sinc's own value there
+fn kernel_table_bad(tp) {
+    var bad = 0;
+    var i = 0;
+    while (i <= DH_PV_SINC_HALF * DH_PV_SINC_RES) {
+        var x = f64_div(f64_from(i), f64_from(DH_PV_SINC_RES));
+        if (load64(tp + i * 8) != dhvani_resample_windowed_sinc(x, f64_from(DH_PV_SINC_HALF))) { bad = bad + 1; }
+        i = i + 1;
+    }
+    return bad;
+}
+# the same for the pitch shifter's kernel table
+fn t_pitch_kernel() {
+    # a freelist block of the table's size, used and given back: the table may get it, old
+    # bytes and all, so it has to write every entry that a weight reads
+    var last = DH_PV_SINC_HALF * DH_PV_SINC_RES;
+    var old = fl_alloc((last + 1) * 8);
+    assert(old != 0, "a block of the table's size");
+    var j = 0;
+    while (j <= last) { store64(old + j * 8, CALLER_WORD); j = j + 1; }
+    fl_free(old);
+    var buf = dhvani_buffer_from_interleaved(sine_vec(4096), 1, 48000);
+    # the transforms' tables are not what is tested here: build them outside the scope
+    var tw = dh_fft_twiddles(512) + dh_fft_twiddles(256);
+    assert(tw != 0, "the twiddles are there");
+    var al = arena_allocator_growable(1048576);
+    var kept = dh_vec_zeros(4096);
+    assert_eq(alloc_push(al), 0, "the scope opens");
+    var a = dhvani_pitch_shift_ratio_win(buf, 1.5, 512);
+    alloc_pop();
+    assert(a != 0, "a pitch shift inside it");
+    var i = 0;
+    while (i < 4096) { vec_set(kept, i, vec_get(dhvani_buffer_samples(a), i)); i = i + 1; }
+    var mine = scope_reuse(al, 65536);
+    var b = dhvani_pitch_shift_ratio_win(buf, 1.5, 512);
+    assert(b != 0, "the scope's memory handed out again: the next one runs");
+    assert(same_bits(dhvani_buffer_samples(b), kept), "with the same bits");
+    assert_eq(caller_words_ok(mine, 65536), 1, "the caller's memory untouched");
+    var tp = dh_pv_sinc_table();
+    assert(fl_capacity(tp) >= (last + 1) * 8, "the table's block holds both ends of the kernel");
+    assert_eq(kernel_table_bad(tp), 0, "and every entry is the kernel's value");
+    # the last interval, from its midpoint, and the first point past it
+    var mid = f64_sub(f64_from(DH_PV_SINC_HALF), f64_div(0.5, f64_from(DH_PV_SINC_RES)));
+    var w0 = load64(tp + (last - 1) * 8);
+    var w1 = load64(tp + last * 8);
+    assert_eq(dh_pv_weight(tp, mid), f64_add(w0, f64_mul(f64_sub(w1, w0), 0.5)), "a weight reads up to the last");
+    assert_eq(dh_pv_weight(tp, f64_from(DH_PV_SINC_HALF)), 0, "and none at the window's end");
+    return 0;
+}
+t_pitch_kernel();
+
+# ---- mpe_responder ----
+test_group("mpe_responder");
+# the same for the message the MPE responder reads into
+fn t_mpe_responder() {
+    var a = 0x0ABCDEF;
+    var b = 0x0123456;
+    var rx = dhvani_mpe_rx_new(dhvani_voice_manager_new(16, DH_STEAL_OLDEST));
+    var cb = alloc(64);
+    var out = alloc(64);
+    var lens = vec_new();
+    vec_push(lens, 0);
+    assert(sizeof(DhCiMsg) <= 30 * 8, "a message fits the responder's own");
+    var n = dhvani_ci_profile_inquiry_write(cb, 0, a, b);
+    var al = arena_allocator(65536);
+    assert_eq(alloc_push(al), 0, "the scope opens");
+    var r = dhvani_ci_mpe_respond(rx, b, cb, n, out, lens);
+    assert_eq(alloc_scope_used(), 0, "the first answer takes nothing from it");
+    alloc_pop();
+    assert_eq(r, 1, "one reply");
+    var mine = scope_reuse(al, 512);
+    assert_eq(dhvani_ci_mpe_respond(rx, b, cb, n, out, lens), 1, "the next: one reply");
+    assert_eq(caller_words_ok(mine, 512), 1, "the caller's memory untouched");
+    return 0;
+}
+t_mpe_responder();
+
+# ---- device_scratch ----
+test_group("device_scratch");
+# a configured vani device with audio handle 0: vani_play / vani_record fail before any
+# ioctl, after dhvani has sized its scratch (and, playing, packed into it)
+fn fake_dev(channels, bit_depth, alsa_fmt) {
+    var d = alloc(64);
+    store64(d, 0);
+    store64(d + 24, vani_format_new(48000, channels, bit_depth, alsa_fmt));
+    return d;
+}
+# n samples of stereo in both directions, for the scratch to grow to
+fn grow_scratch(dev, n) {
+    var big = dhvani_buffer_from_interleaved(sine_vec(n), 2, 48000);
+    assert_eq(dhvani_playback_write(dev, big), 0 - 1, "a larger write");
+    assert_eq(dhvani_capture_read_into(dev, big), 0 - 1, "and read");
+    return 0;
+}
+# the same for the scratch of the blocking device calls, then its growth
+fn t_device_scratch() {
+    var dev = fake_dev(2, 16, vani_alsa_for(16, 1));
+    var buf = dhvani_buffer_from_interleaved(sine_vec(2048), 2, 48000);
+    var al = arena_allocator(262144);
+    assert_eq(alloc_push(al), 0, "the scope opens");
+    var w = dhvani_playback_write(dev, buf);
+    var r = dhvani_capture_read_into(dev, buf);
+    assert(alloc_scope_used() < 64, "neither direction takes its scratch from it");
+    alloc_pop();
+    assert_eq(w + r, 0 - 2, "both reached the device, and failed there");
+    var mine = scope_reuse(al, 4096);
+    assert_eq(dhvani_playback_write(dev, buf), 0 - 1, "the next write");
+    assert_eq(caller_words_ok(mine, 4096), 1, "packed nothing into the caller's memory");
+    # growing gives the outgrown block back: the freelist counts live blocks in poison mode
+    var poisoned = fl_poison_active();
+    fl_poison_enable();
+    grow_scratch(dev, 4096);
+    var live = fl_live_count();
+    grow_scratch(dev, 8192);
+    assert_eq(_dh_pb_scratch_cap * 10 + _dh_cap_scratch_cap, 16384 * 11, "larger blocks: both scratches grew");
+    assert_eq(fl_live_count(), live, "and gave back what they outgrew");
+    if (poisoned == 0) { fl_poison_disable(); }
+    return 0;
+}
+t_device_scratch();
+
+var rc = assert_summary();
+if (rc > 255) { rc = 255; }
+syscall(SYS_EXIT, rc);

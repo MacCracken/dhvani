@@ -207,4 +207,4 @@ assert_eq(dhvani_beat_position(bpr, 2), 0 - 1, "position(count) -> -1");
 assert_eq(dhvani_beat_position(bpr, 1), 200, "position(1) reads");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

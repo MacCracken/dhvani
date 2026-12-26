@@ -200,4 +200,4 @@ assert(f64_lt(alias_rms_db(dhvani_resample_sinc_scalar(ax_b, 44100, DH_RESAMPLE_
   "the scalar path the same");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

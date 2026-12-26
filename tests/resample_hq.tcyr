@@ -578,4 +578,4 @@ while (sw3_x <= 30) {
 assert_eq(sw3_bad, 0, "t from 0.444 to 0.5 - 3e-8, 78 designs: each finite, in (0, 1), a dB down");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

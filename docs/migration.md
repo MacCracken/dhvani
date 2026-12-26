@@ -4,8 +4,8 @@
 
 dhvani is now the **Cyrius** audio engine — the completed port of the former Rust
 library (which shipped through 1.1.0). The Rust source is frozen at `rust-old/`
-as the parity oracle. Current version **2.1.2**. This guide covers migrating a
-consumer from the Rust crate to the Cyrius bundle.
+as the parity oracle. This guide covers migrating a consumer from the Rust crate to the
+Cyrius bundle.
 
 ### Build / dependency model
 
@@ -20,8 +20,8 @@ cyrius distlib                          # (re)build dist/dhvani.cyr consumer bun
 ```
 
 A consumer links `dist/dhvani.cyr` plus the sibling bundles for the features it
-uses, **included in dependency order** — not wired as auto-resolved `[deps]`
-(that mis-orders cross-bundle types and overflows the compiler's LEXID cap).
+uses, **in dependency order**: name them in that order as `[deps]` entries, as dhvani's
+own `cyrius.cyml` does.
 
 ### Language idioms (Rust → Cyrius)
 
@@ -75,7 +75,7 @@ These Rust features are intentionally not in the current Cyrius port:
 - **`simd/x86` + `simd/aarch64` intrinsics**: not ported as intrinsics. Since 2.3.2 the
   same kernels run on Cyrius's packed verbs (SSE2 / AVX2 / NEON), with the scalar
   fallbacks kept as `_scalar` (see `docs/guides/simd.md`).
-- **voice_synth/bhava_bridge** (← bhava): dep-blocked, since bhava is still Rust.
-  (**g2p**, over shabda, is ported since 2.2.0.)
+- **voice_synth/bhava_bridge** (← bhava): not ported yet. bhava itself is in Cyrius since
+  its 3.0.0. (**g2p**, over shabda, is ported since 2.2.0.)
 
 Consumers (shruti, jalwa, aethersafta, kiran) migrate up the stack post-port.

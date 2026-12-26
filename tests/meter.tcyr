@@ -514,4 +514,4 @@ var ngb = dhvani_meter_bank_new(0 - 2);
 assert_eq(dhvani_meter_bank_len(ngb), 0, "bank_new(-2) has 0 active");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

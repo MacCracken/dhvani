@@ -5,7 +5,8 @@
 Dhvani is a Cyrius audio-processing engine. Its attack surface is limited to:
 
 1. **Audio data** — untrusted f64 sample buffers from external sources
-2. **MIDI data** — untrusted event sequences (note numbers, velocities, CC values)
+2. **MIDI data** — untrusted event sequences (note numbers, velocities, CC values),
+   Standard MIDI Files, SysEx and MIDI-CI payloads
 3. **ALSA device I/O** — PCM exchange with the kernel sound layer (`/dev/snd`) via vani
 
 There is **no FFI boundary**: dhvani is Cyrius-native with no C-ABI exports and no
@@ -18,7 +19,7 @@ C callers. Device I/O uses vani's raw ioctl ALSA backend, not libpipewire/libaso
 | Audio samples (f64) | Untrusted | May contain NaN, Inf, out-of-range values |
 | MIDI events | Untrusted | May have invalid note numbers, velocities |
 | Kernel sound layer (`/dev/snd`) | Trusted | System device, same user, accessed via vani ioctls |
-| Vendored/`[deps]` bundles | Audited | AGNOS bundles maintained in-house; `lib/` committed, `cyrius.lock` pins abaco |
+| Vendored/`[deps]` bundles | Audited | AGNOS bundles maintained in-house; `lib/` committed, `cyrius.lock` holds a hash of every file in it |
 
 ## Mitigations
 
@@ -26,7 +27,7 @@ C callers. Device I/O uses vani's raw ioctl ALSA backend, not libpipewire/libaso
 | Threat | Mitigation |
 |--------|-----------|
 | NaN/Inf in samples | DSP effects check finiteness (`dhvani_is_finite`), sanitize to 0.0 |
-| **NaN corrupting a running peak** | ⚠ Cyrius `f64_max` is asymmetric on NaN (`f64_max(x, NaN)` → NaN, `f64_max(NaN, x)` → x), so a naive fold under-reports the peak and `dhvani_dsp_normalize` over-amplifies. All six running-max folds go through `dh_max_ignore_nan`, matching Rust's NaN-ignoring `f32::max` (2.2.3) |
+| **NaN corrupting a running peak** | Below cyrius 6.7.21 `f64_max` is asymmetric on NaN (`f64_max(x, NaN)` → NaN, `f64_max(NaN, x)` → x), so a naive fold under-reported the peak and `dhvani_dsp_normalize` over-amplified. All six running-max folds go through `dh_max_ignore_nan`, matching Rust's NaN-ignoring `f32::max` (2.2.3) |
 | Extreme amplitudes | `dhvani_dsp_hard_limiter(buf, ceiling)` bounds output |
 | Buffer length mismatch | `dhvani_buffer_mix` validates channels/rate before processing |
 | Zero channels/rate | `dhvani_buffer_from_interleaved` returns 0 (sentinel), not a handle |
@@ -36,7 +37,7 @@ C callers. Device I/O uses vani's raw ioctl ALSA backend, not libpipewire/libaso
 |--------|-----------|
 | Buffer overrun | Explicit length checks; block loops handle non-aligned tails |
 | Hot-path allocation | Free-less bump allocator ⇒ process loops are alloc-free; RT player/recorder reuse struct-owned scratch (0 bytes/block) |
-| No SIMD tail overruns | The packed verbs have no scalar tail (an odd `n` writes one past `dst`), so every call goes through `dh_simd_row_*`, which finish the odd element in scalar code. `tests/simd.tcyr` sweeps sizes 0–20 / 63–67 / 511–513 / 1025 with canary slots past `len`, on both lane widths. The 256-bit path is CPUID-gated (SIGILL otherwise) |
+| No SIMD tail overruns | Every packed verb is called through `dh_simd_row_*`, which pass whole lanes only and finish the odd element in scalar code (below cyrius 6.7.19 a verb given an odd `n` wrote one past `dst`). `tests/simd.tcyr` sweeps sizes 0–20 / 63–67 / 511–513 / 1025 with canary slots past `len`, on both lane widths. The 256-bit path is CPUID-gated (SIGILL otherwise) |
 
 ### Device I/O (ALSA via vani)
 | Threat | Mitigation |
@@ -69,7 +70,7 @@ check. There is no exception path an attacker can trigger to abort a render.
 
 | Location | Purpose | Safety note |
 |----------|---------|-------------|
-| `src/simd.cyr` | SIMD shim | Scalar fallback only — no intrinsics/unsafe paths ported |
-| `src/playback.cyr` | vani PCM bridge (play/record + RT ring) | Alloc-free struct-owned scratch; sentinel returns |
+| `src/simd.cyr` | Packed kernels over raw element storage | Whole lanes only, through the row helpers; the 256-bit path opens only where CPUID and XCR0 allow it; each kernel has its `_scalar` oracle |
+| `src/playback.cyr` | vani PCM bridge (play/record + RT ring) | Scratch owned by the player / recorder, or one grow-only block per direction for the blocking calls; sentinel returns |
 | `src/device.cyr` | Device enumeration / default-open over yukti | Empty-list on discovery failure |
 | `lib/vani.cyr` (vendored) | Raw `/dev/snd` ALSA ioctls | Kernel PCM boundary; committed + auditable |

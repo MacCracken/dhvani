@@ -3,7 +3,7 @@
 ## Running tests
 
 ```sh
-# All tests — auto-discovers tests/*.tcyr
+# All tests — every .tcyr under tests/, tests/hw/ included
 cyrius test
 
 # A specific suite
@@ -29,28 +29,30 @@ there is no serde, and values are integer codes). Cross-check behavior against
 | Integration | `tests/integration.tcyr`, `tests/integration_advanced.tcyr` | Multi-module workflows (DSP chains, format pipelines) |
 | Bundle tests | `tests/bundle.tcyr`, `tests/bundle_synth.tcyr` | The `dist/dhvani.cyr` consumer surface |
 | Property tests | `tests/proptest.tcyr` | Randomized input robustness |
-| Reference/parity | `tests/dsp_reference.tcyr`, `tests/dhvani.fcyr` | Parity against `rust-old/` oracle values |
+| Reference/parity | `tests/dsp_reference.tcyr` | Parity against `rust-old/` oracle values |
+| Fuzz | `tests/dhvani.fcyr` | A stub: it runs, and exercises nothing yet |
 | Benchmarks | `tests/*.bcyr` | Performance regression detection |
 | Hardware | `tests/hw/*.tcyr` | Device I/O against real `/dev/snd` |
 
-## Hardware tests (local only)
+## Hardware tests
 
 `tests/hw/` (e.g. `tests/hw/device.tcyr`) exercises the vani ALSA device I/O
-path against actual `/dev/snd` PCM. These are **local-only** — they need real
-hardware and are not run in CI. Run them by hand on a machine with a sound card:
+path against actual `/dev/snd` PCM. `cyrius test` runs it with the rest, in CI too.
+Without a sound card the groups that need one print a SKIP line and the others still
+assert, so run it on a machine that has one before trusting device code:
 
 ```sh
 cyrius test tests/hw/device.tcyr
 ```
 
 The pure format bridges (PCM pack/unpack) are unit-tested without hardware in
-the CI suites; only the device glue is gated to `tests/hw/`.
+the other suites.
 
 ## Benchmarks
 
 ```sh
 cyrius bench                             # run tests/*.bcyr
-cyrius test tests/hotpath.bcyr           # per-sample hot-path inner loops
+cyrius bench tests/hotpath.bcyr          # per-sample hot-path inner loops
 ```
 
 `tests/hotpath.bcyr` and `tests/bench_compare.bcyr` are the hot-path proof a
@@ -60,6 +62,6 @@ before claiming a win.
 
 ## CI
 
-CI runs `cyrius test` (the `tests/*.tcyr` suites, excluding `tests/hw/`) on
-push/PR, plus the non-regression benchmarks. The toolchain version is pinned by
+CI runs `cyrius deps`, a build of `src/main.cyr` and `cyrius test` on push/PR. It runs
+no benchmarks. The toolchain version is pinned by
 `cyrius = "X.Y.Z"` in `cyrius.cyml` — not hardcoded in CI YAML.

@@ -6,8 +6,8 @@
 # GraphicEqSettings.bands (Rust [f32;10]) -> a `vec` of 10 f64 slots. enabled ->
 # integer flag (0/1). preset(name) matches string literals via streq(...) ==
 # (the abaco pattern) and returns a settings handle with the 10-band vec.
-# ISO_BANDS / BAND_NAMES are functions returning the i-th entry (Cyrius has no
-# static array tables; a small if-chain is the idiom, mirroring dhvani_err_name).
+# ISO_BANDS / BAND_NAMES are functions returning the i-th entry (a small if-chain,
+# as in dhvani_err_name).
 #
 # rebuild() -- ALLOC-FREE (0 bytes per call): the inner ParametricEq always has
 # exactly 10 bands (one per ISO frequency), so rebuild() rewrites each band's
@@ -26,14 +26,13 @@
 # ones last applied (the same rebuild set_band does, filter state zeroed).
 # serde round-trip + Display tests are the only drops.
 
-# GRAPHIC_EQ_Q = 1.4 (exact hex; 1.4 has no finite binary form so the decimal literal would misparse)
+# GRAPHIC_EQ_Q = 1.4
 var DH_GEQ_Q          = 0x3FF6666666666666;
 var DH_GEQ_MAX_GAIN   = 12.0;                  # MAX_GAIN_DB
-# 0.01 (is_flat / enabled threshold; 0.01 is not exactly representable -> hex)
+# 0.01 (is_flat / enabled threshold)
 var DH_GEQ_FLAT_EPS   = 0x3F847AE147AE147B;
 
-# ISO center frequency (Hz) for band index i (0..9). All integer-valued so
-# decimal literals below 2^24 are safe.
+# ISO center frequency (Hz) for band index i (0..9).
 #must_use
 fn dhvani_geq_iso_band(i) {
     if (i == 0) { return 31.0; }

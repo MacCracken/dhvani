@@ -132,6 +132,54 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.11.4 — cyrius 6.7.18 → 6.7.24 and the current dependency set (A/B, no new rows)
+
+2.11.3 on its own pin against 2.11.4, the same rows on both sides. The machine (Ryzen 7
+5800H) was busy throughout (load average 25–40 on 16 threads), and wall-clock rows were
+unusable. So each row was timed by the CPU's own counters: cycles and instructions in user
+space, for the benchmark's process alone. Each run keeps a row's best window, old and new
+alternate, and the table gives the median of five runs.
+
+- **All 106 rows execute fewer instructions, or as many:** 0 to 54 % fewer, 38 % in the middle row.
+- **Cycles fall by 31 % in the middle row.** 100 rows fall, four move by less than 2 %, and
+  two rise, explained below.
+
+| row | 2.11.3, cycles | 2.11.4, cycles | cycles | instructions |
+|-----|------:|------:|------:|------:|
+| `osc_sample sine` | 266 | 148 | −44 % | −47 % |
+| `biquad per-sample` | 142 | 84 | −40 % | −48 % |
+| `svf per-sample` | 157 | 113 | −28 % | −48 % |
+| `simd peak_abs 512` | 5,444 | 4,558 | −16 % | −43 % |
+| `simd clamp 512` | 9,103 | 5,134 | −44 % | −48 % |
+| `simd i16->f32 512` | 7,326 | 3,933 | −46 % | −39 % |
+| `simd f32->i16 512` | 17,025 | 8,818 | −48 % | −43 % |
+| `simd apply_gain 512` | 506 | 629 | **+24 %** | −6 % |
+| `gain stereo_1s` | 76,109 | 104,248 | **+37 %** | 0 % |
+| `fft spectrum 1024` | 912 k | 626 k | −31 % | −39 % |
+| `biquad_lp stereo_1s` | 4.65 M | 4.36 M | −6 % | −5 % |
+| `compressor stereo_1s` | 30.1 M | 23.1 M | −23 % | −42 % |
+| `limiter stereo_1s` | 20.7 M | 15.1 M | −27 % | −41 % |
+| `r128 stereo_1s` | 23.6 M | 19.7 M | −17 % | −24 % |
+| `eq 3-band stereo 512` | 151 k | 153 k | +1 % | −5 % |
+| `reverb stereo 512` | 378 k | 256 k | −32 % | −34 % |
+| `conv 4k-ir st 512` | 3.37 M | 2.48 M | −26 % | −35 % |
+| `mbcomp 3b st 512` | 1.36 M | 1.22 M | −10 % | −26 % |
+| `denoise stereo 512` | 2.81 M | 2.09 M | −26 % | −33 % |
+| `stretch 1s st 1.25x` | 633 M | 434 M | −32 % | −38 % |
+| `resample 1s st 48k` | 924 M | 533 M | −42 % | −48 % |
+| `ambi rot o3 head 512` | 2.83 M | 1.36 M | −52 % | −54 % |
+
+- **The two gain rows are the address, not the code.** Both run the loop cyrius emits for
+  `f64v256_scale`, whose instructions are the same in both builds, and their best runs are level
+  (+0.6 % and −5.8 %). Sixteen builds, eight of each release with the code shifted by 0 to 56 bytes,
+  were each run until the core was free at least once:
+  - then a 512-sample block took 297 to 312 cycles in every one of them;
+  - with another program on the same core it took 380 to 560 cycles at some addresses and 570 to
+    770 at the others.
+- **`i16->f32` was the one row slower for a reason of its own.** The loop with the divide took
+  8,250 cycles on 6.7.24, 15 % more than 2.11.3's. The decoders now multiply by the reciprocal
+  power of two, which gives the same bits.
+
 ## 2.11.3 — the 2.11.x close-out sweep (A/B, no new rows)
 
 The sweep changed two benched paths:

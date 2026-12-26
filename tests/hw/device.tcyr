@@ -153,4 +153,4 @@ if (n > 0) {
 }
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

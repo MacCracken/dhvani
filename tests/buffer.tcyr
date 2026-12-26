@@ -145,4 +145,4 @@ assert_eq(vec_get(dhvani_buffer_samples(pr_buf), 0), 0, "first sample zeroed");
 assert_eq(vec_get(dhvani_buffer_samples(pr_buf), 15), 0, "last sample zeroed");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

@@ -1408,4 +1408,4 @@ assert_eq(DhNoteEvent_duration(vec_get(a95_gn, 0)) + DhNoteEvent_duration(vec_ge
   "track 1's open note ends with its track (0); track 2's off ends track 2's note (48 ticks)");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

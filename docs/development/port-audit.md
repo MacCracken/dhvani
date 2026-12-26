@@ -19,8 +19,9 @@ libraries dhvani consumes):
 - **f32 → f64** everywhere. The audio-stack math (`hisab`/`ganita`, and abaco)
   is f64-only; widening is forced and improves precision. Loosen f32-oracle
   test tolerances where bit-exactness isn't meaningful.
-- **Float literals**: integers via `f64_from(n)`; non-integers as module-top
-  `var` constants holding the IEEE-754 hex bit pattern (decimal in a comment).
+- **Float literals**: integer variables via `f64_from(n)`; constants as decimal literals, which
+  parse to the nearest f64. The older modules hold many as module-top `var`s with the IEEE-754
+  hex bit pattern (decimal in a comment), from when a long literal did not parse exactly.
 - **`enum` → integer `var` codes.** dhvani has many: `SampleFormat`, `Layout`,
   `CrossfadeType`, `FadeCurve`, `ResampleQuality`, `FilterType`, `SvfMode`,
   `BandType`, `Waveform`, MIDI message kinds, graph node kinds, … all become
@@ -96,9 +97,12 @@ per-block loop becomes a struct-owned field, zeroed or truncated in place. Asser
 it: `alloc_used()` before/after a steady-state call, `assert_eq(delta, 0, ...)`.
 Warm up first — the first calls legitimately allocate.
 
-### `f64_max`/`f64_min` are ASYMMETRIC on NaN — Rust's `max`/`min` are not
+### `f64_max`/`f64_min` were ASYMMETRIC on NaN — Rust's `max`/`min` are not
 
-`f64_max(x, NaN)` returns **NaN**; `f64_max(NaN, x)` returns **x**. Rust's
+*Since cyrius 6.7.21 both ignore a NaN on either side, as Rust's do. What follows is how
+they were when these folds were ported.*
+
+`f64_max(x, NaN)` returned **NaN**; `f64_max(NaN, x)` returned **x**. Rust's
 `f32::max`/`f64::max` **ignore** NaN and return the non-NaN operand. So the
 idiomatic Rust fold `acc = acc.max(v)` (or `.fold(0.0f32, f32::max)`) does NOT
 port to `acc = f64_max(acc, v)`: one NaN first poisons the accumulator and then
@@ -111,7 +115,8 @@ treats samples as untrusted and expects NaN, so it was reachable from the public
 API.
 
 **Rule:** every ported `.max()`/`.min()` accumulator goes through
-`dh_max_ignore_nan` (`src/simd.cyr`), never bare `f64_max`. Same shape as the
+`dh_max_ignore_nan` (`src/simd.cyr`), so the NaN rule is dhvani's own and tested here
+whatever the toolchain. Same shape as the
 `f64_round` trap below: the Cyrius primitive is *nearly* the Rust one, and the
 difference only shows on an input the tests do not carry.
 
@@ -158,7 +163,7 @@ deliberate deviation from "matches what Rust did":
 
 ## Toolchain & commands
 
-- cycc pin: **6.5.41** (`cyrius.cyml [package].cyrius`).
+- cycc pin: `[package].cyrius` in `cyrius.cyml`, the only place that holds it.
 - Build: `cyrius build src/main.cyr build/dhvani`
 - Test ONE suite: `cyrius test tests/<mod>.tcyr` (explicit path — no discovery).
 - ⚠ **Discovery is RECURSIVE as of 6.5.x** — bare `cyrius test` walks `tests/`
@@ -300,14 +305,14 @@ confirm the link.
 
 ## Blocked / deferred
 
-### Dep-blocked — unblock when the sibling ports to Cyrius
+### Waited on a sibling's port
 
-| Module | LOC | T | Blocks on | Feature |
+| Module | LOC | T | Waited on | Feature |
 |--------|----:|--:|-----------|---------|
-| `voice_synth/bhava_bridge` | 881 | 38 | **bhava** (energy/mood/stress/traits — still Rust) | `bhava-voice` |
+| `voice_synth/bhava_bridge` | 881 | 38 | **bhava** (energy/mood/stress/traits), in Cyrius since its 3.0.0 (2026-12-11) | `bhava-voice` |
 
-Port bhava to Cyrius first; then this lands in a follow-up wave. Its upstream deps
-(svara for voice) are already ported.
+Nothing blocks the bridge any more, and it is not ported yet: see [`roadmap.md`](roadmap.md).
+Its other upstream dep (svara for voice) is ported too.
 
 **✅ `g2p/mod` (269 LOC, 14 tests) — UNBLOCKED + ported 2.2.0** (2026-07-06), once
 **shabda 3.0.0** landed. `src/g2p.cyr` = the two `dhvani_g2p_text_to_phonemes` /
@@ -545,7 +550,7 @@ Ported via a 10-agent workflow (5 port → 5 adversarial-verify), then independe
 re-swept (55 suites green on cycc 6.4.5) + spot-reviewed (acoustics bridges real,
 preset dims match Rust, no weakened/tautological assertions).
 
-Wave F blocked/deferred: `voice_synth/bhava_bridge` + `g2p` (dep: bhava/shabda);
+Wave F blocked/deferred at the time: `voice_synth/bhava_bridge` + `g2p` (dep: bhava/shabda);
 `ffi`, `simd/{x86,aarch64}`, `capture/pw` (platform).
 
 ### Cyrius idioms confirmed (this port)
@@ -562,7 +567,7 @@ Wave F blocked/deferred: `voice_synth/bhava_bridge` + `g2p` (dep: bhava/shabda);
 - structs: `#derive(accessors)` + `struct T { a; b; }` → `T_a(self)` / `T_set_a`;
   construct `var s = alloc(sizeof(T)); T_set_a(s, v);`. Methods → `module_verb(self, …)`.
 - test suite `.tcyr`: `include` deps in order → `alloc_init()` → `test_group()` +
-  `assert`/`assert_eq`/`assert_streq` → `var rc = assert_summary(); syscall(60, rc);`.
+  `assert`/`assert_eq`/`assert_streq` → `var rc = assert_summary(); syscall(SYS_EXIT, rc);`.
   Run: `flock <scratch>/dhvani-build.lock cyrius test tests/<mod>.tcyr`.
 - **trait objects → fn-ptr dispatch** (graph's `AudioNode`): a "node" = a struct
   holding a `process_fp` (`&fn_name` — address-of the NAME) + opaque `state` ptr +

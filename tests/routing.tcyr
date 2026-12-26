@@ -130,4 +130,4 @@ assert_eq(vec_get(DhAudioBuffer_samples(rfo), 0), 0.75, "frame 0 routed");
 assert_eq(vec_get(DhAudioBuffer_samples(rfo), 1), 0.5, "frame 1 routed");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

@@ -153,4 +153,4 @@ assert_eq(dhvani_midiroute_note_min(mrn), 127, "set: min 200 -> 127");
 assert_eq(dhvani_midiroute_note_max(mrn), 127, "set: max below min -> min");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

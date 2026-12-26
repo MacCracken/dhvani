@@ -13,7 +13,7 @@
 # the last bits (lane-order sums, see simd.cyr) and in the silence threshold the oracle
 # gives each: |weight sum| > 1e-6 on the default path, > 1e-10 on the scalar one.
 
-# Exact-hex stdlib constants (a long decimal literal loses precision vs the oracle).
+# pi and 2 pi under dhvani's names, the stdlib's constants.
 var DH_PI  = F64_PI;
 var DH_TAU = F64_TAU;
 

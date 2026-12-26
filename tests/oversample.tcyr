@@ -878,4 +878,4 @@ while (s83b_hq < 3) {
 assert_eq(s83b_th, 6, "2x, every quality, input and top rate: 2^511.9 passes, scaled exactly; 2^512 reads as 0");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

@@ -44,8 +44,8 @@ Project was scaffolded with `cyrius port`. Original Rust at `rust-old/` is the r
 ```sh
 cyrius deps                              # resolve dependencies
 cyrius build src/main.cyr build/dhvani    # compile
-cyrius test                              # run tests/*.tcyr (CI does this)
-cyrius test tests/hw/device.tcyr         # HARDWARE tests — local only, explicit path
+cyrius test                              # run every suite under tests/ (CI does this)
+cyrius test tests/hw/device.tcyr         # one suite (without a sound card this one skips by name)
 ```
 
 **Hardware tests live in `tests/hw/`.** As of Cyrius **6.5.x** bare `cyrius test`
@@ -74,9 +74,10 @@ unshare -r -m sh -c 'mount -t tmpfs none /dev/snd && cyrius test tests/hw/device
 - **Correctness over cleverness** — if the Cyrius behavior diverges silently from Rust, the bugs win
 - Test after every change, not after the feature is "done"
 - ONE change at a time — never bundle unrelated changes
-- Build with `cyrius build`, not raw `cat file | cc5` — the manifest auto-resolves deps
+- Build with `cyrius build`, not raw `cat file | cycc` — the manifest auto-resolves deps
 - Source files only need project includes — stdlib auto-resolves from `cyrius.cyml`
-- `var buf[N]` = N **bytes**, not N entries
+- `var buf[N]` = N **bytes** in a function, N 8-byte slots at module scope; `var buf: u64[N]` =
+  N slots in both
 
 ## Port Conventions (audio engine)
 
@@ -92,6 +93,9 @@ Full per-module ledger + established conventions live in
   per-sample or per-block heap allocation leaks unboundedly across a render.
   Every process loop must allocate zero bytes/sample; reuse scratch owned by the
   processor struct. (See naad 2.1.0: 4 hot paths fixed to 0 bytes/sample.)
+- **What a global keeps comes from `dh_keep_alloc`** (error.cyr), never `alloc()`: a caller
+  can route `alloc()` to an arena of its own and take it back (`alloc_push`, cyrius
+  6.7.19), and a table built inside such a scope went with it (2.11.4).
 - **Bounds checks must reject NaN.** Write every `validate()` range with
   `dh_in_range(x, lo, hi)` (error.cyr), the form of Rust's `(lo..=hi).contains`. The
   negated `f64_lt(x, lo) || f64_gt(x, hi)` lets NaN through, since both compares are
@@ -104,8 +108,8 @@ Full per-module ledger + established conventions live in
 - **f32 → f64** throughout (the hisab/ganita math is f64-only; widening is
   forced and improves precision). Loosen f32-oracle test tolerances where
   bit-exactness isn't meaningful.
-- **Packed SIMD verbs have no scalar tail.** `f64v_*` steps 2 lanes and
-  `f64v256_*` 4, so an odd `n` writes past `dst`. Call them only through the
+- **Packed SIMD verbs only through the row helpers.** `f64v_*` steps 2 lanes and
+  `f64v256_*` 4 (below cyrius 6.7.19 an odd `n` wrote past `dst`). Call them through the
   `dh_simd_row_*` helpers in `src/simd.cyr`, gate the 256-bit verbs on
   `simd_has_avx2()` (SIGILL otherwise), and keep every accelerated kernel's
   `_scalar` form as its parity oracle. Element-wise kernels must be bit-identical

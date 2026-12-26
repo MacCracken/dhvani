@@ -242,8 +242,8 @@ fn dhvani_midiroute_cc_map_value(m, cc_value) {
       f64_mul(norm, f64_sub(DhCcMapping_max_value(m), DhCcMapping_min_value(m))));
 }
 
-# map_value_32 -- 32-bit CC (MIDI 2.0) -> param range. u32::MAX = 4294967295
-# exceeds 2^24 so build the f64 via f64_from(int), not a decimal literal.
+# map_value_32 -- 32-bit CC (MIDI 2.0) -> param range: min + (cc/u32::MAX)*(max-min),
+# u32::MAX = 4294967295.
 #must_use
 fn dhvani_midiroute_cc_map_value_32(m, cc_value) {
     var norm = f64_div(f64_from(cc_value), f64_from(4294967295));

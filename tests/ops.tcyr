@@ -115,4 +115,4 @@ while (cfi < 10) {
 assert_eq(cf_ok, 1, "equal-power crossfade: every sample the formula's bits");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

@@ -21,9 +21,9 @@ Rust-specific, so this decision does not carry over as written. Its *shape* does
     `is_x86_feature_detected!("avx2")`;
   - **the scalar fallback** is kept beside each accelerated kernel as `<k>_scalar`, as in the
     oracle, and is the parity oracle;
-  - **no `unsafe`**, since the verbs are builtins. Their one hazard is that they have no
-    scalar tail. Every call goes through row helpers that finish an odd last element in
-    scalar code (see `docs/guides/simd.md`).
+  - **no `unsafe`**, since the verbs are builtins. Their one hazard was that they had no
+    scalar tail (cyrius 6.7.19 gave them one). Every call goes through row helpers that
+    finish an odd last element in scalar code (see `docs/guides/simd.md`).
 - There are still no Cargo features, so the `simd` flag is gone. The accelerated path is
   the only build, and its oracle is the `_scalar` form.
 

@@ -69,8 +69,8 @@ fn dhvani_dynamics_frame_count(self) { return DhDynamicsAnalysis_frame_count(sel
 fn dhvani_dynamics_channel_count(self) { return DhDynamicsAnalysis_channel_count(self); }
 
 # max_peak() -- max peak across channels (linear), folded from 0.0. Every fold
-# here ignores NaN like the oracle's `f32::max` (dh_max_ignore_nan; a bare
-# f64_max returns NaN for f64_max(x, NaN) and then drops it on the next step).
+# here ignores NaN like the oracle's `f32::max` (dh_max_ignore_nan; below cyrius
+# 6.7.21 a bare f64_max(x, NaN) is NaN, and the next step then drops it).
 #must_use
 fn dhvani_dynamics_max_peak(self) {
     var peak = DhDynamicsAnalysis_peak(self);
@@ -279,7 +279,7 @@ fn dhvani_analyze_dynamics(buf) {
     if (frames_denom < 1) { frames_denom = 1; }
     var total_rms_sq = f64_div(total_sq_sum, f64_mul(f64_from(ch), f64_from(frames_denom)));
     var lufs = DH_NEG_INF;
-    # 1e-20 threshold. log10(x) = ln(x)/ln(10) (no f64_log10 in stdlib).
+    # 1e-20 threshold. log10(x) = ln(x)/ln(10), as dh_log10 (analysis.cyr).
     if (f64_gt(total_rms_sq, 0x3BC79CA10C924223) == 1) {
         var log10_rms = f64_div(f64_ln(total_rms_sq), F64_LN10);
         lufs = f64_add(f64_neg(0.691), f64_mul(10.0, log10_rms));

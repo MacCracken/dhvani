@@ -471,4 +471,4 @@ while (zi < vec_len(zbufs)) {
 }
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

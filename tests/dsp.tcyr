@@ -179,4 +179,4 @@ assert_eq(dhvani_eq_band_count(pe), 2, "2 bands after set_params");
 assert_eq(dhvani_eq_band_config_band_type(dhvani_eq_band(pe, 0)), DH_BAND_PEAKING, "band 0 is peaking");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

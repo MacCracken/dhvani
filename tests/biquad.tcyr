@@ -491,4 +491,4 @@ dhvani_biquad_set_bypass(s83_two, 2);
 assert_eq(sw83_bq_state(s83_two), 0, "set_bypass(2) leaves the bypass too: the state cleared");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

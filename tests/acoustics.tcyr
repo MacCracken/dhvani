@@ -351,4 +351,4 @@ assert(f64_gt(f64_abs(vec_get(dhvani_buffer_samples(gx_out), 6)), 0.1) == 1,
   "(and the reflection is there: L at frame 3)");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

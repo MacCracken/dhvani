@@ -121,4 +121,4 @@ var ob = dhvani_buffer_silence(1, 4410, 44100);
 assert_eq(dhvani_is_finite(dhvani_ops_normalize_to_lufs(ob, f64_neg(f64_from(14)))), 1, "normalize finite");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

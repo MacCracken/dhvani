@@ -165,4 +165,4 @@ assert_eq(dhvani_lfo_set_depth(lsd, 3.0), DHVANI_ERR_NONE, "out of range still c
 assert_eq(dhvani_lfo_depth(lsd), 1.0, "clamped to 1");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

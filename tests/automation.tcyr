@@ -288,4 +288,4 @@ assert_eq(alloc_used() - ax_ru, 0, "clear allocates nothing");
 assert_eq(dhvani_auto_is_empty(ax_rl), 1, "cleared");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

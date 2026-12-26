@@ -1,5 +1,5 @@
 # simd.cyr -- audio kernels: rust-old/src/simd/{mod,x86,aarch64}.rs.
-# L0, no internal deps. Needs the stdlib `simd` leaf (lib/simd.cyr: the AVX2 probe).
+# L0, no internal deps. Uses the stdlib `simd` leaf (simd_has_avx2).
 #
 # Two forms of every kernel, as in the oracle:
 #   dhvani_simd_<k>         -- the accelerated kernel; what buffer/convert/resample/dsp/
@@ -29,8 +29,10 @@
 # sources (i16/i24/u8) hold their integer value per slot. f32->f64 throughout (the whole
 # port is f64). Everything alloc-free (in place, or into the caller's dst).
 
-# -1.0 as an f64 bit pattern. (A bare `-1.0` literal is INTEGER-negated -> wrong;
-# negative floats must come from f64_neg() or an explicit bit pattern.)
+include "lib/simd.cyr"
+
+# -1.0 as an f64 bit pattern. (A `-1.0` literal gives the same bits today. An untyped
+# variable is still negated as an integer: write f64_neg(x), never -x.)
 var DH_NEG_ONE = 0xBFF0000000000000;   # -1.0
 
 # min of two integer lengths.
@@ -49,13 +51,12 @@ fn dh_sext24(x) {
 }
 
 # Running-max fold that IGNORES NaN, matching Rust's `f32::max` (and the
-# `.fold(0.0f32, f32::max)` the oracle uses). Cyrius's f64_max is ASYMMETRIC on
-# NaN -- f64_max(x, NaN) returns NaN while f64_max(NaN, x) returns x -- so a
-# single NaN sample first poisons a running peak and then RESETS it to whatever
-# comes next, silently under-reporting the true peak. The threat model treats
-# incoming samples as untrusted and explicitly expects NaN, and an
-# under-reported peak makes dhvani_dsp_normalize OVER-amplify, so this is the
-# guard that keeps the whole peak family honest.
+# `.fold(0.0f32, f32::max)` the oracle uses). Until cyrius 6.7.21 the stdlib's f64_max
+# returned its second operand when either was NaN, so a single NaN sample first poisoned
+# a running peak and then RESET it to whatever came next, silently under-reporting the
+# true peak. The threat model treats incoming samples as untrusted and explicitly expects
+# NaN, and an under-reported peak makes dhvani_dsp_normalize OVER-amplify. f64_max ignores
+# a NaN on either side since then; the test here keeps the peak family independent of that.
 fn dh_max_ignore_nan(acc, x) {
     if (f64_eq(x, x) == 0) { return acc; }
     return f64_max(acc, x);
@@ -80,116 +81,20 @@ fn dh_vec_data(v) {
 }
 
 # 1 = AVX2 is usable, so long rows take the 256-bit kernels; 0 = 128-bit only; 2 = not
-# probed yet. f64v256_* is an illegal instruction unless the CPU has AVX2 AND the OS has
-# enabled the ymm state (SIGILL otherwise), so this comes from dhvani_simd_avx2_usable,
-# never from a guess. Only a test sets it otherwise, to force the 128-bit path.
+# asked yet. f64v256_* is an illegal instruction unless the CPU has AVX2 AND the OS has
+# enabled the ymm state (SIGILL otherwise), so this comes from the stdlib's
+# simd_has_avx2(), never from a guess. Only a test sets it otherwise, to force the 128-bit
+# path. simd_has_avx2() checks both, and the maximum CPUID leaf, since cyrius 6.7.19; it
+# read the CPU's feature bit alone before, and dhvani 2.4.0 to 2.11.3 carried the missing
+# checks here.
 var dh_simd_wide = 2;
 
-# ---- the AVX2 gate (2.4.0) ----
-# The stdlib's simd_has_avx2() reads CPUID.7.0:EBX bit 5 and nothing else (cyrius issue
-# docs/development/issues/2026-11-19-simd-has-avx2-skips-the-os-check.md). That misses two
-# cases, both reproduced under qemu-x86_64:
-#   - the OS has not enabled the AVX state (no OSXSAVE, or XCR0 without bits 1-2): the CPU
-#     says AVX2, and the first ymm instruction raises SIGILL (`-cpu max,-xsave`);
-#   - the CPU's maximum basic leaf is under 7: CPUID.7 then returns the highest leaf's
-#     data, whose bit 5 means nothing (`-cpu Haswell,level=4,-avx2` reads as AVX2).
-# dhvani applies Intel SDM vol. 1 §14.7.1 itself until the stdlib does. Each probe writes
-# one register to *out on x86 and is compiled out elsewhere (out stays 0, the rule says 0).
-var _dh_cpuid_out[8];
-
-# CPUID leaf 0 EAX (the maximum basic leaf) into *out; x86 only.
-fn dh_cpuid0_eax(out) {
-    #ifdef CYRIUS_ARCH_X86
-    asm {
-        param_load(rdi, 0);            # out
-        0x53;                          # push rbx (callee-saved; CPUID clobbers it)
-        0x31; 0xC0;                    # xor eax, eax  (leaf 0: the maximum basic leaf)
-        0x31; 0xC9;                    # xor ecx, ecx
-        0x0F; 0xA2;                    # cpuid
-        0x48; 0x89; 0x07;              # mov [rdi], rax
-        0x5B;                          # pop rbx
-    }
-    #endif
-    return 0;
-}
-
-# CPUID leaf 1 ECX (OSXSAVE is bit 27, AVX bit 28) into *out; x86 only.
-fn dh_cpuid1_ecx(out) {
-    #ifdef CYRIUS_ARCH_X86
-    asm {
-        param_load(rdi, 0);
-        0x53;                          # push rbx
-        0xB8; 0x01; 0x00; 0x00; 0x00;  # mov eax, 1
-        0x31; 0xC9;                    # xor ecx, ecx
-        0x0F; 0xA2;                    # cpuid
-        0x48; 0x89; 0x0F;              # mov [rdi], rcx
-        0x5B;                          # pop rbx
-    }
-    #endif
-    return 0;
-}
-
-# CPUID leaf 7 sub-leaf 0 EBX (AVX2 is bit 5) into *out; x86 only.
-fn dh_cpuid7_ebx(out) {
-    #ifdef CYRIUS_ARCH_X86
-    asm {
-        param_load(rdi, 0);
-        0x53;                          # push rbx
-        0xB8; 0x07; 0x00; 0x00; 0x00;  # mov eax, 7
-        0x31; 0xC9;                    # xor ecx, ecx  (sub-leaf 0)
-        0x0F; 0xA2;                    # cpuid
-        0x48; 0x89; 0x1F;              # mov [rdi], rbx
-        0x5B;                          # pop rbx
-    }
-    #endif
-    return 0;
-}
-
-# XGETBV is itself illegal unless CPUID.1:ECX.OSXSAVE is set: call it only after that check.
-fn dh_xcr0(out) {
-    #ifdef CYRIUS_ARCH_X86
-    asm {
-        param_load(rdi, 0);
-        0x31; 0xC9;                    # xor ecx, ecx  (XCR0)
-        0x0F; 0x01; 0xD0;              # xgetbv        (edx:eax = XCR0)
-        0x48; 0x89; 0x07;              # mov [rdi], rax
-    }
-    #endif
-    return 0;
-}
-
-# the rule, on the four register values (low 32 bits each): 1 iff AVX2 is usable.
-#   max_leaf >= 7; CPUID.1:ECX bit 27 (OSXSAVE) and bit 28 (AVX); XCR0 bits 1 and 2 (SSE and
-#   AVX state, both enabled by the OS); CPUID.7.0:EBX bit 5 (AVX2).
-#must_use
-fn dh_simd_avx2_rule(max_leaf, ecx1, xcr0, ebx7) {
-    if (max_leaf < 7) { return 0; }
-    if (((ecx1 >> 27) & 1) == 0) { return 0; }
-    if (((ecx1 >> 28) & 1) == 0) { return 0; }
-    if ((xcr0 & 6) != 6) { return 0; }
-    return (ebx7 >> 5) & 1;
-}
-
 # dhvani_simd_avx2_usable() -- 1 iff the 256-bit kernels may run here: the CPU has AVX2 and
-# the OS saves the ymm state. 0 on every non-x86 target. Probes the CPU on every call (the
-# gate below caches it).
+# the OS saves the ymm state. 0 on every non-x86 target. The stdlib's answer, by the name
+# dhvani gave it in 2.4.0.
 #must_use
 fn dhvani_simd_avx2_usable() {
-    store64(&_dh_cpuid_out, 0);
-    dh_cpuid0_eax(&_dh_cpuid_out);
-    var max_leaf = load64(&_dh_cpuid_out) & 0xFFFFFFFF;
-    if (max_leaf < 7) { return 0; }
-    store64(&_dh_cpuid_out, 0);
-    dh_cpuid1_ecx(&_dh_cpuid_out);
-    var ecx1 = load64(&_dh_cpuid_out) & 0xFFFFFFFF;
-    if (((ecx1 >> 27) & 1) == 0) { return 0; }   # no OSXSAVE: XGETBV would fault
-    store64(&_dh_cpuid_out, 0);
-    dh_xcr0(&_dh_cpuid_out);
-    var xcr0 = load64(&_dh_cpuid_out) & 0xFFFFFFFF;
-    store64(&_dh_cpuid_out, 0);
-    dh_cpuid7_ebx(&_dh_cpuid_out);
-    var ebx7 = load64(&_dh_cpuid_out) & 0xFFFFFFFF;
-    return dh_simd_avx2_rule(max_leaf, ecx1, xcr0, ebx7);
+    return simd_has_avx2();
 }
 
 # Below this a row stays on 128-bit lanes: every 256-bit call pays a vzeroupper, which
@@ -200,20 +105,17 @@ var DH_SIMD_WIDE_MIN = 64;
 #must_use
 fn dh_simd_wide_len(n) {
     if (n < DH_SIMD_WIDE_MIN) { return 0; }
-    if (dh_simd_wide == 2) {
-        # both must agree: the stdlib's CPUID bit, and the SDM check it skips
-        dh_simd_wide = 0;
-        if (simd_has_avx2() == 1) { dh_simd_wide = dhvani_simd_avx2_usable(); }
-    }
+    if (dh_simd_wide == 2) { dh_simd_wide = simd_has_avx2(); }
     if (dh_simd_wide == 0) { return 0; }
     return n & (0 - 4);
 }
 
-# The packed verbs step 2 (f64v_*) or 4 (f64v256_*) lanes with NO scalar tail:
-# f64v_add(out, a, b, 1) writes TWO elements, one past a 1-long row. These touch exactly
-# n elements -- the 256-bit prefix, the 128-bit middle, then an odd last element in scalar
-# code with the same rounding. `out` may be `a` or `b`, but must not overlap them at an
-# offset.
+# The packed verbs step 2 (f64v_*) or 4 (f64v256_*) lanes. Below cyrius 6.7.19 a count that
+# is no multiple of the lanes was rounded up: f64v_add(out, a, b, 1) wrote TWO elements, one
+# past a 1-long row. These pass whole lanes only and touch exactly n elements on any
+# toolchain -- the 256-bit prefix, the 128-bit middle, then an odd last element in scalar
+# code with the same rounding (in the dot product it is added last, which fixes the bits).
+# `out` may be `a` or `b`, but must not overlap them at an offset.
 
 # out[i] = a[i] + b[i], i < n.
 fn dh_simd_row_add(out, a, b, n) {
@@ -430,14 +332,16 @@ fn dhvani_simd_noise_gate_scalar(samples, threshold) {
 # float->PCM forms test f64_clamp's bounds inline, in its order (below lo, else above hi).
 # ================================================================
 
-# i16_to_f32(src, dst) -- src[i] / 32768.0.
+# i16_to_f32(src, dst) -- src[i] / 32768.0. Here and in the two decoders below, a
+# multiply by 2^-k is the oracle's divide by 2^k, bit for bit, and costs less.
 fn dhvani_simd_i16_to_f32(src, dst) {
     var len = dh_imin(vec_len(src), vec_len(dst));
+    var inv = f64_div(1.0, 32768.0);
     var s = dh_vec_data(src);
     var d = dh_vec_data(dst);
     var end = s + len * 8;
     while (s < end) {
-        store64(d, f64_div(f64_from(load64(s)), 32768.0));
+        store64(d, f64_mul(f64_from(load64(s)), inv));
         s = s + 8;
         d = d + 8;
     }
@@ -487,14 +391,15 @@ fn dhvani_simd_f32_to_i16_scalar(src, dst) {
 # i24_to_f32(src, dst) -- sign-extend low 24 bits, / 8388608.0.
 fn dhvani_simd_i24_to_f32(src, dst) {
     var len = dh_imin(vec_len(src), vec_len(dst));
+    var inv = f64_div(1.0, 8388608.0);
     var s = dh_vec_data(src);
     var d = dh_vec_data(dst);
     var end = s + len * 8;
     while (s < end) {
-        # dh_sext24 by hand: the compiler ignores its #inline (it has control flow)
+        # dh_sext24 written out, to spare a call per sample
         var x = load64(s) & 0xFFFFFF;
         if ((x & 0x800000) != 0) { x = x - 0x1000000; }
-        store64(d, f64_div(f64_from(x), 8388608.0));
+        store64(d, f64_mul(f64_from(x), inv));
         s = s + 8;
         d = d + 8;
     }
@@ -544,11 +449,12 @@ fn dhvani_simd_f32_to_i24_scalar(src, dst) {
 # u8_to_f32(src, dst) -- (src[i] - 128) / 128.0.
 fn dhvani_simd_u8_to_f32(src, dst) {
     var len = dh_imin(vec_len(src), vec_len(dst));
+    var inv = f64_div(1.0, 128.0);
     var s = dh_vec_data(src);
     var d = dh_vec_data(dst);
     var end = s + len * 8;
     while (s < end) {
-        store64(d, f64_div(f64_sub(f64_from(load64(s)), 128.0), 128.0));
+        store64(d, f64_mul(f64_sub(f64_from(load64(s)), 128.0), inv));
         s = s + 8;
         d = d + 8;
     }
@@ -607,7 +513,7 @@ fn dhvani_simd_f32_to_u8_scalar(src, dst) {
 # ================================================================
 
 # weighted_sum(samples, weights, out_sum, out_weight_sum) -- dot product +
-# weight total, written via store64 (Cyrius has no tuple returns). Returns 0.
+# weight total, written via store64 (the port's out-pointer form). Returns 0.
 # Both in lane order (see PARITY).
 fn dhvani_simd_weighted_sum(samples, weights, out_sum, out_weight_sum) {
     var len = dh_imin(vec_len(samples), vec_len(weights));

@@ -473,4 +473,4 @@ dhvani_geq_process(s83_fb2, s83_t2);
 assert_eq(sw83_same(s83_t1, s83_t2), 1, "a flat band made active: a new EQ's output at those settings");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

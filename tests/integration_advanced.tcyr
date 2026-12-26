@@ -246,4 +246,4 @@ var kmid_lufs = dhvani_r128_integrated_lufs(dhvani_loudness_measure_r128(kmbuf))
 assert(f64_lt(klow_lufs, kmid_lufs), "K-weighting attenuates 50Hz below 1kHz");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

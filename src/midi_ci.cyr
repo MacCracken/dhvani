@@ -71,7 +71,7 @@ var DH_CI_ERR_ARG = (0 - 503);         # a writer's argument out of range
 
 var _dh_ci_one[8];                     # a one-byte field
 var _dh_ci_four[8];                    # a four-byte field
-var _dh_ci_rmsg = 0;                   # the responder's message, made at its first call
+var _dh_ci_rmsg[30];                   # the responder's message, a DhCiMsg (30 fields)
 
 # ================================================================
 # Field helpers
@@ -946,8 +946,7 @@ fn dh_ci_emit(lens, k) {
 fn dhvani_ci_mpe_respond(rx, muid, data, n, out, lens) {
     vec_truncate(lens, 0);
     if (dhvani_ci_muid_valid(muid) == 0) { return 0; }
-    if (_dh_ci_rmsg == 0) { _dh_ci_rmsg = dhvani_ci_msg_new(); }
-    var m = _dh_ci_rmsg;
+    var m = &_dh_ci_rmsg;
     var rc = dhvani_ci_read(data, n, m);
     var src = DhCiMsg_src(m);
     var dst = DhCiMsg_dst(m);

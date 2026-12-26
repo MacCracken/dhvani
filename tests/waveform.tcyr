@@ -131,4 +131,4 @@ assert_eq(dh_is_nan(dhvani_waveform_max(wo, 1, wo_n)), 1, "max: peak num_peaks -
 assert_eq(dhvani_waveform_max(wo, 1, wo_n - 1), 0, "the last peak still reads");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

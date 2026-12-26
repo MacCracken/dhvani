@@ -69,4 +69,4 @@ dhvani_dither_noise_shaped(so_in, so_out2, 16);
 assert(vec_get(so_out2, 1) != 0, "noise-shaped: its 2 slots written");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

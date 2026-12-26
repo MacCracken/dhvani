@@ -93,4 +93,4 @@ assert_eq(dhvani_capture_output_config_validate(dhvani_capture_output_config_new
 assert_eq(dhvani_capture_output_config_validate(0), DHVANI_ERR_INVALID_PARAMETER, "output: null config invalid");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

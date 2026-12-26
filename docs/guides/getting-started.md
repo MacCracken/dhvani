@@ -5,7 +5,7 @@
 ```sh
 cyrius deps                              # resolve dependencies
 cyrius build src/main.cyr build/dhvani    # compile
-cyrius test                              # run tests/*.tcyr
+cyrius test                              # run every suite under tests/
 ```
 
 ## Layout

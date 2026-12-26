@@ -6,12 +6,8 @@
 #
 # f32 -> f64 widening throughout. Reference values, target dBs, frequencies
 # and tolerances copied EXACTLY from the Rust; nothing loosened beyond the
-# f32->f64 widening. Rust std::f32::consts::FRAC_1_SQRT_2 = 0.7071067811865476.
-#
-# NOTE: the Cyrius lexer loses precision on decimal literals past ~9 significant
-# digits (a 16-digit literal parses to a wildly-wrong value), so FRAC_1_SQRT_2
-# is written to 9 sig figs (0.707106781, accurate to ~1e-9 -- orders of
-# magnitude tighter than every tolerance here: 0.01 dB / 0.05 dB / 1e-10).
+# f32->f64 widening. FRAC_1_SQRT_2 is the f64 nearest 1/sqrt(2), where the Rust used
+# std::f32::consts::FRAC_1_SQRT_2.
 
 include "lib/abaco.cyr"
 include "dist/dhvani.cyr"
@@ -20,7 +16,7 @@ alloc_init();
 
 # ---- constants (mirror the Rust `const`s) ----
 # DB_TOLERANCE = 0.01, SR = 48000, FRAMES = 96000, SKIP = 48000.
-var FRAC_1_SQRT_2 = 0.707106781;
+var FRAC_1_SQRT_2 = 0.7071067811865476;
 
 # ---- helper: measure_steady_state_db(buf, skip_frames) ----
 # RMS in dB over frames [skip_frames, frames), all channels. DH_NEG_INF sentinel
@@ -347,4 +343,4 @@ while (di < vec_len(dbs)) {
 assert_eq(dok, 1, "dB roundtrip accuracy");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

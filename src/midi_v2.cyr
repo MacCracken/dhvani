@@ -7,7 +7,7 @@
 # structs with untyped i64 slots (FramePos u64, u8/u16/u32 fields all fit).
 # The UmpMessageType enum (#[non_exhaustive], 6 variants) -> DH_UMP_* int codes
 # (the variant order happens to equal the UMP Message Type nibble 0x0..0x5).
-# serde dropped (Cyrius has no derive-serde).
+# serde dropped (no consumer reads these as JSON).
 #
 # Every constructor allocates (free-less bump allocator); each has a zero-alloc
 # `*_init(e, ...)` twin that (re)initialises a caller-owned handle and returns

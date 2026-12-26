@@ -335,4 +335,4 @@ assert(f64_gt(bhm_rms, f64_mul(bhm_orig_rms, 0.2)), "dry leaks through (RMS > 0.
 assert(f64_lt(bhm_rms, f64_mul(bhm_orig_rms, 0.8)), "wet attenuates (RMS < 0.8*orig)");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

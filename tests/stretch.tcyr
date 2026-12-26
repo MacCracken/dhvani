@@ -1011,6 +1011,13 @@ fn tb_pre(b, at) {
     }
     return mx;
 }
+# the larger of acc and x, and a NaN once there is one: f64_max drops a NaN since cyrius
+# 6.7.21, and a measurement that comes out NaN has to fail its limit, not vanish from it
+fn tb_max(acc, x) {
+    if (f64_eq(acc, acc) == 0) { return acc; }
+    if (f64_eq(x, x) == 0) { return x; }
+    return f64_max(acc, x);
+}
 var tb_worst_env = 0;
 var tb_worst_ms = 0;
 var tb_worst_pre = 0;
@@ -1033,12 +1040,12 @@ fn tb_metrics(b, o, r, bed) {
         if (ia < 0) { return 1; }
         var start = SR / 4 + q * (SR / 2);
         var grid = ia + f64_to(f64_floor(f64_add(f64_mul(f64_from(start), f64_sub(r, 1.0)), F64_HALF)));
-        tb_worst_env = f64_max(tb_worst_env, tb_env(b, ia, o, grid));
+        tb_worst_env = tb_max(tb_worst_env, tb_env(b, ia, o, grid));
         var ib = tb_near(o, grid, bed);
         var off = 99.0;
         if (ib >= 0) { off = f64_abs(f64_div(f64_mul(f64_from(ib - grid), 1000.0), f64_from(SR))); }
-        tb_worst_ms = f64_max(tb_worst_ms, off);
-        tb_worst_pre = f64_max(tb_worst_pre, f64_sub(tb_pre(o, grid), tb_pre(b, ia)));
+        tb_worst_ms = tb_max(tb_worst_ms, off);
+        tb_worst_pre = tb_max(tb_worst_pre, f64_sub(tb_pre(o, grid), tb_pre(b, ia)));
         q = q + 1;
     }
     return 0;
@@ -1638,4 +1645,4 @@ assert_eq(vec_get(fm_g, 7), 1.0, "a NaN envelope at bin 7: its gain is 1");
 assert_flt(rel_err(vec_get(fm_g, 3), f64_exp(f64_sub(0.0205, 0.009))), 0.000000000001, "bin 3 still scaled");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

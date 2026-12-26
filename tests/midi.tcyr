@@ -654,4 +654,4 @@ assert_eq(dhvani_midi_event_position(vec_get(a95_pm, 31999)) * 100000 + dhvani_m
   31999 * 100000 + 8000, "32000 in position order, interleaved");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

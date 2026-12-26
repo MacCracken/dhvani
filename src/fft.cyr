@@ -34,7 +34,7 @@ fn dh_is_pow2(n) {
 # the value that loop computed (dhvani_fft_in_place_scalar is that loop, kept as
 # the oracle). One table per size holds every stage: entry (half - 1) + k of
 # [cos | sin] for k < half, n - 1 entries each, 16 (n - 1) bytes in all.
-# Built once per size and kept (the bump allocator would leak a per-call table).
+# Built once per size and kept, in memory no allocation scope takes back (dh_keep_alloc).
 # Cached up to 2^16 points (1 MB for that size, ~2 MB for every size below it);
 # a larger transform evaluates cos/sin in the stage loop instead.
 var DH_FFT_TW_CACHE_MAX = 0x10000;
@@ -46,7 +46,7 @@ var dh_fft_tw_ready = 0;
 #must_use
 fn dh_fft_build_twiddles(n) {
     var cnt = n - 1;
-    var tw = alloc(cnt * 16);
+    var tw = dh_keep_alloc(cnt * 16);
     if (tw == 0) { return 0; }
     var tws = tw + cnt * 8;
     var len = 2;

@@ -65,7 +65,6 @@ fn dhvani_beat_onset_strength_envelope(buf, window_size, hop_size) {
 # Autocorrelation of a signal over a lag range. result has length max_lag+1;
 # result[lag] = (sum_i signal[i]*signal[i+lag]) / (n - lag) for lag in
 # min_lag..=max_lag, zero elsewhere.
-#inline
 #must_use
 fn dhvani_beat_autocorrelation(signal, min_lag, max_lag) {
     var n = vec_len(signal);

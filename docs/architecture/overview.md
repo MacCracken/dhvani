@@ -87,7 +87,7 @@ src/
 │   graph / meter
 ├── graph.cyr          AudioNode, Graph, ExecutionPlan, GraphProcessor; live node state, stale plans (2.8.2)
 ├── graph_nodes.cyr    Graph-node forms of the streaming processors (2.8.2, ADR 019)
-├── meter.cyr          PeakMeter, MeterBank (lock-free)
+├── meter.cyr          PeakMeter, MeterBank, LevelMeter
 │   device I/O layer  (vani/ALSA, no PipeWire)
 ├── capture.cyr        CaptureConfig, OutputConfig, AudioDevice descriptors
 ├── record.cyr         RecordManager, LoopRecordManager (ring-buffer)
@@ -97,30 +97,34 @@ src/
 ├── simd.cyr           Audio kernels: packed (f64v_* / f64v256_*) + their `_scalar` oracles
 │   feature layers (wrap sibling bundles; DCE-prune when unused)
 ├── synthesis.cyr      Synth engines via naad (subtractive, FM, additive, wavetable, granular, drum, vocoder)
-├── voice_synth.cyr    Voice synthesis via svara (glottal, formant, phoneme, prosody, vocal tract) — bhava_bridge blocked (bhava still Rust)
+├── voice_synth.cyr    Voice synthesis via svara (glottal, formant, phoneme, prosody, vocal tract) — bhava_bridge not ported yet
 ├── creature.cyr       Animal/creature vocals via prani
 ├── environment.cyr    Nature/environmental sounds via garjan
 ├── mechanical.cyr     Mechanical sounds via ghurni
 ├── sampler.cyr        Sample playback via nidhi
 ├── convolution.cyr    Convolution
 ├── acoustics.cyr      Room acoustics via goonj (IR, convolution, FDN, ambisonics, presets)
-└── (g2p via shabda — blocked, shabda still Rust)
+└── g2p.cyr            Text → phonemes via shabda / shabdakosh / varna
 
 tests/                 tests/*.tcyr (one per module) + proptest.tcyr;
-                       tests/hw/ = local-only hardware I/O; *.bcyr = benchmarks
+                       tests/hw/ = hardware I/O, skipped by name without a sound card;
+                       *.bcyr = benchmarks
 ```
 
 ### Distribution
 
-`cyrius distlib` concatenates every ported module in dependency order into
-`dist/dhvani.cyr` — the single-file bundle a consumer links (do not hand-edit
-it; rebuild with `cyrius distlib`). The sibling engines (abaco, naad, svara,
+`cyrius distlib` concatenates every ported module but `device.cyr` in dependency
+order into `dist/dhvani.cyr` — the single-file bundle a consumer links (do not
+hand-edit it; rebuild with `cyrius distlib`). The sibling engines (abaco, naad, svara,
 prani, garjan, ghurni, goonj, nidhi, sakshi, hisab, shravan, vani, yukti) are
-**vendored into `lib/`** and `include`d in dependency order — not wired as
-auto-resolved `[deps]`. A consumer supplies only the sibling bundles for the
+`[deps]` entries, pinned by tag and vendored into `lib/`; the tests `include` them in
+dependency order. A consumer supplies only the sibling bundles for the
 feature layers it uses (synthesis, voice, sampler, acoustics, device I/O);
-unused feature references DCE-prune. `device.cyr`/`playback.cyr` sit outside the
-core bundle so device-agnostic consumers stay free of the yukti/vani stack.
+unused feature references DCE-prune. That holds for `playback.cyr` too: it is in
+the bundle and reaches vani through functions only, so a program without device
+I/O links neither vani nor yukti. `device.cyr` alone stays outside, because it
+names yukti constants, which do not prune: a consumer that wants enumeration or
+the default device links it with the yukti and vani bundles.
 
 ---
 
@@ -142,7 +146,7 @@ AudioBuffer (f64 interleaved, channels, sample_rate)
     │
     ├──▶ Resample (linear + sinc, 44.1k ↔ 48k ↔ 96k)
     │
-    ├──▶ Meter (lock-free peak/RMS via atomics)
+    ├──▶ Meter (peak/RMS/LUFS)
     │
     ▼
 Output (encode via shravan, play via vani/ALSA device I/O, sync via clock PTS)

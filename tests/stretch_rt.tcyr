@@ -1386,7 +1386,10 @@ fn sw_least(b, c, freq) {
             cc = f64_add(cc, f64_mul(x, f64_cos(ph)));
             i = i + 1;
         }
-        mn = f64_min(mn, f64_div(f64_mul(2.0, f64_hypot(cs, cc)), 441.0));
+        var am = f64_div(f64_mul(2.0, f64_hypot(cs, cc)), 441.0);
+        # f64_min drops a NaN since cyrius 6.7.21; here one has to fail the limit
+        if (f64_eq(am, am) == 0) { return am; }
+        mn = f64_min(mn, am);
         t = t + 220;
     }
     return mn;
@@ -1552,4 +1555,4 @@ assert_eq(dhvani_stretcher_transient_count(sw_oo), sw_oc,
   "440 Hz at 0.2, off, at 0.6, on again: no transient at the switch");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

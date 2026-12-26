@@ -686,4 +686,4 @@ assert(DhGraphNode_rst_fp(dhvani_comp_graph_node_keyed(s3_ct)) == &dhvani_comp_r
   "keyed compressor node: its reset is the compressor's");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

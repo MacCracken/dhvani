@@ -5,9 +5,8 @@
 # existed; since 2.3.2 they compare each packed kernel with its `_scalar` oracle,
 # followed by dhvani's own bit-identity / canary / alloc-free sweeps.
 #
-# NOTE: negative FLOAT literals must go through f64_neg() (a bare `-1.0` is
-# integer-negated -> a wrong bit pattern). Negative INTEGER PCM values
-# (-32768, -8388608) are fine as literals.
+# NOTE: a negated f64 VARIABLE must go through f64_neg() (an untyped `-x` negates the
+# bits as an integer). Negative literals, -1.0 as well as -32768, are fine.
 
 include "src/error.cyr"
 include "src/simd.cyr"
@@ -175,9 +174,9 @@ assert_eq(dhvani_is_finite(vec_get(bs, 2)), 1, "L[1] finite");
 assert_eq(dhvani_is_finite(vec_get(state, 0)), 1, "state finite");
 
 # ---- peak_abs_ignores_nan (regression, 2.2.3) ----
-# Cyrius f64_max is asymmetric on NaN: f64_max(x, NaN) -> NaN, f64_max(NaN, x) -> x.
-# A naive fold therefore poisons the running peak on a NaN and then RESETS it to
-# the next sample, under-reporting the peak -- which makes normalize OVER-amplify.
+# Below cyrius 6.7.21, f64_max(x, NaN) is NaN and f64_max(NaN, x) is x. A naive fold
+# therefore poisoned the running peak on a NaN and then RESET it to the next sample,
+# under-reporting the peak -- which makes normalize OVER-amplify.
 # rust-old uses f32::max / .fold(0.0f32, f32::max), which IGNORE NaN.
 test_group("peak_abs_ignores_nan");
 var nanbuf = vec_new();
@@ -375,10 +374,10 @@ assert_eq(sizes_ok, 1, "add / gain / clamp at sizes 0,1,3,4,7,8,15,16,17");
 
 # ================================================================
 # dhvani's own (2.3.2): what the oracle's tests do not reach. The packed verbs step 2
-# or 4 lanes with no scalar tail, so every size around a lane boundary is checked for
-# the exact bits the scalar form gives AND for no write past vec_len (six canary slots
-# beyond len, inside the vec's capacity). Inputs carry NaN, +-Inf and -0.0. Run once on
-# the CPU's widest path and once forced onto 128-bit lanes.
+# or 4 lanes (with no scalar tail below cyrius 6.7.19), so every size around a lane
+# boundary is checked for the exact bits the scalar form gives AND for no write past
+# vec_len (six canary slots beyond len, inside the vec's capacity). Inputs carry NaN,
+# +-Inf and -0.0. Run once on the CPU's widest path and once forced onto 128-bit lanes.
 # ================================================================
 
 var CANARY = 0x7FF4DEADBEEF0001;   # a signalling-NaN pattern no kernel writes
@@ -580,34 +579,46 @@ assert_eq(vec_get(sv_s, 0), 0.5, "samples untouched");
 assert_eq(dhvani_simd_biquad_stereo(sv_s, coeffs, sv_st), 0, "full vecs accepted");
 
 # ---- the AVX2 gate applies the SDM check (2.4.0) ----
-# The rule on synthetic register values: the qemu cases the stdlib gate gets wrong, as
-# vectors, so CI checks them on any CPU. ECX1 = OSXSAVE (bit 27) + AVX (bit 28).
+# The rule on synthetic register values, so CI checks it on any CPU: the qemu cases the
+# stdlib's gate got wrong below cyrius 6.7.19. dhvani had the rule itself through 2.11.3;
+# these are the stdlib's two halves of it (lib/cpuid.cyr, lib/simd.cyr), which
+# simd_has_avx2() applies to the live registers. ECX1 = OSXSAVE (bit 27) + AVX (bit 28).
 test_group("avx2_gate_applies_the_sdm_check");
+# 1 iff the stdlib calls AVX2 usable on these CPUID.0:EAX, CPUID.1:ECX, XCR0, CPUID.7:EBX
+fn avx2_rule(max_leaf, ecx1, xcr0, ebx7) {
+    return _simd_avx2_rule(_simd_ymm_rule(max_leaf, ecx1, xcr0), max_leaf, ebx7);
+}
 var g_ecx = (1 << 27) | (1 << 28);
 var g_ebx = 1 << 5;
-assert_eq(dh_simd_avx2_rule(13, g_ecx, 7, g_ebx), 1, "AVX2 CPU, OS saves ymm: usable");
-assert_eq(dh_simd_avx2_rule(7, g_ecx, 6, g_ebx), 1, "max leaf exactly 7, XCR0 = SSE|AVX: usable");
-assert_eq(dh_simd_avx2_rule(13, 1 << 28, 0, g_ebx), 0, "no OSXSAVE (qemu -cpu max,-xsave): not usable");
-assert_eq(dh_simd_avx2_rule(13, 1 << 28, 7, g_ebx), 0, "no OSXSAVE, whatever XCR0 reads: not usable");
-assert_eq(dh_simd_avx2_rule(13, g_ecx, 3, g_ebx), 0, "XCR0 without the AVX state: not usable");
-assert_eq(dh_simd_avx2_rule(13, g_ecx, 5, g_ebx), 0, "XCR0 without the SSE state: not usable");
-assert_eq(dh_simd_avx2_rule(4, g_ecx, 7, g_ebx), 0, "max leaf 4 (qemu Haswell,level=4): bit 5 is not AVX2");
-assert_eq(dh_simd_avx2_rule(6, g_ecx, 7, g_ebx), 0, "max leaf 6: not usable");
-assert_eq(dh_simd_avx2_rule(13, 1 << 27, 7, g_ebx), 0, "no AVX bit: not usable");
-assert_eq(dh_simd_avx2_rule(13, g_ecx, 7, 0xFFFFFFDF), 0, "every EBX bit but AVX2: not usable");
-assert_eq(dh_simd_avx2_rule(13, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF), 1, "every bit set: usable");
-# The live probe, on whatever CPU runs the suite: never more permissive than the stdlib
-# bit, stable across calls, and it is what the gate cached.
+assert_eq(avx2_rule(13, g_ecx, 7, g_ebx), 1, "AVX2 CPU, OS saves ymm: usable");
+assert_eq(avx2_rule(7, g_ecx, 6, g_ebx), 1, "max leaf exactly 7, XCR0 = SSE|AVX: usable");
+assert_eq(avx2_rule(13, 1 << 28, 0, g_ebx), 0, "no OSXSAVE (qemu -cpu max,-xsave): not usable");
+assert_eq(avx2_rule(13, 1 << 28, 7, g_ebx), 0, "no OSXSAVE, whatever XCR0 reads: not usable");
+assert_eq(avx2_rule(13, g_ecx, 3, g_ebx), 0, "XCR0 without the AVX state: not usable");
+assert_eq(avx2_rule(13, g_ecx, 5, g_ebx), 0, "XCR0 without the SSE state: not usable");
+assert_eq(avx2_rule(4, g_ecx, 7, g_ebx), 0, "max leaf 4 (qemu Haswell,level=4): bit 5 is not AVX2");
+assert_eq(avx2_rule(6, g_ecx, 7, g_ebx), 0, "max leaf 6: not usable");
+assert_eq(avx2_rule(13, 1 << 27, 7, g_ebx), 0, "no AVX bit: not usable");
+assert_eq(avx2_rule(13, g_ecx, 7, 0xFFFFFFDF), 0, "every EBX bit but AVX2: not usable");
+assert_eq(avx2_rule(13, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF), 1, "every bit set: usable");
+# The live probe, on whatever CPU runs the suite: the same rule on this CPU's registers
+# (all 0 off x86), stable across calls, and it is what the gate cached.
 var g_live = dhvani_simd_avx2_usable();
 assert_eq(g_live == 0 || g_live == 1, 1, "the probe answers 0 or 1");
-if (g_live == 1) { assert_eq(simd_has_avx2(), 1, "usable implies the stdlib's CPUID bit"); }
+var g_max = _simd_cpuid(0, 0);
+var g_c1 = 0;
+if (g_max >= 1) { g_c1 = _simd_cpuid(1, 2); }
+var g_x = 0;
+if (((g_c1 >> 27) & 1) == 1) { _simd_xcr0_probe(&g_x); }
+var g_b7 = 0;
+if (g_max >= 7) { g_b7 = _simd_cpuid(7, 1); }
+assert_eq(g_live, avx2_rule(g_max, g_c1, g_x & 0xFFFFFFFF, g_b7), "it is the rule on the live registers");
+assert_eq(simd_has_avx2(), g_live, "and the stdlib's answer");
 assert_eq(dhvani_simd_avx2_usable(), g_live, "the probe is stable");
 dh_simd_wide = 2;
 var g_n = dh_simd_wide_len(256);
-var g_want = 0;
-if (simd_has_avx2() == 1) { g_want = g_live * 256; }
-assert_eq(g_n, g_want, "the gate takes the 256-bit path exactly when both checks pass");
-assert_eq(dh_simd_wide == simd_has_avx2() * g_live, 1, "the gate cached that answer");
+assert_eq(g_n, g_live * 256, "the gate takes the 256-bit path exactly when the probe says so");
+assert_eq(dh_simd_wide, g_live, "the gate cached that answer");
 
 # ---- nan_to_pcm (2.6.3, ADR 005) ----
 test_group("nan_to_pcm");
@@ -635,4 +646,4 @@ dhvani_simd_f32_to_i16_scalar(nn_src, nn_dst);
 assert_eq(vec_get(nn_dst, 0), 0, "i16 scalar oracle: NaN is 0");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

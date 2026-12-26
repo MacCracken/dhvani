@@ -1196,4 +1196,4 @@ dhvani_g711_plc_reset(na_plc);
 assert_eq(alloc_used() - na_u, 0, "20 frames, two 7-frame losses, and a reset: 0 bytes");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

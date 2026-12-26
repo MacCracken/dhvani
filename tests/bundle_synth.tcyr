@@ -20,4 +20,4 @@ assert_eq(dhvani_buffer_frames(b), 441, "rendered 441 frames");
 assert(f64_gt(dhvani_buffer_peak(b), 0.9), "bundled synthesis over naad peaks > 0.9");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

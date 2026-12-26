@@ -116,4 +116,4 @@ while (k < 2048) {
 assert_eq(same, 1, "render_into == render_to_buffer for identical engines");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

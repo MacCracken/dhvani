@@ -112,4 +112,4 @@ assert_eq(dhvani_mech_render_into(&ghurni_motor_process_block, bad_motor, mbuf2)
   "render_into(error handle) -> invalid");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

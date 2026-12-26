@@ -5,17 +5,18 @@ description = "dhvani — core audio engine (buffers, format conversion, mixing,
 license = "GPL-3.0-only"
 repository = "https://github.com/MacCracken/dhvani"
 language = "cyrius"
-cyrius = "6.7.18"
+cyrius = "6.7.24"
 
 [build]
 entry = "src/main.cyr"
 output = "build/dhvani"
 
 # `[lib]` declares the distlib bundle `cyrius distlib` writes into
-# `dist/dhvani.cyr` — every ported module concatenated in dependency order
-# (deps before dependents), each self-contained (no `include` lines), sharing
-# one flat namespace. Order = the L0→L4 topological layering in
-# docs/development/port-audit.md. The bundle EXTERNALIZES abaco + the synthesis
+# `dist/dhvani.cyr` — every ported module but src/device.cyr, concatenated in dependency order
+# (deps before dependents), sharing one flat namespace. No module includes
+# another; error.cyr and simd.cyr include the stdlib leaves freelist and simd,
+# which distlib then names in dist/dhvani.deps. Order = the L0→L4 topological
+# layering in docs/development/port-audit.md. The bundle EXTERNALIZES abaco + the synthesis
 # siblings (naad/svara/…): the Wave F wrappers reference their bare symbols, and
 # a consumer supplies those bundles (in dep order) alongside dist/dhvani.cyr —
 # unused feature refs DCE-prune. Do NOT edit dist/dhvani.cyr; rebuild with distlib.
@@ -115,11 +116,13 @@ modules = [
 # `unicode` vendors as a DIRECTORY (lib/unicode/), not a flat lib/*.cyr.
 # Deliberately NOT added: `atomic` (alloc.cyr already
 # self-includes it), `mmap` (its only shabdakosh caller shbdk_lazy_open is itself
-# uncalled — DCE-prunes like the json_*/http_* refs), `bayan` (0 reachable calls;
-# the 136 KB fold would overflow the compiler's LEXID cap).
+# uncalled — DCE-prunes like the json_*/http_* refs), `bayan` (0 reachable calls).
 # `simd` (added 2.3.2): src/simd.cyr's packed kernels gate the 256-bit `f64v256_*`
-# verbs on its `simd_has_avx2()` CPUID probe. goonj already pulled the leaf in; it is
-# declared here because dhvani now calls it itself.
+# verbs on its `simd_has_avx2()`.
+# `thread`: sankoch includes it (its worker pool). dhvani starts no thread of its own; it is
+# declared so that lib/ and cyrius.lock cover the copy the build compiles.
+# `freelist` (added 2.11.4): dh_keep_alloc (src/error.cyr) takes from it what dhvani keeps
+# in a global, so no allocation scope of a caller's can take it back.
 [deps]
 stdlib = [
     "syscalls",
@@ -140,6 +143,8 @@ stdlib = [
     "unicode",
     "bench",
     "simd",
+    "thread",
+    "freelist",
 ]
 
 # ── Dependency wiring — grows per port wave (see port-audit.md) ─────────────
@@ -153,10 +158,10 @@ stdlib = [
 # 2.3.1 held this at 2.7.0: 2.8.0 adds `power_spectrum(re, im, out, n)`, and naad
 # 2.3.3 defined `power_spectrum(x)` -- one namespace, different arity, so cycc refused
 # the build. naad 2.3.4 renamed its copy `naad_power_spectrum` (abaco is the math lib
-# and keeps the name), so 2.3.2 takes 2.8.0.
+# and keeps the name), and 2.3.2 took 2.8.0.
 [deps.abaco]
 git = "https://github.com/MacCracken/abaco.git"
-tag = "2.8.0"
+tag = "2.11.0"
 modules = ["dist/abaco.cyr"]
 
 # ── Sibling bundles — WIRED AS REAL `[deps]` as of 2.2.3 ────────────────────
@@ -185,14 +190,15 @@ modules = ["dist/abaco.cyr"]
 #    instead of living in an uncommitted copy step, CI resolves them from git
 #    tags, and the dep surface is auditable from one file.
 #
-#    NO `path` LINES, EVER, IN A COMMITTED MANIFEST. `path` beats `tag`: with a
-#    sibling checkout at `../<x>`, a local `cyrius deps` vendors that working
-#    tree while CI vendors the tag, so the local unit and the CI unit are
-#    different programs. Through 2.2.5 seventeen blocks carried
-#    `path = "../<x>"`, and five of those checkouts (sakshi, sankoch, patra, yukti,
-#    vani) had already moved past the pinned tag (removed in 2.2.6;
-#    hisab's went in 2.2.5). To test against a sibling's working tree, add the
-#    `path` line locally and do not commit it.
+#    NO `path` LINES, EVER, IN A COMMITTED MANIFEST. Below cyrius 6.7.6 `path` beat
+#    `tag`: with a sibling checkout at `../<x>`, a local `cyrius deps` vendored that
+#    working tree while CI vendored the tag, so the local unit and the CI unit were
+#    different programs. Now a build takes the tag, and uses a `path` only under
+#    CYRIUS_LOCAL=1, which leaves `lib/` and `cyrius.lock` alone. Through 2.2.5
+#    seventeen blocks carried `path = "../<x>"`, and five of those checkouts (sakshi,
+#    sankoch, patra, yukti, vani) had already moved past the pinned tag (removed in
+#    2.2.6; hisab's went in 2.2.5). To test against a sibling's working tree, add the
+#    `path` line locally, set CYRIUS_LOCAL=1, and do not commit the line.
 #    The `include "lib/<x>.cyr"` lines in src/ and tests/ are UNCHANGED: `[deps]`
 #    governs vendoring into `lib/`, the includes still govern compile order.
 #
@@ -200,28 +206,28 @@ modules = ["dist/abaco.cyr"]
 # logging base — goonj/garjan/ghurni/prani call sakshi_*
 [deps.sakshi]
 git = "https://github.com/MacCracken/sakshi.git"
-tag = "2.5.10"
+tag = "2.7.1"
 modules = ["dist/sakshi.cyr"]
 
 # math; goonj needs its HVec3 (hvec3_*/HVec3_*) — REACHABLE, not DCE
-# 3.x since 2.2.7; hisab 3.5.0 is what naad 2.3.5, goonj 2.3.2, svara 3.14.0 and the
-# rest of the stack pin. 2.2.5 had held 2.11.2 because naad 2.2.4 used the 2.x
-# int-returning num_fft / num_ifft. dhvani itself calls only hvec3_new.
+# 3.x since 2.2.7; hisab 3.6.0 is what naad 2.3.6, goonj 2.4.0, svara 3.15.0 and the
+# rest of the stack pin, and it needs cyrius 6.7.23. 2.2.5 had held 2.11.2 because naad
+# 2.2.4 used the 2.x int-returning num_fft / num_ifft. dhvani itself calls only hvec3_new.
 [deps.hisab]
 git = "https://github.com/MacCracken/hisab.git"
-tag = "3.5.0"
+tag = "3.6.0"
 modules = ["dist/hisab.cyr"]
 
 # acoustics; defines CoupledRooms (naad sizeof's it)
 [deps.goonj]
 git = "https://github.com/MacCracken/goonj.git"
-tag = "2.3.2"
+tag = "2.4.0"
 modules = ["dist/goonj.cyr"]
 
 # synthesis; sizeof(CoupledRooms) from goonj. Owns NAAD_FILTER_*
 [deps.naad]
 git = "https://github.com/MacCracken/naad.git"
-tag = "2.3.5"
+tag = "2.3.6"
 modules = ["dist/naad.cyr"]
 
 # codec substrate under shravan/nidhi. Declared explicitly so the whole closure
@@ -232,86 +238,87 @@ modules = ["dist/naad.cyr"]
 # snapshot. `cyrius deps` keeps the snapshot's sakshi / patra / yukti over a
 # same-named dep; sankoch and vani come from the tag, with a shadowed-stdlib
 # warning if they differ. Keep all five tags EQUAL to the snapshot's version
-# (6.7.18: sakshi 2.5.10, sankoch 2.8.9, patra 1.16.6, yukti 2.3.18, vani 1.2.10)
-# so this file says what is vendored. bayan is the lock's 19th pin: shravan 2.12.x
-# declares it at 1.11.1, the same copy the 6.7.18 snapshot ships. Declaring it here
-# only adds a `refusing to overwrite stdlib leaf` warning, so it stays implicit.
+# (6.7.24: sakshi 2.7.1, sankoch 2.10.2, patra 1.17.3, yukti 2.5.1, vani 1.3.2)
+# so this file says what is vendored. bayan is the lock's 19th pin: shravan 2.12.7
+# and varna 2.7.0 declare it, at 1.11.7, the same copy the 6.7.24 snapshot ships.
+# Declaring it here only adds a `refusing to overwrite stdlib leaf` warning, so it stays implicit.
 [deps.sankoch]
 git = "https://github.com/MacCracken/sankoch.git"
-tag = "2.8.9"
+tag = "2.10.2"
 modules = ["dist/sankoch.cyr"]
 
 # THE audio codec — nidhi needs its STREAM_EVT_*/wav_*
 [deps.shravan]
 git = "https://github.com/MacCracken/shravan.git"
-tag = "2.12.6"
+tag = "2.12.7"
 modules = ["dist/shravan.cyr"]
 
 # voice; references naad's NOISE_WHITE etc.
 [deps.svara]
 git = "https://github.com/MacCracken/svara.git"
-tag = "3.14.0"
+tag = "3.15.0"
 modules = ["dist/svara.cyr"]
 
 # sampler engine; needs naad + shravan
 [deps.nidhi]
 git = "https://github.com/MacCracken/nidhi.git"
-tag = "2.3.0"
+tag = "2.3.1"
 modules = ["dist/nidhi.cyr"]
 
 # mechanical; naad + sakshi
 [deps.ghurni]
 git = "https://github.com/MacCracken/ghurni.git"
-tag = "2.8.0"
+tag = "2.8.1"
 modules = ["dist/ghurni.cyr"]
 
 # environment; sakshi + goonj
 [deps.garjan]
 git = "https://github.com/MacCracken/garjan.git"
-tag = "2.8.0"
+tag = "2.9.0"
 modules = ["dist/garjan.cyr"]
 
 # creature; svara + sakshi
 [deps.prani]
 git = "https://github.com/MacCracken/prani.git"
-tag = "2.3.3"
+tag = "2.4.0"
 modules = ["dist/prani.cyr"]
 
 # g2p: phoneme inventories (shared singletons — READ-ONLY)
 [deps.varna]
 git = "https://github.com/MacCracken/varna.git"
-tag = "2.6.0"
+tag = "2.7.0"
 modules = ["dist/varna.cyr"]
 
 # g2p: pronunciation dictionary (the hashmap map_*)
 [deps.shabdakosh]
 git = "https://github.com/MacCracken/shabdakosh.git"
-tag = "3.2.0"
+tag = "3.3.0"
 modules = ["dist/shabdakosh.cyr"]
 
 # g2p engine; needs varna + shabdakosh + svara
 [deps.shabda]
 git = "https://github.com/MacCracken/shabda.git"
-tag = "3.2.0"
+tag = "3.3.0"
 modules = ["dist/shabda.cyr"]
 
 # device I/O: procfs/text reads — yukti reads /proc/asound through it
 [deps.patra]
 git = "https://github.com/MacCracken/patra.git"
-tag = "1.16.6"
+tag = "1.17.3"
 modules = ["dist/patra.cyr"]
 
 # device I/O: PCM endpoint discovery
 [deps.yukti]
 git = "https://github.com/MacCracken/yukti.git"
-tag = "2.3.18"
+tag = "2.5.1"
 modules = ["dist/yukti.cyr"]
 
 # device I/O: raw /dev/snd ALSA PCM — drives src/playback.cyr
 [deps.vani]
 git = "https://github.com/MacCracken/vani.git"
-tag = "1.2.10"
+tag = "1.3.2"
 modules = ["dist/vani.cyr"]
 
-# ── BLOCKED — dependency not yet ported to Cyrius (still Rust) ──────────────
-#    bhava  → `bhava-voice` / voice_synth/bhava_bridge  (port bhava first)
+# ── Not wired yet ───────────────────────────────────────────────────────────
+#    bhava  → `bhava-voice` / voice_synth/bhava_bridge. bhava is in Cyrius since its
+#    3.0.0; the bridge is still to port (docs/development/roadmap.md)

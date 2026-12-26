@@ -7,22 +7,199 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.11.4] — what dhvani keeps stays its own; cyrius 6.7.24 and the current dependency set
+
+A maintenance release: one defect repaired, the AVX2 check handed back to the stdlib, and the
+toolchain and all 18 dependencies moved. No public function is added, removed or changed in
+signature.
+
+**84 suites, 6,897 assertions, all green headless** (2.11.3: 83 / 6,853).
+
+### A consumer has to
+
+- **build with cyrius 6.7.23 or newer** (it was 6.7.18): hisab 3.6.0 needs it;
+- **move its own tags of these packages in the same step,** to the versions in the table below. A
+  consumer that names only dhvani gets them with it;
+- **add nothing for the two stdlib leaves the bundle now asks for.** `dist/dhvani.cyr` includes
+  `freelist` and `simd` itself, and the new `dist/dhvani.deps` names them for `cyrius deps`;
+- **ship `LICENSE-CMUDICT`** with a program that links `shabdakosh` (see below).
+
+### Fixed — memory dhvani keeps between calls
+
+- **What dhvani keeps in a global no longer comes from the caller's allocation scope.** cyrius
+  6.7.19 lets a program route `alloc()` to an arena of its own (`alloc_push`) and take the arena
+  back afterwards; `alloc_reset()` takes the whole heap back. Four things dhvani makes at first use
+  came from `alloc()`, and its global went on pointing at them afterwards. When that first use fell
+  inside such a scope and the memory was handed out again, on 2.11.3:
+  - **the FFT's twiddle tables:** the next transform of that size gave wrong values, after
+    `alloc_reset()` too;
+  - **the pitch shifter's kernel table:** the next pitch shift crashed;
+  - **the MPE responder's message** (`dhvani_ci_mpe_respond`): the next answer was written over the
+    caller's memory;
+  - **the scratch of the blocking device calls** (`dhvani_playback_write`, `_write_dop`,
+    `_idle_dop`, `dhvani_capture_read*`): the next block went over the caller's memory.
+
+  The tables and the scratch now come from the stdlib's freelist, which neither call touches, and
+  the message is static. The outputs are the same, bit for bit.
+- **A device scratch that grows gives back the block it outgrew.** Each larger block size used to
+  leave the smaller scratch behind for the life of the process.
+
+### Fixed — licence notice
+
+- **The CMU Pronouncing Dictionary's copyright notice** (`LICENSE-CMUDICT`, named in the README). The program holds
+  shabdakosh's word list, which comes from that dictionary, and its licence asks a program's documentation to carry
+  the notice. No release so far did; from this one on it is published beside the program.
+
+### Changed
+
+- **The AVX2 gate is the stdlib's `simd_has_avx2()` alone.** dhvani carried its own CPUID and XCR0
+  check since 2.4.0, because the stdlib read the CPU's feature bit and nothing else; cyrius 6.7.19
+  checks the OS state and the maximum CPUID leaf too. `dhvani_simd_avx2_usable()` keeps its name and
+  its answer: 0 under `qemu-x86_64 -cpu max,-xsave`, `Haswell,level=4`, `Haswell,-avx2` and
+  `Nehalem`, 1 under `max` and `Haswell`.
+- **The same-size PCM decoders multiply by 2^-k instead of dividing by 2^k:** `dhvani_simd_i16_to_f32`,
+  `_i24_to_f32` and `_u8_to_f32`, `dhvani_convert_i32_to_f32` and `_i8_to_f32`. The samples are the
+  same, bit for bit; every 16-bit, 24-bit and 8-bit code was compared, and 19 million 32-bit ones.
+- **Toolchain: cyrius 6.7.18 → 6.7.24.**
+- **Dependencies:**
+
+  | package | 2.11.3 | 2.11.4 | | package | 2.11.3 | 2.11.4 |
+  |---|---|---|---|---|---|---|
+  | abaco | 2.8.0 | 2.11.0 | | garjan | 2.8.0 | 2.9.0 |
+  | sakshi | 2.5.10 | 2.7.1 | | prani | 2.3.3 | 2.4.0 |
+  | hisab | 3.5.0 | 3.6.0 | | varna | 2.6.0 | 2.7.0 |
+  | goonj | 2.3.2 | 2.4.0 | | shabdakosh | 3.2.0 | 3.3.0 |
+  | naad | 2.3.5 | 2.3.6 | | shabda | 3.2.0 | 3.3.0 |
+  | sankoch | 2.8.9 | 2.10.2 | | patra | 1.16.6 | 1.17.3 |
+  | shravan | 2.12.6 | 2.12.7 | | yukti | 2.3.18 | 2.5.1 |
+  | svara | 3.14.0 | 3.15.0 | | vani | 1.2.10 | 1.3.2 |
+  | nidhi | 2.3.0 | 2.3.1 | | ghurni | 2.8.0 | 2.8.1 |
+
+- **What that moves in the output,** against 2.11.3 on cyrius 6.7.18. Two sets were compared: 52
+  outputs from every synthesis layer and most of the DSP and analysis, with the phonemes of six
+  English sentences; and a sweep of settings over dhvani's own users of `f64_exp` and `f64_pow`,
+  4,637 renders and sets of values.
+  - **On x86_64 every one is the same,** bit for bit.
+  - **On aarch64 (under qemu) what takes a gain or a time constant from `f64_exp` can move in its
+    last bits.** cyrius 6.7.21 rounds it better there. In the sweep:
+
+    | output | settings that moved | largest move, as a part of the peak |
+    |---|---:|---:|
+    | peaking and shelving filters, -24 to 24 dB (both equalizers use them) | 108 of 1,443 | 9.2e-14 |
+    | compressor | 40 of 40 | 6.3e-16 |
+    | limiter | 36 of 40 | 3.4e-16 |
+    | multiband compressor | 34 of 40 | 4.0e-16 |
+    | de-esser | 7 of 40 | 1.9e-16 |
+    | pitch shift with the formants kept | 24 of 24 | 5.6e-16 |
+
+    These are the largest found, not limits. The rest of the sweep did not move: the plain pitch
+    shift, the state-variable filter, the saturator, the denoiser, the loudness values and the
+    normalizer to a loudness, automation curves, note frequencies and the multi-stage resampler. Of
+    the 52 outputs the rain and the impact move too, and the convolution through its test impulse
+    response, which is made with `f64_exp`; none by more than 5e-16.
+  - **The synthesis engines can move more at other settings.** The changelogs of naad 2.3.6, svara
+    3.15.0, garjan 2.9.0 and ghurni 2.8.1 say where. Three kinds of their results move on x86_64
+    too, through hisab 3.6.0: naad's transforms of 2,048 points or more, its additive DCT, and
+    `svara_spectral_analyze`.
+- **The pitch shifter's kernel table is one entry shorter.** Nothing read the zero after its end.
+- **A device handle opened for the other direction is refused** (vani 1.3.1). `dhvani_playback_write`
+  on a capture handle, and the capture reads on a playback handle, moved frames the handle's own way
+  and reported success; they answer -1 (`dhvani_capture_read` and `_read_fmt` 0) before any transfer.
+
 ### Docs
 
+- **`SECURITY.md` covers 2.x.** It still described the Rust 1.x releases.
+- **Statements about the toolchain that had stopped being true** are corrected in the README, the
+  guides, ADR 002, the port audit, `CLAUDE.md`, the manifest, and the comments of the modules and
+  tests, each checked on 6.7.24:
+  - a decimal literal above 2^24, a negative one, or one of 16 digits parses to the nearest f64;
+  - the packed verbs no longer write past an odd count, and `f64_max` ignores a NaN on either side;
+  - `cyrius bench` runs the `.bcyr` files, and `cyrius test` the hardware suite with the others;
+  - a `path` beside a dependency's `tag` counts only under `CYRIUS_LOCAL=1`;
+  - `var buf[N]` is N bytes in a function only. At module scope it is N 8-byte slots.
+- **The metering is no longer called lock-free.** The port runs on one thread, and its meters hold
+  plain fields where the Rust had atomics.
+- **The bundle's contents are stated right.** Every ported module is in `dist/dhvani.cyr` except
+  `device.cyr`. The architecture overview left `playback.cyr` out too, and the README and the
+  manifest's comment left nothing out.
+- **The graph's plan swap is described as it is in the port.** `docs/guides/rt-safety.md` still had
+  the Rust version's `Mutex` in `swap()` and its `HashMap` in `compile()`; the port's graph has
+  neither. `swap()` stores one pointer and allocates nothing. The cycle that takes the plan
+  allocates for one larger than any before, and can once more at the first swap away from it; the
+  docs said once, or never.
+- **bhava is in Cyrius** since its 3.0.0 (2026-12-11), so nothing blocks the `bhava-voice` bridge any
+  more. It is not ported yet; the roadmap lists it first among the demand-gated work.
 - **`roadmap.md` schedules a review and gap analysis next** (2026-12-04):
   - a P(-1) review of the whole engine, the first since 2.3.3, which also reads the 2.7.x
     debt line's changes, never swept;
   - then a gap analysis against `rust-old`, the consumers' calls, the Goal in `CLAUDE.md`
     and upstream.
 
-  Defects it finds ship as 2.11.x patches from 2.11.4. Gaps re-rank the demand-gated list.
+  It has not been done yet. Defects it finds ship as 2.11.x patches. Gaps re-rank the demand-gated
+  list.
 - **Completed items leave the roadmap:**
   - the 2026-12-01 ordering, whose lines have all shipped (its rule is kept in the rules
     list);
   - the multiband sidechain and band solo / mute, which shipped in 2.4.3 but were still
-    listed as demand-gated.
-- **jalwa's pin is 2.3.0,** on cyrius 6.7.9 (it moved from 2.2.4 on 2026-12-04), in
-  `roadmap.md` and `state.md`. Its calls into dhvani are unchanged.
+    listed as demand-gated;
+  - the stdlib's AVX2 fix, taken in this release.
+- **jalwa's pin is 2.7.2,** in `roadmap.md` and `state.md`. It stayed there because its build came to
+  more `#derive` registrations than cyrius's limit of 512; cyrius dropped that limit in 6.7.19. A
+  copy of jalwa 1.5.2 with its pins moved builds against this release, and its DSP suite passes
+  (42 assertions).
+
+### Tests
+
+- **`tests/alloc_scope.tcyr`** (35 assertions, new): the first use of each kept block inside an
+  allocation scope, the scope's memory handed out again, then a second use. It must give the same
+  bits and leave the caller's memory alone. Each of its four groups fails, or crashes, on the
+  2.11.3 sources. It also checks every entry of the pitch shifter's table, after a freelist block
+  of that size was used and given back.
+- **`tests/simd.tcyr`** drives the stdlib's AVX2 rule with the vectors that drove dhvani's, and with
+  this CPU's own registers (85 → 86).
+- **`tests/playback.tcyr`** counts the scratch beside `alloc_used()`, which does not see the freelist
+  (147 → 152).
+- **`tests/convert.tcyr`** checks the 32-bit decoder's scale exactly (51 → 54). The round trip had
+  room for 256 codes, which hid a scale of 2^31 - 1.
+- **A NaN fails its measurement.** `tests/stretch.tcyr` and `tests/stretch_rt.tcyr` folded with
+  `f64_max` and `f64_min`, which drop a NaN since cyrius 6.7.21.
+- **`tests/dsp_reference.tcyr`** has 1/sqrt(2) in full, where it had nine digits of it.
+- **Two tones meant to differ do** in one `tests/eq.tcyr` group: `1000.0 + k` with an integer `k` is
+  1000.0 whatever `k` is.
+- **The suites end with `SYS_EXIT`,** not the number 60, which is Linux's on x86_64 alone.
+
+### CI
+
+- **The workflows download cyrius's installer, then run it.** In `curl … | sh` a failed download is
+  an empty script, which succeeds.
+
+### Benchmarks
+
+2.11.3 built with cyrius 6.7.18 against 2.11.4 built with 6.7.24, on one x86_64 machine (Ryzen 7
+5800H) that other programs kept busy. So the CPU's own counters were read, for the benchmark's
+instructions and cycles alone, over five alternating runs of all 106 rows. The table in
+`BENCHMARKS.md` has more rows and the method.
+
+- **Every row executes fewer instructions,** or as many: 0 to 54 % fewer, 38 % in the middle row.
+  Apart from the PCM decoders dhvani's DSP code is the same, so this comes from the compiler and the
+  dependencies.
+- **Cycles, median of the five runs:** 31 % fewer in the middle row.
+
+  | row | 2.11.3 | 2.11.4 | |
+  |---|---:|---:|---:|
+  | biquad, one sample | 142 | 84 | -40 % |
+  | FFT spectrum, 1024 points | 912,000 | 626,000 | -31 % |
+  | compressor, 1 s stereo | 30.1 M | 23.1 M | -23 % |
+  | limiter, 1 s stereo | 20.7 M | 15.1 M | -27 % |
+  | reverb, 512 stereo frames | 378,000 | 256,000 | -32 % |
+  | time stretch 1.25x, 1 s stereo | 633 M | 434 M | -32 % |
+  | i16 to float, 512 samples | 7,330 | 3,930 | -46 % |
+
+- **Two rows are slower in the median: the plain gain,** +24 % on a 512-sample block (506 to 629
+  cycles) and +37 % on one second of stereo. Their best runs are level (+0.6 % and -5.8 %). The
+  loop's instructions are the same in both releases. What differs is the address it lands at, which
+  costs time only while another program shares the core. In sixteen builds, eight of each release
+  with the code shifted by 0 to 56 bytes, the block took 297 to 312 cycles once the core was free.
 
 ## [2.11.3] — the 2.11.x close-out: a P(-1) sweep of DoP, ambisonics and the G.711 extras
 

@@ -80,4 +80,4 @@ assert_eq(dhvani_pan_gain_l(spn), load64(spn_lp), "gain_l as constant_power_pan 
 assert_eq(dhvani_pan_gain_r(spn), load64(spn_rp), "gain_r as constant_power_pan gives it");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

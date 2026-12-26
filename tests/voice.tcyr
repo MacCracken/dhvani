@@ -172,4 +172,4 @@ assert_eq(dhvani_voice_brightness(vbn), 0.25, "brightness kept");
 assert_eq(dhvani_voice_apply_per_note_cc(vbn, 1, DH_NAN), 0, "other controllers still ignored");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

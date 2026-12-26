@@ -941,4 +941,4 @@ assert_eq(dhvani_ump_sysex_rx_other(s95_two, 0x25903C40), DH_SYSEX_ERR_ABORTED, 
 assert_eq(dhvani_ump_sysex_rx_other(s95_two, 0x23903C40), DH_SYSEX_NONE, "group 3 has none left");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

@@ -8,18 +8,19 @@ Thank you for considering contributing to dhvani. This guide will help you get s
 git clone https://github.com/MacCracken/dhvani
 cd dhvani
 cyrius deps    # resolve/vendor deps into lib/
-cyrius fmt && cyrius lint && cyrius test   # full local gate
+cyrius audit   # full local gate: format, lint, vet, doc comments, tests, benchmarks
 ```
 
 ## Development workflow
 
 | Command | What it does |
 |---------|-------------|
-| `cyrius fmt` | Check formatting |
-| `cyrius lint` | Lint with warnings-as-errors |
+| `cyrius audit` | Everything a release has to pass: format, lint, vet, doc comments, tests, benchmarks |
+| `cyrius fmt --check <files>` | Check formatting (`cyrius fmt <files>` rewrites them) |
+| `cyrius lint <files>` | Lint |
 | `cyrius build src/main.cyr build/dhvani` | Compile |
-| `cyrius test` | Run all `tests/*.tcyr` (what CI runs) |
-| `cyrius test tests/hotpath.bcyr` | Run hot-path benchmarks |
+| `cyrius test` | Run every suite under `tests/` (what CI runs) |
+| `cyrius bench tests/hotpath.bcyr` | Run hot-path benchmarks |
 | `cyrius distlib` | (Re)build the `dist/dhvani.cyr` consumer bundle |
 
 ## What to contribute
@@ -32,7 +33,7 @@ cyrius fmt && cyrius lint && cyrius test   # full local gate
 
 ## Code style
 
-- `cyrius fmt` — required (run locally before pushing)
+- `cyrius fmt --check` clean — required (run locally before pushing)
 - `cyrius lint` — zero warnings
 - Explicit types on public API boundaries
 - Doc comments on all public types and functions
@@ -55,20 +56,19 @@ src/
 ├── clock.cyr                   # sample-accurate transport clock
 ├── midi.cyr, midi_v2.cyr, voice.cyr, midi_routing.cyr, translate.cyr   # MIDI 1.0/2.0, voice, routing
 ├── graph.cyr                   # RT-safe audio graph
-├── meter.cyr                   # lock-free peak metering
-├── simd.cyr                    # SIMD abstraction (scalar-only — see below)
+├── meter.cyr                   # peak / RMS / LUFS metering
+├── simd.cyr                    # packed kernels, each with its scalar oracle (see below)
 ├── capture.cyr, record.cyr     # capture + ring-buffer recording
 ├── device.cyr, playback.cyr    # ALSA device I/O via vani (enumeration, blocking + RT ring player/recorder)
 ├── synthesis.cyr, voice_synth.cyr, sampler.cyr, creature.cyr,
 │   environment.cyr, mechanical.cyr, acoustics.cyr      # synthesis-sibling wrappers
 tests/          # *.tcyr suites (unit + property-based) and *.bcyr benchmarks
-tests/hw/       # hardware tests (local-only, explicit path)
+tests/hw/       # hardware tests (they skip by name without a sound card)
 ```
 
-> **SIMD is scalar-only.** `simd.cyr` is a scalar abstraction — the Rust
-> SSE2/AVX2/NEON intrinsics did not port (no Cyrius SIMD story yet), which is the
-> source of the Rust-vs-Cyrius throughput gap. Contributions here are gated on a
-> Cyrius SIMD story landing; see `docs/development/port-audit.md`.
+> **SIMD** goes through the row helpers in `simd.cyr`, on Cyrius's packed verbs (SSE2 /
+> AVX2 / NEON). Every packed kernel keeps its `_scalar` form as the oracle; see
+> `docs/guides/simd.md`.
 
 > **No FFI.** Cyrius consumers link the native `dist/dhvani.cyr` bundle; there is
 > no C-ABI surface. Device I/O goes through vani (raw `/dev/snd` ALSA PCM via
@@ -93,7 +93,7 @@ tests/hw/       # hardware tests (local-only, explicit path)
 - One logical change per PR
 - Include tests for new functionality
 - Update docs if the public API changes
-- CI must pass (`cyrius build` + `cyrius test`); run `cyrius fmt` + `cyrius lint` locally first
+- CI must pass (`cyrius build` + `cyrius test`); run `cyrius audit` locally first
 
 ## Versioning
 

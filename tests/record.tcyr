@@ -199,4 +199,4 @@ dhvani_record_push_samples(recu, 0);
 assert_eq(dhvani_record_len(recu), 120000, "null manager / null data push is a no-op");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

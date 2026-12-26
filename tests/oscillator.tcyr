@@ -251,4 +251,4 @@ while (onw < 4) {
 assert_eq(onok, 1, "sine, saw, square, triangle: NaN / +Inf / -Inf, then as fresh");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

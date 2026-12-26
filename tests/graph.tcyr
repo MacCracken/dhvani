@@ -877,4 +877,4 @@ dhvani_graph_node_set_bypass(gs3_rn, 0);
 assert_eq(load64(gs3_cnt), 2, "reset fn removed: leaving the bypass calls nothing");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

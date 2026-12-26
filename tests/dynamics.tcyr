@@ -253,4 +253,4 @@ assert_eq(dhvani_dynamics_lufs(dbad), dhvani_dynamics_lufs(dgood), "lufs of the 
 assert_eq(dhvani_dynamics_frame_count(dbad), 4800, "frame_count: the frames analyzed");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

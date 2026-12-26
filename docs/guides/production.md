@@ -38,7 +38,7 @@ at runtime from CPUID, so there is nothing to toggle (`simd.md`). Capture hot-pa
   `dhvani_meter_bank_left/right()` and the `*_into` forms (2.3.3). `dhvani_meter_peak_load()` /
   `bank_load()` / `read_all()` return a fresh vec, so poll with the readers instead.
 - The graph `process()`, and a plan swap, which since 2.3.3 reuses the processor's buffers
-  (a plan larger than any before allocates once)
+  (a plan larger than any before allocates, and the first swap away from it can once more)
 - The RT ring `dhvani_player_push()` / `dhvani_player_drain()`, `dhvani_recorder_fill()`,
   and `dhvani_recorder_read()` (2.3.3: it decodes into a buffer the recorder owns and
   reuses, valid until the next read)
@@ -107,7 +107,7 @@ Enumerate endpoints without hardcoding card/device numbers via
 
 ## Memory usage
 
-- Each `AudioBuffer` of 1 second stereo at 48kHz uses ~384 KB (48000 * 2 * 4 bytes)
+- Each `AudioBuffer` of 1 second stereo at 48kHz uses 768 KB (48000 * 2 * 8 bytes)
 - DSP effects pre-allocate internal state at construction time
-- Reverb delay lines: ~140 KB at 44100 Hz (4 combs + 2 allpasses, stereo)
-- MeterBank: 8 bytes per slot (two AtomicU32)
+- Reverb delay lines: 111 KB at 44100 Hz (4 combs + 2 allpasses, stereo)
+- MeterBank: 24 bytes per slot (two f64 levels and a handle)

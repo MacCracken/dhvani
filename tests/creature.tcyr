@@ -74,4 +74,4 @@ var lbuf = dhvani_creature_render_vocalization(lvoice, PRANI_VOC_ROAR, 44100, 0.
 assert(f64_gt(dhvani_buffer_rms(lbuf), 0), "lion rms > 0");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

@@ -2,7 +2,7 @@
 # Ports the OWN code of rust-old/src/analysis/mod.rs (the per-submodule facade
 # re-exports are implicit in the flat bundle). L1: deps error + simd + buffer +
 # abaco (amplitude_to_db). Spectrum consumed by fft.cyr (spectrum_fft) too.
-# log10(x) = ln(x)/ln(10) (no f64_log10 in stdlib).
+# log10(x) = ln(x)/ln(10): see dh_log10.
 
 #derive(accessors)
 struct DhSpectrum {
@@ -15,7 +15,8 @@ struct DhSpectrum {
     peak_magnitude_db;
 }
 
-# Base-10 logarithm, ln(x) / ln(10): the stdlib has no f64_log10.
+# Base-10 logarithm, ln(x) / ln(10). The stdlib has no plain f64_log10; ganita's correctly
+# rounded ganita_f64_log10_cr would move the last bit of many results.
 #must_use
 fn dh_log10(x) { return f64_div(f64_ln(x), F64_LN10); }
 

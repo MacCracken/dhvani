@@ -1243,4 +1243,4 @@ assert_eq(dhvani_mpe_mode_write(m95_w, 0, 0, 16), 3, "with m 16: written");
 assert_eq(load8(m95_w + 2) & 0xFF, 0, "as Bn 7F 00");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

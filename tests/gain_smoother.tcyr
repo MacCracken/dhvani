@@ -103,4 +103,4 @@ assert_eq(dhvani_gs_reset(gna, 0.75), DHVANI_ERR_NONE, "reset(0.75) accepted");
 assert_eq(dhvani_gs_current(gna), 0.75, "current 0.75");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

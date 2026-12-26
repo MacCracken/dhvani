@@ -234,4 +234,4 @@ assert_eq(upscale_faults(cc_up, cc_dn, 7, 0xFFFFFFFF), 0, "cc 7->32");
 assert_eq(upscale_faults(pb_up, pb_dn, 14, 0xFFFFFFFF), 0, "bend 14->32");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

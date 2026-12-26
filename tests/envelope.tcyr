@@ -120,4 +120,4 @@ DhAdsrParams_set_sustain(env_q, 0.9);
 assert_eq(dhvani_env_tick(env_o), 0.4, "set_params(): sustain 0.4, not the handle's later 0.9");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

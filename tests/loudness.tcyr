@@ -197,4 +197,4 @@ DhAudioBuffer_set_channels(lnegb, 0 - 1);
 assert_eq(dhvani_loudness_measure_r128(lnegb), 0, "negative channels -> 0");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

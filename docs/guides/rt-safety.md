@@ -31,6 +31,7 @@ Cyrius runs a **free-less bump allocator**: an allocation is never reclaimed, so
 | `Oscillator` | `dsp::oscillator` | `sample()` — pure arithmetic |
 | `GainSmoother` | `dsp::gain_smoother` | `next()` — pure arithmetic |
 | `GraphProcessor` | `graph` | `process()`; a plan swap reuses the processor's buffers (2.3.3). `process_parallel` was not ported |
+| `GraphSwapHandle` | `graph` | `swap()` stores the plan in the processor's pending cell: 0 bytes, no lock. The next `process()` takes it and reuses the processor's buffers; it allocates for a plan larger than any before, and can once more at the first swap away from that one. Swap between cycles, on the thread that calls `process()` |
 | Graph nodes | `graph_nodes` (2.8.2) | Compressor (plain, keyed), limiter, saturator, convolution, denoiser, oversampler and pitch-shift nodes: 0 bytes per cycle. Build them off the RT thread; `dhvani_conv_graph_node(conv, channels)` makes the reverb's channel state up front |
 | `LevelMeter` | `meter` | `process()`, fixed state; read it with the scalar getters or `*_into` forms |
 | `Player` | `playback` | `dhvani_player_push()` / `dhvani_player_drain()` — packs into a reusable scratch, writes to a lock-free vani ring, zero bytes/block |
@@ -45,8 +46,7 @@ Cyrius runs a **free-less bump allocator**: an allocation is never reclaimed, so
 | `mix()` | `buffer` | Creates new output buffer |
 | `resample_linear()` / `resample_sinc()` / `resample_multistage()` | `buffer::resample`, `resample_hq` | Allocates output buffer; use `DhResampler` (`resample_rt`, 2.8.0) on the RT thread |
 | `dhvani_time_stretch()` / `dhvani_pitch_shift()` | `stretch` (2.4.0) | Offline: allocates the output and O(window + output) scratch per call. The real-time form is `Stretcher` (2.4.1) |
-| `Graph::compile()` | `graph` | Builds `ExecutionPlan` with `HashMap` allocation |
-| `GraphSwapHandle::swap()` | `graph` | Takes `Mutex` lock (blocks briefly) |
+| `Graph::compile()` | `graph` | Allocates the plan: the sorted order, a copy of the node table, and the vecs that hold each node's inputs and latency |
 | `ParametricEq::new()` | `dsp::eq` | Allocates band vector |
 | `spectrum_fft()` | `analysis::fft` | Allocates work buffers |
 | `measure_r128()` | `analysis::loudness` | Allocates K-weighted copy |
