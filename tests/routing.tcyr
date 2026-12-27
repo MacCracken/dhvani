@@ -140,7 +140,9 @@ var ac_v = dh_vec_zeros(4);
 store64(ac_v + 8, 33554433);
 assert_eq(dhvani_routing_apply(ac_m, dhvani_buffer_from_interleaved(ac_v, 1, 48000)), 0,
   "2^25 + 1 frames to 8 channels: 0");
-assert_eq(dhvani_routing_apply(dhvani_routing_new(1, 0x4000000000000000), dhvani_buffer_silence(1, 4, 48000)), 0,
+var ac_h = dhvani_routing_new(1, 1);   # new() refuses such a count since 2.11.7
+DhRoutingMatrix_set_outputs(ac_h, 0x4000000000000000);
+assert_eq(dhvani_routing_apply(ac_h, dhvani_buffer_silence(1, 4, 48000)), 0,
   "4 frames to 2^62 channels, a product that wraps to 0: 0");
 var ac_b = dhvani_buffer_silence(1, 4000, 48000);
 var ac_al = arena_allocator(8192);
@@ -161,6 +163,32 @@ assert_eq(dhvani_routing_set_gain(ng, 1, 0, DH_NEG_INF), 0, "-Inf refused");
 assert(dhvani_routing_gain(ng, 0, 0) == 1.0 && dhvani_routing_gain(ng, 0, 1) == 0, "the crosspoints keep their gains");
 assert_eq(dhvani_routing_gain(ng, 1, 0), 0, "all three");
 assert_eq(dhvani_routing_set_gain(ng, 0, 1, f64_neg(0.5)), 1, "a finite one is taken");
+
+# ---- sizes_2_11_7 ----
+# Any size was taken; past the vec cap, or when the product wrapped, the first gain ended the
+# process.
+test_group("sizes_2_11_7");
+assert_eq(dhvani_routing_new(0 - 1, 2), 0, "new(-1, 2) -> 0");
+assert_eq(dhvani_routing_new(2, 0 - 1), 0, "new(2, -1) -> 0");
+assert_eq(dhvani_routing_new(1 << 32, 1 << 32), 0, "new(2^32, 2^32) -> 0");
+assert_eq(dhvani_routing_new(DH_MAX_CHANNELS + 1, 1), 0, "1,025 inputs -> 0");
+assert_eq(dhvani_routing_new(1, DH_MAX_CHANNELS + 1), 0, "1,025 outputs -> 0");
+assert_eq(dhvani_routing_identity(16385), 0, "identity(16385) -> 0");
+assert_eq(dhvani_routing_gain(dhvani_routing_identity(DH_MAX_CHANNELS), 1023, 1023), 1.0, "identity(1024) is whole");
+var sz_e = dhvani_buffer_silence(0, 1 << 28, 48000);
+var sz_o = dhvani_routing_apply(dhvani_routing_new(0, 1), sz_e);
+assert_eq(dhvani_buffer_frames(sz_o), 0, "no inputs: no frames, whatever the header claims");
+
+# ---- refused_gains_2_11_7 ----
+test_group("refused_gains_2_11_7");
+assert_eq(dhvani_routing_new(0 - 1, 0 - 1), 0, "new(-1, -1) -> 0, though they multiply to 1");
+var rfg_al = arena_allocator(4096);
+alloc_push(rfg_al);
+var rfg_n = dhvani_routing_new(64, 64);
+var rfg_i = dhvani_routing_identity(64);
+alloc_pop();
+assert_eq(rfg_n, 0, "64 x 64 in 4 KB: no gains, no matrix");
+assert_eq(rfg_i, 0, "nor an identity");
 
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

@@ -57,6 +57,7 @@ fn dhvani_pan_process(self, buf) {
     var gl = DhStereoPanner_gain_l(self);
     var gr = DhStereoPanner_gain_r(self);
     frames = dh_imin(frames, vec_len(samples) / ch);
+    if (frames < 1) { return 0; }   # a negative count x a huge channel count wraps past 0 (2.11.7)
     var p = dh_vec_data(samples);
     var end = p + frames * ch * 8;
     var stride = ch * 8;

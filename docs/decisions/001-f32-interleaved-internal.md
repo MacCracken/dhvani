@@ -8,7 +8,7 @@
 The Cyrius port widened the internal sample format from **f32 to f64**. The
 hisab/ganita math the port builds on is f64-only, so the widening was forced —
 and it improves precision. `AudioBuffer.samples` is now a `vec` of f64 (was
-`Vec<f32>`), and the scalar DSP/conversion kernels (`src/simd.cyr`) operate on
+`Vec<f32>`), and the DSP/conversion kernels (`src/simd.cyr`) operate on
 f64 samples throughout (`f64_add`/`f64_mul`/… over the 8-byte slots). The
 **interleaved** layout decision below is unchanged — buffers remain one
 contiguous interleaved allocation, with planar conversion at boundaries. The

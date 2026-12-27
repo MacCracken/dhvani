@@ -183,5 +183,25 @@ DhAudioBuffer_set_frames(ra_h, 418293516410648);
 assert_eq(dhvani_buffer_resample_linear(ra_h, 44100), 0,
   "a count whose product with the rate wraps to one frame of output -> 0");
 
+# ---- shapes_2_11_7 ----
+test_group("shapes_2_11_7");
+assert_eq(dhvani_buffer_silence(2, 4, 0 - 48000), 0, "silence: a negative rate -> 0");
+assert_eq(dhvani_buffer_silence(2, 4, 44100.0), 0, "a rate past the maximum -> 0");
+assert(dhvani_buffer_silence(2, 4, 0) != 0, "a rate of 0 is taken, as before");
+assert_eq(dhvani_buffer_silence(DH_MAX_CHANNELS + 1, 0, 48000), 0, "1,025 channels -> 0");
+assert_eq(dhvani_buffer_silence(1 << 40, 0, 48000), 0, "2^40 channels of no frames -> 0 (a valid header before)");
+assert(dhvani_buffer_silence(DH_MAX_CHANNELS, 1, 48000) != 0, "1,024 are taken");
+assert_eq(dhvani_buffer_from_interleaved(vec_new(), DH_MAX_CHANNELS + 1, 48000), 0, "from_interleaved: 1,025 -> 0");
+assert(dhvani_buffer_from_interleaved(vec_new(), DH_MAX_CHANNELS, 48000) != 0, "1,024 taken");
+assert_eq(dhvani_pool_new(3, 2, 64, 0 - 1), 0, "a pool of buffers silence refuses -> 0");
+var sh_b = dhvani_buffer_silence(1, 10, 44100);
+DhAudioBuffer_set_frames(sh_b, 100);
+assert_eq(dhvani_buffer_resample_linear(sh_b, 48000), 0, "resample_linear: frames past the storage -> 0, as resample_sinc");
+DhAudioBuffer_set_frames(sh_b, 10);
+DhAudioBuffer_set_sample_rate(sh_b, 1000000);
+assert_eq(dhvani_buffer_resample_linear(sh_b, 48000), 0, "a source rate of 1 MHz -> 0");
+DhAudioBuffer_set_sample_rate(sh_b, 44100);
+assert_eq(dhvani_buffer_frames(dhvani_buffer_resample_linear(sh_b, 48000)), 11, "a sound one is resampled");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

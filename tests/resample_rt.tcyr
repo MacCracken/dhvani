@@ -704,5 +704,9 @@ DhResampler_set_in_total(of3_m, 6005000000000);
 if (dhvani_resampler_output_frames(of3_m, 512) != DHVANI_ERR_DSP) { of3_ok = 0; }
 assert_eq(of3_ok, 1, "768 kHz: up to the limit the count, one frame past it refused; min-phase at its half limit too");
 
+# ---- channel_limit_2_11_7 ----
+test_group("channel_limit_2_11_7");
+assert_eq(dhvani_resampler_new(48000, 44100, DH_MAX_CHANNELS + 1, 1, 64), 0, "1,025 channels -> 0");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

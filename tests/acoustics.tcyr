@@ -413,5 +413,10 @@ var fbs_n = dhvani_buffer_from_interleaved(const_vec(512, 0.25), 2, 44100);
 assert_eq(dhvani_acoustics_process_fdn(fdnA, fbs_n, DH_NAN), DHVANI_ERR_INVALID_PARAMETER, "a NaN mix is refused");
 assert_eq(vec_get(dhvani_buffer_samples(fbs_n), 511), 0.25, "the buffer untouched");
 
+# ---- fdn_no_channels_2_11_7 ----
+test_group("fdn_no_channels_2_11_7");
+assert_eq(dhvani_acoustics_process_fdn(fdnA, dhvani_buffer_silence(0, 1 << 40, 44100), 0.3), 0,
+  "no channels, 2^40 frames claimed: a no-op (12 days before)");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

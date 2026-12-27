@@ -786,7 +786,8 @@ fn dh_smf_slot_ok(s, t, tick) {
 }
 
 # add_channel(t, tick, status, d1, d2) -- a channel message (status 0x80 .. 0xEF, data
-# 0 .. 127; d2 is ignored for program change / channel pressure). DH_SMF_OK or DH_SMF_ERR_ARG.
+# 0 .. 127; d2 is ignored for program change / channel pressure). DH_SMF_OK, DH_SMF_ERR_ARG,
+# or DH_SMF_ERR_LIMIT at DH_SMF_MAX_EVENTS events, as the three adders below.
 fn dhvani_smf_add_channel(s, t, tick, status, d1, d2) {
     var rc = dh_smf_slot_ok(s, t, tick);
     if (rc != DH_SMF_OK) { return rc; }
@@ -805,7 +806,7 @@ fn dhvani_smf_add_channel(s, t, tick, status, d1, d2) {
 # add_meta(t, tick, type, p, n) -- a meta event (type 0 .. 127) with n payload bytes from p,
 # checked as the reader checks them, except that a known type must have exactly its defined
 # length (the reader also takes a longer one: SMF 1.0 tells writers to add nothing).
-# DH_SMF_OK, DH_SMF_ERR_ARG or DH_SMF_ERR_META.
+# DH_SMF_OK, DH_SMF_ERR_ARG, DH_SMF_ERR_LIMIT or DH_SMF_ERR_META.
 fn dhvani_smf_add_meta(s, t, tick, type, p, n) {
     var rc = dh_smf_slot_ok(s, t, tick);
     if (rc != DH_SMF_OK) { return rc; }
@@ -821,18 +822,19 @@ fn dhvani_smf_add_meta(s, t, tick, type, p, n) {
 }
 
 # add_tempo(t, tick, us_per_quarter) -- a tempo meta (1 .. 0xFFFFFF us per quarter note).
+# DH_SMF_OK, DH_SMF_ERR_ARG or DH_SMF_ERR_LIMIT.
 fn dhvani_smf_add_tempo(s, t, tick, us_per_quarter) {
     if (us_per_quarter < 1) { return DH_SMF_ERR_ARG; }
     if (us_per_quarter > 0xFFFFFF) { return DH_SMF_ERR_ARG; }
-    var b = alloc(3);
-    store8(b, (us_per_quarter >> 16) & 0xFF);
-    store8(b + 1, (us_per_quarter >> 8) & 0xFF);
-    store8(b + 2, us_per_quarter & 0xFF);
-    return dhvani_smf_add_meta(s, t, tick, 0x51, b, 3);
+    var b[8];   # add_meta copies it
+    store8(&b, (us_per_quarter >> 16) & 0xFF);
+    store8(&b + 1, (us_per_quarter >> 8) & 0xFF);
+    store8(&b + 2, us_per_quarter & 0xFF);
+    return dhvani_smf_add_meta(s, t, tick, 0x51, &b, 3);
 }
 
 # add_sysex(t, tick, p, n) -- an F0 sysex event carrying the n bytes at p (by the spec they
-# end with F7). DH_SMF_OK or DH_SMF_ERR_ARG.
+# end with F7). DH_SMF_OK, DH_SMF_ERR_ARG or DH_SMF_ERR_LIMIT.
 fn dhvani_smf_add_sysex(s, t, tick, p, n) {
     var rc = dh_smf_slot_ok(s, t, tick);
     if (rc != DH_SMF_OK) { return rc; }

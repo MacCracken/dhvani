@@ -577,5 +577,44 @@ while (sw3_x <= 30) {
 }
 assert_eq(sw3_bad, 0, "t from 0.444 to 0.5 - 3e-8, 78 designs: each finite, in (0, 1), a dB down");
 
+# ---- refused_plans_2_11_7 ----
+# A plan in an arena of `bytes`: 0, or every stage of the whole plan with its design.
+fn rfp_ok(bytes, src, dst, whole) {
+    var al = arena_allocator(bytes);
+    alloc_push(al);
+    var p = dh_rsm_plan(src, dst, DH_RESAMPLE_DRAFT);
+    alloc_pop();
+    if (p == 0) { return 1; }
+    if (vec_len(p) != whole) { return 0; }
+    var i = 0;
+    while (i < whole) {
+        var s = vec_get(p, i);
+        if (s == 0) { return 0; }
+        if (DhRsmSpec_kind(s) == DH_RSM_FRAC) {
+            if (DhRsmSpec_tab(s) == 0) { return 0; }
+        } else {
+            if (DhRsmSpec_taps(s) == 0) { return 0; }
+        }
+        i = i + 1;
+    }
+    return 2;
+}
+fn rfp_sweep(src, dst, top) {
+    var whole = vec_len(dh_rsm_plan(src, dst, DH_RESAMPLE_DRAFT));
+    var seen = 0;
+    var bytes = 64;
+    while (bytes < top) {
+        var r = rfp_ok(bytes, src, dst, whole);
+        if (r == 0) { return 0 - bytes; }
+        seen = seen | r;
+        bytes = bytes + 16;
+    }
+    return seen;
+}
+test_group("refused_plans_2_11_7");
+assert_eq(rfp_sweep(96000, 24000, 4096), 3, "two halvings: refused, or whole, at every arena size, and both occur");
+assert_eq(rfp_sweep(24000, 96000, 4096), 3, "two doublings");
+assert_eq(rfp_sweep(48000, 32000, 8192), 3, "a fractional stage");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

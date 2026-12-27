@@ -298,5 +298,20 @@ assert_eq(vec_len(dhvani_buffer_samples(cap_o)), 24000, "of two samples a frame"
 assert_eq(vec_get(dhvani_buffer_samples(cap_o), 23999), vec_get(cap_v, 11999), "to the last one");
 assert_eq(vec_len(dhvani_convert_f32_to_i24_packed(vec_new())), 0, "an empty input is still an empty vec, not 0");
 
+# ---- claimed_channels_2_11_7 ----
+test_group("claimed_channels_2_11_7");
+var clc = dhvani_buffer_silence(1, 0, 48000);
+DhAudioBuffer_set_channels(clc, 1 << 40);
+assert_eq(dhvani_convert_interleaved_to_planar(clc), 0, "a header of 2^40 channels -> 0 (it ran out of memory)");
+var clc_p = vec_new();
+var clc_i = 0;
+while (clc_i <= DH_MAX_CHANNELS) { vec_push(clc_p, dh_vec_zeros(4)); clc_i = clc_i + 1; }
+var clc_u = alloc_used();
+assert_eq(dhvani_convert_planar_to_interleaved(clc_p, 48000), 0, "1,025 planes -> 0");
+vec_truncate(clc_p, 2);
+assert_eq(dhvani_convert_planar_to_interleaved(clc_p, 0), 0, "a rate of 0 -> 0");
+assert_eq(alloc_used() - clc_u, 0, "before anything is allocated");
+assert(dhvani_convert_planar_to_interleaved(clc_p, 48000) != 0, "two planes are taken");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

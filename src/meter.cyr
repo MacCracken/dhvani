@@ -77,6 +77,7 @@ struct DhPeakMeter { left; right; }
 #must_use
 fn dhvani_meter_peak_new() {
     var self = alloc(sizeof(DhPeakMeter));
+    if (self == 0) { return 0; }
     DhPeakMeter_set_left(self, 0);   # +0.0
     DhPeakMeter_set_right(self, 0);  # +0.0
     return self;
@@ -119,13 +120,24 @@ fn dhvani_meter_peak_load_into(self, out) {
 #derive(accessors)
 struct DhMeterBank { slots; active; }
 
-# new(capacity) -- pre-allocate `capacity` zeroed meters, all active.
+# new(capacity) -- pre-allocate `capacity` zeroed meters, all active: 24 bytes a slot. A
+# capacity under 1 gives an empty bank, and one that memory (or a vec) does not hold gives 0
+# (2.11.7: it crashed).
 #must_use
 fn dhvani_meter_bank_new(capacity) {
-    var slots = vec_new();
+    var n = capacity;
+    if (n < 0) { n = 0; }
+    var slots = vec_with_capacity(n);
+    if (slots == 0) { return 0; }
     var i = 0;
-    while (i < capacity) { vec_push(slots, dhvani_meter_peak_new()); i = i + 1; }
+    while (i < n) {
+        var m = dhvani_meter_peak_new();
+        if (m == 0) { return 0; }
+        vec_push(slots, m);
+        i = i + 1;
+    }
     var self = alloc(sizeof(DhMeterBank));
+    if (self == 0) { return 0; }
     DhMeterBank_set_slots(self, slots);
     DhMeterBank_set_active(self, vec_len(slots));
     return self;
@@ -268,8 +280,8 @@ struct DhLevelMeter {
 #must_use
 fn dhvani_meter_level_new(channels, sample_rate) {
     if (channels < 0) { return 0; }
-    if (sample_rate <= 0) { return 0; }
-    if (sample_rate > DH_MAX_SAMPLE_RATE) { return 0; }
+    if (channels > DH_MAX_CHANNELS) { return 0; }
+    if (dh_rate_ok(sample_rate) == 0) { return 0; }
     var buf_len = f64_to(f64_trunc(f64_mul(f64_from(sample_rate), DH_METER_LUFS_BLOCK_DURATION)));
     if (buf_len < 1) { return 0; }
     var self = alloc(sizeof(DhLevelMeter));
@@ -314,11 +326,9 @@ fn dhvani_meter_level_process(self, buf) {
     if (channels < active_channels) { active_channels = channels; }
     if (active_channels < 0) { active_channels = 0; }
     var samples = DhAudioBuffer_samples(buf);
-    # never walk past the storage of an inconsistent buffer
-    if (buf_channels > 0) {
-        var avail = vec_len(samples) / buf_channels;
-        if (frames > avail) { frames = avail; }
-    }
+    # never walk past the storage of an inconsistent buffer; one of no channels has no
+    # frames (2.11.7: the loop ran for as many as the header claimed)
+    if (buf_channels > 0) { frames = dh_imin(frames, vec_len(samples) / buf_channels); } else { frames = 0; }
     if (frames < 0) { frames = 0; }
     var peak = DhLevelMeter_peak(self);
     var rms = DhLevelMeter_rms(self);

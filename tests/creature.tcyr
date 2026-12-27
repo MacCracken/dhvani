@@ -73,5 +73,13 @@ lvoice = crvoice_with_breathiness(lvoice, 0.2);
 var lbuf = dhvani_creature_render_vocalization(lvoice, PRANI_VOC_ROAR, 44100, 0.5);
 assert(f64_gt(dhvani_buffer_rms(lbuf), 0), "lion rms > 0");
 
+# ---- rate_first_2_11_7 ----
+test_group("rate_first_2_11_7");
+var rtf_u = alloc_used();
+assert_eq(dhvani_creature_render_vocalization(wvoice, PRANI_VOC_HOWL, 0, 0.5), 0, "at 0 Hz -> 0");
+assert_eq(dhvani_creature_render_vocalization(wvoice, PRANI_VOC_HOWL, 44100.0, 0.5), 0, "at 44100.0 -> 0");
+assert_eq(dhvani_creature_render_vocalization_with_intent(wvoice, PRANI_VOC_HOWL, PRANI_INTENT_THREAT, 44100.0, 0.5), 0, "with an intent -> 0");
+assert_eq(alloc_used() - rtf_u, 0, "nothing rendered");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

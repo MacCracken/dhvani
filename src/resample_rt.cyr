@@ -465,8 +465,8 @@ fn dh_rsr_iir_stage(st, sp, cap, ch) {
 }
 
 # resampler_new(src_rate, target_rate, channels, quality, max_block) -- a streaming
-# resampler from src_rate to target_rate (each 1 .. DH_MAX_SAMPLE_RATE) for channels >= 1,
-# at a DH_RESAMPLE_* quality (an unknown code is GOOD, as in dhvani_resample_multistage),
+# resampler from src_rate to target_rate (each 1 .. DH_MAX_SAMPLE_RATE) for channels 1 ..
+# DH_MAX_CHANNELS, at a DH_RESAMPLE_* quality (an unknown code is GOOD, as in dhvani_resample_multistage),
 # for blocks of up to max_block frames (1 .. DH_RSR_MAX_BLOCK). A push of max_block frames
 # is taken whole once the output has been pulled. A larger one is taken as far as the
 # FIFOs hold it (the output's holds about two blocks' output plus the lookahead's), the
@@ -497,7 +497,7 @@ fn dh_rsr_build(src_rate, target_rate, channels, quality, max_block, mp) {
     if (target_rate < 1) { return 0; }
     if (src_rate > DH_MAX_SAMPLE_RATE) { return 0; }
     if (target_rate > DH_MAX_SAMPLE_RATE) { return 0; }
-    if (channels < 1) { return 0; }
+    if (channels < 1 || channels > DH_MAX_CHANNELS) { return 0; }
     if (max_block < 1) { return 0; }
     if (max_block > DH_RSR_MAX_BLOCK) { return 0; }
     var plan = 0;

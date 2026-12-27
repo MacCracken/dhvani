@@ -102,16 +102,16 @@ fn dhvani_ops_fade_in(buf, fade_frames, curve) {
 }
 
 # fade_out(buf, fade_frames, curve) -- ramp the last `fade_frames` down to
-# silence (in place). Clamped to the buffer length.
+# silence (in place). Clamped to the buffer length, and a header that claims more frames than
+# the vec holds to the vec's, whose end is then faded, as fade_in does (2.11.7: it returned
+# without fading).
 fn dhvani_ops_fade_out(buf, fade_frames, curve) {
-    var frames = DhAudioBuffer_frames(buf);
-    var ff = fade_frames;
-    if (ff > frames) { ff = frames; }
     var ch = DhAudioBuffer_channels(buf);
     var samples = DhAudioBuffer_samples(buf);
     if (ch < 1) { return 0; }
-    # a header that claims more frames than the vec holds must not be walked past
-    if (frames > vec_len(samples) / ch) { return 0; }
+    var frames = dh_imin(DhAudioBuffer_frames(buf), vec_len(samples) / ch);
+    var ff = fade_frames;
+    if (ff > frames) { ff = frames; }
     var start = frames - ff;
     var frame = 0;
     while (frame < ff) {

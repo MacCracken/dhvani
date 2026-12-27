@@ -41,9 +41,11 @@ struct DhSvfState { ic1eq; ic2eq; }
 #derive(accessors)
 struct DhSvfFilter { mode; freq_hz; q; gain_db; sample_rate; states; bypassed; mix; g; k; a1; a2; a3; a; thru; live; }
 
-# new(mode, freq_hz, q, gain_db, sample_rate, channels).
+# new(mode, freq_hz, q, gain_db, sample_rate, channels). 0 for a rate past
+# DH_MAX_SAMPLE_RATE or more channels than DH_MAX_CHANNELS (2.11.7).
 #must_use
 fn dhvani_svf_new(mode, freq_hz, q, gain_db, sample_rate, channels) {
+    if (sample_rate > DH_MAX_SAMPLE_RATE || channels > DH_MAX_CHANNELS) { return 0; }
     var self = alloc(sizeof(DhSvfFilter));
     DhSvfFilter_set_mode(self, mode);
     DhSvfFilter_set_freq_hz(self, freq_hz);
@@ -305,8 +307,10 @@ fn dhvani_svf_set_gain_db(self, gain_db) {
     return 0;
 }
 # set_sample_rate(sample_rate) -- Hz; recomputes the coefficients (a rate under 3 makes
-# the filter a pass-through, see the header).
+# the filter a pass-through, see the header). DHVANI_ERR_INVALID_SAMPLE_RATE, nothing
+# changed, past DH_MAX_SAMPLE_RATE (2.11.7).
 fn dhvani_svf_set_sample_rate(self, sample_rate) {
+    if (sample_rate > DH_MAX_SAMPLE_RATE) { return DHVANI_ERR_INVALID_SAMPLE_RATE; }
     DhSvfFilter_set_sample_rate(self, sample_rate);
     dhvani_svf_update_coeffs(self);
     return 0;

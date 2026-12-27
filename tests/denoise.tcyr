@@ -563,5 +563,9 @@ var cnf_o = run_blocks(dhvani_denoiser_new(1, 48000, 1024), cnf_z, 1, 512);
 assert_flt(db_rms(rms_range(cnf_o, 84000, 96000), rms_range(cnf_z, 84000, 96000)), f64_neg(18.0),
   "noise after digital silence is still learned: 1.5 s on, it is down by the reduction");
 
+# ---- channel_limit_2_11_7 ----
+test_group("channel_limit_2_11_7");
+assert_eq(dhvani_denoiser_new(DH_MAX_CHANNELS + 1, 48000, 128), 0, "1,025 channels -> 0");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

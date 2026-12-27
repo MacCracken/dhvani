@@ -118,7 +118,13 @@ while (li < ln) {
 var lbuf = dhvani_buffer_from_interleaved(lsamps, 2, lsr);
 assert(lbuf != 0, "buffer built");
 
-var lhp = dhvani_biquad_new(DH_BQ_HIGHPASS, 0, 80.0, 0.707, f64_from(lsr), 2);
+# the rate as an integer (2.11.7: it was passed as an f64, and the filter did nothing)
+var lhp = dhvani_biquad_new(DH_BQ_HIGHPASS, 0, 80.0, 0.707, lsr, 2);
+var lhp_dc = dhvani_biquad_new(DH_BQ_HIGHPASS, 0, 80.0, 0.707, lsr, 1);
+var lhp_i = 0;
+var lhp_y = 1.0;
+while (lhp_i < 4410) { lhp_y = dhvani_biquad_process_sample(lhp_dc, 1.0, 0); lhp_i = lhp_i + 1; }
+assert(f64_lt(f64_abs(lhp_y), 0.001), "the high-pass takes out DC");
 dhvani_biquad_process(lhp, lbuf);
 
 var lcparams = dhvani_compparams_new(f64_neg(12.0), 4.0, 10.0, 100.0, 0, 0, 1.0);

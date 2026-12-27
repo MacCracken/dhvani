@@ -70,11 +70,13 @@ fn dhvani_deesserparams_validate(p) {
 }
 
 # ---- DeEsser ----
-# new(params, sample_rate, channels) -- handle, or 0 if params invalid. The params
+# new(params, sample_rate, channels) -- handle, or 0 if params invalid, for a rate past
+# DH_MAX_SAMPLE_RATE, or for more channels than DH_MAX_CHANNELS (2.11.7). The params
 # are copied; the caller keeps ownership of its handle.
 #must_use
 fn dhvani_deesser_new(params, sample_rate, channels) {
     if (dhvani_is_err(dhvani_deesserparams_validate(params)) == 1) { return 0; }
+    if (sample_rate > DH_MAX_SAMPLE_RATE || channels > DH_MAX_CHANNELS) { return 0; }
     var self = alloc(sizeof(DhDeEsser));
     var detector = dhvani_biquad_new(DH_BQ_BANDPASS, 0,
       DhDeEsserParams_freq_hz(params),
@@ -125,6 +127,7 @@ fn dhvani_deesser_process(self, buf) {
     var total = vec_len(samples);
     # never walk past the storage, whatever `frames` claims
     var frames = dh_imin(DhAudioBuffer_frames(buf), total / ch);
+    if (frames < 1) { return 0; }
     var params = DhDeEsser_params(self);
 
     # Reuse the sidechain vec: exactly `total` samples, as the oracle's resize(len).
@@ -196,7 +199,9 @@ fn dh_deesser_refresh_detector(self) {
 }
 
 # set_sample_rate -- rebuild the detector filter for the new rate (in place).
+# DHVANI_ERR_INVALID_SAMPLE_RATE, nothing changed, past DH_MAX_SAMPLE_RATE (2.11.7).
 fn dhvani_deesser_set_sample_rate(self, sample_rate) {
+    if (sample_rate > DH_MAX_SAMPLE_RATE) { return DHVANI_ERR_INVALID_SAMPLE_RATE; }
     DhDeEsser_set_sample_rate(self, sample_rate);
     dh_deesser_refresh_detector(self);
     return 0;

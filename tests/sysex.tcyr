@@ -875,9 +875,11 @@ assert_eq(s95_s8(s95_o, 2, 14, 0), DH_SYSEX_ERR_OVERFLOW, "26 bytes overflow");
 assert_eq(s95_s8(s95_o, 3, 15, 0), DH_SYSEX_ERR_ABORTED, "the sender aborts it");
 assert_eq(dhvani_ump_sysex_dropped(s95_o), 1, "counted once");
 assert_eq(s95_s8(s95_o, 1, 14, 0), DH_SYSEX_NONE, "the slot is free again");
-# ump_mds_packets agrees with the encoder's refusal past 65535 chunks
-assert_eq(dhvani_ump_mds_packets(65535 * 57316), 65535 + (65535 * 57316 + 13) / 14, "65535 full chunks");
-assert_eq(dhvani_ump_mds_packets(65535 * 57316 + 1), 0 - 1, "one byte more: -1, as the encoder refuses");
+# ump_mds_packets agrees with the encoder's refusal, past 65535 chunks and since 2.11.7 past
+# the 2^26 packets whose words fill a vec (the encoder ended the process there)
+assert_eq(dhvani_ump_mds_packets(65535 * 57316 + 1), 0 - 1, "past 65535 chunks: -1, as the encoder refuses");
+assert_eq(dhvani_ump_mds_packets(939294650), 67108864, "939,294,650 bytes: 2^26 packets, a full vec of words");
+assert_eq(dhvani_ump_mds_packets(939294651), 0 - 1, "one byte more: -1");
 assert_eq(dhvani_ump_mds_packets(0x7FFFFFFFFFFFFFFF), 0 - 1, "INT64_MAX: -1, no overflow");
 
 # UMP 7.7.1: another UMP on a SysEx7 message's group ends it
@@ -939,6 +941,48 @@ dhvani_ump_sysex_rx_words(s95_two, s95_7b, 0);
 assert_eq(dhvani_ump_sysex_rx_other(s95_two, 0x23903C40), DH_SYSEX_ERR_ABORTED, "a note on group 3 ends its SysEx7");
 assert_eq(dhvani_ump_sysex_rx_other(s95_two, 0x25903C40), DH_SYSEX_ERR_ABORTED, "one on group 5 ends that one");
 assert_eq(dhvani_ump_sysex_rx_other(s95_two, 0x23903C40), DH_SYSEX_NONE, "group 3 has none left");
+
+# ---- a_malformed_packet_ends_its_message_2_11_7 ----
+# It was refused, and the message it belonged to stayed open: the next end reported it done
+# with the packet's bytes missing.
+test_group("a_malformed_packet_ends_its_message_2_11_7");
+var mpe_r = dhvani_ump_sysex_rx_new(256, 4);
+fn mpe_7(r, w0, w1) { return dhvani_ump_sysex_rx_packet(r, w0, w1, 0, 0); }
+assert_eq(mpe_7(mpe_r, 0x30160102, 0x03040506), DH_SYSEX_NONE, "SysEx7: a start");
+assert_eq(mpe_7(mpe_r, 0x30268008, 0x090A0B0C), DH_SYSEX_ERR_PACKET, "a continue with a data byte of 0x80");
+assert_eq(mpe_7(mpe_r, 0x30310D00, 0), DH_SYSEX_ERR_SEQUENCE, "the end has nothing to end (DONE, 7 bytes of 13, before)");
+assert_eq(dhvani_ump_sysex_dropped(mpe_r), 1, "the message is counted as dropped");
+mpe_7(mpe_r, 0x30160102, 0x03040506);
+assert_eq(mpe_7(mpe_r, 0x30270102, 0x03040506), DH_SYSEX_ERR_PACKET, "a byte count of 7");
+assert_eq(mpe_7(mpe_r, 0x30310D00, 0), DH_SYSEX_ERR_SEQUENCE, "ends it too");
+mpe_7(mpe_r, 0x30160102, 0x03040506);
+assert_eq(mpe_7(mpe_r, 0x30560102, 0x03040506), DH_SYSEX_ERR_PACKET, "a reserved status");
+assert_eq(mpe_7(mpe_r, 0x30310D00, 0), DH_SYSEX_ERR_SEQUENCE, "and that");
+assert_eq(dhvani_ump_sysex_dropped(mpe_r), 3, "three dropped");
+mpe_7(mpe_r, 0x31160102, 0x03040506);
+assert_eq(mpe_7(mpe_r, 0x30268008, 0x090A0B0C), DH_SYSEX_ERR_PACKET, "one on group 0");
+assert_eq(mpe_7(mpe_r, 0x31310D00, 0), DH_SYSEX_DONE, "leaves group 1's message alone");
+var mpe_8 = dhvani_ump_sysex_rx_new(256, 4);
+assert_eq(dhvani_ump_sysex_rx_packet(mpe_8, 0x501E0901, 0x02030405, 0x06070809, 0x0A0B0C0D), DH_SYSEX_NONE, "SysEx8: a start on stream 9");
+assert_eq(dhvani_ump_sysex_rx_packet(mpe_8, 0x501E0801, 0x02030405, 0x06070809, 0x0A0B0C0D), DH_SYSEX_NONE, "and one on stream 8");
+assert_eq(dhvani_ump_sysex_rx_packet(mpe_8, 0x50200900, 0, 0, 0), DH_SYSEX_ERR_PACKET, "a continue of 0 bytes on 9");
+assert_eq(dhvani_ump_sysex_rx_packet(mpe_8, 0x5032091B, 0, 0, 0), DH_SYSEX_ERR_SEQUENCE, "ends 9's");
+assert_eq(dhvani_ump_sysex_rx_packet(mpe_8, 0x5032081B, 0, 0, 0), DH_SYSEX_DONE, "and not 8's");
+assert_eq(dhvani_ump_sysex_dropped(mpe_8), 1, "one dropped");
+
+# ---- packet_counts_2_11_7 ----
+test_group("packet_counts_2_11_7");
+assert_eq(dhvani_ump_sysex7_packets(0 - 1), 0 - 1, "sysex7_packets(-1) is -1, as the encoder refuses (1 before)");
+assert_eq(dhvani_ump_sysex8_packets(0 - 1), 0 - 1, "sysex8_packets: the same");
+assert_eq(dhvani_ump_sysex7_packets(VEC_CAP_MAX / 2 * 6), VEC_CAP_MAX / 2, "805,306,368 bytes: a full vec of words");
+assert_eq(dhvani_ump_sysex7_packets(VEC_CAP_MAX / 2 * 6 + 1), 0 - 1, "one more: -1");
+assert_eq(dhvani_ump_sysex8_packets(VEC_CAP_MAX / 4 * 13), VEC_CAP_MAX / 4, "872,415,232 bytes of SysEx8");
+assert_eq(dhvani_ump_sysex8_packets(0x7FFFFFFFFFFFFFFF), 0 - 1, "2^63 - 1: -1, no overflow");
+var pkc_o = vec_new();
+assert_eq(dhvani_ump_sysex7_encode_into(0, 0, VEC_CAP_MAX / 2 * 6 + 1, pkc_o), DH_SYSEX_ERR_ARG, "sysex7_encode_into refuses it unread (it ended the process)");
+assert_eq(dhvani_ump_sysex8_encode_into(0, 0, 0, VEC_CAP_MAX / 4 * 13 + 1, pkc_o), DH_SYSEX_ERR_ARG, "sysex8_encode_into");
+assert_eq(dhvani_ump_mds_encode_into(0, 0, 0, 0, 0, 0, 8, 940000000, pkc_o), DH_SYSEX_ERR_ARG, "mds_encode_into, 940 MB");
+assert_eq(vec_len(pkc_o), 0, "nothing written");
 
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

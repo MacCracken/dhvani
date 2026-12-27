@@ -33,8 +33,12 @@ address: the length checks below are the bounds checks. Security-relevant areas 
 
 ## Security Practices
 
-- Property tests feed random input to the engine (`tests/proptest.tcyr`), and each fault that
-  is repaired gets a regression test
+- Property tests drive each invariant with fixed representative inputs (`tests/proptest.tcyr`);
+  the Standard MIDI File and SysEx suites add seeded random input, damaged files included. Each
+  fault that is repaired gets a regression test
+- A seeded fuzz harness (`tests/dhvani.fcyr`, `cyrius fuzz`) gives the parsers malformed bytes, the
+  processors samples and settings from the edges of f64, and the buffer functions headers that
+  claim more than they hold
 - Dependencies are pinned by tag and hash-locked in `cyrius.lock`; `lib/` is committed, so an
   upgrade shows as a diff
 - A bad argument returns an error code, 0 or NaN; no public function is meant to end the

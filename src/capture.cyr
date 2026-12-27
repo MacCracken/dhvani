@@ -165,14 +165,15 @@ fn dhvani_capture_output_config_has_device(o) {
 # Rust's fields are u32 / Option<u32>, so a negative value was unrepresentable
 # there; here every one is an i64 and is checked. 0 = "use device default" stays
 # valid for sample_rate / channels, and buffer_frames 0 is accepted as before. A
-# nonzero sample rate must be <= DH_MAX_SAMPLE_RATE; device_id must be >= 0 (Some)
+# nonzero sample rate must be <= DH_MAX_SAMPLE_RATE and a channel count <= DH_MAX_CHANNELS
+# (2.11.7); device_id must be >= 0 (Some)
 # or exactly DH_CAPTURE_NO_DEVICE (None). Returns a shared DHVANI_ERR_* code,
 # DHVANI_ERR_NONE on success (DHVANI_ERR_INVALID_PARAMETER for a null config).
 #must_use
 fn dh_capture_fields_validate(sr, channels, buffer_frames, device_id) {
     if (sr < 0) { return DHVANI_ERR_INVALID_SAMPLE_RATE; }
     if (sr > DH_MAX_SAMPLE_RATE) { return DHVANI_ERR_INVALID_SAMPLE_RATE; }
-    if (channels < 0) { return DHVANI_ERR_INVALID_CHANNELS; }
+    if (channels < 0 || channels > DH_MAX_CHANNELS) { return DHVANI_ERR_INVALID_CHANNELS; }
     if (buffer_frames < 0) { return DHVANI_ERR_INVALID_PARAMETER; }
     if (device_id < DH_CAPTURE_NO_DEVICE) { return DHVANI_ERR_INVALID_PARAMETER; }
     return DHVANI_ERR_NONE;

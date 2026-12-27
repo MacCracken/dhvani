@@ -85,7 +85,8 @@ fn dhvani_acoustics_convolve_multiband(buf, multiband, mix) {
 # channels. mix is clamped to [0,1]. Walks the sample storage (no per-sample vec
 # call), in the same order and with the same arithmetic as before -- bit-identical.
 # Alloc-free. 0, or DHVANI_ERR_INVALID_PARAMETER for an fdn <= 0, a null buffer, a NaN mix
-# (2.11.6), or a buffer whose samples do not cover frames * channels.
+# (2.11.6), or a buffer whose samples do not cover frames * channels. A buffer of no channels
+# is a no-op (2.11.7): it ran the network for as many frames as the header claimed.
 # A frame whose mono sum is not finite, or is 2^512 (1e154) or more, feeds the network 0
 # (2.11.6): its feedback matrix spread one NaN to every delay line, and the output was NaN
 # from there to fdn_reset().
@@ -96,15 +97,12 @@ fn dhvani_acoustics_process_fdn(fdn, buf, mix) {
     var m = f64_clamp(mix, 0, 1.0);
     var dry = f64_sub(1.0, m);
     var ch = DhAudioBuffer_channels(buf);
-    var chmax = ch;
-    if (chmax < 1) { chmax = 1; }
+    if (ch < 1) { return DHVANI_ERR_NONE; }
     var frames = DhAudioBuffer_frames(buf);
     var samples = DhAudioBuffer_samples(buf);
-    if (ch > 0) {
-        # by division: a frames field near 2^62 wrapped the product past the check (2.11.5)
-        if (frames > vec_len(samples) / ch) { return DHVANI_ERR_INVALID_PARAMETER; }
-    }
-    var div = f64_from(chmax);
+    # by division: a frames field near 2^62 wrapped the product past the check (2.11.5)
+    if (frames > vec_len(samples) / ch) { return DHVANI_ERR_INVALID_PARAMETER; }
+    var div = f64_from(ch);
     var p = dh_vec_data(samples);
 
     var frame = 0;

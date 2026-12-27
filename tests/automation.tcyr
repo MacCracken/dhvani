@@ -287,5 +287,45 @@ dhvani_auto_clear(ax_rl);
 assert_eq(alloc_used() - ax_ru, 0, "clear allocates nothing");
 assert_eq(dhvani_auto_is_empty(ax_rl), 1, "cleared");
 
+# ---- lane_keeps_a_copy_2_11_7 ----
+test_group("lane_keeps_a_copy_2_11_7");
+var lkc = dhvani_auto_new(0);
+var lkc_p = dhvani_breakpoint_new(0, 0, DH_CURVE_LINEAR, 0);
+dhvani_auto_add(lkc, lkc_p);
+DhBreakpoint_set_frame(lkc_p, 100);
+DhBreakpoint_set_value(lkc_p, 1.0);
+dhvani_auto_add(lkc, lkc_p);
+assert_eq(DhBreakpoint_frame(vec_get(dhvani_auto_breakpoints(lkc), 0)), 0, "one handle moved and added twice: the first stays at 0");
+assert(near(dhvani_auto_value_at(lkc, 50), 0.5, 0.000001), "so frame 50 is halfway (1.0 before)");
+
+# ---- step_at_its_own_frame_2_11_7 ----
+# A Step is an instant jump, and value_at still gave the old value at its frame, one behind
+# render_fast.
+test_group("step_at_its_own_frame_2_11_7");
+var sof = dhvani_auto_new(0.125);
+dhvani_auto_add(sof, dhvani_breakpoint_new(4, 1.0, DH_CURVE_STEP, 0));
+assert_eq(dhvani_auto_value_at(sof, 3), 0.125, "before the first step: the default");
+assert_eq(dhvani_auto_value_at(sof, 4), 1.0, "at it: its value (the default before)");
+dhvani_auto_add(sof, dhvani_breakpoint_new(8, 0.25, DH_CURVE_STEP, 0));
+dhvani_auto_add(sof, dhvani_breakpoint_new(12, 0.75, DH_CURVE_LINEAR, 0));
+dhvani_auto_add(sof, dhvani_breakpoint_new(15, 0.1, DH_CURVE_SMOOTH, 0));
+dhvani_auto_add(sof, dhvani_breakpoint_new(15, 0.9, DH_CURVE_STEP, 0));
+dhvani_auto_add(sof, dhvani_breakpoint_new(20, 0.3, DH_CURVE_EXPONENTIAL, 2.0));
+assert_eq(dhvani_auto_value_at(sof, 7), 1.0, "it holds to the next");
+assert_eq(dhvani_auto_value_at(sof, 8), 0.25, "which jumps at its own frame");
+var sof_a = vec_new();
+var sof_b = vec_new();
+while (vec_len(sof_a) < 30) { vec_push(sof_a, 0); vec_push(sof_b, 0); }
+var sof_ok = 1;
+var sof_s = 0;
+while (sof_s < 24) {
+    dhvani_auto_render(sof, sof_a, sof_s);
+    dhvani_auto_render_fast(sof, sof_b, sof_s);
+    var sof_i = 0;
+    while (sof_i < 30) { if (vec_get(sof_a, sof_i) != vec_get(sof_b, sof_i)) { sof_ok = 0; } sof_i = sof_i + 1; }
+    sof_s = sof_s + 1;
+}
+assert_eq(sof_ok, 1, "render and render_fast agree bit for bit, every curve and start");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

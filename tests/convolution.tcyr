@@ -570,5 +570,32 @@ vec_set(lgs_i3, 3, 0);
 vec_set(lgs_i3, 4, 0);
 assert_eq(vec_bits_equal(lgs_run(lgs_i2, 0.5), lgs_run(lgs_i3, 0.5)), 1, "two in the IR: the output for 0 there");
 
+# ---- empty_buffers_2_11_7 ----
+# The channel state was made for the header's count before the frames were looked at: 2^20
+# channels of none crashed, and a buffer of no channels restarted the stream.
+test_group("empty_buffers_2_11_7");
+var emb = dhvani_conv_with_block_size(cv_ir(500, 3), 256, 0.7, 44100);
+var emb_t = dhvani_conv_with_block_size(cv_ir(500, 3), 256, 0.7, 44100);
+var emb_a = cv_sig(1000, 1, 9);
+var emb_b = cv_sig(1000, 1, 9);
+dhvani_conv_process(emb, emb_a);
+dhvani_conv_process(emb_t, emb_b);
+var emb_e = dhvani_buffer_silence(1, 0, 44100);
+DhAudioBuffer_set_channels(emb_e, 1 << 40);
+var emb_2 = dhvani_buffer_silence(2, 0, 44100);
+var emb_u = alloc_used();
+assert_eq(dhvani_conv_process(emb, emb_e), 0, "2^40 channels, no frames: a no-op");
+DhAudioBuffer_set_channels(emb_e, 0);
+dhvani_conv_process(emb, emb_e);
+dhvani_conv_process(emb, emb_2);
+assert_eq(alloc_used() - emb_u, 0, "nothing allocated");
+emb_a = cv_sig(1000, 1, 10);
+emb_b = cv_sig(1000, 1, 10);
+dhvani_conv_process(emb, emb_a);
+dhvani_conv_process(emb_t, emb_b);
+assert_eq(cv_ndiff(emb_a, emb_b), 0, "nor is the stream restarted by them");
+assert_eq(dhvani_conv_ensure_channels(emb, DH_MAX_CHANNELS + 1), DHVANI_ERR_INVALID_CHANNELS, "ensure_channels(1025) refused");
+assert_eq(DhConvolutionReverb_channels(emb), 1, "nothing changed");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

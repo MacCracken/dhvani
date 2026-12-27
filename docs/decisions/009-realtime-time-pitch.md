@@ -3,7 +3,8 @@
 ## Status
 **Accepted** (2026-12-01, 2.4.1). This is the second item of the 2.4.x "Advanced DSP" line
 (`roadmap.md`). There is no rust-old oracle. The reference is the offline vocoder of
-ADR 008: with fixed settings the stream must reproduce it bit for bit.
+ADR 008: with fixed settings the stream must reproduce it bit for bit. Amended up to 2.11.7
+(the hop below a vocoder ratio of 0.5).
 
 ## Context
 
@@ -39,7 +40,8 @@ calls per tap.
 2. **The same frames as offline, so the same bits.**
    - **Shared code.** The per-frame vocoder (`dh_pv_synth`: FFT, identity phase locking,
      inverse FFT, synthesis window) and the read-back (`dh_pv_read_one`) are factored out
-     of `src/stretch.cyr` and shared.
+     of `src/stretch.cyr` and shared. *`dh_pv_synth` went in 2.10.1: the frame is now
+     `dh_pv_analyze`, `dh_pv_phase_step` and `dh_pv_resynth`, still shared (ADR 008).*
    - **Same frame positions.** Frame m sits at `seg_p0 + (m − seg_m0) · hs / (stretch ·
      pitch)`, rounded. From the stream start that is the offline `m · hs / ratio` to the
      bit.
@@ -57,8 +59,8 @@ calls per tap.
      gave it, and the next output frame keeps its stretched-stream position.
    - Tempo takes effect from the next frame, pitch from the next output frame.
    - Stretch and pitch are each limited to 0.25–4. Their product, the vocoder ratio, is
-     also limited to 0.25–4, so the analysis hop never passes the window and no input
-     goes unanalysed.
+     also limited to 0.25–4, so the analysis hop never passes the window. *That did not
+     mean every sound was heard: see "Amended in 2.11.7".*
 4. **Lookahead, not a start delay.**
    - Output frame 0 lines up with input frame 0, so there is nothing to discard at the
      start. The cost is lookahead: output j needs input up to j / stretch +
@@ -90,6 +92,7 @@ calls per tap.
   - The streaming path does the offline path's arithmetic plus the FIFO copies.
   - The table read-back makes the offline pitch shift several times faster.
 - **Memory per stretcher** (stereo, default window, 512-frame blocks): about 0.5 MB.
+  *0.59 MB at 2.11.4.*
   - The FIFOs are (4N + B) and (4N + 4B + 130) frames, 305 KB.
   - The accumulators, phase rows and vocoder scratch take the rest.
   - The 128 KB kernel table is shared across stretchers.
@@ -97,9 +100,9 @@ calls per tap.
   Each change starts a new segment, so the output length after `finish()` follows the last
   settings: exact for one segment, within the lookahead otherwise.
 - **Still open**, from ADR 008's limits:
-  - transient handling (phase reset at onsets);
-  - cross-channel phase locking for wide stereo;
-  - formant preservation.
+  - transient handling (phase reset at onsets); *done in 2.10.1, see below;*
+  - cross-channel phase locking for wide stereo; *done in 2.10.0;*
+  - formant preservation; *done in 2.10.2.*
 
   They are demand-gated quality items, not part of the 2.4.x line.
 
@@ -526,3 +529,24 @@ only where their tests looked: sparse bursts at stretches 1.25–2, window 2048,
   the rough onset, `process()`'s pull into the fed part, the first frame's bin-centre
   frequencies, the rise width's floor), 1 redundant check removed. The first run left 16;
   eleven were test gaps, closed.
+
+## Amended in 2.11.7 (the review of 2.11.4)
+
+- **Below a vocoder ratio of 0.5 the frames are an eighth of a window apart in the output, not a
+  quarter.** At 0.25× the quarter put them a whole window apart in the input. A Hann window is 0 at
+  its ends, so what lay midway between two frames was all but lost: a burst of 0.8 came out at
+  0.000003 in the worst place and 0.53 in the best. The first text called this "no input goes
+  unanalysed", which was true only of the hop's size.
+- **The hop belongs to the segment** (`dh_str_hop_for`). A setting that crosses 0.5 starts a new
+  position segment, as every setting does, and its frames are `hs` apart from there. The phase
+  step takes the distance to the last frame, which at the crossing is the old hop. The overlap-add
+  divides by the windows that covered each sample, so it needs nothing more. The analysis hop is at
+  most half a window at every setting now.
+- **What it gives,** window 2048 at 0.25×, the worst and the best place for that burst: 0.068 and
+  0.265 with transients off, and 0.58 at the worst with them on (0.012 before). Off, the best is
+  half of what it was, since two frames share the burst.
+- **What it costs:** twice the frames below 0.5, which is 1.86 times the instructions at 0.25× and
+  1.88 at 0.4×. From 0.5 up nothing changes, bit for bit.
+- **A transient is compared with a frame a quarter window back,** not one hop back, so its score
+  reads the same at either hop.
+- Streams still equal the offline calls bit for bit, across the crossing too.

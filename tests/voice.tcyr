@@ -171,5 +171,9 @@ assert_eq(dhvani_voice_apply_per_note_cc(vbn, 74, DH_NAN), DHVANI_ERR_INVALID_PA
 assert_eq(dhvani_voice_brightness(vbn), 0.25, "brightness kept");
 assert_eq(dhvani_voice_apply_per_note_cc(vbn, 1, DH_NAN), 0, "other controllers still ignored");
 
+# ---- negative_count_2_11_7 ----
+test_group("negative_count_2_11_7");
+assert_eq(dhvani_voice_manager_capacity(dhvani_voice_manager_new(0 - 5, DH_STEAL_OLDEST)), 0, "new(-5): a capacity of 0, its slots (-5 before)");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

@@ -124,14 +124,14 @@ fn dh_gn_conv_process(state, inputs, output) {
 # The constructor makes the per-channel state process() would make on the first block, so
 # no cycle allocates; a channel count different from the reverb's last restarts it from
 # silence, as process() would. `channels` must be the graph's: given more, the first block
-# makes the state for them, allocating once. 0 for a null reverb, or channels < 1 or too many to
-# allocate.
+# makes the state for them, allocating once. 0 for a null reverb, or channels outside 1 ..
+# DH_MAX_CHANNELS or too many to allocate.
 #must_use
 fn dhvani_conv_graph_node(conv, channels) {
     if (conv == 0) { return 0; }
     if (channels < 1) { return 0; }
     if (channels > VEC_CAP_MAX / DhConvolutionReverb_fft_size(conv)) { return 0; }
-    dhvani_conv_ensure_channels(conv, channels);
+    if (dhvani_conv_ensure_channels(conv, channels) != 0) { return 0; }
     var node = dhvani_graph_node_new(&dh_gn_conv_process, conv, 1, 1, 0, 0, 1, dhvani_conv_latency_frames(conv),
       "convolution");
     dhvani_graph_node_set_latency_query(node, &dhvani_conv_latency_frames);

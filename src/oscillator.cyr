@@ -13,9 +13,11 @@ var DH_WAVE_NOISE    = 4;
 #derive(accessors)
 struct DhOscillator { waveform; phase; sample_rate; rng_state; tri_integrator; }
 
-# new(waveform, sample_rate) -- phase 0, seeded RNG.
+# new(waveform, sample_rate) -- phase 0, seeded RNG. 0 for a rate past DH_MAX_SAMPLE_RATE
+# (2.11.7: 44100.0 passed for 44100 gave silence).
 #must_use
 fn dhvani_osc_new(waveform, sample_rate) {
+    if (sample_rate > DH_MAX_SAMPLE_RATE) { return 0; }
     var self = alloc(sizeof(DhOscillator));
     DhOscillator_set_waveform(self, waveform);
     DhOscillator_set_phase(self, 0);
@@ -44,6 +46,20 @@ fn dhvani_osc_validate(self) {
 # phase restarts at 0. In [1, 2) the wrap is the oracle's x - 1, bit for bit. A
 # triangle integrator that went non-finite restarts at 0 too.
 
+# The size of a step of dt cycles, as a wave's edges see it: |dt| up to one cycle, and past
+# that the part beyond whole cycles, which is all a sampled wave shows. PolyBLEP smooths an
+# edge over that much phase, and the triangle's integrator leaks by it (the triangle since
+# 2.11.6, the saw and the square since 2.11.7). They took dt itself: past the sample rate
+# the correction covered the whole cycle, and a saw reached 1.96, and at a negative
+# frequency there was none. For 0 <= dt <= 1 this is dt.
+#inline
+#must_use
+fn dh_osc_step(dt) {
+    var step = dt & 0x7FFFFFFFFFFFFFFF;
+    if (step > 0x3FF0000000000000) { step = dh_fmod1(step); }   # above 1.0; Inf and NaN give NaN
+    return step;
+}
+
 # sample(freq) -- next sample; advances phase. Call once per sample.
 fn dhvani_osc_sample(self, freq) {
     var phase = DhOscillator_phase(self);
@@ -53,28 +69,26 @@ fn dhvani_osc_sample(self, freq) {
     # Cyrius `var` is function-scoped -- every local below has a unique name.
     var naive = 0;
     var p2 = 0;
+    var step = 0;
     if (wf == DH_WAVE_SINE) {
         value = f64_sin(f64_mul(phase, F64_TAU));
     } elif (wf == DH_WAVE_SAW) {
         naive = f64_sub(f64_mul(2.0, phase), 1.0);
-        value = f64_sub(naive, poly_blep(phase, dt));
+        value = f64_sub(naive, poly_blep(phase, dh_osc_step(dt)));
     } elif (wf == DH_WAVE_SQUARE) {
         naive = f64_neg(1.0);
         if (f64_lt(phase, 0.5) == 1) { naive = 1.0; }
         p2 = dh_fmod1(f64_add(phase, 0.5));
-        value = f64_sub(f64_add(naive, poly_blep(phase, dt)), poly_blep(p2, dt));
+        step = dh_osc_step(dt);
+        value = f64_sub(f64_add(naive, poly_blep(phase, step)), poly_blep(p2, step));
     } elif (wf == DH_WAVE_TRIANGLE) {
         naive = f64_neg(1.0);
         if (f64_lt(phase, 0.5) == 1) { naive = 1.0; }
         p2 = dh_fmod1(f64_add(phase, 0.5));
-        # The size of the step: |dt| cycles up to one, and past that the part beyond whole
-        # cycles, which is all a sampled wave shows. The integrator leaks by it and the
-        # square's edges are smoothed over it (2.11.6). Both took dt itself: at a negative
-        # frequency, or past twice the sample rate, the leak 1 - dt was over 1 in size, so
-        # the integrator ran to 1e308 and the triangle sat at -1 or 1, and stayed there for
-        # up to a second once the frequency was good again. For 0 <= dt <= 1 this is dt.
-        var step = dt & 0x7FFFFFFFFFFFFFFF;
-        if (step > 0x3FF0000000000000) { step = dh_fmod1(step); }   # above 1.0; Inf and NaN give NaN
+        # A leak of 1 - dt was over 1 in size at a negative frequency, or past twice the
+        # sample rate, so the integrator ran to 1e308 and the triangle sat at -1 or 1, and
+        # stayed there for up to a second once the frequency was good again (2.11.6).
+        step = dh_osc_step(dt);
         var sq_blep = f64_sub(f64_add(naive, poly_blep(phase, step)), poly_blep(p2, step));
         # leaky integrator (stored unclamped; returned value is clamped). It moves the way
         # the phase does: by the step, with dt's sign.
@@ -121,9 +135,11 @@ fn dhvani_osc_reset(self) {
 #must_use
 fn dhvani_osc_phase(self) { return DhOscillator_phase(self); }
 
-# set_sample_rate(sample_rate) -- set the rate from integer Hz (stored as f64); not
-# checked here, validate() reports a rate <= 0. Returns 0.
+# set_sample_rate(sample_rate) -- set the rate from integer Hz (stored as f64). A rate <= 0
+# is taken, and validate() reports it; one past DH_MAX_SAMPLE_RATE changes nothing and
+# answers DHVANI_ERR_INVALID_SAMPLE_RATE (2.11.7).
 fn dhvani_osc_set_sample_rate(self, sample_rate) {
+    if (sample_rate > DH_MAX_SAMPLE_RATE) { return DHVANI_ERR_INVALID_SAMPLE_RATE; }
     DhOscillator_set_sample_rate(self, f64_from(sample_rate));
     return 0;
 }

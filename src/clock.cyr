@@ -13,9 +13,11 @@ var DH_CLOCK_NONE = 0x7FF8000000000000;   # NaN -- Option::None sentinel
 #derive(accessors)
 struct DhAudioClock { position_samples; sample_rate; tempo_bpm; running; }
 
-# new(sample_rate) -- clock at position 0, no tempo, stopped.
+# new(sample_rate) -- clock at position 0, no tempo, stopped; 0 for a rate past
+# DH_MAX_SAMPLE_RATE (2.11.7).
 #must_use
 fn dhvani_clock_new(sample_rate) {
+    if (sample_rate > DH_MAX_SAMPLE_RATE) { return 0; }
     var self = alloc(sizeof(DhAudioClock));
     DhAudioClock_set_position_samples(self, 0);
     DhAudioClock_set_sample_rate(self, sample_rate);
@@ -25,9 +27,10 @@ fn dhvani_clock_new(sample_rate) {
 }
 
 # with_tempo(sample_rate, bpm) -- clock at 0 with tempo (bpm is f64), which set_tempo
-# checks: 0, no tempo, for one that is not finite or not above 0 (2.11.6).
+# checks: 0, no tempo, for one that is not finite or not above 0 (2.11.6). The rate as new().
 #must_use
 fn dhvani_clock_with_tempo(sample_rate, bpm) {
+    if (sample_rate > DH_MAX_SAMPLE_RATE) { return 0; }
     var self = alloc(sizeof(DhAudioClock));
     DhAudioClock_set_position_samples(self, 0);
     DhAudioClock_set_sample_rate(self, sample_rate);

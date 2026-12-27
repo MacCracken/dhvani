@@ -25,11 +25,21 @@ fn dh_rng_bipolar(state) {
     return f64_sub(f64_mul(f64_div(f64_from(state), f64_from(DH_U32_MAX)), 2.0), 1.0);
 }
 
+# The size of one step at target_bits, 2^-(bits - 1), or 0 outside 1 .. 64: a shift count is
+# taken mod 64, so 65 bits dithered as 1 (full-scale noise) and 0 as 64 (2.11.7; the oracle
+# panics there).
+#must_use
+fn dh_dither_step(target_bits) {
+    if (target_bits < 1 || target_bits > 64) { return 0; }
+    return f64_div(1.0, f64_abs(f64_from(1 << (target_bits - 1))));   # 1 << 63 is negative
+}
+
 # tpdf_dither(samples, out, target_bits) -- fill `out` with TPDF-dithered samples, over
-# the shorter of the two lengths. Returns 0.
+# the shorter of the two lengths. Returns 0, or DHVANI_ERR_INVALID_PARAMETER, `out`
+# untouched, for a target_bits outside 1 .. 64.
 fn dhvani_dither_tpdf(samples, out, target_bits) {
-    var lsb = 1 << (target_bits - 1);
-    var quant_step = f64_div(1.0, f64_from(lsb));
+    var quant_step = dh_dither_step(target_bits);
+    if (quant_step == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
     var rng = 0x12345678;
     # min of the two lengths: a shorter `out` aborted the process through 2.3.2 (the
     # oracle returned a fresh Vec, so it could not mismatch)
@@ -48,12 +58,13 @@ fn dhvani_dither_tpdf(samples, out, target_bits) {
 }
 
 # noise_shaped_dither(samples, out, target_bits) -- first-order error-feedback
-# dither into `out`. Returns 0. A sample that gives no finite error (a NaN, an infinity, or
+# dither into `out`. Returns 0, or DHVANI_ERR_INVALID_PARAMETER, `out` untouched, for a
+# target_bits outside 1 .. 64. A sample that gives no finite error (a NaN, an infinity, or
 # one too large to scale) feeds back 0, so the ones after it are unhurt: through 2.11.5 it
 # made every later output NaN (ADR 005). Its own output is still not finite.
 fn dhvani_dither_noise_shaped(samples, out, target_bits) {
-    var lsb = 1 << (target_bits - 1);
-    var quant_step = f64_div(1.0, f64_from(lsb));
+    var quant_step = dh_dither_step(target_bits);
+    if (quant_step == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
     var rng = 0x12345678;
     var error = 0;             # +0.0
     # min of the two lengths: a shorter `out` aborted the process through 2.3.2 (the

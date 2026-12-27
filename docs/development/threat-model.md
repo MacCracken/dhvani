@@ -27,10 +27,11 @@ C callers. Device I/O uses vani's raw ioctl ALSA backend, not libpipewire/libaso
 | Threat | Mitigation |
 |--------|-----------|
 | NaN/Inf in samples | DSP effects check finiteness (`dhvani_is_finite`), sanitize to 0.0 |
-| **NaN corrupting a running peak** | Below cyrius 6.7.21 `f64_max` is asymmetric on NaN (`f64_max(x, NaN)` → NaN, `f64_max(NaN, x)` → x), so a naive fold under-reported the peak and `dhvani_dsp_normalize` over-amplified. All six running-max folds go through `dh_max_ignore_nan`, matching Rust's NaN-ignoring `f32::max` (2.2.3) |
+| **NaN corrupting a running peak** | Below cyrius 6.7.21 `f64_max` is asymmetric on NaN (`f64_max(x, NaN)` → NaN, `f64_max(NaN, x)` → x), so a naive fold under-reported the peak and `dhvani_dsp_normalize` over-amplified. Every running-max fold over samples goes through `dh_max_ignore_nan` or makes its test inline (`f64_gt` is 0 for a NaN), matching Rust's NaN-ignoring `f32::max` (2.2.3) |
 | Extreme amplitudes | `dhvani_dsp_hard_limiter(buf, ceiling)` bounds output |
 | Buffer length mismatch | `dhvani_buffer_mix` validates channels/rate before processing |
 | Zero channels/rate | `dhvani_buffer_from_interleaved` returns 0 (sentinel), not a handle |
+| A header that claims more than it holds | Every constructor refuses more than 1,024 channels or a rate past 768,000 (2.11.7), and every loop runs on min(frames, samples / channels) |
 
 ### Numerics / memory model
 | Threat | Mitigation |
@@ -62,9 +63,11 @@ be tested: `svara_is_err` only checks `code < 0`, so `0` needs its own test.
 
 ## Error model
 
-Cyrius has **no panic/unwinding** and no `Result`/`Option`: fallible calls return
-sentinels — negative error codes, NaN, or `0`/null handles — that callers must
-check. There is no exception path an attacker can trigger to abort a render.
+Cyrius has **no panic or unwinding**, and dhvani's own API returns sentinels rather than
+`Result`/`Option`: negative error codes, NaN, or `0`/null handles, which callers must
+check. What can still end the process is the stdlib's own guard on a vec: an index out of its
+range, or a push that finds no memory. The known ways to reach either from bad input are
+closed (2.11.5 to 2.11.7), and the fuzz harness (`tests/dhvani.fcyr`) looks for more.
 
 ## Unsafe / sensitive surface inventory
 

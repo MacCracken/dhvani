@@ -93,7 +93,8 @@ roadmap. dhvani already has the parts a frequency-domain method needs:
     hold, as an option: ADR 009.)
   - Stereo phase is not locked across channels, so a wide image can wobble slightly.
     (2.10.0 adds the lock as an option, with a trade-off: see below.)
-  - Formants move with the pitch, so there is no formant preservation.
+  - Formants move with the pitch, so there is no formant preservation. (2.10.2 adds it as
+    an option: see below.)
 
 ## Amended in 2.6.3 (the 2.6.x close-out sweep)
 

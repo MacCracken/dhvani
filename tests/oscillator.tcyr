@@ -120,15 +120,17 @@ assert_eq(dhvani_osc_waveform(xo), DH_WAVE_SAW, "switched to saw");
 # ---- phase_wraps_past_the_sample_rate (2.7.2, reverses the 2.3.2 pin) ----
 # Through 2.7.1 this pinned rust-old's square at 1.7x the sample rate. Its single
 # subtract let the phase grow by 0.7 a sample, so the output reached 10.4 by the 8th
-# sample. Since 2.7.2 (user decision, ADR 005) the phase wraps as x - floor(x). The
-# first two samples (phases 0 and 0.7) are still rust-old's, every phase is the wrapped
-# running sum bit for bit, and the square stays bounded.
+# sample. Since 2.7.2 (user decision, ADR 005) the phase wraps as x - floor(x): every phase
+# is the wrapped running sum bit for bit, and the square stays bounded. Since 2.11.7 its
+# edges are smoothed over the part of the step beyond whole cycles, so it is the square at
+# 0.7x the rate (the first two samples had stayed rust-old's until then).
 test_group("phase_wraps_past_the_sample_rate");
 var ofo = dhvani_osc_new(DH_WAVE_SQUARE, 44100);
 var ofs0 = dhvani_osc_sample(ofo, 74970.0);
 var ofs1 = dhvani_osc_sample(ofo, 74970.0);
-assert(f64_lt(f64_abs(f64_sub(ofs0, 0.4982699)), 0.00001) == 1, "sample 0 = rust-old");
-assert(f64_lt(f64_abs(f64_sub(ofs1, f64_neg(0.56747407))), 0.00001) == 1, "sample 1 = rust-old");
+var ofq = dhvani_osc_new(DH_WAVE_SQUARE, 44100);
+assert(f64_lt(f64_abs(f64_sub(ofs0, dhvani_osc_sample(ofq, 30870.0))), 0.00000001) == 1, "sample 0 = the square at 0.7x");
+assert(f64_lt(f64_abs(f64_sub(ofs1, dhvani_osc_sample(ofq, 30870.0))), 0.00000001) == 1, "sample 1 too");
 var ofdt = f64_div(74970.0, f64_from(44100));
 var ofp = f64_sub(ofdt, f64_floor(ofdt));
 ofp = f64_add(ofp, ofdt);
@@ -299,6 +301,47 @@ while (taf_i < 4800) {
     taf_i = taf_i + 1;
 }
 assert_eq(taf_up, 1, "and its shape: the top is at phase 0.5, as going forwards");
+
+# ---- saw_and_square_past_the_rate_2_11_7 ----
+# The edge correction was as wide as the step: past the sample rate it covered the whole
+# cycle, and the saw reached 1.96.
+fn srp_max(wf, freq) {
+    var o = dhvani_osc_new(wf, 48000);
+    var m = 0;
+    var i = 0;
+    while (i < 4800) { m = f64_max(m, f64_abs(dhvani_osc_sample(o, freq))); i = i + 1; }
+    return m;
+}
+test_group("saw_and_square_past_the_rate_2_11_7");
+assert(f64_le(srp_max(DH_WAVE_SAW, 81600.0), 1.0), "a saw at 1.7 x the rate stays in -1..1");
+assert(f64_le(srp_max(DH_WAVE_SAW, 2414400.0), 1.0), "and at 50.3 x (1.96 before)");
+var srp_a = dhvani_osc_new(DH_WAVE_SAW, 48000);
+var srp_b = dhvani_osc_new(DH_WAVE_SAW, 48000);
+var srp_c = dhvani_osc_new(DH_WAVE_SQUARE, 48000);
+var srp_d = dhvani_osc_new(DH_WAVE_SQUARE, 48000);
+var srp_e = 0;
+var srp_i = 0;
+while (srp_i < 2000) {
+    srp_e = f64_max(srp_e, f64_abs(f64_sub(dhvani_osc_sample(srp_a, 440.0), dhvani_osc_sample(srp_b, 48440.0))));
+    srp_e = f64_max(srp_e, f64_abs(f64_sub(dhvani_osc_sample(srp_c, 440.0), dhvani_osc_sample(srp_d, 48440.0))));
+    srp_i = srp_i + 1;
+}
+assert(f64_lt(srp_e, 0.0000001), "the rate + 440 Hz plays the 440 Hz saw and square");
+# backwards: the same wave as a function of the phase, edges smoothed
+var srp_n = dhvani_osc_new(DH_WAVE_SAW, 48000);
+var srp_j = 0;
+srp_i = 0;
+while (srp_i < 480) {
+    if (f64_gt(f64_abs(dhvani_osc_sample(srp_n, f64_neg(4800.0))), 0.99) == 1) { srp_j = srp_j + 1; }
+    srp_i = srp_i + 1;
+}
+assert_eq(srp_j, 0, "a saw at -4800 Hz has smoothed edges (a bare -1 every cycle before)");
+
+# ---- rate_limit_2_11_7 ----
+test_group("rate_limit_2_11_7");
+assert_eq(dhvani_osc_new(DH_WAVE_SINE, 44100.0), 0, "new(44100.0) -> 0 (it was silent)");
+assert_eq(dhvani_osc_set_sample_rate(srp_a, 44100.0), DHVANI_ERR_INVALID_SAMPLE_RATE, "set_sample_rate(44100.0) refused");
+assert_eq(DhOscillator_sample_rate(srp_a), 48000.0, "the rate is kept");
 
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

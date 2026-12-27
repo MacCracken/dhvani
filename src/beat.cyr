@@ -155,9 +155,39 @@ fn dhvani_beat_extract_beats(buf, onset_env, hop_size, period_frames) {
     return beats;
 }
 
+# How far signal repeats after `lag` hops: its autocovariance there over its variance,
+# 0..1. The mean is taken out, since an onset envelope is positive and a steady part would
+# read as repetition at every lag. 0 for a signal with no variance.
+#must_use
+fn dh_beat_periodicity(signal, lag) {
+    var n = vec_len(signal);
+    var sum = 0;
+    var i = 0;
+    while (i < n) { sum = f64_add(sum, vec_get(signal, i)); i = i + 1; }
+    var mean = f64_div(sum, f64_from(n));
+    var v0 = 0;
+    var vl = 0;
+    i = 0;
+    while (i < n) {
+        var x = f64_sub(vec_get(signal, i), mean);
+        v0 = f64_add(v0, f64_mul(x, x));
+        if (i + lag < n) { vl = f64_add(vl, f64_mul(x, f64_sub(vec_get(signal, i + lag), mean))); }
+        i = i + 1;
+    }
+    if (f64_gt(v0, 0) == 0) { return 0; }
+    # each a mean over the products it has
+    var r = f64_div(f64_mul(vl, f64_from(n)), f64_mul(v0, f64_from(n - lag)));
+    if (f64_gt(r, 0) == 0) { return 0; }
+    return f64_min(r, 1.0);
+}
+
 # detect_tempo(buf, min_bpm, max_bpm) -- tempo + beat positions.
 # Returns a BeatResult handle, or 0 (null) if the buffer is < 1 second (Err)
-# or on STFT failure. min_bpm/max_bpm are f64.
+# or on STFT failure. min_bpm/max_bpm are f64. A max_bpm that is NaN or not above 0 finds
+# nothing: the zero result (bpm 0, confidence 0, no beats).
+# The confidence is how much of the onset envelope's variance repeats one beat later
+# (dh_beat_periodicity, 2.11.7). The oracle divides the peak by itself, so it was 1.0 for
+# every result, noise included.
 #must_use
 fn dhvani_detect_tempo(buf, min_bpm, max_bpm) {
     var duration_s = f64_div(f64_from(DhAudioBuffer_frames(buf)), f64_from(DhAudioBuffer_sample_rate(buf)));
@@ -170,6 +200,7 @@ fn dhvani_detect_tempo(buf, min_bpm, max_bpm) {
     if (onset_env == 0) { return 0; }
 
     if (vec_len(onset_env) < 4) { return dhvani_beat_zero_result(); }
+    if (f64_gt(max_bpm, 0) == 0) { return dhvani_beat_zero_result(); }
 
     # Step 2: autocorrelation of the onset envelope.
     # onset_sr = sample_rate / hop_size (frames per second)
@@ -182,8 +213,11 @@ fn dhvani_detect_tempo(buf, min_bpm, max_bpm) {
     # too (NaN -> 0, +inf / too large -> i64::MAX, so min_bpm = 0 still means "no
     # lower bound" and max_bpm = 0 an empty range, as in the oracle), but its
     # range is signed: a negative bpm gives a negative lag, which reached vec_get
-    # as a negative index and aborted. Clamp it to usize's floor of 0.
-    if (min_lag < 0) { min_lag = 0; }
+    # as a negative index and aborted. Clamp it to usize's floor of 0. A min_lag of 0 (a
+    # max_bpm past 60 onset frames a second, which a 1600 Hz buffer has at 188) found the
+    # envelope's own energy, its largest value, and answered an infinite bpm: 1 is the
+    # shortest period there is (2.11.7).
+    if (min_lag < 1) { min_lag = 1; }
     if (max_lag < 0) { max_lag = 0; }
     # max_lag = max_lag.min(onset_env.len() / 2)
     var half_env = vec_len(onset_env) / 2;
@@ -207,7 +241,7 @@ fn dhvani_detect_tempo(buf, min_bpm, max_bpm) {
     if (f64_le(max_val, 0) == 1) { return dhvani_beat_zero_result(); }
 
     var bpm = f64_div(f64_mul(onset_sr, 60.0), f64_from(best_lag));
-    var confidence = f64_clamp(f64_div(best_val, max_val), 0, 1.0);
+    var confidence = dh_beat_periodicity(onset_env, best_lag);
 
     # Step 4: extract beat positions using the detected period.
     var beat_positions = dhvani_beat_extract_beats(buf, onset_env, hop_size, best_lag);

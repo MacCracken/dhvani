@@ -21,7 +21,7 @@ enumeration + default-device open (`src/device.cyr`). So:
 - Device I/O is **first-party via vani/ALSA**, not an FFI system dependency.
 - PipeWire is no longer a dhvani concern. A PipeWire backend could return later as
   an *additional* vani-level transport, but it is not on the dhvani roadmap.
-- `capture/mod` + `capture/record` (config + WAV/ring recorder) ported as-is; the
+- `capture/mod` + `capture/record` (config + the in-memory take recorder) ported as-is; the
   `pipewire` Cargo feature is gone (there are no Cargo features in Cyrius).
 
 The historical Rust-era decision is kept below as a record.

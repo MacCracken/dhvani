@@ -160,5 +160,22 @@ assert_eq(nbt_refused(f64_neg(14.0)), 0, "-14 LUFS is applied");
 assert_eq(dhvani_is_finite(dhvani_ops_normalize_to_lufs(dhvani_buffer_silence(1, 24000, 44100), DH_NAN)), 0,
   "a NaN target is refused for a silent buffer too");
 
+# ---- fade_out_clamps_2_11_7 ----
+test_group("fade_out_clamps_2_11_7");
+var foc = const_buf(10, 1.0, 44100);
+DhAudioBuffer_set_frames(foc, 100);
+dhvani_ops_fade_out(foc, 5, DH_FADE_LINEAR);
+assert_eq(vec_get(dhvani_buffer_samples(foc), 9), 0, "a header past the storage: the stored end is faded (it was left alone)");
+assert_eq(vec_get(dhvani_buffer_samples(foc), 5), 1.0, "over the frames asked for");
+assert_eq(vec_get(dhvani_buffer_samples(foc), 4), 1.0, "and not before them");
+
+# ---- fade_longer_than_the_buffer_2_11_7 ----
+test_group("fade_longer_than_the_buffer_2_11_7");
+var flb = const_buf(5, 1.0, 44100);
+dhvani_ops_fade_out(flb, 1000, DH_FADE_LINEAR);
+assert_eq(vec_get(dhvani_buffer_samples(flb), 0), 1.0, "1,000 frames over 5: from the first");
+assert_eq(vec_get(dhvani_buffer_samples(flb), 2), 0.5, "halfway at the middle");
+assert_eq(vec_get(dhvani_buffer_samples(flb), 4), 0, "to 0 at the last");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

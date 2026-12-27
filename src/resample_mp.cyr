@@ -117,7 +117,7 @@ fn dh_rsm_plan_mp(src, target_rate, quality) {
         var hl = dh_rsm_half_len(a, dc);
         var tab = dh_rsm_frac_table(p, c, hl, a);
         if (tab == 0) { return 0; }
-        vec_push(plan, dh_rsm_spec(DH_RSM_FRAC, 0, p, q, tab, hl));
+        if (dh_rsm_add(plan, dh_rsm_spec(DH_RSM_FRAC, 0, p, q, tab, hl)) == 0) { return 0; }
     }
     rate = rout;
     s = 0;
@@ -143,12 +143,12 @@ fn dh_rsm_mp_hb(a, fp, lo, hi) {
 }
 
 # Append an IIR stage of kind to plan, the halfband dh_rsm_mp_hb(a, fp, lo, hi): 1, or 0
-# with nothing appended when the design has a non-finite coefficient (2.8.3).
+# with nothing appended when the design has a non-finite coefficient (2.8.3) or was refused
+# its memory.
 fn dh_rsm_mp_push(plan, kind, a, fp, lo, hi) {
     var co = dh_rsm_mp_hb(a, fp, lo, hi);
     if (dh_rsm_iir_finite(co) == 0) { return 0; }
-    vec_push(plan, dh_rsm_spec(kind, co, 0, 0, 0, 0));
-    return 1;
+    return dh_rsm_add(plan, dh_rsm_spec(kind, co, 0, 0, 0, 0));
 }
 
 # A stage's natural output length for n input frames: halving ceil(n / 2), doubling 2n,

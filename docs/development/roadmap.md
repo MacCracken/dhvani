@@ -2,8 +2,8 @@
 
 > Open work only. What shipped is in [`CHANGELOG.md`](../../CHANGELOG.md): every line from
 > 2.4.x through 2.11.x is done, and 2.11.3 closed the last with its sweep. The review and
-> gap analysis of 2.11.4 has reported, and 2.11.5 and 2.11.6 shipped its first repairs: **next
-> are the rest.** Live state is
+> gap analysis of 2.11.4 has reported, and 2.11.5 to 2.11.7 shipped its repairs: **next are the
+> mixer building blocks,** once the maintainer says so. Live state is
 > in [`state.md`](state.md), per-module parity in
 > [`port-audit.md`](port-audit.md), and each module's decisions in
 > [`docs/decisions/`](../decisions/).
@@ -26,23 +26,12 @@
 > - **Shipped work leaves this file.** When a release ships, its entry goes to the
 >   CHANGELOG and comes out of here.
 
-## Next: the review's repairs (reported 2026-12-26)
-
-The review and gap analysis scheduled on 2026-12-04 is done, on 2.11.4:
-[`review-2.11.4.md`](review-2.11.4.md) is the ledger, with the proof for each finding. It has
-8 P-1, 49 P-2 and 66 P-3 findings, and Part 3 has each release's list. 2.11.5 shipped the P-1s
-and the worst of the memory faults, and 2.11.6 the values, state and live paths. The last part is
-**proposed, and waits for the maintainer's word:**
-
-- **2.11.7: sizes, MIDI, tests and text,** then the close-out: mutants, and an A/B against the
-  [baseline](review-2.11.4/benchmarks.md).
-
 ## Later, demand-gated
 
 These are unscheduled until a consumer asks. The gap analysis re-ranked them on 2026-12-26 by who
 would use each: first what a consumer's code already does without dhvani, then what a consumer's
-roadmap names, then the rest. **The first is proposed as the 2.12.x line,** once the repairs are
-out.
+roadmap names, then the rest ([`review-2.11.4.md`](review-2.11.4.md), Part 2). **The first is
+proposed as the 2.12.x line,** and waits for the maintainer's word.
 
 What a consumer's code needs today:
 
@@ -129,7 +118,7 @@ pin, and against the changelog of 6.8.4, the newest: neither has a packed min / 
 | WASAPI | a consumer on Windows. A Cyrius program can import from any DLL since 6.7.20 (`#pe_import`); calling WASAPI's COM interfaces from one is untried | a device backend beside vani. |
 
 Consumers on the bundle:
-- **jalwa** is on it: its manifest pins 2.11.4, with cyrius 6.7.24. It calls the graphic EQ, a few buffer
+- **jalwa** is on it: its manifest pins 2.11.6, with cyrius 6.7.24. It calls the graphic EQ, a few buffer
   helpers and `dhvani_analysis_suggest_gain`; its decoding goes through shravan.
 - **shruti** (dhvani 0.21.3), **aethersafta** (1.x) and **kiran** (1.1, optional) are still Rust, on
   the Rust dhvani. Every call they make is mapped to the bundle in

@@ -150,7 +150,7 @@ fn dhvani_voice_set_note(v, note) { DhVoice_set_note(v, note); return 0; }
 #derive(accessors)
 struct DhVoiceManager { voices; max_voices; steal_mode; }
 
-# new(max_voices, steal_mode) -- pool of `max_voices` idle voices.
+# new(max_voices, steal_mode) -- pool of `max_voices` idle voices; none for a count < 1.
 #must_use
 fn dhvani_voice_manager_new(max_voices, steal_mode) {
     var self = alloc(sizeof(DhVoiceManager));
@@ -161,7 +161,7 @@ fn dhvani_voice_manager_new(max_voices, steal_mode) {
         i = i + 1;
     }
     DhVoiceManager_set_voices(self, voices);
-    DhVoiceManager_set_max_voices(self, max_voices);
+    DhVoiceManager_set_max_voices(self, vec_len(voices));   # not a negative count (2.11.7)
     DhVoiceManager_set_steal_mode(self, steal_mode);
     return self;
 }

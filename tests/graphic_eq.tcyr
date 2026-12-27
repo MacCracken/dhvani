@@ -488,5 +488,24 @@ assert_eq(sw83_same(sbn_x, sbn_y), 1, "the EQ plays on, bit for bit");
 assert_eq(dhvani_geq_set_band(sbn_a, 4, 3.0), 0, "a good gain is still taken");
 assert_eq(dhvani_geq_settings_band(dhvani_geq_settings(sbn_a), 4), 3.0, "and stored");
 
+# ---- limits_2_11_7 ----
+test_group("limits_2_11_7");
+assert_eq(dhvani_geq_new(44100.0, 2), 0, "a rate of 44100.0 -> 0");
+assert_eq(dhvani_geq_new(44100, 1 << 40), 0, "2^40 channels -> 0 (it crashed)");
+
+# ---- a_refused_eq_does_nothing_2_11_7 ----
+# jalwa makes an EQ for the rate a file claims and uses it untested.
+test_group("a_refused_eq_does_nothing_2_11_7");
+var rfe = dhvani_geq_new(DH_MAX_SAMPLE_RATE + 1, 2);
+assert_eq(rfe, 0, "768,001 Hz -> 0");
+var rfe_s = dhvani_geq_settings_default();
+var rfe_b = dhvani_buffer_silence(2, 4, 48000);
+assert_eq(dhvani_geq_set_settings(rfe, rfe_s), DHVANI_ERR_INVALID_PARAMETER, "set_settings on it is an error");
+assert_eq(dhvani_geq_set_enabled(rfe, 1), DHVANI_ERR_INVALID_PARAMETER, "set_enabled");
+assert_eq(dhvani_geq_set_band(rfe, 3, 6.0), DHVANI_ERR_INVALID_PARAMETER, "set_band");
+assert_eq(dhvani_geq_load_preset(rfe, "rock"), DHVANI_ERR_INVALID_PARAMETER, "load_preset");
+assert_eq(dhvani_geq_process(rfe, rfe_b), DHVANI_ERR_INVALID_PARAMETER, "process");
+assert_eq(dhvani_geq_reset(rfe), DHVANI_ERR_INVALID_PARAMETER, "reset");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

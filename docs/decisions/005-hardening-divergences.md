@@ -4,7 +4,7 @@
 **Accepted** (2026-11-18, dhvani 2.3.3). Extended with the MIDI 1.0 → 2.0 upscaling
 section, which shipped in 2.3.4, with the 2.6.3 section (the 2.6.x close-out sweep),
 with the 2.7.2 section (what the 2.7.1 docs pass found), with the 2.8.3 section (the 2.8.x
-close-out sweep), and with the 2.11.5 and 2.11.6 sections (the review of 2.11.4).
+close-out sweep), and with the 2.11.5, 2.11.6 and 2.11.7 sections (the review of 2.11.4).
 
 ## Context
 
@@ -477,6 +477,83 @@ pass-through for a bad gain in a mode that does not use it.
 **Real-time contracts** (group 4; no output changes): `eq_set_params` rewrites its bands in
 place when their number is the same, where it allocated 3,816 bytes for 10 stereo bands; the
 level meter reserves its LUFS blocks in `new()`.
+
+### Added in 2.11.7 (the review of 2.11.4, sizes and the rest)
+
+The last of the review's findings, with two of the new fuzz harness's
+([`review-2.11.4.md`](../development/review-2.11.4.md)). Each has a regression test that fails, crashes or does
+not end on the 2.11.6 sources.
+
+**One maximum for channels and rates.** `DH_MAX_CHANNELS` (1,024) joins `DH_MAX_SAMPLE_RATE`
+(768,000), both in `error.cyr`. The oracle has neither: its counts are `u32`, and a header that
+claims 2^40 channels over no samples is a valid buffer there too.
+
+- **Everything that takes a channel count or a rate refuses one past its maximum:** a constructor
+  answers 0, a `set_sample_rate` answers `DHVANI_ERR_INVALID_SAMPLE_RATE` and changes nothing. The
+  buffers, the routing matrix, every filter, EQ, dynamics, delay, reverb, meter, oscillator, LFO,
+  envelope and clock constructor, the stretcher, resampler, oversampler and denoiser, the players
+  and recorders, the graph processor.
+- **Why the rate matters.** `44100.0` passed for `44100` reads as 4.7e18. Four constructors refused
+  that and twelve did not, and gave a filter that passes everything or an oscillator that is
+  silent.
+- **The graphic EQ's calls take a 0 handle** and do nothing. jalwa makes one for whatever rate a file
+  claims, uses it untested, and leaves the sound alone when dhvani refuses the buffer. That has to
+  stay so.
+- **A rate of 0 or under is still taken** where the oracle takes it, by the constructors whose
+  `validate()` reports it, and by `silence` for 0.
+- **What reads a header does no work for channels that are not there:** the converters and the
+  waveform answer 0, dynamics and loudness see no audio, the convolver leaves the block alone.
+- **A frames field times a channel count does not wrap.** For a hugely negative frames field the
+  byte count of the panner, the de-esser and the saturator came out positive again, and they
+  could write past the vec. A header with no channels has no frames in the level meter and in
+  `process_fdn`.
+- **A render or a capture checks the rate before the work,** not when the result is wrapped in a
+  buffer. Captured frames had been read from the device and lost.
+
+**Sizes checked before they are used:**
+
+- `graph_proc_new` refuses a format no buffer can have; `routing_new` and `routing_identity` refuse
+  counts outside 0 .. 1,024; `meter_bank_new` answers 0 when its slots do not fit in memory.
+- The dithers refuse `target_bits` outside 1 .. 64. The oracle panics on the shift, and here the
+  shift count was taken mod 64, so 65 bits gave full-scale noise.
+- The oversamplers and the multistage plans check every allocation, and answer 0.
+- `resample_sinc` makes its scratch as long as the taps in reach: 10 frames from 768 kHz to 1 Hz took
+  49 MB.
+- `resample_linear` refuses a source rate and a frames field its siblings refuse. It read missing
+  frames as silence.
+
+**Where the oracle is wrong:**
+
+- **The loudness range is EBU Tech 3342's.** The oracle takes the percentiles of the 400 ms blocks
+  that pass the integrated measure's gate, 10 LU under the mean, so a programme with a part 20 LU
+  down had a range of 0. It is taken now over 3 s windows, one every 100 ms, gated at −70 LUFS and
+  then 20 LU under their mean. Tech 3342's cases 1 to 4 give 10, 5, 20 and 15 ± 1. Under 3.1 s it
+  is 0.
+- **The tempo's confidence says how periodic the envelope is.** The oracle divides the peak of the
+  autocorrelation by itself, so it is 1.0 for noise. It is now the share of the onset envelope's
+  variance that repeats one beat later. The tempo and the beats are the same.
+- **A tempo has a period of one hop at least.** A `max_bpm` past 60 onset frames a second found the
+  envelope's own energy at lag 0 and answered an infinite tempo with confidence 1. One that is NaN
+  or not above 0 finds nothing.
+- **An automation lane's two readers agree at a Step breakpoint's own frame.** The oracle's
+  `value_at` gives the old value there and its `render_fast` the new one. Both give the new one.
+  At a breakpoint of any other curve `value_at` gives its value exactly, as `render_fast` does. It
+  interpolated all the way to it, which could round the last bit.
+- **The saw and the square past the sample rate** smooth their edges over the part of the step beyond
+  whole cycles, as the triangle does since 2.11.6. The saw reached 1.96. For a frequency from 0 to
+  the sample rate the bits are the oracle's.
+
+**Defined where the oracle cannot go** (its types are unsigned, or its values copies):
+
+- A lane copies the breakpoint it is given. It kept the handle, so one breakpoint moved and added
+  twice moved the first.
+- A note that lasts "until stopped" is active wherever it starts: its end was past i64. `transpose`
+  is held to 127 steps either way, and `quantize` does nothing for a grid of 0 or under.
+- A route's fixed velocity is held to 0 .. 127, and a voice manager for −5 voices has 0.
+- `fade_out` fades a buffer whose header claims too many frames, as `fade_in` does.
+- **The parametric EQ's dry / wet blend covers only what its filters ran on.** It took in the whole
+  storage, so channels past the EQ's came back rounded in the last bit.
+- `is_bypassed` on a graph node answers 1 or 0.
 
 ### Convolution streams with one block of latency (user decision, 2026-11-18)
 

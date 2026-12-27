@@ -566,5 +566,13 @@ chr_b = dhvani_buffer_silence(2, 4, 48000);
 dhvani_svf_process(chr_s, chr_b);
 assert_eq(vec_get(dhvani_buffer_samples(chr_b), 1), 0, "a state process_sample left goes with the first mono block");
 
+# ---- limits_2_11_7 ----
+test_group("limits_2_11_7");
+assert_eq(dhvani_svf_new(DH_SVF_LOWPASS, 80.0, 0.707, 0, 44100.0, 2), 0, "a rate of 44100.0 -> 0");
+assert_eq(dhvani_svf_new(DH_SVF_LOWPASS, 80.0, 0.707, 0, 44100, 1 << 40), 0, "2^40 channels -> 0 (it crashed)");
+var lim_f = dhvani_svf_new(DH_SVF_LOWPASS, 80.0, 0.707, 0, 44100, 1);
+assert_eq(dhvani_svf_set_sample_rate(lim_f, 44100.0), DHVANI_ERR_INVALID_SAMPLE_RATE, "set_sample_rate(44100.0) refused");
+assert_eq(DhSvfFilter_sample_rate(lim_f), 44100, "the rate is kept");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

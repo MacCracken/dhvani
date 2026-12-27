@@ -162,16 +162,21 @@ fn dhvani_sysex_id(data, n) {
 
 # ---- UMP encoders ----
 
-# ump_sysex7_packets(n) -- 64-bit packets an n-byte payload needs: max(1, ceil(n / 6)).
+# ump_sysex7_packets(n) -- 64-bit packets an n-byte payload needs: max(1, ceil(n / 6)). -1
+# for an n the encoder refuses: negative, or past what the words of one vec carry
+# (VEC_CAP_MAX / 2 packets, 805 MB; 2.11.7).
 #must_use
 fn dhvani_ump_sysex7_packets(n) {
+    if (n < 0 || n > VEC_CAP_MAX / 2 * 6) { return 0 - 1; }
     if (n <= 6) { return 1; }
     return (n + 5) / 6;
 }
 
-# ump_sysex8_packets(n) -- 128-bit packets an n-byte payload needs: max(1, ceil(n / 13)).
+# ump_sysex8_packets(n) -- 128-bit packets an n-byte payload needs: max(1, ceil(n / 13)). -1
+# for an n the encoder refuses: negative, or past VEC_CAP_MAX / 4 packets (872 MB; 2.11.7).
 #must_use
 fn dhvani_ump_sysex8_packets(n) {
+    if (n < 0 || n > VEC_CAP_MAX / 4 * 13) { return 0 - 1; }
     if (n <= 13) { return 1; }
     return (n + 12) / 13;
 }
@@ -201,15 +206,16 @@ fn dh_ump_word(data, e, b) {
 
 # ump_sysex7_encode_into(group, data, n, out) -- the payload as SysEx7 packets: out is
 # refilled with two 32-bit words a packet. Returns the packet count, or DH_SYSEX_ERR_ARG (out
-# left empty) for a group past 15, n < 0, or a payload byte >= 0x80.
+# left empty) for a group past 15, an n ump_sysex7_packets refuses (2.11.7: past the vec cap
+# it ended the process), or a payload byte >= 0x80.
 fn dhvani_ump_sysex7_encode_into(group, data, n, out) {
     vec_truncate(out, 0);
     if (group < 0) { return DH_SYSEX_ERR_ARG; }
     if (group > 15) { return DH_SYSEX_ERR_ARG; }
-    if (n < 0) { return DH_SYSEX_ERR_ARG; }
+    var k = dhvani_ump_sysex7_packets(n);
+    if (k < 0) { return DH_SYSEX_ERR_ARG; }
     var i = 0;
     while (i < n) { if ((load8(data + i) & 0xFF) >= 0x80) { return DH_SYSEX_ERR_ARG; } i = i + 1; }
-    var k = dhvani_ump_sysex7_packets(n);
     var p = 0;
     while (p < k) {
         var at = p * 6;
@@ -229,15 +235,16 @@ fn dhvani_ump_sysex7_encode_into(group, data, n, out) {
 # ump_sysex8_encode_into(group, stream, data, n, out) -- the payload as SysEx8 packets of
 # stream `stream` (0 .. 255): out is refilled with four 32-bit words a packet, each carrying
 # up to 13 data bytes (its byte count includes the stream ID). Returns the packet count, or
-# DH_SYSEX_ERR_ARG (out left empty) for a group past 15, a stream past 255 or n < 0.
+# DH_SYSEX_ERR_ARG (out left empty) for a group past 15, a stream past 255 or an n
+# ump_sysex8_packets refuses.
 fn dhvani_ump_sysex8_encode_into(group, stream, data, n, out) {
     vec_truncate(out, 0);
     if (group < 0) { return DH_SYSEX_ERR_ARG; }
     if (group > 15) { return DH_SYSEX_ERR_ARG; }
     if (stream < 0) { return DH_SYSEX_ERR_ARG; }
     if (stream > 255) { return DH_SYSEX_ERR_ARG; }
-    if (n < 0) { return DH_SYSEX_ERR_ARG; }
     var k = dhvani_ump_sysex8_packets(n);
+    if (k < 0) { return DH_SYSEX_ERR_ARG; }
     var p = 0;
     while (p < k) {
         var at = p * 13;
@@ -417,7 +424,9 @@ var _dh_ump_pk[16];
 #   DH_SYSEX_ERR_PACKET: not a SysEx7 / SysEx8 / Mixed Data Set packet, a SysEx status
 #     past 3 (and not 8 or 9 in message type 5), a byte count past 6 (SysEx7) or outside
 #     1 .. 14 (SysEx8; an end's 15 is an abort), a SysEx7 data byte >= 0x80, or a malformed
-#     data set header (see dh_ump_mds_packet);
+#     data set header (see dh_ump_mds_packet). The message it belonged to is dropped: the
+#     SysEx7 in progress on its group, or the SysEx8 on its group and stream. Its bytes are
+#     missing, and through 2.11.6 the next end reported it done without them;
 #   DH_SYSEX_ERR_ABORTED: its sender aborted the message, which is dropped: a SysEx8 end
 #     whose byte count is 15 (UMP 7.8.1, 2.9.5), or a data set chunk numbered 0, at the end
 #     of that chunk;
@@ -440,13 +449,17 @@ fn dhvani_ump_sysex_rx_packet(r, w0, w1, w2, w3) {
         if (status == 8) { return dh_ump_mds_packet(r, w0, w1, w2, w3); }
         if (status == 9) { return dh_ump_mds_packet(r, w0, w1, w2, w3); }
     }
-    if (status > 3) { return DH_SYSEX_ERR_PACKET; }
+    if (status > 3) {
+        # not a continue or an end, so it ends the group's SysEx7 (UMP 7.7.1)
+        if (mt == DH_UMP_DATA64) { dh_ump_sysex7_cut(r, group); }
+        return DH_SYSEX_ERR_PACKET;
+    }
     var kind = 0;
     var stream = 0;
     var nd = 0;
     var pk = &_dh_ump_pk;
     if (mt == DH_UMP_DATA64) {
-        if (nb > 6) { return DH_SYSEX_ERR_PACKET; }
+        if (nb > 6) { dh_ump_sysex7_cut(r, group); return DH_SYSEX_ERR_PACKET; }
         kind = DH_SYSEX7;
         nd = nb;
         store8(pk, (w0 >> 8) & 0xFF);
@@ -456,13 +469,19 @@ fn dhvani_ump_sysex_rx_packet(r, w0, w1, w2, w3) {
         store8(pk + 4, (w1 >> 8) & 0xFF);
         store8(pk + 5, w1 & 0xFF);
         var i = 0;
-        while (i < nd) { if ((load8(pk + i) & 0xFF) >= 0x80) { return DH_SYSEX_ERR_PACKET; } i = i + 1; }
+        while (i < nd) {
+            if ((load8(pk + i) & 0xFF) >= 0x80) { dh_ump_sysex7_cut(r, group); return DH_SYSEX_ERR_PACKET; }
+            i = i + 1;
+        }
     } elif (mt == DH_UMP_DATA128) {
         if (status == 3) { if (nb == 15) { return dh_ump_sysex8_abort(r, group, (w0 >> 8) & 0xFF); } }
-        if (nb < 1) { return DH_SYSEX_ERR_PACKET; }
-        if (nb > 14) { return DH_SYSEX_ERR_PACKET; }
-        kind = DH_SYSEX8;
         stream = (w0 >> 8) & 0xFF;
+        if (nb < 1 || nb > 14) {
+            var cut = dh_ump_find(r, DH_SYSEX8, group, stream);
+            if (cut >= 0) { dh_ump_lose(r, cut); }
+            return DH_SYSEX_ERR_PACKET;
+        }
+        kind = DH_SYSEX8;
         nd = nb - 1;
         store8(pk, w0 & 0xFF);
         var wi = 0;
@@ -640,14 +659,17 @@ fn dhvani_ump_sysex_rx_reset(r) {
 
 # ump_mds_packets(n) -- 128-bit packets ump_mds_encode_into writes for n bytes: a header
 # for each chunk of up to DH_UMP_MDS_CHUNK_MAX bytes (one at least), and a payload packet
-# for each 14 bytes. -1 for an n the encoder refuses: negative, or past 65535 chunks.
+# for each 14 bytes. -1 for an n the encoder refuses: negative, past 65535 chunks, or past
+# what the words of one vec carry (VEC_CAP_MAX / 4 packets, 939 MB; 2.11.7).
 #must_use
 fn dhvani_ump_mds_packets(n) {
     if (n < 0) { return 0 - 1; }
     if (n > 65535 * DH_UMP_MDS_CHUNK_MAX) { return 0 - 1; }
     var chunks = (n + DH_UMP_MDS_CHUNK_MAX - 1) / DH_UMP_MDS_CHUNK_MAX;
     if (chunks < 1) { chunks = 1; }
-    return chunks + (n + 13) / 14;
+    var k = chunks + (n + 13) / 14;
+    if (k > VEC_CAP_MAX / 4) { return 0 - 1; }
+    return k;
 }
 
 # 1 iff x is a 16-bit field value, 0..0xFFFF.
@@ -661,8 +683,8 @@ fn dh_ump_u16_ok(x) {
 # data as one Mixed Data Set: out is refilled with four words a packet, each chunk a header
 # then its payload. mfr, device, sub1 and sub2 are the 16-bit header fields (mfr as the
 # UMP's MfrID: sysex_id_to_ump). Returns the packet count, or DH_SYSEX_ERR_ARG (out left
-# empty) for a group or mds_id outside 0..15, a field outside 0..0xFFFF, n < 0 or past
-# 65,535 chunks, or a null data with n > 0.
+# empty) for a group or mds_id outside 0..15, a field outside 0..0xFFFF, an n
+# ump_mds_packets refuses, or a null data with n > 0.
 fn dhvani_ump_mds_encode_into(group, mds_id, mfr, device, sub1, sub2, data, n, out) {
     vec_truncate(out, 0);
     if (group < 0) { return DH_SYSEX_ERR_ARG; }
@@ -673,8 +695,7 @@ fn dhvani_ump_mds_encode_into(group, mds_id, mfr, device, sub1, sub2, data, n, o
     if (dh_ump_u16_ok(device) == 0) { return DH_SYSEX_ERR_ARG; }
     if (dh_ump_u16_ok(sub1) == 0) { return DH_SYSEX_ERR_ARG; }
     if (dh_ump_u16_ok(sub2) == 0) { return DH_SYSEX_ERR_ARG; }
-    if (n < 0) { return DH_SYSEX_ERR_ARG; }
-    if (n > 65535 * DH_UMP_MDS_CHUNK_MAX) { return DH_SYSEX_ERR_ARG; }
+    if (dhvani_ump_mds_packets(n) < 0) { return DH_SYSEX_ERR_ARG; }
     if (n > 0) { if (data == 0) { return DH_SYSEX_ERR_ARG; } }
     var chunks = (n + DH_UMP_MDS_CHUNK_MAX - 1) / DH_UMP_MDS_CHUNK_MAX;
     if (chunks < 1) { chunks = 1; }

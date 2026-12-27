@@ -963,8 +963,9 @@ assert_eq(dh_str_hold_len(th, 4), 4, "on the grid: a 4-frame hold");
 DhStretcher_set_tdev(th, 1500.0);
 assert_eq(dh_str_hold_len(th, 4), 3, "1500 ahead: 3 frames, so it stays within a window ahead");
 dhvani_stretcher_set_stretch(th, 0.4);
-DhStretcher_set_tdev(th, f64_neg(200.0));
-assert_eq(dh_str_hold_len(th, 4), 1, "stretch 0.4, 200 behind: 1 frame (a held frame takes 768, the bound is 1536)");
+DhStretcher_set_tdev(th, f64_neg(2000.0));
+assert_eq(dh_str_hold_len(th, 4), 2,
+  "stretch 0.4, 2000 behind: 2 frames (hop 256 since 2.11.7: a held frame takes 384, the bound is 2816)");
 # a third of 1000 ahead: 6 equal steps (the least: a window of input, 2048 / 341.3; 8 frames
 # before 2.10.3), the last onto the grid exactly
 dhvani_stretcher_set_stretch(th, 1.5);
@@ -986,11 +987,18 @@ dh_str_tstep(th);
 assert(f64_lt(f64_abs(f64_sub(DhStretcher_tdev(th), f64_sub(512.0, f64_div(512.0, 1.5)))), 0.000001) == 1,
   "a held frame adds hs - hs / pv");
 assert_eq(DhStretcher_trep(th), 6, "and the hold's end starts the payback");
-# behind the grid, a step is at most a whole window's hop (here N - ha = 341.3 < ha / 2)
+# behind the grid, a step is at most half the nominal hop too (here ha = 853.3)
 dhvani_stretcher_set_stretch(th, 0.3);
 DhStretcher_set_tdev(th, f64_neg(3000.0));
 dh_str_repay(th);
-assert_eq(DhStretcher_trep(th), 9, "stretch 0.3, 3000 behind: 9 steps of at most 341.3");
+assert_eq(DhStretcher_trep(th), 8, "stretch 0.3, 3000 behind: 8 steps of at most 426.7");
+# a hold in progress that the new ratio has no room for ends at once, and is paid back
+dhvani_stretcher_set_stretch(th, 0.5);
+DhStretcher_set_tdev(th, f64_neg(1900.0));
+DhStretcher_set_thold(th, 3);
+dhvani_stretcher_set_stretch(th, 0.25);
+assert_eq(DhStretcher_thold(th), 0, "at 0.25x, 1900 behind of 2048: no held frame fits (768 each), the hold ends");
+assert(DhStretcher_trep(th) > 0, "and the payback starts");
 # after finish(), a debt behind is paid at whole-window hops; a hold in progress ends
 var tf = dhvani_stretcher_new(1, SR, 2048, 512);
 dhvani_stretcher_set_transients(tf, 1);
@@ -1271,9 +1279,8 @@ while (sw_ha < SR) {
     if (sw_hset == 0 && DhStretcher_thold(sw_hs) > 0) {
         dhvani_stretcher_set_stretch(sw_hs, 0.25);
         sw_hset = 1;
-        # at 4x no held frame fits (the bound behind is 0): the hold ends and the payback starts
-        assert_eq(DhStretcher_thold(sw_hs), 0, "at 0.25x the hold ends at once");
-        assert(DhStretcher_trep(sw_hs) > 0, "and the payback starts");
+        # at 4x a held frame takes 768 and the bound behind is 2048 (2.11.7; it was 0)
+        assert_eq(DhStretcher_thold(sw_hs), 2, "at 0.25x the hold is cut to the 2 frames that fit");
     }
 }
 assert_eq(sw_hset, 1, "the change came in a hold");
@@ -1431,7 +1438,7 @@ while (sw_pa < SR) {
     if (sw_pset == 0 && DhStretcher_thold(sw_ps) > 0) {
         dhvani_stretcher_set_pitch(sw_ps, 0.25);
         sw_pset = 1;
-        assert_eq(DhStretcher_thold(sw_ps), 0, "pitch 0.25: the hold ends at once");
+        assert_eq(DhStretcher_thold(sw_ps), 2, "pitch 0.25: the hold is cut to 2 frames");
     }
 }
 assert_eq(sw_pset, 1, "pitch 1.5 -> 0.25 in a hold");
@@ -1500,15 +1507,15 @@ assert(f64_eq(DhStretcher_tstep(sw_rp), 150.0) == 1, "900 ahead at 1.5x: steps o
 dhvani_stretcher_set_stretch(sw_rp, 4.0);
 assert(f64_gt(DhStretcher_tstep(sw_rp), 64.0) == 0, "at 4x, planned again: steps of 64 at most");
 # the move keeps tdev within its bounds: at 0.25x a window ahead (1900 ahead, an attack 1000
-# on: 148 more), at 0.3x the bound behind (682.7; 600 behind, an attack 500 back: 82.7 more)
+# on: 148 more), at 0.3x the bound behind (2389.3; 2300 behind, an attack 1200 back: 89.3 more)
 var sw_pl = dhvani_stretcher_new(1, SR, 2048, 512);
 dhvani_stretcher_set_transients(sw_pl, 1);
 dhvani_stretcher_set_stretch(sw_pl, 0.25);
 DhStretcher_set_tdev(sw_pl, 1900.0);
 assert_eq(dh_str_place(sw_pl, 1000.0), 148, "0.25x, 1900 ahead: the frame moves 148 on, to a window ahead");
 dhvani_stretcher_set_stretch(sw_pl, 0.3);
-DhStretcher_set_tdev(sw_pl, f64_neg(600.0));
-assert_eq(dh_str_place(sw_pl, f64_neg(500.0)), 0 - 83, "0.3x, 600 behind: 83 back (82.7), to the bound of 682.7");
+DhStretcher_set_tdev(sw_pl, f64_neg(2300.0));
+assert_eq(dh_str_place(sw_pl, f64_neg(1200.0)), 0 - 89, "0.3x, 2300 behind: 89 back (89.3), to the bound of 2389.3");
 # the least gap rounds up: 50 ms at 22.05 kHz is 1102.5 frames, held as 1103
 assert_eq(DhStretcher_t_gap(dhvani_stretcher_new(1, 22050, 2048, 512)), 1103, "the gap at 22.05 kHz: 1103");
 assert_eq(DhStretcher_t_gap(dhvani_stretcher_new(1, 44100, 2048, 512)), 2205, "at 44.1 kHz: 2205");
@@ -1553,6 +1560,89 @@ while (sw_oa < SR * 3) {
 }
 assert_eq(dhvani_stretcher_transient_count(sw_oo), sw_oc,
   "440 Hz at 0.2, off, at 0.6, on again: no transient at the switch");
+
+# ---- channel_limit_2_11_7 ----
+test_group("channel_limit_2_11_7");
+assert_eq(dhvani_stretcher_new(DH_MAX_CHANNELS + 1, 48000, 256, 64), 0, "1,025 channels -> 0");
+
+# ---- short_sounds_at_a_speed_up_2_11_7 ----
+# At 4x the frames sat a whole window apart, and a burst midway between two was gone. The
+# output's peak for one 128-sample burst of 0.8, p samples past a frame centre.
+fn sss_peak(ratio, p, trans) {
+    var b = dhvani_buffer_silence(1, 24576, 44100);
+    var d = dhvani_buffer_samples(b);
+    var i = 0;
+    while (i < 128) {
+        var w = f64_mul(0.4, f64_sub(1.0, f64_cos(f64_div(f64_mul(F64_TAU, f64_from(i)), 128.0))));
+        var ph = f64_div(f64_mul(f64_mul(F64_TAU, 3000.0), f64_from(i)), 44100.0);
+        vec_set(d, 8192 + p - 64 + i, f64_mul(w, f64_sin(ph)));
+        i = i + 1;
+    }
+    return dhvani_buffer_peak(dhvani_time_stretch_opts(b, ratio, 2048, trans));
+}
+# the least and the most over p = 0, 256 .. 1792
+var sss_lo = 0;
+var sss_hi = 0;
+fn sss_range(ratio, trans) {
+    sss_lo = 9.0;
+    sss_hi = 0;
+    var p = 0;
+    while (p < 2048) {
+        var x = sss_peak(ratio, p, trans);
+        sss_lo = f64_min(sss_lo, x);
+        sss_hi = f64_max(sss_hi, x);
+        p = p + 256;
+    }
+    return 0;
+}
+test_group("short_sounds_at_a_speed_up_2_11_7");
+sss_range(0.25, 2);
+assert(f64_gt(sss_lo, 0.5), "4x, transients on: a burst of 0.8 comes out over 0.5 wherever it falls (0.012 before)");
+sss_range(0.25, 0);
+assert(f64_gt(f64_div(sss_lo, sss_hi), 0.2), "off: the worst place is within 14 dB of the best (0.000003 of 0.53 before)");
+assert_eq(dh_str_hop_for(2048, 0.5), 512, "from a ratio of 0.5 up the hop is a quarter window, as it was");
+assert_eq(dh_str_hop_for(2048, 0.49), 256, "below it an eighth");
+# the hop changes with the settings mid-stream: a tone goes through without a dip
+fn sss_hop_change(r0, r1) {
+    var st = dhvani_stretcher_new(1, 44100, 1024, 256);
+    dhvani_stretcher_set_stretch(st, r0);
+    var out = dhvani_buffer_silence(1, 256, 44100);
+    var least = 9.0;
+    var pos = 0;
+    var k = 0;
+    while (k < 300) {
+        if (k == 150) { dhvani_stretcher_set_stretch(st, r1); }
+        var b = dhvani_buffer_silence(1, 256, 44100);
+        var i = 0;
+        while (i < 256) {
+            vec_set(dhvani_buffer_samples(b), i, f64_mul(0.5, f64_sin(f64_div(f64_mul(f64_mul(F64_TAU, 441.0), f64_from(pos)), 44100.0))));
+            pos = pos + 1;
+            i = i + 1;
+        }
+        dhvani_stretcher_push(st, b);
+        while (dhvani_stretcher_pull(st, out) == 256) {
+            if (k > 40) { least = f64_min(least, dhvani_buffer_rms(out)); }
+        }
+        k = k + 1;
+    }
+    return least;
+}
+assert(f64_gt(sss_hop_change(0.7, 0.3), 0.33), "0.7 to 0.3 mid-stream: a 0.354 RMS tone never dips under 0.33");
+assert(f64_gt(sss_hop_change(0.3, 0.7), 0.33), "and back");
+
+# ---- reset_after_a_change_2_11_7 ----
+# A setting changed mid-stream begins a segment at its own place in the stretched stream,
+# which reset() has to forget.
+test_group("reset_after_a_change_2_11_7");
+var rac = dhvani_stretcher_new(1, SR, W, 512);
+dhvani_stretcher_push(rac, noise_buf(4 * W, 1, SR));
+dhvani_stretcher_set_stretch(rac, 0.4);
+dhvani_stretcher_reset(rac);
+var rac_f = dhvani_stretcher_new(1, SR, W, 512);
+dhvani_stretcher_set_stretch(rac_f, 0.4);
+var rac_src = noise_buf(3000, 1, SR);
+var rac_want = stream_run(rac_f, rac_src, sizes3(100, 700, 50), 333);
+assert_eq(same_bits(stream_run(rac, rac_src, sizes3(100, 700, 50), 333), rac_want), 1, "bit for bit a new stretcher");
 
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

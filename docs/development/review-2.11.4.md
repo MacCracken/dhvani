@@ -330,7 +330,7 @@ What an engine consumer would expect in each area of the Goal and not find:
 ## Part 3: repairs
 
 Every item is its own change, with a test that fails on 2.11.4 and an ADR 005 row where it
-leaves rust-old. 2.11.7 is proposed, and needs the maintainer's word first.
+leaves rust-old. All three releases have shipped.
 
 ### 2.11.5: wrong output, memory, and what 2.7.2 broke
 
@@ -377,7 +377,28 @@ B-18, B-24 to B-26, C-3, C-8 to C-12, E-1, E-5, E-10. Where a repair is not the 
 
 ### 2.11.7: sizes, MIDI, tests and text
 
-One channel maximum for every constructor (A-4, B-3 to B-5, C-5, E-15); A-3, A-9 to A-11, A-13,
-A-14, B-19 to B-23, C-6, C-7, C-13, C-14, C-16, the MIDI items D-3 to D-14, E-4, E-9, E-11 to E-14,
-G-1 to G-3; a real fuzz harness (H-2); the rest of the docs. Then the close-out: mutants of the
-changed lines, and an A/B against `benchmarks.md`.
+**Shipped in 2.11.7** (CHANGELOG; ADRs 005, 009, 013 and 014). Everything that was left: A-3, A-4, A-9 to
+A-11, A-13, A-14, B-3 to B-5, B-19 to B-23, C-5 to C-7, C-13, C-14, C-16, D-3 to D-14, E-4, E-9, E-11 to
+E-15, G-1 to G-4, H-2, and the docs from F-8 on. Where a repair is not the one proposed above, or
+says more:
+
+- **The channel maximum is 1,024,** more than any layout or matrix here needs.
+- **A-11:** the resampler plans the oversamplers share had the same unchecked allocations.
+- **C-7:** the confidence is the onset envelope's autocovariance one beat later, over its variance.
+- **C-16:** a denser hop below a ratio of 0.5, an eighth of a window. It costs twice the work there.
+- **D-3:** the timeline ends at sample 2^62.
+- **D-9:** the answer moves by up to one sample, onto the tick `clock_ticks_into` gives.
+- **G-2:** a rate of 0 or under is still taken where rust-old takes it and `validate()` reports it.
+- **H-2 found two more,** both repaired: `meter_level_process` looped over the claimed frames of a
+  buffer with no channels, and in the panner, the de-esser and the saturator a hugely negative
+  frames field wrapped to a positive byte count, past the samples.
+
+The close-out:
+
+- **204 mutants** of 2.11.7's changed lines: 196 caught, 8 equivalent. 27 of the caught needed a new or
+  tighter test first.
+- **Against [`benchmarks.md`](review-2.11.4/benchmarks.md),** in instructions, 82 of the 106 rows are within
+  0.5 %. The other 24, with the release that moved each, are in `BENCHMARKS.md`.
+- **The processors and offline calls** 2.11.7 touches gave 2.11.6's bits on ordinary audio, but for the
+  repairs above.
+- **Not run:** aarch64, and a real sound device.

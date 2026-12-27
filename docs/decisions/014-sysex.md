@@ -6,8 +6,9 @@
 MIDI 1.0 specification (SysEx framing, realtime bytes inside a message, manufacturer IDs)
 and the Universal MIDI Packet specification (SysEx7 in 64-bit Data messages, message
 type 3; SysEx8 in 128-bit ones, message type 5). Amended in 2.6.3 (the close-out sweep),
-2.9.3 (the Mixed Data Set, the universal SysEx catalogue, device inquiry) and 2.9.5 (the
-2.9.x close-out sweep: the SysEx8 abort, a SysEx7 ended by another UMP on its group).
+2.9.3 (the Mixed Data Set, the universal SysEx catalogue, device inquiry), 2.9.5 (the
+2.9.x close-out sweep: the SysEx8 abort, a SysEx7 ended by another UMP on its group) and
+2.11.7 (the review of 2.11.4: malformed packets, payloads past a vec).
 
 ## Context
 
@@ -226,3 +227,15 @@ A receiver must not grow without bound, and must not allocate on the MIDI input 
   order, duplicate and missing chunks, slot exhaustion, streaming counts and aborts; 200k
   random MDS / SysEx8 / SysEx7 packets on 3 slots (no crash, lengths in range, 0 bytes
   allocated); every MfrID round trip; device inquiry at every field's limits.
+
+## Amended in 2.11.7 (the review of 2.11.4)
+
+- **A malformed packet drops the message it belongs to.** A packet with a byte count or a data byte
+  that cannot be was refused with `DH_SYSEX_ERR_PACKET` and its message left open, so the next end
+  reported that message done with bytes missing: 12,984 of 20,000. The SysEx7 in progress on its
+  group, or the SysEx8 on its group and stream, is dropped and counted now, and its later packets
+  are out of sequence.
+- **The packet counts are −1 for any n the encoder refuses,** as `ump_mds_packets` is since 2.9.5: a
+  negative one (`ump_sysex7_packets(-1)` was 1), and one whose packets do not fit in a vec (805 MB
+  as SysEx7, 872 MB as SysEx8, 939 MB as a Mixed Data Set). The encoders answer `DH_SYSEX_ERR_ARG`
+  there. They ended the process.

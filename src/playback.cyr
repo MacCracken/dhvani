@@ -5,8 +5,8 @@
 # via the platform-blocked PipeWire backend. This module bridges dhvani's f64
 # AudioBuffer to vani's interleaved little-endian signed PCM (S16 / S24 / S32).
 #
-# Requires (in dependency order before this unit): yukti -> sakshi -> vani, then
-# dhvani error -> simd -> buffer. Externalizes vani exactly like the Wave F
+# Requires (in dependency order before this unit): patra -> yukti -> sakshi -> vani, then
+# dhvani error -> simd -> buffer -> dop. Externalizes vani exactly like the Wave F
 # wrappers externalize the synthesis siblings — a consumer that wants device I/O
 # links vani alongside dhvani. It references vani through FUNCTIONS ONLY (never a
 # vani const/var) so the whole module DCE-prunes for vani-free consumers of the
@@ -463,12 +463,15 @@ fn dh_capture_raw(dev, frames, ch, depth) {
 # writes frames * <device channels> * <device width> bytes, so trusting the arguments
 # let a 16-bit read of a 24/32-bit device write past the buffer. The result holds
 # the frames ACTUALLY read (a short read is a shorter buffer, not zero padding).
-# Allocates only the returned buffer; per-block use: dhvani_capture_read_into.
+# Allocates only the returned buffer; per-block use: dhvani_capture_read_into. A rate no
+# buffer can have is refused before the device is read (2.11.7: after it, so the frames were
+# lost).
 #must_use
 fn dhvani_capture_read_fmt(dev, frames, channels, sample_rate, bit_depth) {
     if (dh_pcm_depth_ok(bit_depth) == 0) { return 0; }
     if (channels < 1) { return 0; }
     if (frames <= 0) { return 0; }
+    if (dh_rate_ok(sample_rate) == 0) { return 0; }
     if (dh_dev_depth(dev) != bit_depth) { return 0; }
     if (dh_dev_channels(dev) != channels) { return 0; }
     var got = dh_capture_raw(dev, frames, channels, bit_depth);
@@ -518,12 +521,13 @@ struct DhPlayer { ring; scratch; scratch_bytes; bit_depth; channels; }
 
 # ring_bytes = ring capacity (rounded up to pow2 by vani); scratch is sized for
 # the largest block (max_frames * channels samples at `bit_depth`). 0 when vani
-# refuses the ring (ring_bytes <= 0 or > 1 GiB), for channels < 1, max_frames < 1, a block
-# of more samples than a vec holds, an unsupported depth, or a refused allocation.
+# refuses the ring (ring_bytes <= 0 or > 1 GiB), for channels outside 1 .. DH_MAX_CHANNELS,
+# max_frames < 1, a block of more samples than a vec holds, an unsupported depth, or a
+# refused allocation.
 #must_use
 fn dhvani_player_new_fmt(ring_bytes, max_frames, channels, bit_depth) {
     if (dh_pcm_depth_ok(bit_depth) == 0) { return 0; }
-    if (channels < 1) { return 0; }
+    if (channels < 1 || channels > DH_MAX_CHANNELS) { return 0; }
     if (max_frames < 1) { return 0; }
     if (max_frames > VEC_CAP_MAX / channels) { return 0; }
     var ring = vani_ring_new(ring_bytes);
@@ -614,13 +618,15 @@ fn dhvani_player_drain(self, dev) {
 #derive(accessors)
 struct DhRecorder { ring; scratch; scratch_bytes; bit_depth; channels; sample_rate; out; }
 
-# 0 when vani refuses the ring, for channels < 1, max_frames < 1, a block of more samples
-# than a vec holds, an unsupported depth, a sample rate dhvani_buffer_from_interleaved
-# rejects, or a refused allocation.
+# 0 when vani refuses the ring, for channels outside 1 .. DH_MAX_CHANNELS, max_frames < 1, a
+# block of more samples than a vec holds, an unsupported depth, a sample rate
+# dhvani_buffer_from_interleaved rejects, or a refused allocation. The arguments are checked
+# before anything is allocated.
 #must_use
 fn dhvani_recorder_new_fmt(ring_bytes, max_frames, channels, sample_rate, bit_depth) {
     if (dh_pcm_depth_ok(bit_depth) == 0) { return 0; }
-    if (channels < 1) { return 0; }
+    if (channels < 1 || channels > DH_MAX_CHANNELS) { return 0; }
+    if (dh_rate_ok(sample_rate) == 0) { return 0; }
     if (max_frames < 1) { return 0; }
     if (max_frames > VEC_CAP_MAX / channels) { return 0; }
     var ring = vani_ring_new(ring_bytes);

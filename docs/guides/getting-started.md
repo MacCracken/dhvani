@@ -4,28 +4,32 @@
 
 ```sh
 cyrius deps                              # resolve dependencies
-cyrius build src/main.cyr build/dhvani    # compile
+cyrius build src/main.cyr build/dhvani    # compile the smoke binary (the tests compile the modules)
 cyrius test                              # run every suite under tests/
 ```
 
 ## Layout
 
-- `src/main.cyr` — entry point. Top-level `var r = main(); syscall(SYS_EXIT, r);`.
+- `src/<module>.cyr` — the engine, one flat file per module. `[lib].modules` in `cyrius.cyml` orders them.
+- `src/main.cyr` — a smoke binary: it prints "dhvani ready" and includes no module.
 - `tests/` — test suite (`.tcyr` files, auto-discovered by `cyrius test`).
 - `rust-old/` — original Rust source preserved for parity checks. Do not modify; it's the reference oracle.
 
 ## Adding a feature
 
-1. Edit `src/main.cyr` (or add a new module and `include` it).
+1. Add `src/<module>.cyr`, list it in `[lib].modules` in `cyrius.cyml` in dependency order, and
+   run `cyrius distlib`. After a change to an existing module, only the `cyrius distlib`.
 2. Cross-check parity against `rust-old/`.
-3. Add a test case to `tests/dhvani.tcyr`.
+3. Add `tests/<module>.tcyr`, or a group to the module's suite.
 4. Run `cyrius test`.
-5. Bump `VERSION` and add a CHANGELOG entry before tagging.
+5. Add a CHANGELOG entry. Maintainers bump `VERSION` ([CONTRIBUTING.md](../../CONTRIBUTING.md)).
 
 ## Usage example
 
 The dist bundle (`dist/dhvani.cyr`, rebuilt with `cyrius distlib`) exposes a
-flat `dhvani_*` surface. A minimal buffer + DSP pass:
+flat `dhvani_*` surface. A few reads and writes exist only as the structs' derived
+accessors: `DhSpectrum_magnitude_db`, `DhSpectrum_peak_magnitude_db`, `DhSpectrum_fft_size`,
+`DhSpectrum_sample_rate`, `DhCompressorParams_set_ratio`. A minimal buffer + DSP pass:
 
 ```cyr
 # 1 second of stereo silence at 48 kHz
@@ -40,11 +44,12 @@ var peak = dhvani_buffer_peak(buf);
 var rms  = dhvani_buffer_rms(buf);
 ```
 
-Wrapping an existing interleaved f64 block (out-param style, no `Result`):
+Wrapping an existing interleaved f64 block (no `Result`: the answer is a buffer or 0):
 
 ```cyr
 var buf = dhvani_buffer_from_interleaved(samples, 2, 48000);
-if (buf == 0) { return -1; }   # 0 sentinel on invalid channels/rate/length
+if (buf == 0) { return 0 - 1; }   # 0 for channels, a rate or a length it cannot use
 ```
 
-See [`../adr/template.md`](../adr/template.md) when a non-trivial design choice deserves an ADR.
+When a non-trivial design choice deserves an ADR, add it to [`docs/decisions/`](../decisions/);
+[`../adr/template.md`](../adr/template.md) lists the sections.

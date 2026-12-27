@@ -7,6 +7,149 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.11.7] — the review's last repairs: sizes, MIDI, fast speed-ups, and a fuzz harness
+
+What was left of the review of 2.11.4 (`docs/development/review-2.11.4.md`): one maximum for
+channels and rates, sizes checked before they are used, the MIDI findings, sound lost at a 4×
+speed-up, two measurements that did not measure, and a fuzz harness that fuzzes. No public
+function is added, removed or changed in signature; no dependency or toolchain change (cyrius
+6.7.24, and 6.7.23 or newer for a consumer).
+
+### Check these calls
+
+All leave rust-old (ADR 005, 2.11.7 section).
+
+- **Every constructor that takes a sample rate or a channel count can answer 0** for a rate past 768,000
+  (`DH_MAX_SAMPLE_RATE`) or more than 1,024 channels (`DH_MAX_CHANNELS`, new). The one to look for is
+  a rate passed as `44100.0`: it reads as 4.7e18, and twelve constructors took it and gave a
+  filter that does nothing or an oscillator that is silent.
+- **The graphic EQ takes the 0 back.** `dhvani_geq_new` answers 0 like the rest, and `dhvani_geq_process`,
+  `_set_settings`, `_set_enabled`, `_set_band`, `_load_preset` and `_reset` do nothing on it and answer
+  `DHVANI_ERR_INVALID_PARAMETER`. jalwa makes one for the rate a file claims, which a WAV can put at
+  4 MHz, and plays on without it: it needs no change.
+- **Every `set_sample_rate` can answer `DHVANI_ERR_INVALID_SAMPLE_RATE`,** with nothing changed, for
+  such a rate.
+- **They refuse sizes they cannot serve:** `dhvani_routing_new` and `dhvani_routing_identity`,
+  `dhvani_graph_proc_new`, `dhvani_meter_bank_new`, `dhvani_conv_ensure_channels` and
+  `dhvani_buffer_resample_linear`; the dithers for `target_bits` outside 1 to 64; the SysEx encoders
+  and packet counts for a payload that no vec holds.
+- **A song position goes in as 0 to 16383,** and a route's fixed velocity as 0 to 127. Others are held
+  to the nearest.
+
+### Results that change
+
+- **The tempo's confidence** (`dhvani_detect_tempo`) was 1.0 for everything, noise too. It says how
+  much of the onsets repeat at the tempo: over 0.8 for a click track, under 0.3 for noise. A test like
+  `confidence > 0.5` now does something.
+- **The loudness range** (`dhvani_r128_range_lu`) is EBU Tech 3342's, and meets its cases 1 to 4. It
+  read 0 for a programme with a part 20 LU under the rest, where the standard says 20.
+- **A 4× speed-up, or any stretch × pitch under 0.5,** loses no sound. A burst of 0.8 between two of the
+  vocoder's frames came out at 0.000003. It costs 1.9 times the work there (ADR 009).
+- **`dhvani_midisync_spp_to_samples`** answers the sample its clock falls on, up to one later than it did,
+  and `dhvani_midisync_spp_from_clock` reads every position back.
+- **An automation lane's `value_at`** has a Step's new value at the Step's own frame, as `render_fast` has.
+  At any other breakpoint it is the breakpoint's value exactly, where it could be off in the last bit.
+- **The saw and the square** above the sample rate, or at a negative frequency, stay near ±1. The saw
+  reached 1.96.
+
+### Fixed — sizes and shapes
+
+- **A header that claims 2^40 channels** over no samples ran the process out of memory, crashed it, or
+  looped for seconds, in the converters, the waveform, the dynamics, the loudness, the level meter, the
+  noise reducer, the convolver, `dhvani_acoustics_process_fdn` and seven constructors.
+- **A hugely negative frames field** in a buffer's header could wrap into a positive byte count in the
+  panner, the de-esser and the saturator, which then wrote past the samples. The new fuzz harness
+  found it, and the level meter looping on a buffer with no channels.
+- **`dhvani_dither_tpdf` and `dhvani_dither_noise_shaped`** gave full-scale noise at 65 bits.
+- **`dhvani_oversampler_new`, `dhvani_oversampler_new_min_phase` and the resampler plans** check every
+  allocation. They could still crash when memory ran out.
+- **`dhvani_resample_sinc`** took 49 MB of scratch, never given back, for 10 frames from 768 kHz to 1 Hz.
+  It takes what the buffer's own length needs.
+- **`dhvani_meter_bank_new`** crashed on a huge capacity, and uses 24 bytes a slot where it used
+  about 32.
+- **A capture or a render with a bad rate** is refused before the device is read or the sound is made.
+  Captured frames were lost, and a refused render left 30 MB behind.
+
+### Fixed — MIDI
+
+- **A malformed SysEx7 or SysEx8 packet** left its message open, and the next end reported it done with
+  bytes missing: 12,984 of 20,000. The message is dropped and counted (ADR 014).
+- **The SysEx UMP encoders** ended the process past about 0.8 GB of payload.
+- **The clock follower:** a song position of 0 received while running put the clock at sample −1,000, and
+  `dhvani_clockfollow_apply` did not move the clock until a tempo was known (ADR 013).
+- **`dhvani_midisync_clock_ticks_into`** never returned for a block that ends at 2^63.
+- **A note held "until stopped"** was never active unless it began at 0.
+- **`dhvani_midi_clip_quantize`** with a negative grid ended the process or moved notes to the wrong
+  boundary. It does nothing for a grid of 0 or under.
+- **`dhvani_voice_manager_new(-5)`** reported a capacity of −5.
+
+### Fixed — the rest
+
+- **`dhvani_detect_tempo`** answered an infinite tempo for a `max_bpm` of NaN, under 0, or past 60
+  onset frames a second.
+- **An automation lane** keeps a copy of the breakpoint it is given. One breakpoint moved and added again
+  moved the first point too.
+- **The parametric EQ at a partial mix** rounded the last bit of channels it does not filter.
+- **The convolver** started afresh after a buffer with no channels.
+- **`dhvani_ops_fade_out`** did nothing for a buffer whose header claims too many frames.
+- **`dhvani_graph_node_is_bypassed`** answered 2 for a node that runs.
+
+### Changed — the release
+
+- **`SHA256SUMS` names the program as it downloads.** It said `build/dhvani`, so `sha256sum -c` did not
+  find it.
+
+### Docs
+
+- ADRs 005, 009, 013 and 014 are amended. The guides have a section on limits, one on fuzzing, and the
+  cost of a fast speed-up.
+- **Every other passage the review found wrong is put right,** in the README, the guides, the port audit,
+  the threat model and nine ADRs.
+- `scripts/version-bump.sh` and `scripts/bench-history.sh` still drove the Rust crate. They work on this
+  one.
+
+### Tests
+
+**84 suites, 7,519 assertions, all green headless** (2.11.6: 84 / 7,196), +323. Every repair has a
+group that fails, crashes or never ends on the 2.11.6 sources.
+
+- By suite, those with five or more: `sysex` 296 → 324, `key` 16 → 41, `midi_sync` 379 → 395,
+  `loudness` 36 → 50, `midi` 158 → 170, `buffer` 52 → 64, `simd` 95 → 106, `routing` 40 → 51, `eq`
+  50 → 60, `dither` 13 → 23, `beat` 19 → 29, `stretch_rt` 245 → 254, `graphic_eq` 46 → 55, `graph`
+  170 → 179, `oversample` 153 → 161, `delay` 105 → 113, `playback` 164 → 171, `oscillator` 35 →
+  42, `meter` 108 → 115, `automation` 37 → 44, `ops` 21 → 27, `deesser` 42 → 48, `convolution` 59
+  → 64, `convert` 62 → 67, `biquad` 59 → 64. 26 others gained one to four.
+- **A fuzz harness in place of an empty one** (`tests/dhvani.fcyr`, `cyrius fuzz`, plain and `--poison`):
+  the MIDI, SysEx, MTC and MIDI-CI parsers on malformed bytes, seventeen processors on bad samples and
+  settings, and the buffer functions on headers that lie. Seeded, 40 rounds in 6 seconds of CPU; it
+  also ran 840 rounds from two other seeds. It fails on 2.11.6 and on 2.11.4.
+- **Ported tests as strong as Rust's:** `key`, `simd` and `proptest` had checks weakened in the port, and
+  the integration and bundle suites passed `44100.0` as a rate, so their high-pass filtered nothing.
+- **204 mutants of the changed lines: 196 caught, 8 equivalent** (an early exit, or a guard that a later
+  check repeats). The first run left 27 more; each got a test.
+- **Ordinary audio keeps its bits.** The processors and offline calls this release touches gave 2.11.6's
+  output, hashed, on mono and stereo signals (the processors on three channels too), but for what
+  "Results that change" lists and the dither at 64 bits, whose noise has the other sign.
+
+### Benchmarks
+
+All 106 rows, in instructions. **Against 2.11.6, 101 are within 0.5 %:**
+
+| row | 2.11.6 | now | |
+|---|---:|---:|---:|
+| `midi clock ticks 512` | 526 | 553 | +5.1 % |
+| `osc_sample triangle` | 458 | 463 | +1.1 % |
+| `osc_sample sine` | 389 | 391 | +0.5 % |
+| `resample 1s st 48k` | 1,145 M | 1,130 M | −1.3 % |
+| `rs sinc 768k->44.1k 1s` | 16.58 G | 16.36 G | −1.4 % |
+
+- **A stretch under 0.5** is in no row. Half a second of audio at 0.25× takes 1.86 times the
+  instructions of 2.11.6, and at 0.4× 1.88 times (mono). From 0.5 up it takes the same.
+- **Against the 2.11.4 baseline,** over the three releases of repairs: 82 rows are within 0.5 %. The
+  noise reducer takes 42 % more and R128 26 % less (both in 2.11.5), the per-sample biquad and SVF
+  calls 13 to 15 % more (2.11.6), the MIDI clock 7 % and the triangle 6 % more. The rest move by less
+  than 5 %. `BENCHMARKS.md` has the table.
+
 ## [2.11.6] — the review's second repairs: bad values, old audio, live paths
 
 The rest of what the review of 2.11.4 (`docs/development/review-2.11.4.md`) found about values and

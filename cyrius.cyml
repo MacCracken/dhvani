@@ -151,8 +151,8 @@ stdlib = [
 #
 # Math base. Decision (Wave B): **keep abaco** for dhvani's own DSP helpers
 # (amplitude_to_db, db_to_amplitude, db_gain_factor, angular_frequency,
-# time_constant, sanitize_sample, poly_blep, constant_power_pan,
-# equal_power_crossfade). Resolved from `git`+`tag`, like every dep below.
+# time_constant, poly_blep, constant_power_pan, f64_round_half_away: ADR 006).
+# Resolved from `git`+`tag`, like every dep below.
 # NOTE: abaco's dist also carries json/http/net helpers dhvani never calls —
 # they resolve as unreachable-undefined and are DCE-pruned (benign warnings).
 # 2.3.1 held this at 2.7.0: 2.8.0 adds `power_spectrum(re, im, out, n)`, and naad
@@ -199,11 +199,13 @@ modules = ["dist/abaco.cyr"]
 #    sankoch, patra, yukti, vani) had already moved past the pinned tag (removed in
 #    2.2.6; hisab's went in 2.2.5). To test against a sibling's working tree, add the
 #    `path` line locally, set CYRIUS_LOCAL=1, and do not commit the line.
-#    The `include "lib/<x>.cyr"` lines in src/ and tests/ are UNCHANGED: `[deps]`
-#    governs vendoring into `lib/`, the includes still govern compile order.
+#    `[deps]` vendors each bundle into `lib/` and compiles it into every unit, in the
+#    order declared here. The `include "lib/<x>.cyr"` lines in tests/ name what a unit
+#    needs, in dependency order, for a build without that prepend (`--no-deps`).
 #
 
-# logging base — goonj/garjan/ghurni/prani call sakshi_*
+# logging base — goonj, svara, ghurni, garjan, prani, shabdakosh, shabda, patra, yukti and
+# vani call sakshi_*
 [deps.sakshi]
 git = "https://github.com/MacCracken/sakshi.git"
 tag = "2.7.1"
@@ -271,13 +273,13 @@ git = "https://github.com/MacCracken/ghurni.git"
 tag = "2.8.1"
 modules = ["dist/ghurni.cyr"]
 
-# environment; sakshi + goonj
+# environment; naad + sakshi
 [deps.garjan]
 git = "https://github.com/MacCracken/garjan.git"
 tag = "2.9.0"
 modules = ["dist/garjan.cyr"]
 
-# creature; svara + sakshi
+# creature; svara + naad + hisab + sakshi
 [deps.prani]
 git = "https://github.com/MacCracken/prani.git"
 tag = "2.4.0"

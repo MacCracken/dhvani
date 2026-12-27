@@ -130,5 +130,11 @@ assert_eq(dh_is_nan(dhvani_waveform_min(wo, 0, 0 - 1)), 1, "min: peak -1 -> NaN"
 assert_eq(dh_is_nan(dhvani_waveform_max(wo, 1, wo_n)), 1, "max: peak num_peaks -> NaN");
 assert_eq(dhvani_waveform_max(wo, 1, wo_n - 1), 0, "the last peak still reads");
 
+# ---- claimed_channels_2_11_7 ----
+test_group("claimed_channels_2_11_7");
+var clc = dhvani_buffer_silence(1, 0, 48000);
+DhAudioBuffer_set_channels(clc, 1 << 40);
+assert_eq(dhvani_waveform_compute(clc, 100), 0, "a header of 2^40 channels -> 0 (it ran out of memory)");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

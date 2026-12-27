@@ -14,12 +14,12 @@
 - **License**: GPL-3.0-only
 - **Language**: Cyrius (toolchain pinned in `cyrius.cyml [package].cyrius`)
 - **Version**: `VERSION` at the project root is the source of truth — do not inline the number here
-- **Standards**: [First-Party Standards](https://github.com/MacCracken/agnosticos/blob/main/docs/development/applications/first-party-standards.md) · [First-Party Documentation](https://github.com/MacCracken/agnosticos/blob/main/docs/development/applications/first-party-documentation.md)
+- **Standards**: `first-party-standards.md` and `first-party-documentation.md`, in the sibling checkout at `/home/macro/Repos/agnosticos/docs/development/first-party/`
 
 ## Goal
 
 dhvani (ध्वनि — "sound") **owns the core audio engine for AGNOS**: sample
-buffers, format conversion (i16/i24/i32/f32/f64/u8), mixing, resampling, DSP
+buffers, format conversion (i16/i24/i32/f32/f64/u8/i8, G.711), mixing, resampling, DSP
 effects (biquad/SVF/EQ/dynamics/reverb/delay/…), MIDI (v1/v2, voice, routing),
 spectral & temporal analysis (FFT/STFT/chroma/key/beat/onset/loudness), a
 processing graph, metering, and ALSA device I/O via vani. Feature-gated layers wrap the
@@ -143,10 +143,10 @@ Full per-module ledger + established conventions live in
 
 ## Documentation
 
-- [`docs/adr/`](docs/adr/) — Architecture Decision Records (*why X over Y?*)
+- [`docs/decisions/`](docs/decisions/) — Architecture Decision Records (*why X over Y?*)
 - [`docs/architecture/`](docs/architecture/) — Non-obvious constraints
 - [`docs/guides/`](docs/guides/) — Task-oriented how-tos
-- [`docs/examples/`](docs/examples/) — Runnable examples
+- [`docs/examples/`](docs/examples/) — Runnable examples (none yet)
 - [`docs/development/state.md`](docs/development/state.md) — Live state
 - [`docs/development/roadmap.md`](docs/development/roadmap.md) — Open work by release line, scheduled and demand-gated; shipped work is in the CHANGELOG
 

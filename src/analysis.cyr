@@ -158,11 +158,13 @@ fn dh_spectrum_mag(re, im) {
 }
 
 # spectrum_dft(buf, window_size) -- O(n^2) DFT magnitude spectrum of the first window_size
-# frames, or 0 on error. More than one channel is averaged to one first.
+# frames, or 0 on error: no samples, channels < 1, a window_size < 1 (2.11.7; a window of 0
+# divided by it), or a refused allocation. More than one channel is averaged to one first.
 #must_use
 fn dhvani_analysis_spectrum_dft(buf, window_size) {
     if (vec_len(DhAudioBuffer_samples(buf)) == 0) { return 0; }
-    if (DhAudioBuffer_channels(buf) == 0) { return 0; }
+    if (DhAudioBuffer_channels(buf) < 1) { return 0; }
+    if (window_size < 1) { return 0; }
     var samples = dh_analysis_mono(buf, window_size);
     if (samples == 0) { return 0; }
     var slen = vec_len(samples);

@@ -16,12 +16,13 @@ synthesis feature is on. `port-audit.md` asked for a choice before the port went
 The 2.0.0 criteria carried that as an open box. The choice was made at Wave B (keep abaco),
 but no ADR was written.
 
-What dhvani's own code (`src/`) calls today, from a symbol diff against the vendored bundles:
+What dhvani's own code (`src/`) calls, from a symbol diff against the vendored bundles
+(counted again for 2.11.7):
 
 | Library | Symbols | Where |
 |---|---|---|
-| abaco 2.8.0 (8.5k lines) | `amplitude_to_db`, `db_to_amplitude`, `db_gain_factor`, `angular_frequency`, `time_constant`, `constant_power_pan`, `poly_blep`, `f64_round_half_away` | the DSP modules, pan, oscillator, rounding conversions |
-| hisab 3.5.0 (80.6k lines) | `hvec3_new` | the acoustics bridge: goonj's source and listener positions |
+| abaco 2.11.0 (13.4k lines) | `amplitude_to_db`, `db_to_amplitude`, `db_gain_factor`, `angular_frequency`, `time_constant`, `constant_power_pan`, `poly_blep`, `f64_round_half_away` | the DSP modules, pan, oscillator, rounding conversions |
+| hisab 3.6.0 (85.7k lines) | `hvec3_new` | the acoustics bridge: goonj's source and listener positions |
 
 The two libraries define no function name in common. hisab has none of abaco's dB, pan or
 polyBLEP helpers under any name dhvani could call.
@@ -36,9 +37,10 @@ polyBLEP helpers under any name dhvani could call.
      naad, svara and goonj pin it.
    - dhvani's own use is one call, `hvec3_new`, to hand goonj a position.
    - Removing it would break the acoustics feature and every synthesis-stack build.
-3. **Core consumers need only abaco.** `dist/dhvani.cyr` externalizes both. `tests/bundle.tcyr`
-   links `lib/abaco.cyr` and the bundle alone. hisab enters only with the synthesis
-   features, through the siblings that need it.
+3. **Core consumers need only abaco.** `dist/dhvani.cyr` externalizes both. A project that
+   declares only abaco links and runs the bundle (checked 2026-12-26). `tests/bundle.tcyr`
+   calls only the core, but in this repo the build adds every `[deps]` bundle to it. hisab
+   enters only with the synthesis features, through the siblings that need it.
 4. **abaco wins name clashes.** Every bundle shares one namespace. When another bundle
    defines one of abaco's names, the other bundle renames. For example, naad 2.3.4 renamed
    its `power_spectrum` to `naad_power_spectrum` so dhvani could take abaco 2.8.0.
@@ -56,7 +58,7 @@ polyBLEP helpers under any name dhvani could call.
   - The ecosystem's DSP math has one implementation. When abaco 2.3.2 fixed its dB constants
     (a wrong `ln(10)`, about 0.04% per dB), dhvani took the fix by bumping a tag. A local
     copy would have needed its own fix, found its own way.
-  - A core consumer links 8.5k lines of math, not 89k.
+  - A core consumer links 13.4k lines of math, not 99k.
 - **Negative:**
   - With synthesis features on, two math libraries are linked. hisab's surface is reachable
     only through the siblings and `hvec3_new`, and the rest is DCE-pruned.
@@ -70,7 +72,7 @@ polyBLEP helpers under any name dhvani could call.
 
 - **Standardize on hisab.** Rejected. hisab has none of the eight helpers. Moving would mean
   porting them into hisab, or into dhvani, for no change in output. Core consumers would
-  also take a math dependency about 10× larger.
+  also take a math dependency about 6× larger.
 - **Copy the eight helpers into dhvani and drop abaco.** Rejected. It would remove a
   dependency but fork the ecosystem's math. The dB-constant fix above shows the cost: every
   copy needs every fix.

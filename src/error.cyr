@@ -77,6 +77,23 @@ fn dhvani_is_finite(x) {
     return f64_lt(f64_abs(x), DH_POS_INF);
 }
 
+# The most a buffer can have, and so the most a constructor takes (2.11.7, ADR 005).
+#   - DH_MAX_SAMPLE_RATE, in Hz. A rate past it is most often an f64 passed for the integer,
+#     which reads as a number near 4.7e18 and gives a silent or pass-through processor.
+#   - DH_MAX_CHANNELS. What allocates per channel ran out of memory, or crashed, on a header
+#     that claimed 2^40 of them with nothing behind it.
+var DH_MAX_SAMPLE_RATE = 768000;
+var DH_MAX_CHANNELS = 1024;
+
+# 1 iff a buffer can have this sample rate: 1 .. DH_MAX_SAMPLE_RATE. What renders or records
+# into a new buffer asks before it starts, not when the work is done (2.11.7).
+#must_use
+fn dh_rate_ok(rate) {
+    if (rate < 1) { return 0; }
+    if (rate > DH_MAX_SAMPLE_RATE) { return 0; }
+    return 1;
+}
+
 # Exponent fields a sample is held under where one bad value would outlive its block (ADR
 # 005). A sample whose field, (x >> 52) & 0x7FF, is at or past the constant is read as 0;
 # NaN and +-Inf are 0x7FF, so one integer test covers them.

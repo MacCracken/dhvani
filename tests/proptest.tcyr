@@ -184,7 +184,7 @@ while (ngi < vec_len(ngthr)) {
 }
 
 # ---- hard_limiter_bounds_output ---------------------------------------------
-# after hard_limiter(ceiling), |s| <= ceiling + eps.
+# after hard_limiter(ceiling), |s| <= ceiling, exactly: it is a clamp.
 test_group("hard_limiter_bounds_output");
 var hlceil = vec_new();
 vec_push(hlceil, 0.01); vec_push(hlceil, 0.5); vec_push(hlceil, 1.0); vec_push(hlceil, 2.0);
@@ -199,7 +199,7 @@ while (hli < vec_len(hlceil)) {
         var hls = dhvani_buffer_samples(hlb);
         var hlk = 0; var hlok = 1;
         while (hlk < vec_len(hls)) {
-            if (f64_gt(f64_abs(vec_get(hls, hlk)), f64_add(ceil, 0.0001)) == 1) { hlok = 0; }
+            if (f64_gt(f64_abs(vec_get(hls, hlk)), ceil) == 1) { hlok = 0; }
             hlk = hlk + 1;
         }
         assert_eq(hlok, 1, "hard_limiter bounds output");
@@ -210,10 +210,8 @@ while (hli < vec_len(hlceil)) {
 
 # ---- db_roundtrip_accurate --------------------------------------------------
 # amplitude_to_db then db_to_amplitude recovers amp to good RELATIVE precision.
-# Rust used amp*0.001 (f32 oracle); abaco's f64 ln/exp accumulate ~0.5-1% error
-# at the extremes (amp=0.001, amp=10), so the f32-oracle tolerance is widened to
-# amp*0.01 per the port's "loosen f32-oracle tolerances" rule. Faithful property
-# preserved: roundtrip recovers amp within a small relative bound.
+# Rust's bound is amp * 0.001, in f32. This one was widened to 0.01 for an error abaco had
+# until 2.3.2; the worst over 13,163 amplitudes is 1.4e-15 now (2.11.7).
 test_group("db_roundtrip_accurate");
 var amps = vec_new();
 vec_push(amps, 0.001); vec_push(amps, 0.5); vec_push(amps, 1.0); vec_push(amps, 2.0); vec_push(amps, 10.0);
@@ -222,7 +220,7 @@ while (ai < vec_len(amps)) {
     var amp = vec_get(amps, ai);
     var db = amplitude_to_db(amp);
     var back = db_to_amplitude(db);
-    assert(f64_lt(f64_abs(f64_sub(amp, back)), f64_mul(amp, 0.01)), "db roundtrip accurate");
+    assert(f64_lt(f64_abs(f64_sub(amp, back)), f64_mul(amp, 0.00000000000001)), "db roundtrip accurate");
     ai = ai + 1;
 }
 

@@ -27,7 +27,8 @@ Two implementations are the cross-checks:
 
 The roadmap asks for ambisonic channel layouts for game audio: ACN order with SN3D
 normalization, and first-order encode, decode and rotation, "with higher orders on the same
-layout". kiran, the game-audio consumer, has no code to check yet.
+layout". kiran, the game-audio consumer, has no code to check yet. (Corrected 2026-12-26:
+`kiran/src/audio.rs` holds a dhvani `Graph` and an `AudioClock`, and pans in stereo.)
 
 dhvani's only ambisonics was `dhvani_acoustics_decode_bformat_stereo`, behind the goonj
 feature. It decodes goonj's B-Format IR to stereo. A core module cannot depend on goonj.

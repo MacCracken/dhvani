@@ -51,9 +51,11 @@ fn dhvani_waveform_max(self, c, i) {
     return vec_get(pairs, i * 2 + 1);
 }
 
-# compute_waveform(buf, peaks_per_second) -- (min,max) per time window per channel.
+# compute_waveform(buf, peaks_per_second) -- (min,max) per time window per channel; 0 for a
+# header that claims more than DH_MAX_CHANNELS (2.11.7).
 #must_use
 fn dhvani_waveform_compute(buf, peaks_per_second) {
+    if (DhAudioBuffer_channels(buf) > DH_MAX_CHANNELS) { return 0; }
     var pps = peaks_per_second;
     if (pps < 1) { pps = 1; }
     var ch = DhAudioBuffer_channels(buf);

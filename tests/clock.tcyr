@@ -95,5 +95,10 @@ dhvani_clock_seek_secs(tp, f64_pow(10.0, 300.0));
 dhvani_clock_advance(tp, 1);
 assert_eq(dhvani_clock_position_samples(tp), 0x7FFFFFFFFFFFFFFF, "a sum past the range stays at its top");
 
+# ---- rate_limit_2_11_7 ----
+test_group("rate_limit_2_11_7");
+assert_eq(dhvani_clock_new(44100.0), 0, "new(44100.0) -> 0 (its time stood still)");
+assert_eq(dhvani_clock_with_tempo(44100.0, 120.0), 0, "with_tempo at 44100.0 -> 0");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

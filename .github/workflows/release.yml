@@ -66,16 +66,15 @@ jobs:
           echo "$BODY" > /tmp/release-body.md
 
       - name: Source tarball + checksums
-        # The source tarball + SHA256SUMS are what `cyrius deps` fetches and
-        # sha256-verifies downstream — without them this project cannot be
-        # consumed as a dependency. This is the release artifact, not just
-        # the built binary.
+        # Release artifacts for people to download and check. `cyrius deps` uses
+        # neither: downstream it clones the tag and pins its commit.
         run: |
           TAG="${GITHUB_REF_NAME}"
           NAME="${{ github.event.repository.name }}"
           git archive --format=tar.gz --prefix="$NAME-$TAG/" -o "$NAME-$TAG.tar.gz" HEAD
-          sha256sum "$NAME-$TAG.tar.gz" LICENSE-CMUDICT build/"$NAME" > SHA256SUMS 2>/dev/null \
-            || sha256sum "$NAME-$TAG.tar.gz" LICENSE-CMUDICT > SHA256SUMS
+          sha256sum "$NAME-$TAG.tar.gz" LICENSE-CMUDICT > SHA256SUMS
+          # by its bare name, as it downloads: `sha256sum -c` finds it there
+          (cd build && sha256sum "$NAME") >> SHA256SUMS
 
       - name: Create release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2 (pinned — CVE-21)

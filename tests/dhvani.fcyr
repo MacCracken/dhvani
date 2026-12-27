@@ -1,19 +1,521 @@
-# dhvani fuzz harness
+# dhvani.fcyr -- the fuzz harness: every parser on malformed bytes, every processor on
+# hostile samples and settings, and every buffer function on headers that lie.
+#
+#   cyrius fuzz tests/dhvani.fcyr            (also: cyrius fuzz --poison)
+#
+# It is seeded, so a run repeats exactly: a failure prints its part, its round and the seed
+# to start from. Each part states what must hold, and "it returned" is only the least of it:
+#   - parsers     any bytes: a known code, lengths inside their buffers, and what parses
+#                 converts to a clip;
+#   - samples     NaN, infinities, 1e300, 1e-310 and 0 in any mix: the output is finite again
+#                 a few blocks after the last one (ADR 005: none persists);
+#   - settings    any values: refused, or a processor whose output is finite on real audio;
+#   - headers     any frames, channels and rate over a small vec: a refusal, or a buffer that
+#                 holds what its header claims.
+# Rounds take their memory from one arena, given back after each, so any count runs in the
+# same memory, and what dhvani keeps in globals has to survive that (2.11.4).
 
-# fuzz_main(data, len) -- the fuzz entry point: one input of len bytes at data. A stub
-# from the `cyrius port` scaffold: it exercises nothing yet and returns 0.
-fn fuzz_main(data, len) {
-    if (len == 0) { return 0; }
+include "lib/abaco.cyr"
+include "dist/dhvani.cyr"
+
+alloc_init();
+
+var fz_seed = 20261226;
+var fz_part = "";
+var fz_round = 0;
+var fz_start = 0;   # the seed this round began with
+var fz_sink = 0;    # an answer that any value is right for
+
+# the next 64 random bits, and an integer 0 .. m - 1
+fn fz_rand() {
+    fz_seed = fz_seed * 6364136223846793005 + 1442695040888963407;
+    return fz_seed;
+}
+fn fz_u(m) { return ((fz_rand() >> 20) & 0xFFFFFFFFFFF) % m; }
+# [-1, 1)
+fn fz_f() { return f64_sub(f64_div(f64_from(fz_u(1048576)), 524288.0), 1.0); }
+
+fn fz_say(s) { print(s, strlen(s)); return 0; }
+# report a broken invariant and end the run with 1
+fn fz_fail(what) {
+    fz_say("FAIL "); fz_say(fz_part); fz_say(": "); fz_say(what);
+    fz_say(" (round "); fmt_int(fz_round); fz_say(", seed "); fmt_int(fz_start); fz_say(")\n");
+    sys_exit_group(1);
+    return 0;
+}
+fn fz_ok(cond, what) { if (cond == 0) { fz_fail(what); } return 0; }
+
+# a setting: mostly ordinary, one in three from the edges of what an f64 is
+fn fz_setting(scale) {
+    var k = fz_u(24);
+    if (k == 0) { return DH_NAN; }
+    if (k == 1) { return DH_POS_INF; }
+    if (k == 2) { return DH_NEG_INF; }
+    if (k == 3) { return DH_MAX_F64; }
+    if (k == 4) { return f64_neg(DH_MAX_F64); }
+    if (k == 5) { return 0; }
+    if (k == 6) { return f64_neg(scale); }
+    if (k == 7) { return f64_mul(scale, 1000000.0); }
+    return f64_mul(scale, f64_abs(fz_f()));
+}
+# a sample: audio, or with bad 1 one in four from the same edges
+fn fz_sample(bad) {
+    if (bad == 1) {
+        var k = fz_u(32);
+        if (k == 0) { return DH_NAN; }
+        if (k == 1) { return DH_POS_INF; }
+        if (k == 2) { return DH_NEG_INF; }
+        if (k == 3) { return f64_mul(fz_f(), DH_MAX_F64); }
+        if (k == 4) { return f64_mul(fz_f(), f64_pow(10.0, 300.0)); }
+        if (k == 5) { return f64_mul(fz_f(), f64_pow(10.0, 160.0)); }
+        if (k == 6) { return 0x0000123456789ABC; }   # subnormal
+        if (k == 7) { return 0; }
+    }
+    return fz_f();
+}
+# an integer from the edges of the i64 range, or a small one
+fn fz_int() {
+    var k = fz_u(12);
+    if (k == 0) { return 0 - 1; }
+    if (k == 1) { return 0; }
+    if (k == 2) { return 0x7FFFFFFFFFFFFFFF; }
+    if (k == 3) { return 0x4000000000000000; }
+    if (k == 4) { return 1 << 40; }
+    if (k == 5) { return 0 - 0x7FFFFFFFFFFFFFFF; }
+    if (k == 6) { return 48000.0; }   # an f64 where an integer belongs
+    return fz_u(64);
+}
+fn fz_buf(ch, frames, rate, bad) {
+    var v = dh_vec_zeros(ch * frames);
+    var i = 0;
+    while (i < ch * frames) { vec_set(v, i, fz_sample(bad)); i = i + 1; }
+    return dhvani_buffer_from_interleaved(v, ch, rate);
+}
+fn fz_finite(b) {
+    var v = dhvani_buffer_samples(b);
+    var i = 0;
+    while (i < vec_len(v)) { if (dhvani_is_finite(vec_get(v, i)) == 0) { return 0; } i = i + 1; }
+    return 1;
+}
+
+# ---- parsers ----
+
+var fz_bytes = dh_keep_alloc(8192);
+# n bytes: random, or MIDI-like (status bytes and small data), or a mutated seed file
+fn fz_fill(n, kind) {
+    var i = 0;
+    while (i < n) {
+        var b = fz_u(256);
+        if (kind == 1) { if (fz_u(4) != 0) { b = b & 0x7F; } }
+        store8(fz_bytes + i, b);
+        i = i + 1;
+    }
+    return 0;
+}
+# a small sound SMF (format 1, two tracks) at fz_bytes, with up to `cuts` bytes changed; its length
+fn fz_smf(cuts) {
+    var s = dhvani_smf_new(1, 480);
+    dhvani_smf_add_track(s);
+    dhvani_smf_add_track(s);
+    var i = 0;
+    while (i < 12) {
+        var at = fz_u(4000);
+        var k = fz_u(6);
+        if (k == 0) { dhvani_smf_add_tempo(s, 0, at, 1 + fz_u(0xFFFFFF)); }
+        elif (k == 1) { dhvani_smf_add_sysex(s, fz_u(2), at, fz_bytes, fz_u(20)); }
+        elif (k == 2) { dhvani_smf_add_meta(s, fz_u(2), at, 1 + fz_u(9), fz_bytes, fz_u(20)); }
+        else { dhvani_smf_add_channel(s, fz_u(2), at, 0x80 + fz_u(0x70), fz_u(128), fz_u(128)); }
+        i = i + 1;
+    }
+    var str = dhvani_smf_write(s);
+    if (str == 0) { return 0; }
+    var n = str_len(str);
+    if (n > 8192) { return 0; }
+    memcpy(fz_bytes, str_data(str), n);
+    while (cuts > 0) { if (n > 0) { store8(fz_bytes + fz_u(n), fz_u(256)); } cuts = cuts - 1; }
+    if (fz_u(4) == 0) { n = fz_u(n + 1); }
+    return n;
+}
+fn fz_parsers() {
+    fz_part = "parsers";
+    # files
+    var n = 0;
+    if (fz_u(4) == 0) { n = fz_u(300); fz_fill(n, 0); } else { n = fz_smf(fz_u(8)); }
+    var rc = dhvani_smf_check_bytes(fz_bytes, n);
+    fz_ok(rc <= 0, "smf_check answers OK or an error");
+    var s = dhvani_smf_parse_bytes(fz_bytes, n);
+    fz_ok((s != 0) == (rc == DH_SMF_OK), "smf_parse succeeds where smf_check says OK");
+    if (s == 0) { s = dhvani_smf_parse_lenient_bytes(fz_bytes, n); }
+    if (s != 0) {
+        var c = dhvani_smf_to_clip(s, 48000, "f");
+        if (c != 0) {
+            var notes = DhMidiClip_notes(c);
+            var i = 0;
+            while (i < vec_len(notes)) {
+                var e = vec_get(notes, i);
+                fz_ok(DhNoteEvent_note(e) >= 0 && DhNoteEvent_note(e) <= 127, "a clip's note is a key");
+                fz_ok(DhNoteEvent_position(e) >= 0, "and does not start before 0");
+                i = i + 1;
+            }
+        }
+    }
+    # MIDI 1.0 SysEx, and the payload readers on what completes
+    var rx = dhvani_sysex_rx_new(1 + fz_u(64));
+    var cue = dhvani_mtc_cue_new();
+    var ci = dhvani_ci_msg_new();
+    n = 1024;
+    fz_fill(n, 1);
+    var j = 0;
+    while (j < n) {
+        var b = load8(fz_bytes + j) & 0xFF;
+        if (b >= 0x80) { if (fz_u(2) == 0) { b = 0xF0; if (fz_u(2) == 0) { b = 0xF7; } } }
+        var r = dhvani_sysex_rx_byte(rx, b);
+        if (r == DH_SYSEX_DONE) {
+            var len = dhvani_sysex_rx_len(rx);
+            fz_ok(len >= 0 && len <= DhSysexRx_cap(rx), "a SysEx payload fits its buffer");
+            fz_sink = dhvani_sysex_id(dhvani_sysex_rx_data(rx), len);
+            fz_sink = dhvani_ci_read(dhvani_sysex_rx_data(rx), len, ci);
+            fz_sink = dhvani_mtc_cue_read_payload(dhvani_sysex_rx_data(rx), len, cue);
+            fz_sink = dhvani_mtc_full_frame_read_payload(dhvani_sysex_rx_data(rx), len);
+            fz_sink = dhvani_mtc_user_bits_read_payload(dhvani_sysex_rx_data(rx), len);
+        }
+        j = j + 1;
+    }
+    # MIDI-CI headers are too rare in random bytes: 7E dev 0D type version, then anything
+    store8(fz_bytes, 0x7E);
+    store8(fz_bytes + 2, 0x0D);
+    store8(fz_bytes + 3, 0x20 + fz_u(0x60));
+    store8(fz_bytes + 4, fz_u(4));
+    fz_sink = dhvani_ci_read(fz_bytes, fz_u(64), ci);
+    # UMP packets: SysEx of all three kinds, from few groups and streams so that they interleave
+    var cap = 1 + fz_u(200);
+    var ux = dhvani_ump_sysex_rx_new(cap, 1 + fz_u(4));
+    j = 0;
+    while (j < 300) {
+        var w0 = fz_rand() & 0xFFFFFFFF;
+        var mt = 3 + 2 * fz_u(2);
+        w0 = (w0 & 0x00FF0FFF) | (mt << 28) | (fz_u(2) << 24);
+        if (fz_u(4) != 0) { w0 = (w0 & 0xFFC0FFFF) | (fz_u(4) << 20) | (fz_u(7) << 16); }
+        var w1 = fz_rand() & 0x7F7F7F7F;
+        var ur = dhvani_ump_sysex_rx_packet(ux, w0, w1, w1, w1);
+        if (ur == DH_SYSEX_DONE) {
+            fz_ok(dhvani_ump_sysex_msg_len(ux) >= 0 && dhvani_ump_sysex_msg_len(ux) <= cap,
+              "a UMP SysEx fits its buffer");
+        }
+        if (fz_u(16) == 0) { dhvani_ump_sysex_rx_other(ux, fz_rand() & 0xFFFFFFFF); }
+        j = j + 1;
+    }
+    # MPE, the followers, and the timeline at any position
+    var vm = dhvani_voice_manager_new(1 + fz_u(8), fz_u(4));
+    var mp = dhvani_mpe_rx_new(vm);
+    dhvani_mpe_rx_set_zone(mp, fz_u(2), fz_u(17));
+    var cf = dhvani_clockfollow_new(48000);
+    var mf = dhvani_mtc_follow_new();
+    var clk = dhvani_clock_new(48000);
+    var at = 0;
+    j = 0;
+    while (j < 400) {
+        dhvani_mpe_rx_short(mp, 0x80 + fz_u(0x90), fz_u(130), fz_u(130));
+        dhvani_clockfollow_byte(cf, fz_u(256), at);
+        dhvani_mtc_follow_qf(mf, fz_u(256), at);
+        at = at + fz_u(2000);
+        j = j + 1;
+    }
+    dhvani_clockfollow_apply(cf, clk);
+    fz_ok(dhvani_clock_position_samples(clk) >= 0, "a followed clock is not before 0");
+    dhvani_clock_set_tempo(clk, fz_setting(200.0));
+    DhAudioClock_set_position_samples(clk, fz_int() & 0x7FFFFFFFFFFFFFFF);
+    var ticks = vec_new();
+    var nt = dhvani_midisync_clock_ticks_into(clk, fz_u(4096), ticks);
+    fz_ok(nt == vec_len(ticks), "clock_ticks_into counts what it wrote");
+    fz_ok(dhvani_midisync_spp_from_clock(clk) >= 0 && dhvani_midisync_spp_from_clock(clk) <= 16383,
+      "a song position is 14 bits");
+    # clip queries at any position and length
+    var cl = dhvani_midi_clip_new("q", 0, 48000);
+    j = 0;
+    while (j < 12) {
+        dhvani_midi_clip_add_note(cl, fz_int(), fz_int(), fz_u(128), fz_u(128), fz_u(16));
+        j = j + 1;
+    }
+    fz_sink = dhvani_midi_clip_notes_at(cl, fz_int());
+    fz_sink = dhvani_midi_clip_events_in_range(cl, fz_int(), fz_int());
+    fz_sink = dhvani_midi_clip_note_offs_at(cl, fz_int());
+    dhvani_midi_clip_transpose(cl, fz_int());
+    dhvani_midi_clip_quantize(cl, fz_int());
+    dhvani_midi_clip_merge(cl, cl);
+    fz_ok(vec_len(DhMidiClip_notes(cl)) == 24, "a clip merged with itself has every note twice");
     return 0;
 }
 
-# main() -- runs fuzz_main once on a 4-byte input and prints "fuzz: ok".
-fn main() {
-    alloc_init();
-    fuzz_main("test", 4);
-    println("fuzz: ok");
+# ---- processors ----
+
+# processor `kind` for ch channels at 48 kHz, from fz_setting()s when wild is 1, else sound
+# ones; its process function in fz_fp. 0 when it was refused, or for a kind past the last.
+var fz_fp = 0;
+var FZ_KINDS = 17;
+fn fz_val(wild, scale, sound) { if (wild == 1) { return fz_setting(scale); } return sound; }
+fn fz_make(kind, ch, w) {
+    if (kind == 0) {
+        fz_fp = &dhvani_biquad_process;
+        return dhvani_biquad_new(fz_u(8), fz_val(w, 24.0, 6.0), fz_val(w, 20000.0, 1000.0),
+          fz_val(w, 10.0, 1.0), 48000, ch);
+    }
+    if (kind == 1) {
+        fz_fp = &dhvani_svf_process;
+        return dhvani_svf_new(fz_u(8), fz_val(w, 20000.0, 1000.0), fz_val(w, 10.0, 1.0),
+          fz_val(w, 24.0, 6.0), 48000, ch);
+    }
+    if (kind == 2) {
+        fz_fp = &dhvani_eq_process;
+        var bands = vec_new();
+        var b = 0;
+        while (b < 3) {
+            vec_push(bands, dhvani_eq_band_config_new(fz_u(7), fz_val(w, 20000.0, 1000.0),
+                fz_val(w, 24.0, 6.0), fz_val(w, 10.0, 1.0), fz_u(2)));
+            b = b + 1;
+        }
+        var e = dhvani_eq_new(bands, 48000, ch);
+        dhvani_eq_set_mix(e, fz_val(w, 1.0, 0.5));
+        return e;
+    }
+    if (kind == 3) {
+        fz_fp = &dhvani_geq_process;
+        var g = dhvani_geq_new(48000, ch);
+        dhvani_geq_set_enabled(g, 1);
+        dhvani_geq_set_band(g, fz_u(10), fz_val(w, 12.0, 6.0));
+        return g;
+    }
+    if (kind == 4) {
+        fz_fp = &dhvani_delay_process;
+        return dhvani_delay_new(fz_val(w, 20.0, 5.0), 20.0, fz_val(w, 1.0, 0.5),
+          fz_val(w, 1.0, 0.5), 48000, ch);
+    }
+    if (kind == 5) {
+        fz_fp = &dhvani_moddelay_process;
+        return dhvani_moddelay_new(dhvani_moddelayparams_new(5.0, fz_val(w, 5.0, 2.0),
+            fz_val(w, 10.0, 1.0), fz_val(w, 1.0, 0.5), fz_val(w, 1.0, 0.5)), 48000, ch);
+    }
+    if (kind == 6) {
+        fz_fp = &dhvani_reverb_process;
+        return dhvani_reverb_new(dhvani_reverbparams_new(fz_val(w, 1.0, 0.5), fz_val(w, 1.0, 0.5),
+            fz_val(w, 1.0, 0.5)), 48000);
+    }
+    if (kind == 7) {
+        fz_fp = &dhvani_comp_process;
+        return dhvani_comp_new(dhvani_compparams_new(f64_neg(fz_val(w, 60.0, 20.0)),
+            fz_val(w, 20.0, 4.0), fz_val(w, 50.0, 5.0), fz_val(w, 500.0, 100.0), fz_val(w, 12.0, 3.0),
+            fz_val(w, 12.0, 6.0), fz_val(w, 1.0, 1.0)), 48000);
+    }
+    if (kind == 8) {
+        fz_fp = &dhvani_lim_process;
+        return dhvani_lim_new(dhvani_limparams_new(f64_neg(fz_val(w, 60.0, 6.0)),
+            fz_val(w, 500.0, 100.0), fz_val(w, 12.0, 0), 1.0), 48000);
+    }
+    if (kind == 9) {
+        fz_fp = &dhvani_deesser_process;
+        return dhvani_deesser_new(dhvani_deesserparams_new(fz_val(w, 12000.0, 6000.0),
+            f64_neg(fz_val(w, 60.0, 20.0)), fz_val(w, 12.0, 6.0), fz_val(w, 10.0, 2.0)), 48000, ch);
+    }
+    if (kind == 10) {
+        fz_fp = &dhvani_conv_process;
+        var ir = dh_vec_zeros(700);
+        var i = 0;
+        while (i < 700) {
+            vec_set(ir, i, f64_mul(0.05, fz_sample(w)));
+            i = i + 1;
+        }
+        return dhvani_conv_with_block_size(ir, 128, fz_val(w, 1.0, 0.5), 48000);
+    }
+    if (kind == 11) { fz_fp = &dhvani_pan_process; return dhvani_pan_new(fz_val(w, 1.0, 0.25)); }
+    if (kind == 12) {
+        fz_fp = &dhvani_denoiser_process;
+        var d = dhvani_denoiser_new(ch, 48000, 256);
+        dhvani_denoiser_set_reduction_db(d, fz_val(w, 80.0, 20.0));
+        return d;
+    }
+    if (kind == 13) { fz_fp = &dhvani_saturator_process; return dhvani_saturator_new(fz_val(w, 10.0, 2.0)); }
+    if (kind == 14) {
+        fz_fp = &dhvani_mbcomp_process;
+        var xs = vec_new();
+        vec_push(xs, fz_val(w, 1000.0, 300.0)); vec_push(xs, fz_val(w, 20000.0, 3000.0));
+        return dhvani_mbcomp_new(xs, 48000, ch);
+    }
+    if (kind == 15) {
+        fz_fp = &dhvani_stretcher_process;
+        var st = dhvani_stretcher_new(ch, 48000, 256, 512);
+        dhvani_stretcher_prime(st);
+        dhvani_stretcher_set_pitch(st, fz_val(w, 4.0, 1.25));
+        return st;
+    }
+    if (kind == 16) { fz_fp = &fz_os_process; return dhvani_oversampler_new_min_phase(2, ch, 512, fz_u(3)); }
+    return 0;
+}
+# an oversampler with a saturator in the middle, as a process function
+var fz_sat = 0;
+fn fz_os_process(os, buf) { return dhvani_oversampler_process(os, buf, &dhvani_saturator_process, fz_sat); }
+
+# blocks of any size (0 included) with bad samples in them, then sound ones: after the
+# longest memory any of them has for one (4 blocks), the output is finite and stays so
+fn fz_run(kind, wild, bad) {
+    var ch = 1 + fz_u(3);
+    fz_sat = dhvani_saturator_new(1.5);
+    var p = fz_make(kind, ch, wild);
+    if (p == 0) { return 0; }
+    var fp = fz_fp;
+    var k = 0;
+    if (bad == 1) {
+        while (k < 6) {
+            var bch = ch;
+            if (kind < 7) { if (fz_u(4) == 0) { bch = 1 + fz_u(3); } }   # channels come and go
+            fncall2(fp, p, fz_buf(bch, fz_u(400), 48000, 1));
+            k = k + 1;
+        }
+    }
+    k = 0;
+    while (k < 10) {
+        var b = fz_buf(ch, 1 + fz_u(400), 48000, 0);
+        fncall2(fp, p, b);
+        if (k >= 4 || bad == 0) {
+            if (fz_finite(b) == 0) {
+                fz_say("processor ");
+                fmt_int(kind);
+                fz_say("\n");
+                fz_fail("a real block came out not finite");
+            }
+        }
+        k = k + 1;
+    }
+    return 1;
+}
+fn fz_processors() {
+    var kind = 0;
+    while (kind < FZ_KINDS) {
+        fz_part = "samples";
+        fz_ok(fz_run(kind, 0, 1), "a processor with sound settings is made");
+        fz_part = "settings";
+        fz_run(kind, 1, 0);
+        fz_run(kind, 1, 1);
+        kind = kind + 1;
+    }
+    # the scalar generators and followers under any setting
+    fz_part = "generators";
+    var o = dhvani_osc_new(fz_u(5), 48000);
+    var l = dhvani_lfo_new(fz_u(6), fz_setting(20.0), fz_setting(1.0), 48000);
+    var g = dhvani_gs_from_params(dhvani_gsparams_new(fz_setting(1.0), fz_setting(1.0)));
+    var en = dhvani_env_new(dhvani_adsr_new(fz_setting(0.01), fz_setting(0.01), fz_setting(1.0),
+        fz_setting(0.01)), 48000);
+    if (en != 0) { dhvani_env_trigger(en); }
+    var i = 0;
+    while (i < 200) {
+        fz_ok(dhvani_is_finite(dhvani_osc_sample(o, fz_setting(20000.0))),
+          "an oscillator's sample is finite at any frequency");
+        if (l != 0) { fz_ok(dhvani_is_finite(dhvani_lfo_tick(l)), "an LFO's at any rate"); }
+        fz_ok(dhvani_is_finite(dhvani_gs_smooth(g, fz_sample(1))), "a smoothed gain for any target");
+        if (en != 0) { fz_ok(dhvani_is_finite(dhvani_env_tick(en)), "an accepted envelope's level"); }
+        i = i + 1;
+    }
+    # the meters and measurements over bad samples
+    fz_part = "measurements";
+    var b = fz_buf(1 + fz_u(3), 3000, 8000, 1);
+    var m = dhvani_meter_level_new(dhvani_buffer_channels(b), 8000);
+    dhvani_meter_level_process(m, b);
+    fz_ok(dhvani_is_finite(vec_get(dhvani_meter_level_rms(m), 0)), "the meter's RMS");
+    fz_ok(dhvani_is_finite(dhvani_meter_level_lufs(m)), "and its LUFS");
+    fz_ok(dhvani_is_finite(dhvani_dynamics_dynamic_range_db(dhvani_analyze_dynamics(b))),
+      "the dynamic range");
+    var r = dhvani_loudness_measure_r128(b);
+    fz_ok(f64_eq(dhvani_r128_integrated_lufs(r), dhvani_r128_integrated_lufs(r)), "the loudness is not NaN");
+    var sg = dhvani_analysis_suggest_gain(b, fz_setting(0.5));
+    fz_ok(f64_ge(sg, 0.1) == 1 && f64_le(sg, 10.0) == 1, "a suggested gain is 0.1 .. 10");
+    var sp = dhvani_fft_spectrum(b, 1 + fz_u(2048));
+    var out = dh_vec_zeros(3000);
+    dhvani_dither_noise_shaped(dhvani_buffer_samples(b), out, fz_int());
     return 0;
 }
 
-var r = main();
-syscall(SYS_EXIT, r);
+# ---- headers ----
+
+# b, when it was made, holds what its header claims
+fn fz_sound(b, what) {
+    if (b == 0) { return 0; }
+    var ch = dhvani_buffer_channels(b);
+    if (ch < 1) { return 0; }
+    fz_ok(ch <= DH_MAX_CHANNELS, what);
+    fz_ok(dhvani_buffer_frames(b) >= 0, what);
+    fz_ok(dhvani_buffer_frames(b) <= vec_len(dhvani_buffer_samples(b)) / ch, what);
+    return 0;
+}
+# 64 samples under a header of anything
+fn fz_liar() {
+    var b = fz_buf(1, 64, 48000, 0);
+    if (fz_u(3) != 0) { DhAudioBuffer_set_frames(b, fz_int()); }
+    if (fz_u(3) != 0) { DhAudioBuffer_set_channels(b, fz_int()); }
+    if (fz_u(4) == 0) { DhAudioBuffer_set_sample_rate(b, fz_int()); }
+    return b;
+}
+fn fz_headers() {
+    fz_part = "headers";
+    fz_sound(dhvani_buffer_silence(fz_int(), fz_u(64), fz_int()), "silence");
+    fz_sound(dhvani_buffer_from_interleaved(dh_vec_zeros(fz_u(64)), fz_int(), fz_int()), "from_interleaved");
+    var lb = fz_liar();
+    var lc = dhvani_buffer_clone(lb);
+    fz_ok(lc != 0, "clone");
+    fz_ok(dhvani_buffer_frames(lc) == dhvani_buffer_frames(lb) && vec_len(dhvani_buffer_samples(lc)) == 64,
+      "a clone is what it was cloned from");
+    fz_sound(dhvani_buffer_resample_linear(fz_liar(), 1 + fz_u(96000)), "resample_linear");
+    fz_sound(dhvani_resample_sinc(fz_liar(), 1 + fz_u(96000), fz_u(3)), "resample_sinc");
+    fz_sound(dhvani_resample_multistage(fz_liar(), 1 + fz_u(96000), fz_u(3)), "resample_multistage");
+    fz_sound(dhvani_convert_mono_to_stereo(fz_liar()), "mono_to_stereo");
+    fz_sound(dhvani_convert_stereo_to_mono(fz_liar()), "stereo_to_mono");
+    fz_sound(dhvani_convert_downmix_5_1_to_stereo(fz_liar()), "downmix");
+    fz_sound(dhvani_ops_crossfade(fz_liar(), fz_liar(), fz_u(80)), "crossfade");
+    fz_sound(dhvani_time_stretch(fz_liar(), fz_setting(2.0)), "time_stretch");
+    fz_sink = dhvani_convert_interleaved_to_planar(fz_liar());
+    fz_sink = dhvani_waveform_compute(fz_liar(), fz_int());
+    var rm = dhvani_routing_new(fz_int(), fz_int());
+    if (rm != 0) {
+        dhvani_routing_set_gain(rm, fz_int(), fz_int(), fz_setting(1.0));
+        fz_sound(dhvani_routing_apply(rm, fz_liar()), "routing_apply");
+    }
+    dhvani_ops_fade_in(fz_liar(), fz_int(), DH_FADE_LINEAR);
+    dhvani_ops_fade_out(fz_liar(), fz_int(), DH_FADE_LINEAR);
+    dhvani_dsp_normalize(fz_liar(), fz_setting(1.0));
+    fz_sink = dhvani_ops_normalize_to_lufs(fz_liar(), fz_setting(30.0));
+    fz_sink = dhvani_analyze_dynamics(fz_liar());
+    fz_sink = dhvani_loudness_measure_r128(fz_liar());
+    fz_sink = dhvani_fft_spectrum(fz_liar(), fz_u(256));
+    fz_sink = dhvani_stft(fz_liar(), 32, 1 + fz_u(32));
+    fz_sink = dhvani_detect_tempo(fz_liar(), fz_setting(100.0), fz_setting(200.0));
+    dhvani_noise_reduce(fz_liar(), fz_setting(1.0));
+    dhvani_meter_level_process(dhvani_meter_level_new(2, 48000), fz_liar());
+    var kind = 0;
+    while (kind < FZ_KINDS) {
+        var p = fz_make(kind, 1 + fz_u(2), 0);
+        var j = 0;
+        while (j < 3) { fncall2(fz_fp, p, fz_liar()); j = j + 1; }
+        kind = kind + 1;
+    }
+    return 0;
+}
+
+# ---- the run ----
+
+fn fz_main() {
+    var rounds = 40;
+    fz_sat = dhvani_saturator_new(1.5);
+    var al = arena_allocator(268435456);
+    while (fz_round < rounds) {
+        fz_start = fz_seed;
+        alloc_push(al);
+        fz_parsers();
+        fz_processors();
+        fz_headers();
+        alloc_pop();
+        reset_via(al);
+        fz_round = fz_round + 1;
+    }
+    fz_say("fuzz: ok, "); fmt_int(rounds); fz_say(" rounds\n");
+    return 0;
+}
+fz_main();
+sys_exit_group(0);

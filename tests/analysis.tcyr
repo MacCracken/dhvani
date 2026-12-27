@@ -155,5 +155,14 @@ while (dls_i < 128) {
 }
 assert(f64_lt(dls_e, 0.0000000001), "a tone at 1e160 has the tone's spectrum");
 
+# ---- spectrum_shapes_2_11_7 ----
+test_group("spectrum_shapes_2_11_7");
+var ssh = make_sine(440.0, 44100, 512);
+assert_eq(dhvani_analysis_spectrum_dft(ssh, 0), 0, "a window of 0 -> 0 (an infinite resolution)");
+assert_eq(dhvani_analysis_spectrum_dft(ssh, 0 - 8), 0, "-8 -> 0");
+DhAudioBuffer_set_channels(ssh, 0 - 1);
+assert_eq(dhvani_analysis_spectrum_dft(ssh, 64), 0, "-1 channels -> 0");
+assert_eq(dhvani_fft_spectrum(ssh, 64), 0, "from the FFT too");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

@@ -156,8 +156,12 @@ fn dhvani_graph_node_is_finished(node) {
     return 0;
 }
 # node_is_bypassed(node) -- 1 if bypassed (the processor then copies the first input to
-# the output instead of calling process), else 0.
-fn dhvani_graph_node_is_bypassed(node) { return DhGraphNode_bypassed(node); }
+# the output instead of calling process), else 0: only a flag of 1 bypasses, and any other
+# reads as 0 since 2.11.7 (it was answered as it was set).
+fn dhvani_graph_node_is_bypassed(node) {
+    if (DhGraphNode_bypassed(node) == 1) { return 1; }
+    return 0;
+}
 # node_latency(node) -- the node's latency in frames now, which compile sums into the
 # plan's total latency and compensation delays (reported for the host to apply; the
 # processor delays no path, as in rust-old): its latency query's answer when it has one,
@@ -708,9 +712,16 @@ struct DhGraphProc {
 }
 
 # proc_new(channels, sample_rate, buffer_frames) -- a GraphProcessor with no plan yet;
-# every node output buffer it makes is channels x buffer_frames at sample_rate.
+# every node output buffer it makes is channels x buffer_frames at sample_rate. 0 for a
+# format dhvani_buffer_silence refuses (2.11.7: the first cycle crashed on it, or answered 0
+# since 2.11.5), or a refused allocation.
 fn dhvani_graph_proc_new(channels, sample_rate, buffer_frames) {
+    if (channels < 0 || channels > DH_MAX_CHANNELS) { return 0; }
+    if (sample_rate < 0 || sample_rate > DH_MAX_SAMPLE_RATE) { return 0; }
+    if (buffer_frames < 0) { return 0; }
+    if (channels > 0) { if (buffer_frames > VEC_CAP_MAX / channels) { return 0; } }
     var self = alloc(sizeof(DhGraphProc));
+    if (self == 0) { return 0; }
     DhGraphProc_set_current_plan(self, 0);
     var cell = vec_new();
     vec_push(cell, 0);

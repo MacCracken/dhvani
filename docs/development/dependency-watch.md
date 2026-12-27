@@ -6,8 +6,10 @@ dhvani is a Cyrius engine. **As of 2.2.3 every bundle below is a real `[deps.X]`
 entry** in `cyrius.cyml` (`git` + `tag`; no committed `path` since 2.2.6), resolved by `cyrius deps` into
 `lib/` and hash-locked in `cyrius.lock` — 18 declared deps, 88 locked files, and
 the closure is **100% tag-pinned**: 19 commit pins, one per declared dep plus bayan, which
-shravan 2.12.7 and varna 2.7.0 declare. The `include "lib/<x>.cyr"`
-lines still govern **compile order**; `[deps]` governs **vendoring**. Bump a
+shravan 2.12.7 and varna 2.7.0 declare. `[deps]` vendors each bundle into `lib/` and
+also compiles it into every unit, in the order the manifest declares. The
+`include "lib/<x>.cyr"` lines name what a unit needs, in dependency order, for a build
+without that prepend (`--no-deps`). Bump a
 version by editing its `tag` and re-running `cyrius deps` — never by hand-copying
 a bundle into `lib/`, which the next `cyrius build/test` silently overwrites.
 

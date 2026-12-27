@@ -23,8 +23,9 @@ struct DhR128Loudness { integrated_lufs; range_lu; short_term_lufs; momentary_lu
 #inline
 #must_use
 fn dhvani_r128_integrated_lufs(self) { return DhR128Loudness_integrated_lufs(self); }
-# range_lu() -- loudness range (LRA) in LU: 95th - 10th percentile of the gated blocks;
-# 0 when fewer than 2 blocks pass the gates.
+# range_lu() -- loudness range (LRA) in LU, EBU Tech 3342's since 2.11.7: the 95th less the
+# 10th percentile of the short-term loudness (3 s windows, one every 100 ms) that passes its
+# gates; 0 for a buffer under 3.1 s, or when fewer than 2 windows pass.
 #inline
 #must_use
 fn dhvani_r128_range_lu(self) { return DhR128Loudness_range_lu(self); }
@@ -92,9 +93,11 @@ fn dhvani_loudness_apply_k_weighting(buf) {
     dh_loudness_scrub(DhAudioBuffer_samples(work));
     # Stage 1: High shelf, +4 dB, half of it at 1500 Hz (pre-emphasis for head acoustics)
     var shelf = dhvani_biquad_new(DH_BQ_HIGHSHELF, 4.0, 1500.0, 0.707, sr, ch);
+    if (shelf == 0) { return 0; }
     dhvani_biquad_process(shelf, work);
     # Stage 2: High pass at ~38 Hz (remove DC and sub-bass)
     var hp = dhvani_biquad_new(DH_BQ_HIGHPASS, 0, 38.0, 0.5, sr, ch);
+    if (hp == 0) { return 0; }
     dhvani_biquad_process(hp, work);
     return DhAudioBuffer_samples(work);
 }
@@ -155,8 +158,64 @@ fn dhvani_loudness_compute_lra(blocks) {
     return f64_sub(p95, p10);
 }
 
+# The loudness range of EBU Tech 3342 over K-weighted samples `filtered`: the loudness of
+# every 3 s window, one a hop (100 ms), gated at -70 LUFS and then at 20 LU under the mean
+# power of what is left; the 95th less the 10th percentile. A window's power is the sum of
+# its 30 hops', which are summed once. rust-old, and dhvani through 2.11.6, took the
+# percentiles of the 400 ms blocks the integrated measure keeps, whose gate is 10 LU: a
+# programme with a part 20 LU down had a range of 0 (ADR 005).
+#must_use
+fn dh_loudness_range(filtered, frames, ch, hop) {
+    var nh = frames / hop;
+    if (nh < 31) { return 0; }
+    var pw = dh_vec_zeros(nh);
+    if (vec_len(pw) != nh) { return 0; }
+    var pd = dh_vec_data(pw);
+    var fd = dh_vec_data(filtered);
+    var c = 0;
+    while (c < ch) {
+        var w = dh_loudness_weight(c, ch);
+        var p = fd + c * 8;
+        var h = 0;
+        while (h < nh) {
+            var sum = 0;
+            var end = p + hop * ch * 8;
+            while (p < end) {
+                var sv = load64(p);
+                sum = f64_add(sum, f64_mul(sv, sv));
+                p = p + ch * 8;
+            }
+            store64(pd + h * 8, f64_add(load64(pd + h * 8), f64_mul(sum, w)));
+            h = h + 1;
+        }
+        c = c + 1;
+    }
+    var wins = vec_new();
+    var norm = f64_from(30 * hop);
+    var i = 0;
+    while (i + 30 <= nh) {
+        var e = 0;
+        var k = i;
+        while (k < i + 30) { e = f64_add(e, load64(pd + k * 8)); k = k + 1; }
+        if (f64_gt(e, 0) == 1) {
+            var st = f64_sub(f64_mul(10.0, dh_log10(f64_div(e, norm))), 0.691);
+            if (f64_gt(st, f64_neg(70.0)) == 1) { vec_push(wins, st); }
+        }
+        i = i + 1;
+    }
+    var gate = f64_sub(dhvani_loudness_lufs_from_blocks(wins), 20.0);
+    var kept = vec_new();
+    i = 0;
+    while (i < vec_len(wins)) {
+        if (f64_gt(vec_get(wins, i), gate) == 1) { vec_push(kept, vec_get(wins, i)); }
+        i = i + 1;
+    }
+    return dhvani_loudness_compute_lra(kept);
+}
+
 # Measure EBU R128 integrated loudness. Returns an R128Loudness handle, or 0
-# (null) on error (empty buffer / zero or negative channels / a refused allocation). A
+# (null) on error (empty buffer / channels outside 1 .. DH_MAX_CHANNELS / a rate past
+# DH_MAX_SAMPLE_RATE / a refused allocation). A
 # frames field past the storage is clamped to it (ADR 005). A block's power is the sum of
 # its channels' mean squares by BS.1770's weights (dh_loudness_weight): 5 and 6 channels are
 # read as 5.0 and 5.1, and any other count sums every channel at 1.
@@ -165,6 +224,7 @@ fn dhvani_loudness_measure_r128(buf) {
     var samples = DhAudioBuffer_samples(buf);
     if (vec_len(samples) == 0) { return 0; }
     if (DhAudioBuffer_channels(buf) < 1) { return 0; }
+    if (DhAudioBuffer_channels(buf) > DH_MAX_CHANNELS) { return 0; }
 
     var sr = DhAudioBuffer_sample_rate(buf);
     var ch = DhAudioBuffer_channels(buf);
@@ -259,8 +319,7 @@ fn dhvani_loudness_measure_r128(buf) {
     while (st < nblocks) { vec_push(st_slice, vec_get(block_loudness, st)); st = st + 1; }
     var short_term_lufs = dhvani_loudness_lufs_from_blocks(st_slice);
 
-    # LRA: 95th - 10th percentile of relatively-gated blocks
-    var range_lu = dhvani_loudness_compute_lra(above_rel_gate);
+    var range_lu = dh_loudness_range(filtered, frames, ch, hop_samples);
 
     return dhvani_r128_new(integrated_lufs, range_lu, short_term_lufs, momentary_lufs);
 }

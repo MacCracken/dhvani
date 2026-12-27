@@ -314,5 +314,14 @@ assert_eq(vsame, 1, "render_vocal_tract_into == render_vocal_tract for identical
 assert_eq(dhvani_vsynth_render_vocal_tract_into(0, vtb, vib), DHVANI_ERR_INVALID_PARAMETER,
   "render_vocal_tract_into(null source) -> invalid");
 
+# ---- rate_first_2_11_7 ----
+# A rate no buffer can have was refused when the sound had been rendered: 30 MB for 5 s.
+test_group("rate_first_2_11_7");
+var rtf_u = alloc_used();
+assert_eq(dhvani_vsynth_render_phoneme(SVARA_PH_VOWEL_A, voice_a, DH_MAX_SAMPLE_RATE + 1, 0.2), 0, "render_phoneme at 768,001 Hz -> 0");
+assert_eq(dhvani_vsynth_render_sequence(seq, voice_a, 0), 0, "render_sequence at 0 Hz -> 0");
+assert_eq(dhvani_vsynth_render_vocal_tract(source_g, tract_g, 256, DH_MAX_SAMPLE_RATE + 1), 0, "render_vocal_tract at 768,001 Hz -> 0");
+assert_eq(alloc_used() - rtf_u, 0, "nothing rendered");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

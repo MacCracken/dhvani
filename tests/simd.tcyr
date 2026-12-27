@@ -57,17 +57,23 @@ assert(near(vec_get(g1, 4), 0.5, 0.0001), "0.25*2");
 test_group("clamp_basic");
 var c1 = vec_new();
 vec_push(c1, 2.0); vec_push(c1, f64_neg(2.0)); vec_push(c1, 0.5); vec_push(c1, f64_neg(0.5)); vec_push(c1, 1.5);
+vec_push(c1, f64_neg(1.5)); vec_push(c1, 0); vec_push(c1, 0.99); vec_push(c1, f64_neg(0.99));
 dhvani_simd_clamp(c1, f64_neg(1.0), 1.0);
-assert(near(vec_get(c1, 0), 1.0, 0.0001), "2->1");
-assert(near(vec_get(c1, 1), f64_neg(1.0), 0.0001), "-2->-1");
-assert(near(vec_get(c1, 2), 0.5, 0.0001), "0.5 kept");
-assert(near(vec_get(c1, 4), 1.0, 0.0001), "1.5->1");
+# all nine of rust-old's, exactly as it compares them (2.11.7: 4 of 5, to 1e-4)
+var c1w = vec_new();
+vec_push(c1w, 1.0); vec_push(c1w, f64_neg(1.0)); vec_push(c1w, 0.5); vec_push(c1w, f64_neg(0.5)); vec_push(c1w, 1.0);
+vec_push(c1w, f64_neg(1.0)); vec_push(c1w, 0); vec_push(c1w, 0.99); vec_push(c1w, f64_neg(0.99));
+var c1i = 0;
+while (c1i < 9) { assert_eq(vec_get(c1, c1i), vec_get(c1w, c1i), "clamped to -1..1, or kept"); c1i = c1i + 1; }
 
 # ---- peak_abs ----
 test_group("peak_abs");
 var p1 = vec_new();
 vec_push(p1, 0.3); vec_push(p1, f64_neg(0.7)); vec_push(p1, 0.5); vec_push(p1, 0.1); vec_push(p1, f64_neg(0.2));
-assert(near(dhvani_simd_peak_abs(p1), 0.7, 0.0001), "peak = 0.7");
+vec_push(p1, 0.6); vec_push(p1, f64_neg(0.4)); vec_push(p1, 0); vec_push(p1, 0.69);
+assert_eq(dhvani_simd_peak_abs(p1), 0.7, "peak = 0.7, exactly, over rust-old's nine (2.11.7)");
+vec_push(p1, f64_neg(0.71));
+assert_eq(dhvani_simd_peak_abs(p1), 0.71, "and in the last place");
 var pe = vec_new();
 assert_eq(dhvani_simd_peak_abs(pe), 0, "empty peak = 0.0");
 
@@ -156,6 +162,15 @@ var fu = vec_new(); vec_push(fu, 0); vec_push(fu, 0); vec_push(fu, 0); vec_push(
 dhvani_simd_u8_to_f32(u8src, fu);
 assert(f64_lt(f64_abs(vec_get(fu, 2)), 0.01), "u8 128 -> ~0.0");
 assert(near(vec_get(fu, 0), f64_neg(1.0), 0.01), "u8 0 -> ~-1.0");
+# and the way back, which rust-old's test runs (2.11.7)
+var u8b = vec_new(); vec_push(u8b, 9); vec_push(u8b, 9); vec_push(u8b, 9); vec_push(u8b, 9); vec_push(u8b, 9);
+dhvani_simd_f32_to_u8(fu, u8b);
+var u8i = 0;
+while (u8i < 5) {
+    var u8d = vec_get(u8b, u8i) - vec_get(u8src, u8i);
+    assert(u8d >= 0 - 1 && u8d <= 1, "u8 -> f64 -> u8 within 1");
+    u8i = u8i + 1;
+}
 
 # ---- biquad_stereo: first-sample output == b0*input (zero initial state) ----
 test_group("biquad_stereo");

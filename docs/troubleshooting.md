@@ -71,6 +71,7 @@ no libasound, no FFI). Enumeration is via yukti (`src/device.cyr`).
 - Close other CPU-intensive applications
 - Check thermal throttling: `sensors`
 - The buffer kernels run on packed f64 lanes (SSE2 / AVX2 / NEON); the effects with
-  feedback are scalar f64 — see [`performance.md`](performance.md) and
-  [`benchmarks-rust-v-cyrius.md`](benchmarks-rust-v-cyrius.md) for the expected
-  Rust-vs-Cyrius throughput gap.
+  feedback are scalar f64 — see [`performance.md`](performance.md)
+- Compare with the newest section of [`BENCHMARKS.md`](../BENCHMARKS.md). The Rust-vs-Cyrius
+  gap in [`benchmarks-rust-v-cyrius.md`](benchmarks-rust-v-cyrius.md) is that of 2.3.2, and
+  later releases are faster

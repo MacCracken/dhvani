@@ -3,10 +3,10 @@
 ## Status
 **Accepted** (2026-11-20, 2.3.4). **Amended by ADR 011** (2.4.3), which adds a linear-phase
 crossover, a sidechain, band solo / mute and a graph node. The extras listed under
-Consequences below are done there. The user picked the multiband compressor as the first
-"Advanced DSP" backlog item. rust-old has no multiband compressor, so there is no oracle
-to match. This ADR is the reference that `src/multiband.cyr` and `tests/multiband.tcyr`
-hold to.
+Consequences below are done there, but for per-band lookahead. The user picked the
+multiband compressor as the first "Advanced DSP" backlog item. rust-old has no multiband
+compressor, so there is no oracle to match. This ADR is the reference that
+`src/multiband.cyr` and `tests/multiband.tcyr` hold to.
 
 ## Context
 
@@ -86,7 +86,7 @@ behaviour, in particular what the processor does to a signal when no band compre
   3-band stereo 512-frame block takes 216 µs against 42 µs for one compressor (2.3% of a
   core in real time at 44.1 kHz, `BENCHMARKS.md`).
 - Not done, and demand-gated like the rest of the backlog:
-  - a linear-phase (FIR) crossover, which would add latency;
-  - a sidechain input or band solo/mute for metering UIs;
-  - a graph-node wrapper;
+  - a linear-phase (FIR) crossover, which would add latency; *done in 2.4.3 (ADR 011);*
+  - a sidechain input or band solo/mute for metering UIs; *done in 2.4.3;*
+  - a graph-node wrapper; *done in 2.4.3;*
   - per-band lookahead.

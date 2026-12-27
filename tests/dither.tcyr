@@ -92,5 +92,24 @@ assert_eq(dbs_count(DH_POS_INF), 1, "+Inf: its own output only");
 assert_eq(dbs_count(f64_pow(10.0, 305.0)), 1, "1e305, which the scaling overflows: its own only");
 assert_eq(dbs_count(0.25), 0, "a clean buffer: none");
 
+# ---- target_bits_2_11_7 ----
+# A shift count is taken mod 64: 65 bits was 1, full-scale noise out of silence.
+test_group("target_bits_2_11_7");
+var tgb_s = fill_vec(64, 0.25);
+var tgb_o = fill_vec(64, 7.0);
+assert_eq(dhvani_dither_tpdf(tgb_s, tgb_o, 65), DHVANI_ERR_INVALID_PARAMETER, "tpdf at 65 bits refused");
+assert_eq(dhvani_dither_tpdf(tgb_s, tgb_o, 0), DHVANI_ERR_INVALID_PARAMETER, "at 0");
+assert_eq(dhvani_dither_noise_shaped(tgb_s, tgb_o, 65), DHVANI_ERR_INVALID_PARAMETER, "noise-shaped at 65");
+assert_eq(dhvani_dither_noise_shaped(tgb_s, tgb_o, 0 - 3), DHVANI_ERR_INVALID_PARAMETER, "at -3");
+assert(max_abs_diff(tgb_o, fill_vec(64, 7.0), 64) == 0, "the output is untouched");
+assert_eq(dhvani_dither_tpdf(tgb_s, tgb_o, 64), 0, "64 bits is taken");
+assert(f64_lt(max_abs_diff(tgb_o, tgb_s, 64), 0.0000000000001), "with a step of 2^-63");
+assert_eq(dh_dither_step(1), 1.0, "one bit is a step of 1");
+assert_eq(dh_dither_step(16), f64_div(1.0, 32768.0), "sixteen, 2^-15");
+
+# ---- step_at_64_bits_2_11_7 ----
+test_group("step_at_64_bits_2_11_7");
+assert_eq(dh_dither_step(64), f64_pow(2.0, f64_neg(63.0)), "2^-63, and not its negative: 1 << 63 is under 0");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

@@ -466,5 +466,12 @@ while (chr_i < 3000) {
 assert_eq(chr_right, 0, "stereo -> mono -> stereo: the right path comes back silent");
 assert_eq(chr_left, 0, "the left path's tail is what it was, bit for bit");
 
+# ---- rate_limit_2_11_7 ----
+test_group("rate_limit_2_11_7");
+assert_eq(dhvani_reverb_new(dhvani_reverbparams_default(), 44100.0), 0, "new at 44100.0 -> 0");
+var rl_r = dhvani_reverb_new(dhvani_reverbparams_default(), 44100);
+assert_eq(dhvani_reverb_set_sample_rate(rl_r, 44100.0), DHVANI_ERR_INVALID_SAMPLE_RATE, "set_sample_rate(44100.0) refused");
+assert_eq(vec_len(DhCombFilter_buffer(vec_get(DhReverb_combs_l(rl_r), 0))), 1557, "the rings are kept");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

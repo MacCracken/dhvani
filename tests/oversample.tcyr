@@ -877,5 +877,50 @@ while (s83b_hq < 3) {
 }
 assert_eq(s83b_th, 6, "2x, every quality, input and top rate: 2^511.9 passes, scaled exactly; 2^512 reads as 0");
 
+# ---- refused_allocations_2_11_7 ----
+# In an arena of `bytes`: 1 for 0, 2 for an oversampler that runs a block, by either kind.
+fn rfa_try(bytes, factor, mp) {
+    var al = arena_allocator(bytes);
+    alloc_push(al);
+    var o = 0;
+    if (mp == 1) { o = dhvani_oversampler_new_min_phase(factor, 2, 16, DH_RESAMPLE_DRAFT); }
+    else { o = dhvani_oversampler_new(factor, 2, 16, DH_RESAMPLE_DRAFT); }
+    alloc_pop();
+    if (o == 0) { return 1; }
+    dhvani_oversampler_process(o, dhvani_buffer_silence(2, 16, 48000), 0, 0);
+    return 2;
+}
+fn rfa_sweep(factor, mp, top) {
+    var seen = 0;
+    var bytes = 64;
+    while (bytes < top) { seen = seen | rfa_try(bytes, factor, mp); bytes = bytes + 32; }
+    return seen;
+}
+test_group("refused_allocations_2_11_7");
+assert_eq(rfa_sweep(4, 0, 24576), 3, "new, 4x: 0 or a working chain at every arena size, and both occur (it crashed)");
+assert_eq(rfa_sweep(4, 1, 8192), 3, "new_min_phase, 4x: the same");
+assert_eq(rfa_sweep(2, 0, 16384), 3, "new, 2x");
+var rfa_u = alloc_used();
+assert_eq(dhvani_oversampler_new(2, DH_MAX_CHANNELS + 1, 16, DH_RESAMPLE_DRAFT), 0, "1,025 channels -> 0");
+assert_eq(dhvani_oversampler_new_min_phase(2, DH_MAX_CHANNELS + 1, 16, DH_RESAMPLE_DRAFT), 0, "minimum phase: 0");
+assert_eq(alloc_used() - rfa_u, 0, "before anything is allocated");
+
+# ---- wrapped_header_2_11_7 ----
+# -(2^60) + 2 stereo frames: the byte count wrapped to that of 2 frames, and they were
+# saturated. With more channels it wrapped past the storage, and the process ended.
+test_group("wrapped_header_2_11_7");
+var wh_v = vec_new();
+var wh_i = 0;
+while (wh_i < 4) { vec_push(wh_v, 0.5); wh_i = wh_i + 1; }
+var wh_b = dhvani_buffer_from_interleaved(wh_v, 2, 48000);
+var wh_s = dhvani_saturator_new(4.0);
+DhAudioBuffer_set_frames(wh_b, 2 - (1 << 60));
+dhvani_saturator_process(wh_s, wh_b);
+assert(vec_get(wh_v, 0) == 0.5 && vec_get(wh_v, 3) == 0.5, "a negative frame count: no frames");
+DhAudioBuffer_set_frames(wh_b, 0 - 0x7FFFFFFFFFFFFFFF);
+DhAudioBuffer_set_channels(wh_b, 4676829883349860352);
+dhvani_saturator_process(wh_s, wh_b);
+assert(vec_get(wh_v, 0) == 0.5, "nor with a channel count past the storage (it crashed)");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

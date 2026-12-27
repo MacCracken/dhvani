@@ -19,6 +19,9 @@ hisab/ganita math is f64-only), on a young toolchain, and through 2.3.1 everythi
 scalar too. The 2.0.0 column is the honest cost of that, and the 2.3.2 column is what
 restoring the SIMD kernels bought back.
 
+The Cyrius columns stop at 2.3.2. Later releases are faster (`BENCHMARKS.md`): `fft` (4096)
+took 768 µs in 2.3.3, against 3.22 ms for 2.3.2 in the same session.
+
 ## Head-to-Head (same operation, same size)
 
 | Operation (stereo_1s unless noted) | Rust | Cyrius 2.0.0 | ratio | Cyrius 2.3.2 | ratio | Why (2.3.2) |

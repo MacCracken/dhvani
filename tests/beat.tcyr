@@ -206,5 +206,56 @@ assert_eq(dhvani_beat_position(bpr, 0 - 1), 0 - 1, "position(-1) -> -1");
 assert_eq(dhvani_beat_position(bpr, 2), 0 - 1, "position(count) -> -1");
 assert_eq(dhvani_beat_position(bpr, 1), 200, "position(1) reads");
 
+# ---- tempo_edges_2_11_7 ----
+# n seconds of clicks at bpm over noise of level nz
+var tbe_s = 7;
+fn tbe_noise() { tbe_s = (tbe_s * 1103515245 + 12345) & 0x7FFFFFFF; return f64_sub(f64_div(f64_from(tbe_s >> 8), 4194304.0), 1.0); }
+fn tbe_buf(bpm, sr, secs, nz) {
+    var n = sr * secs;
+    var v = dh_vec_zeros(n);
+    var i = 0;
+    while (i < n) { vec_set(v, i, f64_mul(nz, tbe_noise())); i = i + 1; }
+    if (f64_gt(bpm, 0) == 1) {
+        var per = f64_div(f64_mul(60.0, f64_from(sr)), bpm);
+        var k = 0;
+        var at = 0;
+        while (at + 200 < n) {
+            i = 0;
+            while (i < 200) { vec_set(v, at + i, f64_mul(f64_mul(0.8, tbe_noise()), f64_sub(1.0, f64_div(f64_from(i), 200.0)))); i = i + 1; }
+            k = k + 1;
+            at = f64_to(f64_mul(f64_from(k), per));
+        }
+    }
+    return dhvani_buffer_from_interleaved(v, 1, sr);
+}
+test_group("tempo_edges_2_11_7");
+var tbe_c = tbe_buf(120.0, 44100, 4, 0);
+assert_eq(dhvani_beat_bpm(dhvani_detect_tempo(tbe_c, 60.0, DH_NAN)), 0, "a max_bpm of NaN: nothing found (+inf, confidence 1, before)");
+assert_eq(dhvani_beat_bpm(dhvani_detect_tempo(tbe_c, 60.0, f64_neg(5.0))), 0, "-5: the same");
+var tbe_r = dhvani_detect_tempo(tbe_c, 60.0, 6000.0);
+assert(f64_lt(f64_abs(f64_sub(dhvani_beat_bpm(tbe_r), 120.0)), 3.0), "6000: the shortest lag is 1, so 120 BPM is found");
+assert(f64_gt(dhvani_beat_confidence(tbe_r), 0.8), "with confidence");
+assert_eq(dhvani_is_finite(dhvani_beat_bpm(dhvani_detect_tempo(tbe_buf(120.0, 1600, 8, 0), 60.0, 200.0))), 1, "at 1600 Hz the bpm is finite");
+var tbe_w = dhvani_detect_tempo(tbe_buf(0, 44100, 8, 0.5), 60.0, 200.0);
+assert(f64_lt(dhvani_beat_confidence(tbe_w), 0.3), "white noise: a confidence under 0.3 (1.0 before)");
+
+# ---- periodicity_2_11_7 ----
+# dh_beat_periodicity against values worked out by hand (Python, the same sums)
+fn pdc_vec(k, n) {
+    var v = dh_vec_zeros(n);
+    var i = 0;
+    while (i < n) { if (i % k == 0) { vec_set(v, i, 1.0); } i = i + 1; }
+    return v;
+}
+test_group("periodicity_2_11_7");
+var pdc_d = 3141592653;
+var pdc_v = vec_new();
+while (pdc_d > 0) { vec_push(pdc_v, f64_from(pdc_d % 10)); pdc_d = pdc_d / 10; }
+# the digits read backwards: the autocovariance is the same either way
+assert(f64_lt(f64_abs(f64_sub(dh_beat_periodicity(pdc_v, 3), 0.3921415560759823)), 0.000000000001), "3141592653 at a lag of 3: 0.392");
+assert_eq(dh_beat_periodicity(pdc_v, 4), 0, "at 4 it runs against itself: 0, not -0.77");
+assert_eq(dh_beat_periodicity(pdc_vec(4, 9), 4), 1.0, "a click in 4, three times in 9: 1, not 1.1");
+assert_eq(dh_beat_periodicity(pdc_vec(1, 9), 4), 0, "a constant repeats nothing");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

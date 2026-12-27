@@ -21,9 +21,9 @@
 # text_to_phonemes(engine, text) -- convert text to a vec of SvPhonemeEvent*
 # handles. Returns the events vec on success, or 0 (null == DSP error) on
 # empty/whitespace/invalid input (shabda_convert -> shabda_err_invalid_input).
-# A successful English convert always yields a non-empty vec, so 0 is an
-# unambiguous failure sentinel. An engine handle <= 0 or a null text is refused
-# (0) before shabda reads either.
+# Text with nothing to speak in it, such as "#", converts to an EMPTY vec, which
+# dhvani_g2p_speak renders as a buffer of 0 frames; 0 is always a failure. An engine
+# handle <= 0 or a null text is refused (0) before shabda reads either.
 #must_use
 fn dhvani_g2p_text_to_phonemes(engine, text) {
     if (engine <= 0) { return 0; }
@@ -44,9 +44,10 @@ fn dhvani_g2p_text_to_phonemes(engine, text) {
 # is wrapping those samples in a mono AudioBuffer -- svara/shabda deliberately
 # don't depend on dhvani. Returns the AudioBuffer handle, or 0 (null == DSP
 # error) on convert/render/buffer-construction failure, and for an engine / voice
-# handle <= 0 or a null text.
+# handle <= 0, a null text, or a rate no buffer can have (checked first since 2.11.7).
 #must_use
 fn dhvani_g2p_speak(engine, text, voice, sample_rate) {
+    if (dh_rate_ok(sample_rate) == 0) { return 0; }
     if (engine <= 0) { return 0; }
     if (text == 0) { return 0; }
     if (voice <= 0) { return 0; }

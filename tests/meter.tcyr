@@ -555,5 +555,34 @@ var pan_u = alloc_used();
 dhvani_meter_level_process(pan_m, pan_b);
 assert_eq(alloc_used() - pan_u, 0, "1,600 blocks: 0 bytes");
 
+# ---- bank_sizes_2_11_7 ----
+test_group("bank_sizes_2_11_7");
+assert_eq(dhvani_meter_bank_new(1 << 40), 0, "a bank of 2^40 -> 0 (it crashed)");
+var bks_u = alloc_used();
+var bks = dhvani_meter_bank_new(1000);
+assert_eq(alloc_used() - bks_u, 1000 * 24 + 24 + 16, "1,000 slots: 24 bytes each, the list's and the bank's headers");
+assert_eq(dhvani_meter_bank_capacity(bks), 1000, "all there");
+assert_eq(dhvani_meter_bank_capacity(dhvani_meter_bank_new(0 - 5)), 0, "-5: an empty bank");
+assert_eq(dhvani_meter_level_new(DH_MAX_CHANNELS + 1, 48000), 0, "a level meter of 1,025 channels -> 0");
+
+# ---- no_channels_2_11_7 ----
+# A buffer of no channels ran the peak loop for as many frames as its header claimed: 2^40
+# here would never return.
+test_group("no_channels_2_11_7");
+var nch_m = dhvani_meter_level_new(2, 48000);
+var nch_b = dhvani_buffer_silence(0, 0, 48000);
+DhAudioBuffer_set_frames(nch_b, 1 << 40);
+dhvani_meter_level_process(nch_m, nch_b);
+assert_eq(vec_get(dhvani_meter_level_peak(nch_m), 0), 0, "2^40 frames of no channels: nothing metered");
+
+# ---- bank_runs_out_2_11_7 ----
+# The list of 200 slots fits in 4 KB, the 200 meters do not.
+test_group("bank_runs_out_2_11_7");
+var bro_al = arena_allocator(4096);
+alloc_push(bro_al);
+var bro = dhvani_meter_bank_new(200);
+alloc_pop();
+assert_eq(bro, 0, "a bank whose meters run out of memory -> 0");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

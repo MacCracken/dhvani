@@ -2,9 +2,8 @@
 # detect_key_from_chroma). Ported one-for-one from the #[test] blocks in
 # rust-old/src/analysis/key.rs.
 #
-# DROPPED: key_result_display -- a Display/string-content test (checks
-# result.key.contains("major"||"minor")); string formatting is out of parity
-# scope per the port rules.
+# key_result_display was dropped until 2.11.7 as a string-formatting test. It reads
+# result.key, which is ported: it is the last group.
 
 include "src/error.cyr"
 include "src/simd.cyr"
@@ -132,6 +131,31 @@ var sk_l = dhvani_key_detect(sk_triad(2, 0), 8192);
 assert_eq(dhvani_key_result_root(sk_l) * 2 + dhvani_key_result_is_major(sk_l), 1, "left only: C major");
 var sk_r = dhvani_key_detect(sk_triad(2, 1), 8192);
 assert_eq(dhvani_key_result_root(sk_r) * 2 + dhvani_key_result_is_major(sk_r), 1, "right only: C major");
+
+# ---- key_result_display ----
+# rust-old's, dropped until 2.11.7: the key's name says major or minor. Then every name
+# against its root and mode.
+test_group("key_result_display");
+var krd_v = vec_new();
+var krd_i = 0;
+while (krd_i < 12) { vec_push(krd_v, 0); krd_i = krd_i + 1; }
+vec_set(krd_v, 0, 1.0); vec_set(krd_v, 4, 0.8); vec_set(krd_v, 7, 0.7);
+var krd = dhvani_key_detect_from_chroma(dhvani_chromagram_from_array(krd_v));
+assert(streq(dhvani_key_result_key(krd), "C major") == 1, "a C major triad is named C major");
+krd_i = 0;
+while (krd_i < 24) {
+    # the triad at root krd_i % 12, major then minor
+    var krd_r = krd_i % 12;
+    var krd_m = 1 - krd_i / 12;
+    var krd_k = 0;
+    while (krd_k < 12) { vec_set(krd_v, krd_k, 0); krd_k = krd_k + 1; }
+    vec_set(krd_v, krd_r, 1.0);
+    vec_set(krd_v, (krd_r + 3 + krd_m) % 12, 0.8);
+    vec_set(krd_v, (krd_r + 7) % 12, 0.7);
+    krd = dhvani_key_detect_from_chroma(dhvani_chromagram_from_array(krd_v));
+    assert(streq(dhvani_key_result_key(krd), dhvani_key_name(krd_r, krd_m)) == 1, "each of the 24 triads by its own name");
+    krd_i = krd_i + 1;
+}
 
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

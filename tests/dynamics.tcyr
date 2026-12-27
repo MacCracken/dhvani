@@ -293,5 +293,13 @@ var drs_n = dhvani_buffer_silence(2, 480, 48000);
 DhAudioBuffer_set_frames(drs_n, 0 - 7);
 assert_eq(dhvani_dynamics_frame_count(dhvani_analyze_dynamics(drs_n)), 0, "a frames field of -7: 0 frames analyzed");
 
+# ---- claimed_channels_2_11_7 ----
+test_group("claimed_channels_2_11_7");
+var clc = dhvani_buffer_silence(1, 480, 48000);
+DhAudioBuffer_set_channels(clc, 1 << 40);
+var clc_d = dhvani_analyze_dynamics(clc);
+assert_eq(dhvani_dynamics_channel_count(clc_d), 0, "a header of 2^40 channels: none analyzed (the process ended)");
+assert_eq(dhvani_dynamics_dynamic_range_db(clc_d), 0, "an empty analysis");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

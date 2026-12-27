@@ -123,9 +123,11 @@ fn dhvani_eq_build_filter(cfg, sample_rate, channels) {
 }
 
 # new(bands, sample_rate, channels) -- bands is a vec of DhEqBandConfig handles
-# (copied; the caller keeps its handles).
+# (copied; the caller keeps its handles). 0 for a rate past DH_MAX_SAMPLE_RATE or more
+# channels than DH_MAX_CHANNELS (2.11.7).
 #must_use
 fn dhvani_eq_new(bands, sample_rate, channels) {
+    if (sample_rate > DH_MAX_SAMPLE_RATE || channels > DH_MAX_CHANNELS) { return 0; }
     var self = alloc(sizeof(DhParametricEq));
     var configs = vec_new();
     var filts = vec_new();
@@ -188,8 +190,10 @@ fn dhvani_eq_is_bypassed(self) {
 # process(buf) -- run each enabled band's filter in series, in place. A band switched
 # on since the last block starts from zero filter state (2.8.3, dh_eq_band_live). When
 # mix < 1.0, snapshot dry into the struct-owned scratch (grow-only: allocates only
-# past the largest buffer seen) then blend dry*(1-mix) + wet*mix, walking the
-# storage. No per-call allocation.
+# past the largest buffer seen) then blend dry*(1-mix) + wet*mix over the frames and
+# channels the filters ran on. No per-call allocation. Through 2.11.6 the blend took in the
+# whole storage, so channels past the eq's, and every sample with no band on, came back
+# rounded (ADR 005: they pass through untouched).
 fn dhvani_eq_process(self, buf) {
     if (DhParametricEq_bypassed(self) == 1) { return 0; }
     var configs = DhParametricEq_configs(self);
@@ -198,10 +202,15 @@ fn dhvani_eq_process(self, buf) {
     var mix = DhParametricEq_mix(self);
     if (f64_lt(mix, 1.0) == 1) {
         var samples = DhAudioBuffer_samples(buf);
-        var len = vec_len(samples);
+        var ch = DhAudioBuffer_channels(buf);
+        if (ch < 1) { return 0; }
+        var frames = dh_imin(DhAudioBuffer_frames(buf), vec_len(samples) / ch);
+        if (frames < 1) { return 0; }
+        var len = frames * ch;
         var scratch = DhParametricEq_dry_scratch(self);
         if (vec_cap(scratch) < len) {
             scratch = dh_vec_zeros(len);
+            if (vec_len(scratch) != len) { return 0; }   # refused: the buffer stays dry
             DhParametricEq_set_dry_scratch(self, scratch);
         }
         # copy dry samples into scratch (within its capacity).
@@ -210,22 +219,33 @@ fn dhvani_eq_process(self, buf) {
         var send = sp + len * 8;
         var q = dd;
         while (sp < send) { store64(q, load64(sp)); sp = sp + 8; q = q + 8; }
+        var ran = 0;
         var i = 0;
         while (i < n) {
             if (dh_eq_band_live(self, i) == 1) {
                 dhvani_biquad_process(vec_get(filts, i), buf);
+                ran = 1;
             }
             i = i + 1;
         }
+        if (ran == 0) { return 0; }
         var dry = f64_sub(1.0, mix);
         # the filters work in place, so the storage pointer is still current
+        var nch = dh_imin(ch, DhParametricEq_channels(self));
+        var skip = (ch - nch) * 8;
         var w = dh_vec_data(samples);
         var wend = w + len * 8;
         q = dd;
         while (w < wend) {
-            store64(w, f64_add(f64_mul(load64(q), dry), f64_mul(load64(w), mix)));
-            w = w + 8;
-            q = q + 8;
+            var c = 0;
+            while (c < nch) {
+                store64(w, f64_add(f64_mul(load64(q), dry), f64_mul(load64(w), mix)));
+                w = w + 8;
+                q = q + 8;
+                c = c + 1;
+            }
+            w = w + skip;
+            q = q + skip;
         }
     } else {
         var i2 = 0;
@@ -386,7 +406,9 @@ fn dhvani_eq_set_mix(self, mix) {
 fn dhvani_eq_mix(self) { return DhParametricEq_mix(self); }
 
 # set_sample_rate(sample_rate) -- update rate, rebuild all coeffs.
+# DHVANI_ERR_INVALID_SAMPLE_RATE, nothing changed, past DH_MAX_SAMPLE_RATE (2.11.7).
 fn dhvani_eq_set_sample_rate(self, sample_rate) {
+    if (sample_rate > DH_MAX_SAMPLE_RATE) { return DHVANI_ERR_INVALID_SAMPLE_RATE; }
     DhParametricEq_set_sample_rate(self, sample_rate);
     var configs = DhParametricEq_configs(self);
     var filts = DhParametricEq_filts(self);

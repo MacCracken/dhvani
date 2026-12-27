@@ -3,8 +3,8 @@
 Per-module parity ledger for the **2.0.0** port. The Rust oracle is frozen at
 `rust-old/` (23,695 lines, 64 modules, ~660 `#[test]` blocks); every Cyrius
 module must match it function-for-function. Update the relevant row whenever a
-module's status changes. Sequencing (waves, gates) lives in
-[`roadmap.md`](roadmap.md); this file is the **per-module reference**.
+module's status changes. This file is the **per-module reference**; the port's waves are
+recorded in the progress log below, and open work is in [`roadmap.md`](roadmap.md).
 
 **Status:** ✅ ported & tested · 🟡 partial · ⬜ pending · ⛔ blocked
 **LOC** = Rust lines (incl. tests) at `rust-old/src/`. **T** = `#[test]` count.
@@ -39,8 +39,9 @@ libraries dhvani consumes):
   sentinel (matches abaco's NEG_INF convention).
 - **closures → fn-ptr** (`fnptr`/`callback`) or inline loops. Every
   `.iter().map()/.fold()/.collect()` closure becomes an explicit index loop.
-- **tuple returns → out-params.** Cyrius has no tuples. `abaco::dsp` ports the
-  DSP helpers to out-pointer form: `equal_power_crossfade(t, &out_a, &out_b)`,
+- **tuple returns → out-params.** Cyrius has multi-value returns (vani's calls use them:
+  `src/playback.cyr`), but dhvani's own API keeps out-pointers. `abaco::dsp` ports the
+  DSP helpers to that form: `equal_power_crossfade(t, &out_a, &out_b)`,
   `constant_power_pan(pan, &out_l, &out_r)` — return 0, store f64 via `store64`.
   Same for `weighted_sum`/`simd` `(f32,f32)` returns.
 - **`Vec<T>` / `SmallVec<T>` → stdlib `vec`**; f64 elements store directly in
@@ -115,8 +116,9 @@ treats samples as untrusted and expects NaN, so it was reachable from the public
 API.
 
 **Rule:** every ported `.max()`/`.min()` accumulator goes through
-`dh_max_ignore_nan` (`src/simd.cyr`), so the NaN rule is dhvani's own and tested here
-whatever the toolchain. Same shape as the
+`dh_max_ignore_nan` (`src/simd.cyr`) or makes its test inline (`f64_gt` is 0 for a NaN), as
+the peak kernel, the compressor and the limiter do. So the NaN rule is dhvani's own and
+tested here whatever the toolchain. Same shape as the
 `f64_round` trap below: the Cyrius primitive is *nearly* the Rust one, and the
 difference only shows on an input the tests do not carry.
 
@@ -144,8 +146,8 @@ These come from hardened upstream siblings, not from the port. Each is a
 deliberate deviation from "matches what Rust did":
 
 - **SSML nesting depth is capped** at `SHABDA_SSML_MAX_DEPTH = 256` (shabda
-  3.0.2+). `rust-old/src/ssml.rs` had no cap and would SIGSEGV on deeper nesting;
-  the Cyrius path returns a parse error instead.
+  3.0.2+). shabda's own Rust original (its `ssml.rs`) had no cap and would SIGSEGV on
+  deeper nesting; the Cyrius path returns a parse error instead.
 - **Pre-built phoneme inventories are shared singletons** (varna 2.4.1). Rust
   rebuilt them per call. They are now **read-only** — use `phoneme_clone` for a
   mutable copy. This was required, not cosmetic: rebuilding the 47-entry English
@@ -155,9 +157,7 @@ deliberate deviation from "matches what Rust did":
   `*_ERR_INVALID_PARAMETER` (naad 2.2.2, garjan 2.4.0, ghurni 2.5.0, prani 2.0.6)
   where Rust fell through to the last enum variant.
 - **`ganita_f64_pow` fixed `0^0` / `0^-n` / negative-base-integral-exponent**
-  (ganita 1.1.4). The comment at `src/automation.cyr:38` describing the old
-  NaN-returning behavior is stale; the guard itself still matches the oracle and
-  stays.
+  (ganita 1.1.4). The guard in `src/automation.cyr` still matches the oracle and stays.
 
 ---
 
@@ -165,10 +165,10 @@ deliberate deviation from "matches what Rust did":
 
 - cycc pin: `[package].cyrius` in `cyrius.cyml`, the only place that holds it.
 - Build: `cyrius build src/main.cyr build/dhvani`
-- Test ONE suite: `cyrius test tests/<mod>.tcyr` (explicit path — no discovery).
+- Test ONE suite: `cyrius test tests/<mod>.tcyr`.
 - ⚠ **Discovery is RECURSIVE as of 6.5.x** — bare `cyrius test` walks `tests/`
   subdirectories, so `tests/hw/` reaches CI. HW suites self-gate at runtime
-  (named SKIP + exit 0 when the capability is absent).
+  (a named SKIP per group; the summary still runs, with at least one assertion passed).
 - **Concurrency**: `cyrius build/test/deps` re-resolve deps and race on
   `cyrius.lock`. Parallel-porting agents MUST serialize every `cyrius …` call
   behind a shared file lock: `flock <scratch>/dhvani-build.lock cyrius …`.
@@ -206,36 +206,36 @@ confirm the link.
 
 | Module | LOC | Wave | T | Notes |
 |--------|----:|:----:|--:|-------|
-| `error` | 108 | A | 2 | `NadaError` → `ERR_*` codes + `flush_denormal`, finite checks, EPSILON/INF consts. Universal base — every entry includes it first. Folds `lib.rs` crate-root helpers. |
+| `error` | 108 | A | 2 | `NadaError` → `ERR_*` codes, finite checks, EPSILON/INF consts. Universal base — every entry includes it first. Folds `lib.rs` crate-root helpers. |
 | `clock` | 209 | A | 9 | `AudioClock`; `Option<f64>` → NaN sentinels; u64→i64; drop serde. 2.11.6: `with_tempo` checks as `set_tempo` does; the position is never negative. |
 | `simd` | 739 | A | 18 | Through 2.3.1: **only the scalar fallbacks** (`*_scalar`), as the public kernels. **2.3.2:** both forms, as in the oracle, with the accelerated kernel on Cyrius packed verbs and `*_scalar` kept as its parity oracle. `(f32,f32)` returns → out-params. All 18 oracle tests ported (the 5 SIMD-vs-scalar ones restored in 2.3.2). 2.11.6: `biquad_stereo` clears a state gone non-finite, and its scalar form checks its lengths. |
-| `dsp/oscillator` | 245 | B | 8 | Cleanest hot path — no alloc, register-only. `Waveform`→codes; `poly_blep` (abaco); u32 xorshift mask. Doesn't even use `buffer`. 2.11.6: the triangle is stable at a negative frequency and past the sample rate (ADR 005 divergence). |
+| `dsp/oscillator` | 245 | B | 8 | Cleanest hot path — no alloc, register-only. `Waveform`→codes; `poly_blep` (abaco); u32 xorshift mask. Doesn't even use `buffer`. 2.11.6: the triangle is stable at a negative frequency and past the sample rate (ADR 005 divergence). 2.11.7: so are the edges of the saw and the square. |
 | `dsp/gain_smoother` | 207 | B | 7 | Scalar EMA. Drop serde (has a serde_roundtrip test → remove). 2.11.6: a step with a non-finite result keeps `current`. |
 | `dsp/envelope` | 324 | B | 7 | ADSR; `Result` only in `set_params`. 2.11.6: `new` answers 0 for what `validate` rejects. |
 | `dsp/lfo` | 268 | B | 8 | LFO shapes → codes. 2.11.6: `new` answers 0 for a NaN depth. |
-| `dsp/automation` | 349 | B | 10 | Automation curves; closures → loops. |
+| `dsp/automation` | 349 | B | 10 | Automation curves; closures → loops. 2.11.7: a lane copies its breakpoints, and `value_at` jumps at a Step's own frame, as `render_fast` does (ADR 005 divergence). |
 | `analysis/waveform` | 155 | D | 5 | Peak/RMS envelope; out-slice. |
 | `analysis/zcr` | 121 | D | 4 | Zero-crossing rate. |
-| `midi/mod` | 642 | E | 16 | Message/status enums → codes; parser; 5 alloc scratch to preallocate (2.3.3: the clip queries' `_into` forms). 2.9.0 extends the clip past rust-old: pitch bend, pressure and program change kept as `messages` (ADR 012). 2.9.5: `clip_merge` is one linear merge (was O(n·m)); merged CCs and messages leave the duration alone. |
-| `midi/voice` | 413 | E | 11 | Voice alloc/steal; **3 abaco const gaps → define locally**. |
+| `midi/mod` | 642 | E | 16 | Message/status enums → codes; parser; 5 alloc scratch to preallocate (2.3.3: the clip queries' `_into` forms). 2.9.0 extends the clip past rust-old: pitch bend, pressure and program change kept as `messages` (ADR 012). 2.9.5: `clip_merge` is one linear merge (was O(n·m)); merged CCs and messages leave the duration alone. 2.11.7: "until stopped" notes are active wherever they start; `quantize` and `transpose` take any count (ADR 005). |
+| `midi/voice` | 413 | E | 11 | Voice alloc/steal; **3 abaco const gaps → define locally**. 2.11.7: a count under 1 is a pool of none. |
 | `capture/mod` | 162 | E | 4 | Config + capture trait; portable (no FFI). |
-| `capture/record` | 319 | E | 12 | WAV/ring recorder; portable (no PipeWire). |
+| `capture/record` | 319 | E | 12 | In-memory recorder, a list of fixed-size chunks; portable (no PipeWire). |
 
 ### L1 — depend on L0
 
 | Module | LOC | Wave | T | Deps | Notes |
 |--------|----:|:----:|--:|------|-------|
-| `buffer/mod` | 561 | A | 13 | error, simd | `SampleFormat`/`Layout`→codes; `BufferPool` (port early). 5 alloc hot paths. 2.11.5: a refused allocation is 0, never a header over an empty vec (`dh_buffer_make`, `dh_vec_empty`); `mix` clamps a frames field past the storage; `pool_new` answers 0 for a shape or allocation `silence` refuses. |
+| `buffer/mod` | 561 | A | 13 | error, simd | `SampleFormat`/`Layout`→codes; `BufferPool` (port early). 5 alloc hot paths. 2.11.5: a refused allocation is 0, never a header over an empty vec (`dh_buffer_make`, `dh_vec_empty`); `mix` clamps a frames field past the storage; `pool_new` answers 0 for a shape or allocation `silence` refuses. 2.11.7: at most `DH_MAX_CHANNELS` channels and `DH_MAX_SAMPLE_RATE`; `resample_linear` refuses what its siblings do (ADR 005 divergences). |
 | `buffer/convert` | 499 | A | 20 | error, buffer, simd | i16/i24/i32/u8↔f32 sign-extend + saturating casts in i64; every converter allocs → out-slice. 2.6.0 adds i8↔f32 (ADR 016; not in the oracle). 2.11.5: each converter makes one allocation of its exact size, and answers 0 past the vec cap or for a refused one (they aborted on long recordings). |
 | `g711` (new) | — | 2.6.0 | — | simd, error | **Not a port**: ADR 016 (reference: ITU-T G.711, 16-bit scale and decision-value convention as G.191). A-law / µ-law encode / decode, i16 and f32 buffer forms; checked against a model of Tables 1a / 2a over all 256 octets and 65,536 inputs, plus the Recommendation's milliwatt and §3.2 anchors; 93 assertions. **2.11.2** (ADR 016 amended; references add Tables 3 / 4 and Appendix I, with the STL's `g711iplc/lowcfe.c`): µ-law ↔ A-law transcoding by Tables 3 / 4, checked over every octet against the transcribed tables, the nearest-level rule at the load capacities' 1.985 ratio and Note 2; §3.2 zero suppression; Appendix I packet-loss concealment, bit for bit against a double-precision transcription of `lowcfe.c` on five signals, plus the Appendix's delay, pitch-range and fade statements; 213 assertions, plus 2 in bundle; 82 mutants, 73 caught, 9 equivalent. **2.11.3 sweep** (ADR 016 amended): no defect (concealment = `lowcfe.c` on 7,300 random scenarios); text corrected (the clamp claim, comparisons, knots). |
 | `dop` (new) | — | 2.11.0 | — | none (playback glue: vani) | **Not a port**: ADR 021 (reference: the DoP open standard v1.1; MPD's `DsdToDop` and squeezelite as cross-checks). DSD over PCM: a packer that keeps the marker phase and partial frames across calls (STD 0x05 / 0xFA and the channel-pair PAIR 0x06 / 0xF9, into (24, 3), S24_LE or S32_LE words), 0x69 idle frames, a 32-frame detector and an unpacker that stops at the first missing marker; `dhvani_playback_write_dop` / `_idle_dop` check the packer against the device first. Frame vectors hand-written from the standard; 134 assertions, plus 24 in playback and 2 in bundle; 86 mutants, 83 caught, 3 equivalent. **2.11.3 sweep** (ADR 021 amended): the device writers refuse a null source and divide before sizing their scratch (a refused call allocated up to 2 GiB); detect checks the channel count before its first read; 141 assertions, playback +9; 7 mutants, all caught. |
 | `ambisonics` (new) | — | 2.11.1 | — | error, buffer, simd | **Not a port**: ADR 022 (references: the AmbiX paper for ACN / SN3D; Zotter and Frank, *Ambisonics* (2019) for the sampling decoder and max-rE; Ivanic and Ruedenberg (1996, corrected 1998) for rotation; goonj and Resonance Audio as cross-checks). Orders 0–7: trig-free harmonics, a ramped encoder, a ramped Ivanic–Ruedenberg rotator (matrix, yaw / pitch / roll, head compensation), sampling decoders (basic / max-rE / in-phase), SN3D ↔ N3D and first-order FuMa. Checked by the addition theorem, exact quadrature orthogonality, rotate(Y(d)) = Y(R d) at every order and t-design energy / r_E; 192 assertions, plus 3 in acoustics (goonj) and 2 in bundle; 120 mutants, 116 caught, 2 equivalent, 2 found dead code. **2.11.3 sweep** (ADR 022 amended): any finite nonzero direction vector, 5e-324 to 1.8e308, now normalizes exactly (it underflowed to wrong gains under ~1e-154 and refused valid vectors at the extremes); the decoder is safe in place; 208 assertions; 15 mutants, 13 caught, 2 equivalent. |
-| `buffer/resample` | 287 | A | 8 | error, buffer, simd, (analysis) | linear + windowed-sinc; scalar path only. Spectrum-DFT test gated on analysis. 2.11.5: both sinc paths check every allocation (the default one stored its output past an empty vec). |
+| `buffer/resample` | 287 | A | 8 | error, buffer, simd, (analysis) | linear + windowed-sinc; scalar path only. Spectrum-DFT test gated on analysis. 2.11.5: both sinc paths check every allocation (the default one stored its output past an empty vec). 2.11.7: the scratch is as long as the taps in reach. |
 | `oversample` (new) | — | 2.6.2 | — | resample_hq, buffer, simd | **Not a port**: ADR 018. Streaming 2× / 4× halfband oversampler (up / down / process with an fp(state, buf) stage), whole-frame latency, plus a tanh `DhSaturator`; aliasing measured on a clipped 9 kHz tone (−17 dB → −155 dB at 2×); 92 assertions. 2.8.1: a minimum-phase chain from elliptic IIR halfbands (`new_min_phase`), 4 frames of delay at 2× GOOD against 79, the same spec; +36 assertions. 2.8.3: a buffer rate above 768 kHz refused (factor × rate wrapped); the min-phase chain reads a non-finite sample, or one ≥ 2^512, as 0 at every IIR entry (one NaN spread over its block before); +16 assertions. |
 | `resample_hq` (new) | — | 2.6.1 | — | resample, buffer, simd | **Not a port**: ADR 017. Multi-stage resampling: halfband ÷2 / ×2 stages plus one exact-phase polyphase stage, Kaiser-designed to a spec per quality (60 / 100 / 130 dB) and measured on tones across 8 – 768 kHz; 84 assertions. `tests/high_rate.tcyr` (17) pins loudness, biquad and SVF at up to 768 kHz. |
 | `resample_mp` (new) | — | 2.8.1 | — | resample_hq, resample, buffer, simd | **Not a port**: ADR 017 (amended in 2.8.1). The low-latency plan: elliptic IIR halfbands (`dh_rsm_iir_halfband`) around a short linear-phase fractional stage between oversampled rates; `dhvani_resample_multistage_min_phase`, the streaming form's oracle. The passband spec of ADR 018 (60 / 100 / 130 dB); lookahead 5 frames at 48 → 44.1 kHz GOOD against 85; 45 assertions. 2.8.3: the halfband design without cancellation near half the rate (NaN before, between a high rate and one under ~300 Hz); a non-finite plan refused; every IIR entry reads a non-finite sample, or one ≥ 2^512, as 0, so no section can overflow. |
 | `resample_rt` (new) | — | 2.8.0 | — | resample_hq, resample, buffer, simd | **Not a port**: ADR 017 (amended in 2.8.0). `DhResampler`: the multi-stage plan streamed, one FIFO per stage, push / pull / process / prime / finish, 0 bytes per call. Its whole output is `dhvani_resample_multistage`'s bit for bit at any block sizes; primed, a pure delay of it on a fixed ceil(N · target / source) schedule; 65 assertions. 2.8.3: `process()` all or nothing, a refused `new()` keeps only its plan, stage FIFOs without the lookahead (784 MB → 95 KB at 768 kHz → 1 Hz), a per-instance frame limit in place of i64 overflow. |
-| `buffer/dither` | 114 | A | 5 | — | TPDF + noise-shaped; u32 xorshift mask; out-slice. 2.11.6: a sample with no finite error feeds back 0 (one NaN spoiled the rest of the buffer; ADR 005 divergence). |
+| `buffer/dither` | 114 | A | 5 | — | TPDF + noise-shaped; u32 xorshift mask; out-slice. 2.11.6: a sample with no finite error feeds back 0 (one NaN spoiled the rest of the buffer; ADR 005 divergence). 2.11.7: `target_bits` outside 1 .. 64 is refused (the oracle panics). |
 | `dsp/mod` | 335 | B | 19 | buffer, simd, clock | facade re-exports → flat namespace; `soft_knee_gain`; scalar path only. 2.11.6: `normalize` leaves the buffer alone where no finite gain reaches the target. |
 | `dsp/biquad` | 512 | B | 15 | buffer, simd | RBJ design; `FilterType` payload (`gain_db`) threaded separately. States alloc at ctor only. 2.8.3: leaving the bypass clears the filter state (ADR 005 divergence). 2.11.6: a channel a block does not carry is reset; `process_sample` clears a state gone non-finite; a design with no damping (Q of +Inf) is a pass-through (ADR 005 divergences). |
 | `dsp/svf` | 515 | B | 16 | buffer | TPT SVF; `SvfMode`→codes; cleanest after pan. 2.8.3: leaving the bypass clears the integrator state (ADR 005 divergence). 2.11.6: as the biquad; and a pass-through keeps no state, a² is part of the design test, and a gain the mode does not use is not (ADR 005 divergences). |
@@ -245,13 +245,13 @@ confirm the link.
 | `dsp/limiter` | 349 | C | 8 | buffer, dsp/mod, error | peak detect + clamp; alloc-free. 2.8.3: leaving the bypass resets the envelope (ADR 005 divergence). |
 | `dsp/delay` | 384 | C | 6 | buffer | delay line / ring buffer. 2.8.3: leaving the bypass silences the rings, the modulated delay's LFO restarting at phase 0 (ADR 005 divergence). 2.11.5: a delay under one sample uses the input, not the oldest slot of the ring (ADR 005 divergence). 2.11.6: a channel a block does not carry has its ring silenced (ADR 005 divergence); the modulated delay's `set_params` refuses what `validate` does, but for the feedback and mix it clamps. |
 | `dsp/reverb` | 492 | C | 6 | buffer, error | Schroeder/FDN combs. 2.8.3: leaving the bypass clears every comb and allpass (ADR 005 divergence). 2.11.6: a mono block silences the right path (ADR 005 divergence). |
-| `analysis/mod` | 434 | D | 14 | buffer, error, dsp | spectrum/DFT facade. 2.11.5: `spectrum_dft` takes the mean of the channels (ADR 005 divergence). 2.11.6: `suggest_gain` always answers a gain; a bin whose squares overflow takes `hypot`, in all three spectra. |
+| `analysis/mod` | 434 | D | 14 | buffer, error, dsp | spectrum/DFT facade. 2.11.5: `spectrum_dft` takes the mean of the channels (ADR 005 divergence). 2.11.6: `suggest_gain` always answers a gain; a bin whose squares overflow takes `hypot`, in all three spectra. 2.11.7: `spectrum_dft` refuses a window under 1. |
 | `analysis/fft` | 198 | D | 5 | analysis, buffer, error | `fft_in_place` (needed by convolution/noise_reduction). 2.10.3 (not a port): the real-input transforms `dh_fft_real_fwd` / `_inv` and `dh_fft_real_prepare`, for the phase vocoder's frames (half the butterflies). 2.11.5: `fft_spectrum`, and so chroma and key, take the mean of the channels (ADR 005 divergence). |
-| `analysis/loudness` | 313 | D | 4 | buffer, **dsp/biquad**, error | R128 K-weighting — gated on DSP wave (biquad). 2.11.5: EBU R128 as the standard has it, checked on Tech 3341's cases 1, 2, 3, 5 and 6 (one offset, channels summed by weight, the shelf at 1500 Hz); a bad sample is read as 0 (ADR 005 divergence). |
+| `analysis/loudness` | 313 | D | 4 | buffer, **dsp/biquad**, error | R128 K-weighting — gated on DSP wave (biquad). 2.11.5: EBU R128 as the standard has it, checked on Tech 3341's cases 1, 2, 3, 5 and 6 (one offset, channels summed by weight, the shelf at 1500 Hz); a bad sample is read as 0 (ADR 005 divergence). 2.11.7: the range is EBU Tech 3342's, checked on its cases 1 to 4 (ADR 005 divergence). |
 | `analysis/dynamics` | 363 | D | 10 | buffer, dsp(amplitude_to_db) | crest/loudness-range. 2.11.6: a bad sample is read as silence; the dynamic range leaves silent channels out (ADR 005 divergences). |
-| `midi/routing` | 315 | E | 11 | midi | channel routing. |
+| `midi/routing` | 315 | E | 11 | midi | channel routing. 2.11.7: a fixed velocity is held to 0 .. 127. |
 | `midi/v2` | 194 | E | 5 | midi | MIDI 2.0 UMP. |
-| `meter` | 589 | E | 17 | buffer | level/loudness meters; preallocate scratch. 2.11.6: the LUFS blocks are reserved in `new()`; a sample ≥ 2^480 counts as non-finite; the peak hold is never under the peak (ADR 005 divergences). |
+| `meter` | 589 | E | 17 | buffer | level/loudness meters; preallocate scratch. 2.11.6: the LUFS blocks are reserved in `new()`; a sample ≥ 2^480 counts as non-finite; the peak hold is never under the peak (ADR 005 divergences). 2.11.7: a bank takes 24 bytes a slot, and answers 0 when it does not fit. |
 | `synthesis/mod` | 238 | F | 7 | buffer, **naad** | synthesis facade over naad. 2.11.5: `render_to_buffer` refuses more samples than a vec holds, a product that wraps included. |
 | `sampler` | 114 | F | 3 | buffer, **nidhi** | sample playback over nidhi. 2.11.5: the same check as `synthesis`. |
 | `creature` | 157 | F | 6 | buffer, error, **prani** | creature vocal over prani. |
@@ -263,7 +263,7 @@ confirm the link.
 
 | Module | LOC | Wave | T | Deps | Notes |
 |--------|----:|:----:|--:|------|-------|
-| `buffer/ops` | 236 | B | 7 | buffer, error, (analysis) | crossfade → out-slice; `normalize_to_lufs` gated on analysis (defer that fn). 2.11.5: `crossfade` checks its allocation; `normalize_to_lufs` follows the corrected loudness. 2.11.6: `normalize_to_lufs` applies no gain that is not finite. |
+| `buffer/ops` | 236 | B | 7 | buffer, error, (analysis) | crossfade → out-slice; `normalize_to_lufs` gated on analysis (defer that fn). 2.11.5: `crossfade` checks its allocation; `normalize_to_lufs` follows the corrected loudness. 2.11.6: `normalize_to_lufs` applies no gain that is not finite. 2.11.7: `fade_out` clamps a header that claims too many frames, as `fade_in` does. |
 | `dsp/eq` | 465 | C | 14 | buffer, dsp/biquad | `BandType`→codes; `process()` dry clone → struct scratch. 2.8.3: leaving the bypass clears every band; a band switched back on starts from zero state (ADR 005 divergence). |
 | `dsp/deesser` | 323 | C | 7 | buffer, dsp/biquad | `mem::take` swap → explicit reuse; needs `FilterType::BandPass` code. 2.8.3: leaving the bypass clears the detector filter (ADR 005 divergence). 2.11.6: `validate` requires a finite threshold and Q. |
 | `dsp/multiband` (new) | — | 2.3.4 | — | buffer, dsp/biquad, dsp/compressor, resample, convolution, graph | **Not a port**: rust-old has no multiband compressor, so ADR 007 is the reference. LR4 tree crossover with allpass compensation, one `DhCompressor` per band; 256-frame internal chunks, 0 bytes per call. 2.4.3 (ADR 011): linear-phase FIR crossover, sidechain (`dhvani_comp_process_keyed`), band solo / mute, graph node; IIR path bit-identical to 2.4.2. 2.8.1 (ADR 011 amended): low-delay FIR crossover (`new_low_delay`), the bands still summing to a pure delay. 185 assertions. 2.8.3: the node asks its latency live (0 under the own bypass); leaving the own bypass clears the crossovers. |
@@ -272,7 +272,7 @@ confirm the link.
 | `midi_ci` (new) | — | 2.9.4 | — | sysex, mpe, error | **Not a port**: ADR 020 (references: MMA / AMEI M2-101-UM v1.2, M2-102-U v1.1, M2-120-UM v2.0.3). MIDI-CI payload codec: discovery, endpoint, invalidate MUID, ACK / NAK, every profile configuration message; version 1 / later rules; the MPE Profile answered for a `DhMpeRx` (profile inquiry, details: channels and features, set on / off). 225 assertions. 2.9.5 (ADR 020 amended): the MPE Profile at level 7F; Set On over an enabled profile disables it first (two reports); `ci_read` reads the header before the body's bytes; 7E / 7F addresses carry 0 channels. 265 assertions. |
 | `mpe` (new) | — | 2.5.3 | — | voice, midi, error | **Not a port**: ADR 015 (reference: MMA RP-053). Zones from the MCM with the spec's overlap / reset rules; RPN 0 zone-wide on members; per-channel bend / pressure / CC74 written into the voices held on each channel, manager bend added per note; a §3.2 member-channel allocator and byte writers; 349 assertions incl. an independent allocator model. 2.9.1 (ADR 015 amended): MIDI Modes 3 / 4 on the basic channel (a zone's lowest member; a non-MPE channel on its own), mono note-ons retrigger or legato, program change / bank select pass on a Mode 4 member; CC96 / 97 step RPN 0 a semitone (TiMidity++'s rule). 476 assertions. 2.9.4 (ADR 015 amended): the MIDI-CI MPE Profile's zone (`rx_profile_on`, manager channel 1, sensitivity 48 set on the manager, MCM and mode messages ignored, `rx_set_mono`). 526 assertions. 2.9.5 (ADR 015 amended): enabling the profile starts its zone fresh; CC120 passes on profile members; an upper zone's MCM beside the profile; `rx_set_mono` and `rx_set_zone` stop the zone's notes; a Mode 4 retrigger takes the held note's voice when none is idle (about 40% cheaper). 574 assertions. |
 | `sysex` (new) | — | 2.5.2 | — | midi_v2, error | **Not a port**: ADR 014. MIDI 1.0 SysEx receiver / writer / manufacturer IDs; UMP SysEx7 / SysEx8 encoders and a fixed-slot assembler keyed by (kind, group, stream); 96 assertions. 2.9.3 (ADR 014 amended): the UMP Mixed Data Set (encoder; the assembler takes data sets by (group, MDS ID), chunked, with abort), the universal SysEx catalogue (header reader, the MMA table's names), device inquiry, 16-bit MfrIDs. 252 assertions. 2.9.5 (ADR 014 amended): a SysEx8 end with byte count 15 aborts its message; another UMP on a SysEx7 message's group ends it (`ump_sysex_rx_other` for the UMPs the assembler does not see). 296 assertions. |
-| `midi_sync` (new) | — | 2.5.1 | — | clock, error | **Not a port**: ADR 013. MIDI clock / SPP generated from an AudioClock, a byte-level clock follower, MTC timecodes (drop-frame), quarter-frame and full-frame generation and decoding; 94 assertions. 2.9.1 (ADR 013 amended): reverse-play quarter frames (the forward grid walked down) and a follower for both directions; MTC user bits; cueing set-up / real-time messages with `cue_to_samples`; the full-frame writer refuses a device past 7 bits. 250 assertions. 2.9.2 (ADR 013 amended): the system messages as UMP words (message type 1), group-filtered UMP followers on the byte path, and the SysEx readers' payload forms for both SysEx assemblers. 326 assertions. 2.9.5 (ADR 013 amended): MTC sample rates 1 .. 768,000 (a rate of 2^62 divided by zero); the follower refuses non-data bytes; a Time Code Offset's time is checked; reserved Special events not written; generators refuse a block past `VEC_CAP_MAX` messages. 359 assertions. 2.11.5 (ADR 013 amended): `spp_from_clock` answers on the tick grid; the follower counts intervals of 0. 379 assertions. |
+| `midi_sync` (new) | — | 2.5.1 | — | clock, error | **Not a port**: ADR 013. MIDI clock / SPP generated from an AudioClock, a byte-level clock follower, MTC timecodes (drop-frame), quarter-frame and full-frame generation and decoding; 94 assertions. 2.9.1 (ADR 013 amended): reverse-play quarter frames (the forward grid walked down) and a follower for both directions; MTC user bits; cueing set-up / real-time messages with `cue_to_samples`; the full-frame writer refuses a device past 7 bits. 250 assertions. 2.9.2 (ADR 013 amended): the system messages as UMP words (message type 1), group-filtered UMP followers on the byte path, and the SysEx readers' payload forms for both SysEx assemblers. 326 assertions. 2.9.5 (ADR 013 amended): MTC sample rates 1 .. 768,000 (a rate of 2^62 divided by zero); the follower refuses non-data bytes; a Time Code Offset's time is checked; reserved Special events not written; generators refuse a block past `VEC_CAP_MAX` messages. 359 assertions. 2.11.5 (ADR 013 amended): `spp_from_clock` answers on the tick grid; the follower counts intervals of 0. 379 assertions. 2.11.7: `spp_to_samples` answers on the tick grid; the timeline ends at 2^62 (ADR 013). |
 | `smf` (new) | — | 2.5.0 | — | midi, error, stdlib str | **Not a port**: ADR 012. Standard MIDI File reader (strict, bounded, per-fault codes), canonical writer, merged tempo map, clip conversion; 137 assertions incl. every-prefix truncation and 3,000 mutants. 2.9.0: a lenient reader with repair flags, per-track tempo maps for format 2, `track_to_clip`, clips with bend / pressure / program. 2.9.5 (ADR 012 amended): the event cap counts the events `write()` emits, so whatever parses writes; `from_clip` refuses out-of-range fields and negative positions / durations; the merged tempo map by one sort (was O(T²)); `to_clip`'s key tables kept per file. 383 assertions. |
 | `denoise` (new) | — | 2.4.2 | — | buffer, analysis/fft | **Not a port**: ADR 010. Streaming suppressor (minimum-statistics floor, decision-directed Wiener gain, sine-window STFT at hop N/2, latency N − 1); the 2.0 `noise_reduction` port stays for whole-buffer cleanup; 56 assertions. 2.8.3: leaving the own bypass empties the stream, keeping the noise estimate. 2.11.6 (ADR 010 amended): the tracker counts a bin's power for at most 100 times the smoothed, so a click is not taken for the noise floor; 69 assertions. |
 | `stretch_rt` (new) | — | 2.4.1 | — | stretch, analysis/fft, buffer | **Not a port**: ADR 009. The 2.4.0 vocoder streamed (push / pull, two FIFOs, alloc-free after `new()`); equals the offline vocoder bit for bit at fixed settings; 76 assertions. 2.8.3: a pitch raise the input in hand cannot cover glides in instead of leaving silence; `latency_frames()` counts the read-back taps at pitch 1 (1,041 at window 1024); `output_delay()`. 2.10.0 (ADRs 008, 009 amended): `set_channel_lock`, an opt-in lock of the channels' phases (off by default: the output is 2.9.5's bit for bit), and the locked offline calls `time_stretch_locked_win` / `pitch_shift_ratio_locked_win`. 2.10.1: `set_transients` (opt-in): a streaming detector, a phase reset, the frame moved onto the grid (the onset in two looks), a 4-frame ratio-1 hold and its payback (`dh_str_tpos`, `_hold_len`, `_tstep`, `_repay`); latency + 1.5 windows while on; the `*_opts` offline calls. 2.10.2: `set_formants` (opt-in): the frame's magnitudes take the formant gain between the phase step and the synthesis, at the pitch set when the frame is made; no latency, no state, 0 bytes a block; `DH_PV_OPT_FORMANTS`. 2.10.3 (the sweep): the transient engine rebuilt: the gap between attacks, the move counting tdev (`dh_str_place`, `dh_str_behind`), moves up to 1.5 windows back with the FIFO keeping two windows always, holds while the frames hold the attack, every move and setting change re-planning the payback (`dh_str_replan`), none after `finish()`, the detector's ring of past frames (`dh_str_ring_push` / `_pick`); `process()` feeds its whole block. |
@@ -280,7 +280,7 @@ confirm the link.
 | `analysis/stft` | 262 | D | 4 | analysis, buffer, error | 4 per-frame scratch → preallocate. |
 | `analysis/chroma` | 139 | D | 4 | analysis, buffer | chromagram. |
 | `midi/translate` | 210 | E | 10 | midi | note/CC translation; no alloc. Up-scaling is min-center-max, not the oracle's bit replication (ADR 005). |
-| `graph` | 1174 | E | 21 | buffer | RT-safe node graph (largest module); 5 scratch to preallocate. See `docs/decisions/003-rt-safe-graph-design.md`. 2.8.2 (ADR 019): latency / finished asked live through optional query fns, a bypassed node reports latency 0 (ADR 005 divergence), `dhvani_plan_is_stale`. 2.8.3: a node's latency reads as at most `VEC_CAP_MAX`; the compensation delays are reported for the host to apply, as in rust-old. 2.11.5: a cycle that cannot make an output buffer answers 0. |
+| `graph` | 1174 | E | 21 | buffer | RT-safe node graph (largest module); 5 scratch to preallocate. See `docs/decisions/003-rt-safe-graph-design.md`. 2.8.2 (ADR 019): latency / finished asked live through optional query fns, a bypassed node reports latency 0 (ADR 005 divergence), `dhvani_plan_is_stale`. 2.8.3: a node's latency reads as at most `VEC_CAP_MAX`; the compensation delays are reported for the host to apply, as in rust-old. 2.11.5: a cycle that cannot make an output buffer answers 0. 2.11.7: `proc_new` refuses a format no buffer can have. |
 | `graph_nodes` (new) | — | 2.8.2 | — | graph, compressor, limiter, oversample, convolution, denoise, stretch_rt | **Not a port**: ADR 019. Node forms of the compressor (plain, keyed), limiter, saturator, convolution, denoiser, oversampler with its stage and the real-time pitch shift; each equals its processor run directly, bit for bit; 0 bytes per cycle. 2.8.3: the pitch node reports `output_delay()` (a pitch change moves it), 0 at stretch ≠ 1, held through the drain; node latencies read as at most `VEC_CAP_MAX`. 2.11.6: the pitch node resets its stretcher while it passes the input through. |
 | `acoustics` | 467 | F | 9 | buffer, error, dsp, **goonj** | convolution reverb / FDN / ambisonics over goonj. 2.11.5: `convolve_multiband` refuses a NaN mix; `process_fdn` checks its storage by division. 2.11.6: `process_fdn` feeds the network 0 for a bad frame, and refuses a NaN mix. |
 
@@ -296,7 +296,7 @@ confirm the link.
 
 | Module | LOC | Wave | T | Deps | Notes |
 |--------|----:|:----:|--:|------|-------|
-| `analysis/beat` | 284 | D | 4 | analysis/onset,key | tempo/beat tracking. |
+| `analysis/beat` | 284 | D | 4 | analysis/onset,key | tempo/beat tracking. 2.11.7: the confidence is measured (the oracle's is always 1), and a tempo has a period of a hop at least (ADR 005 divergences). |
 | `lib` (crate root) | 348 | G | 3 | (all) | facade → `[lib] modules` order; drop trait assertions/doctests. |
 | `tests/mod` | 1102 | G | 47 | (all) | integration parity suite → `tests/*.tcyr`. |
 | `tests/proptest_tests` | 232 | G | 20 | (all) | property tests → deterministic Cyrius equivalents. |
@@ -337,17 +337,20 @@ numbers encoded that bug ("I will read" said /rɛd/).
 |--------|----:|--:|--------|--------------|
 | `simd/x86` | 1002 | 0 | SSE2/AVX2 `std::arch` intrinsics + `#[target_feature]` unsafe + `is_x86_feature_detected!` | **Superseded in 2.3.2.** The intrinsics do not port; the kernels they accelerate run on `f64v_*` (SSE2) / `f64v256_*` (AVX2, CPUID-gated by `simd_has_avx2`) in `src/simd.cyr`. See `docs/guides/simd.md`. |
 | `simd/aarch64` | 482 | 0 | NEON intrinsics, same class | **Superseded in 2.3.2.** `f64v_*` lowers to NEON on aarch64. |
-| `ffi` | 417 | 13 | C-ABI `extern "C"` / `#[no_mangle]` / raw-pointer opaque handles / `CString`; free-less allocator also makes `*_free` no-ops (breaks the C ownership model) | **Deferred.** Consumers are Cyrius-native. Re-architect as an in-language handle-table API only if a C boundary is ever needed. |
-| `capture/pw` | 788 | 9 | PipeWire/`spa` unsafe FFI (RT client, POD serialization) | **Deferred** behind the `pipewire` gate until Cyrius has an audio-device story. `capture/mod` + `capture/record` port without it. See `docs/decisions/004-pipewire-feature-gated.md`. |
+| `ffi` | 417 | 13 | C-ABI `extern "C"` / `#[no_mangle]` / raw-pointer opaque handles / `CString`; free-less allocator also makes `*_free` no-ops (breaks the C ownership model) | **Deferred.** Consumers link the bundle once they are ported (jalwa has). Re-architect as an in-language handle-table API only if a C boundary is ever needed. |
+| `capture/pw` | 788 | 9 | PipeWire/`spa` unsafe FFI (RT client, POD serialization) | **Superseded** by vani (ADR 004, `docs/decisions/004-pipewire-feature-gated.md`). `capture/mod` + `capture/record` ported without it. |
 
 ### Dropped (not ported)
 
-- `tests/serde_tests` (206 LOC, 32 tests) — no serde in Cyrius; the whole suite
+- `tests/serde_tests` (206 LOC, 31 tests) — no serde in Cyrius; the whole suite
   is round-trip tests. Drop.
 
 ---
 
-## Progress
+## Progress log of the 2.0.0 port (closed)
+
+Kept as it was written, wave by wave: each count, "in flight" and "deferred" is that of its
+day. Current state is in [`state.md`](state.md).
 
 **8 / 64 modules ported — Wave A (Foundation) COMPLETE. 163 parity assertions green.**
 
@@ -469,7 +472,8 @@ independently reviewed (hex constants, dry/wet blend, reduction formula) — par
   (dhvani ships only its own code; consumers link siblings for the features they
   use, unused refs DCE-prune). The Rust `lib.rs` `pub use` facade is a no-op in the
   flat namespace; its crate-root helpers were folded into `error.cyr` in Wave A.
-  Validated by `tests/bundle.tcyr` (core consumer: abaco+dist, 6 layers) +
+  Validated by `tests/bundle.tcyr` (core consumer: abaco+dist, 6 layers; since 2.2.3 the
+  build also adds every `[deps]` bundle to it) +
   `tests/bundle_synth.tcyr` (synthesis feature: naad chain+abaco+dist). NOTE: linking
   ALL 10 siblings + dist in one unit overflows the compiler's 16384 LEXID cap — an
   unrealistic "every feature at once" case; per-feature linking is well under it
@@ -489,7 +493,7 @@ independently reviewed (hex constants, dry/wet blend, reduction formula) — par
 - ✅ Hot-path `.bcyr` benches (`tests/hotpath.bcyr`) + `BENCHMARKS.md` — 2.0.0
   scalar baseline: per-sample osc 63ns / biquad 51ns / svf 55ns; per-block SIMD
   kernels ~11–13ns/sample; radix-2 FFT-1024 713µs.
-- ⬜ Finalize CHANGELOG `[2.0.0]`, then tag 2.0.0 (`VERSION`=2.0.0, deps pinned).
+- ✅ CHANGELOG `[2.0.0]` finalized and 2.0.0 tagged (`VERSION`=2.0.0, deps pinned).
 
 **Wave F (synthesis stack) — COMPLETE (54/64, 1200 assertions):**
 
@@ -497,7 +501,8 @@ independently reviewed (hex constants, dry/wet blend, reduction formula) — par
 siblings each re-export a sibling engine; in Cyrius the `pub use` re-exports are
 no-ops (flat namespace — consumers call the sibling's bare symbols), so only each
 wrapper's adapter code + tests port. The bundles are **vendored into `lib/`
-(committed) and `include`d in dependency order**, NOT wired as `[deps]`:
+(committed) and `include`d in dependency order**, NOT wired as `[deps]` (until 2.2.3, which
+made them `[deps]`):
 - `[deps.X]` auto-includes transitive bundles in an order that breaks cross-bundle
   *type* refs — naad does `sizeof(CoupledRooms)` (a goonj type) → "sizeof: unknown
   type" unless goonj precedes naad. Only cross-bundle type edge: naad→goonj.
@@ -555,8 +560,9 @@ Wave F blocked/deferred at the time: `voice_synth/bhava_bridge` + `g2p` (dep: bh
 
 ### Cyrius idioms confirmed (this port)
 
-- Symbol prefix `dhvani_`/`DHVANI_`/`DH_` on every top-level name (flat-namespace
-  coexistence with naad/svara/goonj bundles — verified against svara's `SVARA_*`).
+- Symbol prefix `dhvani_` (public), `dh_` (internal), `DHVANI_`/`DH_` (constants) or `Dh`
+  (structs) on every top-level name (flat-namespace coexistence with naad/svara/goonj
+  bundles — verified against svara's `SVARA_*`).
 - **Decimal float literals parse** (`1.0`, `2.5`, `0.001`) — use them; hex bit
   patterns only where clarity demands. **Gotcha**: an integer literal `120` is
   NOT `120.0` as an f64 (it's a denormal bit pattern) — f64-typed args must be

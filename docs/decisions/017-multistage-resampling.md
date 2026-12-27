@@ -32,7 +32,8 @@ Two things limit it:
 - **The cost grows with the ratio.** Every output frame evaluates its whole kernel with
   one sin and three cos per tap: 281 taps at GOOD for 768 → 44.1 kHz, 1,117 at BEST.
 
-Both behaviours are rust-old's, so `dhvani_resample_sinc` keeps them (parity).
+Both behaviours are rust-old's, so `dhvani_resample_sinc` keeps them (parity). *The window
+was fixed in 2.6.3 (ADR 005).*
 
 ## Decision
 
@@ -92,7 +93,8 @@ Both behaviours are rust-old's, so `dhvani_resample_sinc` keeps them (parity).
    exactly, bit for bit.
 7. **The length is ceil(frames · target / source), in integers.** The oracle path's
    `ceil(frames × (target / source))` in f64 gives 48001 frames for one second of 44.1 →
-   48 kHz, since 48000 / 44100 is inexact. The multistage path gives 48000.
+   48 kHz, since 48000 / 44100 is inexact. The multistage path gives 48000. *Since 2.6.3 the
+   oracle path does too (ADR 005).*
 
 ## Verification
 
@@ -140,12 +142,14 @@ The one that remains is equivalent: the halving stage's `lo >= 0` against `lo > 
   divergence):
   - `dhvani_resample_sinc`'s window mismatch when downsampling;
   - its f64 output length.
+
+  *Both fixed in 2.6.3 (ADR 005).*
 - **Next:** 2.6.2's oversampling wrapper needs streaming ×2 / ÷2 halfband stages, which
   this module designs (`dh_rsm_halfband`). Only the offline form exists here.
 - **Not done, demand-gated:**
-  - a streaming, stateful resampler for live rate conversion;
+  - a streaming, stateful resampler for live rate conversion; *done in 2.8.0, see below;*
   - minimum-phase or intermediate-phase designs (lower latency, at the cost of a
-    non-linear phase).
+    non-linear phase); *done in 2.8.1.*
 
 ## Amended in 2.6.3 (the 2.6.x close-out sweep)
 
@@ -155,6 +159,8 @@ The one that remains is equivalent: the halving stage's `lo >= 0` against `lo > 
   the stage wrote past it (58 s of 5.1 at 44.1 → 768 kHz). Now:
   - the last stage asks for exactly nout frames, which also drops the copy;
   - every stage checks its allocation and returns 0 on failure.
+- **The two items "Found in passing" listed are fixed,** in `dhvani_resample_sinc` itself:
+  its window when downsampling, and its output length (ADR 005, "Added in 2.6.3").
 
 ## Amended in 2.8.0 (the streaming resampler)
 

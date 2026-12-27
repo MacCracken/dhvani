@@ -6,7 +6,7 @@
 # /proc/asound + sysfs for names and stable ids; its module still links the wider
 # yukti stack, so its deps come first in the include chain:
 #   freelist -> process -> fs -> patra -> yukti -> sakshi -> vani
-# then dhvani error -> simd -> buffer -> playback -> device.
+# then dhvani error -> simd -> buffer -> dop -> playback -> device.
 #
 # NOT in dist/dhvani.cyr: it references yukti direction CONSTS (which don't
 # DCE-prune) + pulls the heavier yukti/patra/fs stack, and the core bundle stays
@@ -23,8 +23,9 @@ fn dhvani_device_card(d) { return yukti_audio_card(d); }
 fn dhvani_device_index(d) { return yukti_audio_device(d); }
 # direction(d) -- YUKTI_AUDIO_PLAYBACK (0) or YUKTI_AUDIO_CAPTURE (1).
 fn dhvani_device_direction(d) { return yukti_audio_direction(d); }
-# name(d) -- friendly name, a Str read from /proc/asound/card<N>/pcm<D><p|c>/info; 0 when
-# that file is unreadable or has no "name:" line.
+# name(d) -- friendly name, a Str read from /proc/asound/card<N>/pcm<D><p|c>/info: its
+# "name:" line, or its "id:" line when the name is blank or missing, as on ASoC and SOF cards
+# (yukti 2.4.1); 0 when the file is unreadable or has neither.
 fn dhvani_device_name(d) { return yukti_audio_name(d); }
 # is_playback(d) -- 1 if d is a playback endpoint, else 0.
 fn dhvani_device_is_playback(d) {
@@ -39,8 +40,8 @@ fn dhvani_device_is_capture(d) {
 
 # ── Default-device candidates ───────────────────────────────────────────────
 
-# Sort key: card first, then device. ALSA caps both well below 4096 (32 cards,
-# devices 0..99 in yukti's parser).
+# Sort key: card first, then device. Both are well below 4096: yukti's parser takes
+# 0 .. 255 for each (vani opens 0 .. 99 only).
 fn dh_device_key(d) {
     return yukti_audio_card(d) * 4096 + yukti_audio_device(d);
 }

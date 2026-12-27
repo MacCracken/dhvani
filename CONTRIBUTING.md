@@ -18,7 +18,7 @@ cyrius audit   # full local gate: format, lint, vet, doc comments, tests, benchm
 | `cyrius audit` | Everything a release has to pass: format, lint, vet, doc comments, tests, benchmarks |
 | `cyrius fmt --check <files>` | Check formatting (`cyrius fmt <files>` rewrites them) |
 | `cyrius lint <files>` | Lint |
-| `cyrius build src/main.cyr build/dhvani` | Compile |
+| `cyrius build src/main.cyr build/dhvani` | Compile the smoke binary (the tests compile the modules) |
 | `cyrius test` | Run every suite under `tests/` (what CI runs) |
 | `cyrius bench tests/hotpath.bcyr` | Run hot-path benchmarks |
 | `cyrius distlib` | (Re)build the `dist/dhvani.cyr` consumer bundle |
@@ -43,28 +43,17 @@ cyrius audit   # full local gate: format, lint, vet, doc comments, tests, benchm
 
 ## Project layout
 
+The modules, layer by layer, are in
+[`docs/architecture/overview.md`](docs/architecture/overview.md). The folders:
+
 ```
-src/
-├── main.cyr                    # entry point
-├── error.cyr                   # error codes (error base)
-├── buffer.cyr, convert.cyr, resample.cyr, dither.cyr   # AudioBuffer, format conversion, mixing, resampling
-├── dsp.cyr, biquad.cyr, svf.cyr, eq.cyr, graphic_eq.cyr, reverb.cyr, delay.cyr,
-│   compressor.cyr, limiter.cyr, deesser.cyr, pan.cyr, oscillator.cyr,
-│   lfo.cyr, envelope.cyr, noise_reduction.cyr          # DSP effects
-├── analysis.cyr, fft.cyr, stft.cyr, loudness.cyr, dynamics.cyr,
-│   chroma.cyr, key.cyr, beat.cyr, onset.cyr, waveform.cyr, zcr.cyr   # spectral & temporal analysis
-├── clock.cyr                   # sample-accurate transport clock
-├── midi.cyr, midi_v2.cyr, voice.cyr, midi_routing.cyr, translate.cyr   # MIDI 1.0/2.0, voice, routing
-├── graph.cyr                   # RT-safe audio graph
-├── meter.cyr                   # peak / RMS / LUFS metering
-├── simd.cyr                    # packed kernels, each with its scalar oracle (see below)
-├── capture.cyr, record.cyr     # capture + ring-buffer recording
-├── playback.cyr                # ALSA device I/O via vani (blocking + RT ring player/recorder)
-├── device.cyr                  # device enumeration via yukti, default-open via vani
-├── synthesis.cyr, voice_synth.cyr, sampler.cyr, creature.cyr,
-│   environment.cyr, mechanical.cyr, acoustics.cyr      # synthesis-sibling wrappers
+src/            # one flat .cyr file per module; main.cyr is a smoke binary that includes none
 tests/          # *.tcyr suites (unit + property-based) and *.bcyr benchmarks
 tests/hw/       # hardware tests (they skip by name without a sound card)
+dist/           # dhvani.cyr, the consumer bundle (written by `cyrius distlib`)
+lib/            # the dependencies, vendored by `cyrius deps`
+docs/           # guides, architecture, ADRs (docs/decisions/), development notes
+rust-old/       # the Rust original, the parity oracle (not to be changed)
 ```
 
 > **SIMD** goes through the row helpers in `simd.cyr`, on Cyrius's packed verbs (SSE2 /

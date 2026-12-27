@@ -499,7 +499,8 @@ fn dhvani_midi_clip_notes_at_into(self, frame, out) {
         var e = vec_get(notes, i);
         var p = DhNoteEvent_position(e);
         if (p > frame) { break; }
-        if (frame < p + DhNoteEvent_duration(e)) { vec_push(out, e); }
+        # by difference: the end of a note held "until stopped" is past i64 (2.11.7)
+        if (frame - p < DhNoteEvent_duration(e)) { vec_push(out, e); }
         i = i + 1;
     }
     return vec_len(out);
@@ -579,7 +580,7 @@ fn dhvani_midi_clip_events_in_range_into(self, start, end, out) {
         var e = vec_get(notes, i);
         var p = DhNoteEvent_position(e);
         if (p >= end) { break; }
-        if (p + DhNoteEvent_duration(e) > start) { vec_push(out, e); }
+        if (start - p < DhNoteEvent_duration(e)) { vec_push(out, e); }
         i = i + 1;
     }
     return vec_len(out);
@@ -655,6 +656,13 @@ fn dh_midi_merge_sorted(dst, src, k) {
     return 0;
 }
 
+# position + duration, at the top of the i64 range where the sum passes it (2.11.7)
+#must_use
+fn dh_midi_note_end(position, duration) {
+    if (position > 0) { if (duration > 0x7FFFFFFFFFFFFFFF - position) { return 0x7FFFFFFFFFFFFFFF; } }
+    return position + duration;
+}
+
 # merge another clip's notes, CCs and messages (kept sorted, copies of other's handles);
 # at an equal position self's come first. The duration extends to the end of the latest
 # merged note; CCs and messages leave it alone, as add_cc and the message adders do (and
@@ -689,7 +697,7 @@ fn dhvani_midi_clip_merge(self, other) {
     var i = 0;
     while (i < nn) {
         var e = vec_get(onotes, i);
-        var end_i = DhNoteEvent_position(e) + DhNoteEvent_duration(e);
+        var end_i = dh_midi_note_end(DhNoteEvent_position(e), DhNoteEvent_duration(e));
         if (have_end == 0) { other_end = end_i; have_end = 1; }
         if (end_i > other_end) { other_end = end_i; }
         if (DhNoteEvent_duration(e) > DhMidiClip_max_note_duration(self)) {
@@ -708,7 +716,11 @@ fn dhvani_midi_clip_merge(self, other) {
 
 # transpose all notes by `semitones` (clamped to 0..127). A poly pressure message moves
 # with them (2.9.0), so it still addresses the key it was played on.
-fn dhvani_midi_clip_transpose(self, semitones) {
+fn dhvani_midi_clip_transpose(self, steps) {
+    # 127 either way reaches every key from any other, and a huge count would wrap (2.11.7)
+    var semitones = steps;
+    if (semitones > 127) { semitones = 127; }
+    if (semitones < 0 - 127) { semitones = 0 - 127; }
     var notes = DhMidiClip_notes(self);
     var n = vec_len(notes);
     var i = 0;
@@ -735,16 +747,25 @@ fn dhvani_midi_clip_transpose(self, semitones) {
     return 0;
 }
 
-# quantize note, CC and message positions to the nearest grid boundary. No-op for grid 0.
+# pos on the nearest multiple of grid (> 0), or as it is when that is past the i64 range
+#must_use
+fn dh_midi_quantized(pos, grid) {
+    var half = grid / 2;
+    if (pos > 0x7FFFFFFFFFFFFFFF - half) { return pos; }
+    return (pos + half) / grid * grid;
+}
+
+# quantize note, CC and message positions to the nearest grid boundary. No-op for a grid
+# <= 0 (the oracle's is a usize; 2.11.7: a negative one rounded to the wrong boundary, or
+# ended the process on a division).
 fn dhvani_midi_clip_quantize(self, grid_frames) {
-    if (grid_frames == 0) { return 0; }
-    var half = grid_frames / 2;
+    if (grid_frames <= 0) { return 0; }
     var notes = DhMidiClip_notes(self);
     var n = vec_len(notes);
     var i = 0;
     while (i < n) {
         var e = vec_get(notes, i);
-        DhNoteEvent_set_position(e, ((DhNoteEvent_position(e) + half) / grid_frames) * grid_frames);
+        DhNoteEvent_set_position(e, dh_midi_quantized(DhNoteEvent_position(e), grid_frames));
         i = i + 1;
     }
     var ccs = DhMidiClip_control_changes(self);
@@ -752,14 +773,14 @@ fn dhvani_midi_clip_quantize(self, grid_frames) {
     var j = 0;
     while (j < nc) {
         var c = vec_get(ccs, j);
-        DhControlChange_set_position(c, ((DhControlChange_position(c) + half) / grid_frames) * grid_frames);
+        DhControlChange_set_position(c, dh_midi_quantized(DhControlChange_position(c), grid_frames));
         j = j + 1;
     }
     var msgs = DhMidiClip_messages(self);
     var k = 0;
     while (k < vec_len(msgs)) {
         var m = vec_get(msgs, k);
-        DhMidiEvent_set_position(m, ((DhMidiEvent_position(m) + half) / grid_frames) * grid_frames);
+        DhMidiEvent_set_position(m, dh_midi_quantized(DhMidiEvent_position(m), grid_frames));
         k = k + 1;
     }
     return 0;

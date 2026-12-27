@@ -558,5 +558,14 @@ dhvani_biquad_process(chr_e, dhvani_buffer_silence(1, 0, 48000));
 dhvani_biquad_process(chr_e, chr_b);
 assert(vec_get(dhvani_buffer_samples(chr_b), 1) != 0, "an empty mono block is no block: the right one rings on");
 
+# ---- limits_2_11_7 ----
+test_group("limits_2_11_7");
+assert_eq(dhvani_biquad_new(DH_BQ_HIGHPASS, 0, 80.0, 0.707, 44100.0, 2), 0, "a rate of 44100.0 -> 0 (it filtered nothing)");
+assert_eq(dhvani_biquad_new(DH_BQ_HIGHPASS, 0, 80.0, 0.707, 44100, 1 << 40), 0, "2^40 channels -> 0 (it crashed)");
+var lim_f = dhvani_biquad_new(DH_BQ_HIGHPASS, 0, 80.0, 0.707, DH_MAX_SAMPLE_RATE, DH_MAX_CHANNELS);
+assert(lim_f != 0, "the maxima themselves are taken");
+assert_eq(dhvani_biquad_set_sample_rate(lim_f, 44100.0), DHVANI_ERR_INVALID_SAMPLE_RATE, "set_sample_rate(44100.0) refused");
+assert_eq(DhBiquadFilter_sample_rate(lim_f), DH_MAX_SAMPLE_RATE, "the rate is kept");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

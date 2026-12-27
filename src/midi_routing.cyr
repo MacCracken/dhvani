@@ -37,8 +37,17 @@ fn dh_midiroute_curve_code(kind) {
     return DH_MIDIROUTE_CURVE_LINEAR;
 }
 
+# A Fixed payload held to a MIDI velocity, 0..127. The oracle's u8 cannot be negative;
+# through 2.11.6 -5 and 300 went into every routed event as they were.
+#must_use
+fn dh_midiroute_fixed(velocity) {
+    if (velocity < 0) { return 0; }
+    if (velocity > 127) { return 127; }
+    return velocity;
+}
+
 # Apply a velocity curve to a raw 0..127 velocity. `kind` is one of the curve
-# codes; `fixed_value` is only read when kind == FIXED. Soft/Hard emulate Rust
+# codes; `fixed_value`, held to 0..127, is only read when kind == FIXED. Soft/Hard emulate Rust
 # `as u8` (truncate + saturate to 0..255). Unknown codes behave as LINEAR.
 # The f32 oracle and this f64 port agree exactly on every velocity 0..255.
 #must_use
@@ -51,7 +60,7 @@ fn dhvani_midiroute_curve_apply(kind, fixed_value, velocity) {
         var nh = f64_div(f64_from(velocity), 127.0);
         return dh_midiroute_f64_as_u8(f64_mul(f64_mul(nh, nh), 127.0));
     }
-    if (kind == DH_MIDIROUTE_CURVE_FIXED) { return fixed_value; }
+    if (kind == DH_MIDIROUTE_CURVE_FIXED) { return dh_midiroute_fixed(fixed_value); }
     return velocity;
 }
 
@@ -80,7 +89,7 @@ fn dhvani_midiroute_new(channel_filter, velocity_curve, velocity_fixed, note_min
     var self = alloc(sizeof(DhMidiRoute));
     DhMidiRoute_set_channel_filter(self, dh_midiroute_clamp_channel(channel_filter));
     DhMidiRoute_set_velocity_curve(self, dh_midiroute_curve_code(velocity_curve));
-    DhMidiRoute_set_velocity_fixed(self, velocity_fixed);
+    DhMidiRoute_set_velocity_fixed(self, dh_midiroute_fixed(velocity_fixed));
     dh_midiroute_store_range(self, note_min, note_max);
     return self;
 }
@@ -138,11 +147,11 @@ fn dhvani_midiroute_set_channel_filter(self, channel) {
     return 0;
 }
 
-# set_velocity_curve -- kind + Fixed payload (ignored for non-Fixed). Unknown
-# kind codes are stored as LINEAR.
+# set_velocity_curve -- kind + Fixed payload (held to 0..127, ignored for non-Fixed).
+# Unknown kind codes are stored as LINEAR.
 fn dhvani_midiroute_set_velocity_curve(self, velocity_curve, velocity_fixed) {
     DhMidiRoute_set_velocity_curve(self, dh_midiroute_curve_code(velocity_curve));
-    DhMidiRoute_set_velocity_fixed(self, velocity_fixed);
+    DhMidiRoute_set_velocity_fixed(self, dh_midiroute_fixed(velocity_fixed));
     return 0;
 }
 

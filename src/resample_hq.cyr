@@ -134,13 +134,15 @@ fn dh_rsm_halfband(a, dc) {
     if ((hl & 1) == 0) { hl = hl + 1; }   # the outermost tap at an odd offset
     var b = dh_rsm_kaiser_beta(a);
     var i0b = dh_rsm_bessel_i0(b);
-    var taps = vec_new();
+    # one exact allocation, or 0 (2.11.7: a push that ran out ended the process)
+    var taps = dh_vec_zeros((hl + 1) / 2);
+    if (vec_len(taps) != (hl + 1) / 2) { return 0; }
     var sum = 0.5;
     var m = 1;
     while (m <= hl) {
         var w = dh_rsm_kaiser(f64_div(f64_from(m), f64_from(hl + 1)), b, i0b);
         var h = f64_mul(f64_mul(0.5, dh_rsm_sinc(f64_mul(0.5, f64_from(m)))), w);
-        vec_push(taps, h);
+        vec_set(taps, m / 2, h);
         sum = f64_add(sum, f64_mul(2.0, h));
         m = m + 2;
     }
@@ -243,13 +245,13 @@ fn dh_rsm_iir_den(q, n, c) {
 # The allpass coefficients of an elliptic halfband with transition t (0 < t < 1/2, a
 # fraction of the higher rate) and stopband attenuation a dB, as a vec in section order
 # (even indices: A0, odd: A1). The order is the smallest odd one that reaches a dB (3 at
-# least), and the vec holds (order - 1) / 2 coefficients.
+# least), and the vec holds (order - 1) / 2 coefficients. 0 for a refused allocation.
 #must_use
 fn dh_rsm_iir_halfband(a, t) {
-    var kq = alloc(16);
-    dh_rsm_iir_kq(t, kq);
-    var k = load64(kq);
-    var q = load64(kq + 8);
+    var kq[16];
+    dh_rsm_iir_kq(t, &kq);
+    var k = load64(&kq);
+    var q = load64(&kq + 8);
     # the order: a^2 / 16 = q^order, with a = p / (1 - p), p = 10^(-a / 10)
     var p = f64_pow(10.0, f64_div(f64_neg(a), 10.0));
     var aa = f64_div(p, f64_sub(1.0, p));
@@ -257,7 +259,8 @@ fn dh_rsm_iir_halfband(a, t) {
     if ((order & 1) == 0) { order = order + 1; }
     if (order < 3) { order = 3; }
     var q4 = f64_sqrt(f64_sqrt(q));
-    var coefs = vec_new();
+    var coefs = dh_vec_zeros((order - 1) / 2);
+    if (vec_len(coefs) != (order - 1) / 2) { return 0; }
     var c = 1;
     while (c <= (order - 1) / 2) {
         var num = f64_mul(dh_rsm_iir_num(q, order, c), q4);
@@ -266,16 +269,17 @@ fn dh_rsm_iir_halfband(a, t) {
         var w2 = f64_mul(ww, ww);
         var rad = f64_mul(f64_sub(1.0, f64_mul(w2, k)), f64_sub(1.0, f64_div(w2, k)));
         var x = f64_div(f64_sqrt(rad), f64_add(1.0, w2));
-        vec_push(coefs, f64_div(f64_sub(1.0, x), f64_add(1.0, x)));
+        vec_set(coefs, c - 1, f64_div(f64_sub(1.0, x), f64_add(1.0, x)));
         c = c + 1;
     }
     return coefs;
 }
 
 # 1 iff every coefficient in coefs is finite (the exponent bit test): the low-latency plan
-# builds no stage from a design that is not (2.8.3).
+# builds no stage from a design that is not (2.8.3), nor from a refused one (coefs 0).
 #must_use
 fn dh_rsm_iir_finite(coefs) {
+    if (coefs == 0) { return 0; }
     var i = 0;
     while (i < vec_len(coefs)) {
         if ((vec_get(coefs, i) & 0x7FF0000000000000) == 0x7FF0000000000000) { return 0; }
@@ -514,6 +518,7 @@ struct DhRsmSpec { kind; taps; p; q; tab; hl; }
 #must_use
 fn dh_rsm_spec(kind, taps, p, q, tab, hl) {
     var s = alloc(sizeof(DhRsmSpec));
+    if (s == 0) { return 0; }
     DhRsmSpec_set_kind(s, kind);
     DhRsmSpec_set_taps(s, taps);
     DhRsmSpec_set_p(s, p);
@@ -523,8 +528,22 @@ fn dh_rsm_spec(kind, taps, p, q, tab, hl) {
     return s;
 }
 
+# Append a stage to a plan: 1, or 0 when the plan or the stage was refused its memory.
+fn dh_rsm_add(plan, spec) {
+    if (plan == 0 || spec == 0) { return 0; }
+    vec_push(plan, spec);
+    return 1;
+}
+
+# Append a FIR halfband stage of kind, the design dh_rsm_halfband(a, dc): 1, or 0 as above.
+fn dh_rsm_add_hb(plan, kind, a, dc) {
+    var taps = dh_rsm_halfband(a, dc);
+    if (taps == 0) { return 0; }
+    return dh_rsm_add(plan, dh_rsm_spec(kind, taps, 0, 0, 0, 0));
+}
+
 # The plan for src -> target_rate at quality, as a vec of DhRsmSpec in the order they run
-# (empty for the same rate), or 0 when a kernel table cannot be allocated. The rates must
+# (empty for the same rate), or 0 when anything in it cannot be allocated. The rates must
 # already be checked (1 .. DH_MAX_SAMPLE_RATE). Both the offline path and the streaming
 # resampler (2.8.0) run this one plan, so their filters are the same bits.
 #must_use
@@ -542,7 +561,7 @@ fn dh_rsm_plan(src, target_rate, quality) {
         while (s < k) {
             var lo = f64_mul(rate, 0.5);
             var dc = f64_div(f64_sub(lo, f64_mul(2.0, fp)), rate);
-            vec_push(plan, dh_rsm_spec(DH_RSM_DEC, dh_rsm_halfband(a, dc), 0, 0, 0, 0));
+            if (dh_rsm_add_hb(plan, DH_RSM_DEC, a, dc) == 0) { return 0; }
             rate = lo;
             s = s + 1;
         }
@@ -560,7 +579,7 @@ fn dh_rsm_plan(src, target_rate, quality) {
             var hdn = dh_rsm_half_len(a, dcdn);
             var tdn = dh_rsm_frac_table(p, cdn, hdn, a);
             if (tdn == 0) { return 0; }
-            vec_push(plan, dh_rsm_spec(DH_RSM_FRAC, 0, p, q, tdn, hdn));
+            if (dh_rsm_add(plan, dh_rsm_spec(DH_RSM_FRAC, 0, p, q, tdn, hdn)) == 0) { return 0; }
         }
     } else {
         var fpu = f64_mul(pb, f64_mul(f64_from(src), 0.5));
@@ -577,14 +596,14 @@ fn dh_rsm_plan(src, target_rate, quality) {
             var hup = dh_rsm_half_len(a, dcup);
             var tup = dh_rsm_frac_table(pu, cup, hup, a);
             if (tup == 0) { return 0; }
-            vec_push(plan, dh_rsm_spec(DH_RSM_FRAC, 0, pu, qu, tup, hup));
+            if (dh_rsm_add(plan, dh_rsm_spec(DH_RSM_FRAC, 0, pu, qu, tup, hup)) == 0) { return 0; }
         }
         var rate_u = f64_mul(f64_from(target_rate), f64_div(1.0, f64_from(1 << k)));
         var su = 0;
         while (su < k) {
             var hi = f64_mul(rate_u, 2.0);
             var dcu = f64_div(f64_sub(rate_u, f64_mul(2.0, fpu)), hi);
-            vec_push(plan, dh_rsm_spec(DH_RSM_INT, dh_rsm_halfband(a, dcu), 0, 0, 0, 0));
+            if (dh_rsm_add_hb(plan, DH_RSM_INT, a, dcu) == 0) { return 0; }
             rate_u = hi;
             su = su + 1;
         }

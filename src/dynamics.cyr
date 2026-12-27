@@ -152,9 +152,11 @@ fn dh_dyn_sample(x) {
 # LUFS -inf, "silent", for a loud buffer). The dynamic range is the loudest peak less the
 # mean RMS, both in dB, over the channels that carry a signal, and 0 when none does; the
 # oracle takes in the silent ones, whose -inf dB makes it +inf, or NaN for silence.
+# A header that claims more than DH_MAX_CHANNELS is analyzed as one with none (2.11.7).
 #must_use
 fn dhvani_analyze_dynamics(buf) {
     var ch = DhAudioBuffer_channels(buf);
+    if (ch > DH_MAX_CHANNELS) { ch = 0; }
     var frames = DhAudioBuffer_frames(buf);
     var samples = DhAudioBuffer_samples(buf);
 

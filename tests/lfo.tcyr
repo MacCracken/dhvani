@@ -170,5 +170,12 @@ test_group("nan_depth_2_11_6");
 assert_eq(dhvani_lfo_new(DH_LFO_SINE, 1.0, DH_NAN, 48000), 0, "new(NaN depth) -> 0, as set_depth refuses it");
 assert_eq(dhvani_lfo_depth(dhvani_lfo_new(DH_LFO_SINE, 1.0, DH_POS_INF, 48000)), 1.0, "+Inf clamps to 1");
 
+# ---- rate_limit_2_11_7 ----
+test_group("rate_limit_2_11_7");
+assert_eq(dhvani_lfo_new(DH_LFO_SINE, 1.0, 0.5, 44100.0), 0, "new at 44100.0 -> 0 (its phase stood still)");
+var rl_l = dhvani_lfo_new(DH_LFO_SINE, 1.0, 0.5, 44100);
+assert_eq(dhvani_lfo_set_sample_rate(rl_l, 44100.0), DHVANI_ERR_INVALID_SAMPLE_RATE, "set_sample_rate(44100.0) refused");
+assert_eq(DhLfo_sample_rate(rl_l), 44100.0, "the rate is kept");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

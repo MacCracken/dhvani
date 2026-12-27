@@ -5,6 +5,28 @@
 
 ## Version
 
+**2.11.7** — **The last repairs from the review of 2.11.4: sizes, MIDI, tests and text** (ADRs 005,
+009, 013 and 014 amended). Every finding of the [ledger](review-2.11.4.md) is closed. No public
+function, dependency or toolchain change.
+- **One maximum** for channels (`DH_MAX_CHANNELS`, 1,024) and rates (`DH_MAX_SAMPLE_RATE`), refused by
+  every constructor and every `set_sample_rate`. `44100.0` passed for `44100` no longer makes a
+  silent processor. The graphic EQ's calls take the 0 its constructor answers, for jalwa's sake.
+- **Moved numbers:** the tempo's confidence is measured (it was always 1), the loudness range is EBU
+  Tech 3342's, and `spp_to_samples` answers on the tick grid.
+- **A 4× speed-up loses no sound:** the vocoder's frames are twice as dense below a ratio of 0.5, at
+  twice the work.
+- **MIDI:** a malformed SysEx packet drops its message, the clock follower places a cue, and notes held
+  "until stopped" are active.
+- **A fuzz harness** (`tests/dhvani.fcyr`) replaces the empty one. It found two faults the review had
+  not: the level meter looping over a buffer with no channels, and three processors writing past a
+  buffer whose frame count is hugely negative.
+- **Ordinary audio keeps its bits,** hashed against 2.11.6 for the processors and offline calls
+  touched, but for the changes above.
+- +323 assertions, and each repair has a group that fails, crashes or never ends on 2.11.6. 204
+  mutants: 196 caught, 8 equivalent.
+- **Speed:** 101 of 106 rows are within 0.5 % of 2.11.6, and 82 of 2.11.4, the review's baseline.
+- **Checked on x86_64 only.** No real device was played or recorded through.
+
 **2.11.6** — **The second repairs from the review of 2.11.4: values, state and live paths** (ADRs
 005, 010 and 019 amended). 31 findings of the [ledger](review-2.11.4.md). No public function,
 dependency or toolchain change.
@@ -25,7 +47,7 @@ dependency or toolchain change.
 - +156 assertions, each new group failing on 2.11.5. 93 mutants, all caught.
 - **Speed:** 89 of 106 rows are within 0.5 %. The per-sample biquad and SVF calls take 13–14 % more
   instructions.
-- **Not done:** the ledger's last part, proposed as 2.11.7.
+- The ledger's last part followed in 2.11.7.
 
 **2.11.5** — **The first repairs from the review of 2.11.4** (ADR 005 and ADR 013 amended;
 [`review-2.11.4.md`](review-2.11.4.md) is the ledger). No public function, dependency or toolchain
@@ -48,7 +70,7 @@ change.
   redundant checks removed.
 - **Speed:** 100 of 106 rows execute the same instructions. R128 takes 25 % fewer, the noise
   reducer 42 % more on a 4,096-frame block, the delays 1.6–2.6 % more.
-- **Not done:** the ledger's other findings, proposed as 2.11.6 and 2.11.7.
+- The ledger's other findings followed in 2.11.6 and 2.11.7.
 
 **2.11.4** — **A maintenance release on cyrius 6.7.24**, with all 18 dependencies moved. No
 public function added, removed or changed in signature.
@@ -690,7 +712,7 @@ zero per-block allocation, as the free-less bump allocator requires.
 
 **As of 2.2.3 all of these are real `[deps.X]` entries** (`git`+`tag`; no committed `path` since 2.2.6),
 resolved by `cyrius deps` into `lib/` and hash-locked in `cyrius.lock` — 18
-declared, 88 locked, 100% tag-pinned (versions below as of 2.11.6, unchanged since 2.11.4). `cyrius
+declared, 88 locked, 100% tag-pinned (versions below as of 2.11.7, unchanged since 2.11.4). `cyrius
 build` compiles every one into each unit, in the order `cyrius.cyml` declares them; the `include`
 lines repeat that order for a unit built without the prepend.
 Bump a version via its `tag`, never by hand-copying into `lib/`.
@@ -728,7 +750,7 @@ Direct (declared in `cyrius.cyml`):
 
 ## Consumers
 
-- **jalwa** (media player) is on the Cyrius bundle. Its manifest pins dhvani **2.11.4**'s
+- **jalwa** (media player) is on the Cyrius bundle. Its manifest pins dhvani **2.11.6**'s
   `dist/dhvani.cyr`, with cyrius 6.7.24.
   - **Its surface** is 17 functions: `dhvani_geq_*` (new, process, reset, set_enabled,
     set_settings, band_name, settings_default / band / set_band / enabled / is_flat),
@@ -750,6 +772,11 @@ Direct (declared in `cyrius.cyml`):
   - **Checked for 2.11.6** (2026-12-26): the same copy passes the same suites (42, 46, 30) with this
     bundle and no source change. Of what changed it calls `suggest_gain`, which no longer answers NaN,
     and the gain smoother.
+  - **Checked for 2.11.7** (2026-12-26): the same copy, with jalwa's sources of that day and no change, passes
+    `dsp` (53), `engine` (46), `engine_playback` (30) and `decode_thread` (15).
+    Of what changed it calls `dhvani_geq_new`, with a file's own rate and without testing the answer,
+    which is 0 now past 768 kHz. Its own test of a refused rate crashed on the first build of this
+    release. So the graphic EQ's calls take that 0 and do nothing.
   - **Before changing that surface**, grep jalwa for the symbol.
 - **shruti** (dhvani 0.21.3), **aethersafta** (1.x) and **kiran** (1.1, optional) are still Rust.
   Every call they make is mapped to the bundle in
@@ -958,8 +985,8 @@ Per-module parity ledger + conventions: [`port-audit.md`](port-audit.md).
 
 One `tests/<module>.tcyr` per ported module, each Rust `#[test]` ported one-for-one
 (serde round-trip + Display tests dropped), plus the integration / dsp-reference /
-proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **84 suites, 7,196
-assertions headless** (7,040 at 2.11.5, 6,897 at 2.11.4, 6,853 at 2.11.3, 6,821 at 2.11.2, 6,699 at 2.11.1, 6,502 at 2.11.0, 6,342 at 2.10.3, 6,266 at 2.10.2, 6,198 at 2.10.1, 6,074 at 2.10.0, 6,031 at 2.9.5, 5,806 at 2.9.4, 5,531 at 2.9.3, 5,383 at 2.9.2, 5,307 at 2.9.1, 5,062 at 2.9.0, 4,839 at 2.8.3, 4,634 at 2.8.2, 4,523 at 2.8.1, 4,372 at 2.8.0, 4,306 at 2.7.2, 4,165 at 2.7.1, 4,153 at 2.7.0, 4,137 at 2.6.3, 4,005 at 2.6.2, 3,911 at 2.6.1, 3,809 at 2.6.0, 3,715 at 2.5.3, 3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
+proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **84 suites, 7,519
+assertions headless** (7,196 at 2.11.6, 7,040 at 2.11.5, 6,897 at 2.11.4, 6,853 at 2.11.3, 6,821 at 2.11.2, 6,699 at 2.11.1, 6,502 at 2.11.0, 6,342 at 2.10.3, 6,266 at 2.10.2, 6,198 at 2.10.1, 6,074 at 2.10.0, 6,031 at 2.9.5, 5,806 at 2.9.4, 5,531 at 2.9.3, 5,383 at 2.9.2, 5,307 at 2.9.1, 5,062 at 2.9.0, 4,839 at 2.8.3, 4,634 at 2.8.2, 4,523 at 2.8.1, 4,372 at 2.8.0, 4,306 at 2.7.2, 4,165 at 2.7.1, 4,153 at 2.7.0, 4,137 at 2.6.3, 4,005 at 2.6.2, 3,911 at 2.6.1, 3,809 at 2.6.0, 3,715 at 2.5.3, 3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
 tests, dropped while only the scalar path existed, are ported since 2.3.2.
 
 ## Next
@@ -967,12 +994,11 @@ tests, dropped while only the scalar path existed, are ported since 2.3.2.
 The release lines are in [`roadmap.md`](roadmap.md). Every line from 2.4.x through 2.11.x is
 done, and the review and gap analysis scheduled on 2026-12-04 has reported.
 
-**Next: the last part of the review's repairs** ([`review-2.11.4.md`](review-2.11.4.md), Part 3),
-proposed as **2.11.7** and waiting for the maintainer's word: sizes and channel counts, the MIDI
-findings, tests and docs, then the close-out.
+The review's repairs are done with 2.11.7 ([`review-2.11.4.md`](review-2.11.4.md), Part 3).
 
-After them the gap analysis puts mixer building blocks first (proposed as 2.12.x): what
-aethersafta's and shruti's ports would otherwise write themselves, or leak memory without.
+**Next: mixer building blocks,** which the gap analysis puts first (proposed as 2.12.x, and waiting
+for the maintainer's word): what aethersafta's and shruti's ports would otherwise write
+themselves, or leak memory without.
 
 Waiting on something outside dhvani (2.x.x), each rechecked on 2026-12-26:
 - packed min/max/compare verbs for `peak_abs` / `clamp` / `noise_gate`;

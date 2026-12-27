@@ -242,9 +242,13 @@ fn dhvani_geq_build_eq(settings, sample_rate, channels) {
     return dhvani_eq_new(cfgs, sample_rate, channels);
 }
 
-# new(sample_rate, channels) -- all bands flat, disabled.
+# new(sample_rate, channels) -- all bands flat, disabled. 0 where dhvani_eq_new is: a rate
+# past DH_MAX_SAMPLE_RATE, or more channels than DH_MAX_CHANNELS (2.11.7). The calls below
+# take that 0: they do nothing and answer DHVANI_ERR_INVALID_PARAMETER. A player makes an EQ
+# for the rate a file claims, and leaves the sound alone when dhvani refuses its buffer.
 #must_use
 fn dhvani_geq_new(sample_rate, channels) {
+    if (sample_rate > DH_MAX_SAMPLE_RATE || channels > DH_MAX_CHANNELS) { return 0; }
     var self = alloc(sizeof(DhGraphicEq));
     var settings = dhvani_geq_settings_default();
     DhGraphicEq_set_settings(self, settings);
@@ -306,6 +310,7 @@ fn dh_geq_settings_changed(self) {
 # while flat that turns non-flat goes through the rebuild, which zeroes every band.
 # Allocation-free.
 fn dhvani_geq_process(self, buf) {
+    if (self == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
     if (dhvani_geq_settings_is_flat(DhGraphicEq_settings(self)) == 1) {
         DhGraphicEq_set_active(self, 0);
         return 0;
@@ -335,6 +340,7 @@ fn dhvani_geq_process(self, buf) {
 # load_preset(name) -- fill the owned settings with a named preset (enabled),
 # rebuild coeffs. Zero bytes per call.
 fn dhvani_geq_load_preset(self, name) {
+    if (self == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
     var settings = DhGraphicEq_settings(self);
     dh_geq_preset_fill(DhGraphicEqSettings_bands(settings), name);
     DhGraphicEqSettings_set_enabled(settings, 1);
@@ -347,6 +353,7 @@ fn dhvani_geq_load_preset(self, name) {
 # is refused: DHVANI_ERR_INVALID_PARAMETER, and the EQ plays on untouched (through 2.11.5
 # it returned 0 and restarted every band).
 fn dhvani_geq_set_band(self, band, gain_db) {
+    if (self == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
     var rc = dhvani_geq_settings_set_band(DhGraphicEq_settings(self), band, gain_db);
     if (dhvani_is_err(rc) == 1) { return rc; }
     dhvani_geq_rebuild(self);
@@ -356,6 +363,7 @@ fn dhvani_geq_set_band(self, band, gain_db) {
 # set_settings(settings) -- copy the caller's settings into the owned ones (the
 # caller keeps its handle), rebuild coeffs. Zero bytes per call.
 fn dhvani_geq_set_settings(self, settings) {
+    if (self == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
     var own = DhGraphicEq_settings(self);
     if (settings != own) { dh_geq_settings_copy_into(own, settings); }
     dhvani_geq_rebuild(self);
@@ -371,12 +379,14 @@ fn dhvani_geq_settings(self) { return DhGraphicEq_settings(self); }
 # set_enabled(enabled) -- toggle the EQ without rebuilding. Switched back on, the next
 # process() restarts every band from zero state (see process).
 fn dhvani_geq_set_enabled(self, enabled) {
+    if (self == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
     DhGraphicEqSettings_set_enabled(DhGraphicEq_settings(self), enabled);
     return 0;
 }
 
 # reset() -- clear inner filter state (call on seek / track change).
 fn dhvani_geq_reset(self) {
+    if (self == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
     dhvani_eq_reset(DhGraphicEq_inner(self));
     return 0;
 }

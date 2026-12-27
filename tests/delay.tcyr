@@ -797,5 +797,19 @@ var msp_c = dhvani_buffer_silence(1, 4800, 48000);
 dhvani_moddelay_process(msp_n, msp_c);
 assert(near(dhvani_moddelay_lfo_phase(msp_n), 0.9, 0.000001) == 1, "a negative rate from new(): the phase runs back inside 0..1");
 
+# ---- limits_2_11_7 ----
+test_group("limits_2_11_7");
+assert_eq(dhvani_delay_new(10.0, 20.0, 0, 1.0, 44100.0, 1), 0, "a rate of 44100.0 -> 0 (there was no delay)");
+assert_eq(dhvani_delay_new(10.0, 20.0, 0, 1.0, 44100, 1 << 40), 0, "2^40 channels -> 0 (the process ended)");
+assert_eq(dhvani_moddelay_new(dhvani_moddelayparams_default(), 44100.0, 1), 0, "the modulated delay: the same");
+assert_eq(dhvani_moddelay_new(dhvani_moddelayparams_default(), 44100, 1 << 40), 0, "for channels too");
+var lim_l = dhvani_delay_new(10.0, 20.0, 0, 1.0, 44100, 1);
+assert_eq(dhvani_delay_set_delay_ms(lim_l, 5.0, 44100.0), DHVANI_ERR_INVALID_SAMPLE_RATE, "set_delay_ms at 44100.0 refused");
+assert_eq(dhvani_delay_latency_frames(lim_l), 441, "the delay is kept");
+var lim_m = dhvani_moddelay_new(dhvani_moddelayparams_default(), 44100, 1);
+var lim_ml = DhModulatedDelay_delay(lim_m);
+assert_eq(dhvani_moddelay_set_sample_rate(lim_m, 44100.0), DHVANI_ERR_INVALID_SAMPLE_RATE, "set_sample_rate(44100.0) refused");
+assert(DhModulatedDelay_sample_rate(lim_m) == 44100 && DhModulatedDelay_delay(lim_m) == lim_ml, "the line and rate are kept");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

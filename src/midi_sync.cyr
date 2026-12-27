@@ -79,6 +79,10 @@ var DH_MTC_SPECIAL_REQUEST = 5;       # event list request
 
 # ---- MIDI clock ----
 
+# the sample the clock's timeline ends at (2^62): tick positions stay exact to 2^53 and
+# finite past it, and a position + a block below it cannot wrap
+var DH_MSYNC_END = 0x4000000000000000;
+
 # samples per MIDI clock tick at this rate and tempo (f64)
 #must_use
 fn dh_msync_tick_len(sample_rate, bpm) {
@@ -98,7 +102,9 @@ fn dh_msync_tick_at(k, len) {
 # at a tempo <= 0, a clock rate < 1, a tick shorter than one sample (a tempo past
 # rate x 60 / 24 BPM: 120000 BPM at 48 kHz) or for frames < 1, so a call yields at most
 # one tick a sample. None either for a block of more than VEC_CAP_MAX ticks (2.9.5: 2^28,
-# past which vec_push aborts). The clock is read, not advanced.
+# past which vec_push aborts). The timeline ends at sample 2^62, a million years on: a block
+# that reaches past it holds the ticks before it (2.11.7: position + frames wrapped, and at
+# exactly 2^63 the count never ended). The clock is read, not advanced.
 fn dhvani_midisync_clock_ticks_into(clock, frames, out) {
     vec_truncate(out, 0);
     if (frames < 1) { return 0; }
@@ -109,6 +115,9 @@ fn dhvani_midisync_clock_ticks_into(clock, frames, out) {
     var len = dh_msync_tick_len(dhvani_clock_sample_rate(clock), bpm);
     if (f64_lt(len, 1.0) == 1) { return 0; }                # 2.6.3: as did a sub-sample tick
     var pos = dhvani_clock_position_samples(clock);
+    if (pos >= DH_MSYNC_END) { return 0; }
+    var end = DH_MSYNC_END;
+    if (pos < 0 || frames < DH_MSYNC_END - pos) { end = pos + frames; }
     var k = f64_to(f64_floor(f64_div(f64_from(pos), len)));
     if (k < 0) { k = 0; }
     while (k > 0) {
@@ -116,7 +125,6 @@ fn dhvani_midisync_clock_ticks_into(clock, frames, out) {
         k = k - 1;
     }
     while (dh_msync_tick_at(k, len) < pos) { k = k + 1; }
-    var end = pos + frames;
     # a block holds at most one tick a sample, so only one longer than VEC_CAP_MAX frames
     # can pass it: count those, from the last tick's estimate (the up step only when
     # rounding put the estimate low), ticks k .. k1 (2.9.5)
@@ -177,16 +185,21 @@ fn dhvani_midisync_spp_write(p, pos) {
 #must_use
 fn dhvani_midisync_spp_decode(lsb, msb) { return ((msb & 0x7F) << 7) | (lsb & 0x7F); }
 
-# spp_to_samples(pos, sample_rate, bpm) -- the sample position of song position pos (pos / 4
-# beats), rounded half away from zero; 0 at a tempo <= 0 or a sample rate outside
-# 1 .. DH_MSYNC_MAX_RATE (2.9.5: -48000 gave a negative position). A position past i64 (a
-# tempo near 0) saturates at the i64 limit.
+# spp_to_samples(pos, sample_rate, bpm) -- the sample song position pos (pos / 4 beats, held
+# to 0 .. 16383) begins on; 0 at a tempo <= 0 or a sample rate outside
+# 1 .. DH_MSYNC_MAX_RATE (2.9.5: -48000 gave a negative position). It is the sample of tick
+# 6 x pos, the first at or after its time, as clock_ticks_into has it, so spp_from_clock
+# there reads pos back. Through 2.11.6 it was the nearest sample, which is one early where it
+# rounds down: 23,718 of 56,259 positions read back one low. A position past i64 (a tempo
+# near 0) saturates at the i64 limit.
 #must_use
 fn dhvani_midisync_spp_to_samples(pos, sample_rate, bpm) {
     if (f64_gt(bpm, 0) == 0) { return 0; }
     if (dh_msync_rate_ok(sample_rate) == 0) { return 0; }
-    var x = f64_mul(f64_from(pos), f64_mul(dh_msync_tick_len(sample_rate, bpm), 6.0));
-    return f64_to(f64_floor(f64_add(x, F64_HALF)));
+    var p = pos;
+    if (p < 0) { p = 0; }
+    if (p > 16383) { p = 16383; }
+    return dh_msync_tick_at(6 * p, dh_msync_tick_len(sample_rate, bpm));
 }
 
 # ---- the clock follower ----
@@ -305,6 +318,9 @@ fn dhvani_clockfollow_byte(f, b, at_sample) {
     } elif (st == 2) {
         DhClockFollow_set_clocks(f, dhvani_midisync_spp_decode(DhClockFollow_spp_lsb(f), x) * 6);
         DhClockFollow_set_spp_state(f, 0);
+        # a new cue: the next clock plays it, though the follower may be running (2.11.7:
+        # apply took it for a clock already played, and put the clock one tick before it)
+        DhClockFollow_set_played(f, 0);
     }
     return 0;
 }
@@ -337,16 +353,21 @@ fn dhvani_clockfollow_is_running(f) { return DhClockFollow_running(f); }
 # is known), the position and the running state. The position is the master's at the last
 # clock, the one it played (clocks - 1), while running; stopped or waiting for the first
 # clock after a start / continue, it is the cue, the position the next clock plays (2.6.3:
-# it was always clocks, one clock ahead of the master while running). 0.
+# it was always clocks, one clock ahead of the master while running). It is placed on the
+# sample of that tick (dh_msync_tick_at), by the tempo received or, before there is one, by
+# the clock's own; with neither, song position 0 is still sample 0 and any other leaves the
+# clock where it is (2.11.7: until a tempo was known the position was not moved at all). 0.
 fn dhvani_clockfollow_apply(f, clock) {
     var bpm = dhvani_clockfollow_bpm(f);
-    if (dhvani_is_finite(bpm) == 1) {
-        dhvani_clock_set_tempo(clock, bpm);
+    if (dhvani_is_finite(bpm) == 1) { dhvani_clock_set_tempo(clock, bpm); }
+    else { bpm = dhvani_clock_tempo_bpm(clock); }
+    var at = DhClockFollow_clocks(f);
+    if (DhClockFollow_running(f) == 1) { if (DhClockFollow_played(f) == 1) { at = at - 1; } }
+    if (at == 0) {
+        DhAudioClock_set_position_samples(clock, 0);
+    } elif (f64_gt(bpm, 0) == 1) {
         var len = dh_msync_tick_len(dhvani_clock_sample_rate(clock), bpm);
-        var at = DhClockFollow_clocks(f);
-        if (DhClockFollow_running(f) == 1) { if (DhClockFollow_played(f) == 1) { at = at - 1; } }
-        var x = f64_mul(f64_from(at), len);
-        DhAudioClock_set_position_samples(clock, f64_to(f64_floor(f64_add(x, F64_HALF))));
+        DhAudioClock_set_position_samples(clock, dh_msync_tick_at(at, len));
     }
     if (DhClockFollow_running(f) == 1) { dhvani_clock_start(clock); } else { dhvani_clock_stop(clock); }
     return 0;

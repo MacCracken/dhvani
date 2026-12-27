@@ -7,8 +7,8 @@
 # .unwrap_or_else(|i| i)`, answered the way rust-old's toolchain answers it (1.89,
 # checked again on 1.100): Ok(the LAST breakpoint at that frame) when there is one,
 # else Err(the insertion point). That decides where add() puts a breakpoint at a frame
-# already taken (just before the last one there, so the first one added stays last)
-# and which pair value_at() interpolates between. Through 2.3.2 the port appended
+# already taken (just before the last one there, so the first one added stays last). A
+# value is taken from the last breakpoint at or before the frame. Through 2.3.2 the port appended
 # same-frame breakpoints in insertion order and scanned linearly for the first
 # breakpoint >= the query, so a jump authored as two breakpoints at one frame
 # interpolated from the wrong one.
@@ -28,6 +28,7 @@ struct DhAutomationLane { breakpoints; default_value; }
 #must_use
 fn dhvani_breakpoint_new(frame, value, curve, exp) {
     var bp = alloc(sizeof(DhBreakpoint));
+    if (bp == 0) { return 0; }
     DhBreakpoint_set_frame(bp, frame);
     DhBreakpoint_set_value(bp, value);
     DhBreakpoint_set_curve(bp, curve);
@@ -92,8 +93,14 @@ fn dh_auto_search(bps, frame) {
     return ub;
 }
 
-# add(bp) -- insert at the oracle's search position, keeping the lane sorted by frame.
-fn dhvani_auto_add(self, bp) {
+# add(bp) -- insert a copy at the oracle's search position, keeping the lane sorted by
+# frame. The oracle's Breakpoint is a value; through 2.11.6 the lane kept the caller's
+# handle, so moving it and adding it again moved the first point too, out of order.
+# DHVANI_ERR_OTHER, nothing added, for a refused allocation.
+fn dhvani_auto_add(self, point) {
+    var bp = dhvani_breakpoint_new(DhBreakpoint_frame(point), DhBreakpoint_value(point),
+      DhBreakpoint_curve(point), DhBreakpoint_exp(point));
+    if (bp == 0) { return DHVANI_ERR_OTHER; }
     var bps = DhAutomationLane_breakpoints(self);
     var pos = dh_auto_search(bps, DhBreakpoint_frame(bp));
     vec_push(bps, bp);
@@ -143,21 +150,22 @@ fn dhvani_auto_is_empty(self) {
 #must_use
 fn dhvani_auto_breakpoints(self) { return DhAutomationLane_breakpoints(self); }
 
-# value_at(frame) -- interpolated value.
+# value_at(frame) -- interpolated value: a breakpoint's own at its frame, the last one's of
+# several there. A Step is an instant jump, so it has jumped at its frame (2.11.7, ADR 005):
+# the oracle's value_at still gives the old value there, one frame behind its render_fast.
+# This is render_fast's value, bit for bit.
 #must_use
 fn dhvani_auto_value_at(self, frame) {
     var bps = DhAutomationLane_breakpoints(self);
     var n = vec_len(bps);
     if (n == 0) { return DhAutomationLane_default_value(self); }
-    var first = vec_get(bps, 0);
-    if (frame <= DhBreakpoint_frame(first)) {
+    var idx = dh_auto_upper(bps, frame);
+    if (idx == 0) {
+        var first = vec_get(bps, 0);
         if (DhBreakpoint_curve(first) == DH_CURVE_STEP) { return DhAutomationLane_default_value(self); }
         return DhBreakpoint_value(first);
     }
-    var last = vec_get(bps, n - 1);
-    if (frame >= DhBreakpoint_frame(last)) { return DhBreakpoint_value(last); }
-    var idx = dh_auto_search(bps, frame);
-    if (idx == 0) { return DhBreakpoint_value(first); }
+    if (idx == n) { return DhBreakpoint_value(vec_get(bps, n - 1)); }
     var prev = vec_get(bps, idx - 1);
     var next = vec_get(bps, idx);
     return dhvani_auto_interpolate(DhBreakpoint_value(prev), DhBreakpoint_value(next),

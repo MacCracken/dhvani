@@ -1,5 +1,5 @@
-# record.cyr -- ring-buffer / accumulator recording.
-# Ports rust-old/src/capture/record.rs. L1: dep error only (+ stdlib vec).
+# record.cyr -- chunked accumulator recording.
+# Ports rust-old/src/capture/record.rs. L1: deps error + simd + buffer (+ stdlib vec).
 #
 # The Rust original is a lock-free RT->accumulator pipeline: the RT thread
 # push()es interleaved f32 chunks into a bounded mpsc channel, a background

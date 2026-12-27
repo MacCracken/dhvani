@@ -106,7 +106,7 @@ max_block check).
   compensates it like any node's latency.
 - **Not done, demand-gated:**
   - minimum-phase (IIR allpass) halfbands for near-zero latency, at the cost of phase
-    distortion;
+    distortion; *done in 2.8.1, see below;*
   - 8× and beyond;
   - a graph-node form of the wrapper (built in 2.8.2, below).
 

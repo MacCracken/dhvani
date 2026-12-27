@@ -74,6 +74,7 @@ fn dhvani_saturator_process(s, buf) {
     var ch = DhAudioBuffer_channels(buf);
     if (ch < 1) { return 0; }
     var n = dh_imin(DhAudioBuffer_frames(buf), vec_len(samples) / ch) * ch;
+    if (DhAudioBuffer_frames(buf) < 1) { return 0; }   # a negative count x ch may wrap past 0 (2.11.7)
     var g = DhSaturator_drive(s);
     var p = dh_vec_data(samples);
     var end = p + n * 8;
@@ -116,40 +117,43 @@ fn dh_os_zeros(n) {
 
 # a vec of `ch` raw zeroed arrays of n slots, or 0 when an allocation fails
 fn dh_os_per_channel(ch, n) {
-    var v = vec_new();
+    var v = dh_vec_zeros(ch);
+    if (vec_len(v) != ch) { return 0; }
     var c = 0;
     while (c < ch) {
         var p = dh_os_zeros(n);
         if (p == 0) { return 0; }
-        vec_push(v, p);
+        vec_set(v, c, p);
         c = c + 1;
     }
     return v;
 }
 
 # oversampler_new(factor, channels, max_block, quality) -- 0 unless factor is 2 or 4,
-# channels >= 1 and max_block >= 1 (and the top buffer fits a vec). quality is a
-# DH_RESAMPLE_* code (unknown = GOOD).
+# channels 1 .. DH_MAX_CHANNELS and max_block >= 1 (and the top buffer fits a vec), or when
+# any of its memory is refused. quality is a DH_RESAMPLE_* code (unknown = GOOD).
 #must_use
 fn dhvani_oversampler_new(factor, channels, max_block, quality) {
     if (factor != 2) { if (factor != 4) { return 0; } }
-    if (channels < 1) { return 0; }
-    if (channels > VEC_CAP_MAX / 4) { return 0; }   # so 4 * channels cannot wrap (2.6.3)
+    if (channels < 1 || channels > DH_MAX_CHANNELS) { return 0; }
     if (max_block < 1) { return 0; }
     if (max_block > VEC_CAP_MAX / (4 * channels)) { return 0; }
     var a = f64_add(dhvani_resample_hq_stopband_db(quality), 20.0);
     var pb = dhvani_resample_hq_passband(quality);
     # the outer stage: transition from pb * Nyquist to (2 - pb) * Nyquist, at the 2x rate
     var taps1 = dh_rsm_halfband(a, f64_mul(f64_sub(1.0, pb), 0.5));
+    if (taps1 == 0) { return 0; }
     var hl1 = 2 * vec_len(taps1) - 1;
     var os = alloc(sizeof(DhOversampler));
+    if (os == 0) { return 0; }
     DhOversampler_set_factor(os, factor);
     DhOversampler_set_channels(os, channels);
     DhOversampler_set_max_block(os, max_block);
     DhOversampler_set_quality(os, quality);
     DhOversampler_set_taps1(os, taps1);
     DhOversampler_set_hl1(os, hl1);
-    # every allocation is checked: a failure returns 0, never a store through null (2.6.3)
+    # every allocation is checked: a failure returns 0, never a store through null (2.6.3;
+    # the designs, the per-channel lists and the instance since 2.11.7)
     var u1 = dh_os_per_channel(channels, hl1 + max_block);
     var d1 = dh_os_per_channel(channels, 2 * hl1 - 1 + 2 * max_block);
     var lo = dh_os_zeros(max_block);
@@ -171,6 +175,7 @@ fn dhvani_oversampler_new(factor, channels, max_block, quality) {
     if (factor == 4) {
         # the inner stage: from pb * Nyquist to (4 - pb) * Nyquist, at the 4x rate
         var taps2 = dh_rsm_halfband(a, f64_mul(f64_sub(2.0, pb), 0.25));
+        if (taps2 == 0) { return 0; }
         var hl2 = 2 * vec_len(taps2) - 1;
         DhOversampler_set_taps2(os, taps2);
         DhOversampler_set_hl2(os, hl2);
@@ -188,7 +193,9 @@ fn dhvani_oversampler_new(factor, channels, max_block, quality) {
     var topv = dh_vec_zeros(factor * max_block * channels);
     if (vec_len(topv) != factor * max_block * channels) { return 0; }
     DhOversampler_set_topv(os, topv);
-    DhOversampler_set_top(os, dhvani_buffer_from_interleaved(topv, channels, 48000));
+    var topb = dhvani_buffer_from_interleaved(topv, channels, 48000);
+    if (topb == 0) { return 0; }
+    DhOversampler_set_top(os, topb);
     DhOversampler_set_frames(os, 0);
     DhOversampler_set_mp(os, 0);
     DhOversampler_set_dcd(os, f64_from(DhOversampler_latency(os)));
@@ -202,8 +209,7 @@ fn dhvani_oversampler_new(factor, channels, max_block, quality) {
 #must_use
 fn dhvani_oversampler_new_min_phase(factor, channels, max_block, quality) {
     if (factor != 2) { if (factor != 4) { return 0; } }
-    if (channels < 1) { return 0; }
-    if (channels > VEC_CAP_MAX / 4) { return 0; }
+    if (channels < 1 || channels > DH_MAX_CHANNELS) { return 0; }
     if (max_block < 1) { return 0; }
     if (max_block > VEC_CAP_MAX / (4 * channels)) { return 0; }
     var a = f64_add(dhvani_resample_hq_stopband_db(quality), 20.0);
@@ -211,7 +217,9 @@ fn dhvani_oversampler_new_min_phase(factor, channels, max_block, quality) {
     # transitions as a fraction of each stage's higher rate: the outer from pb to (2 - pb)
     # of the base Nyquist at 2x, the inner from pb to (4 - pb) of it at 4x
     var c1 = dh_rsm_iir_halfband(a, f64_mul(f64_sub(1.0, pb), 0.5));
+    if (c1 == 0) { return 0; }
     var os = alloc(sizeof(DhOversampler));
+    if (os == 0) { return 0; }
     DhOversampler_set_factor(os, factor);
     DhOversampler_set_channels(os, channels);
     DhOversampler_set_max_block(os, max_block);
@@ -243,6 +251,7 @@ fn dhvani_oversampler_new_min_phase(factor, channels, max_block, quality) {
     var dcd = f64_sub(f64_mul(2.0, tau1), 0.5);
     if (factor == 4) {
         var c2 = dh_rsm_iir_halfband(a, f64_sub(0.5, f64_mul(pb, 0.25)));
+        if (c2 == 0) { return 0; }
         DhOversampler_set_c2(os, c2);
         var n2 = 2 * vec_len(c2);
         var u2 = dh_os_per_channel(channels, n2);
@@ -258,7 +267,9 @@ fn dhvani_oversampler_new_min_phase(factor, channels, max_block, quality) {
     var topv = dh_vec_zeros(factor * max_block * channels);
     if (vec_len(topv) != factor * max_block * channels) { return 0; }
     DhOversampler_set_topv(os, topv);
-    DhOversampler_set_top(os, dhvani_buffer_from_interleaved(topv, channels, 48000));
+    var topb = dhvani_buffer_from_interleaved(topv, channels, 48000);
+    if (topb == 0) { return 0; }
+    DhOversampler_set_top(os, topb);
     DhOversampler_set_frames(os, 0);
     return os;
 }

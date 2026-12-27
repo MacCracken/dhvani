@@ -24,6 +24,11 @@
 #   - Output frame 0 lines up with input frame 0; the price is lookahead. A live input
 #     reaches the output latency_frames() input frames later. prime() pushes that much
 #     silence, after which process() returns full blocks.
+#   - The frames are a quarter window apart in the output, and an eighth below a vocoder
+#     ratio of 0.5 (2.11.7, dh_str_hop_for), so they are at most half a window apart in the
+#     input. At a quarter, a 4x speed-up put them a whole window apart, and a short sound
+#     midway between two, where both windows are near 0, was lost. Below 0.5 the vocoder
+#     does twice the work for a second of output.
 #   - Settings changes take effect from the next vocoder frame (tempo) and the next
 #     output frame (pitch read-back). The positions carry on from where they were, so
 #     the output does not jump.
@@ -41,6 +46,7 @@ struct DhStretcher {
     q_seg0; j_seg0; o_seg0; x_seg0; out_total; out_limit; glide; gfs; greach; out_fin; lock;
     trans; t_prime; t_ring; t_rpos; t_rn; t_rhead; t_df; t_last; t_gap; t_count; tdev; thold; trep; tstep;
     formants;
+    hs; s_seg0; s_prev;   # the hop; the stretched positions of frame seg_m0 and of the last
 }
 
 # ---- positions ----
@@ -49,11 +55,26 @@ struct DhStretcher {
 #must_use
 fn dh_str_pv(self) { return f64_mul(DhStretcher_stretch(self), DhStretcher_pitch(self)); }
 
+# the synthesis hop at vocoder ratio pv: a quarter window, or an eighth below 0.5, where a
+# quarter would put the analysis frames more than half a window apart (2.11.7)
+#must_use
+fn dh_str_hop_for(nw, pv) {
+    if (f64_lt(pv, F64_HALF) == 1) { return nw / 8; }
+    return nw / 4;
+}
+
+# stretched position of vocoder frame m, of this segment: s_seg0 + (m - seg_m0) * hs. From
+# the stream start it is m * hs.
+#must_use
+fn dh_str_spos(self, m) {
+    return DhStretcher_s_seg0(self) + (m - DhStretcher_seg_m0(self)) * DhStretcher_hs(self);
+}
+
 # input position of vocoder frame m (unrounded): seg_p0 + (m - seg_m0) * hs / pv. From the
 # stream start (seg_p0 = 0, seg_m0 = 0) this is the offline m * hs / ratio, to the bit.
 #must_use
 fn dh_str_pos(self, m) {
-    var hs = DhStretcher_nw(self) / 4;
+    var hs = DhStretcher_hs(self);
     var d = f64_div(f64_mul(f64_from(m - DhStretcher_seg_m0(self)), f64_from(hs)), dh_str_pv(self));
     return f64_add(DhStretcher_seg_p0(self), d);
 }
@@ -72,7 +93,7 @@ fn dh_str_tpos(self, m) {
 
 # stretched-stream position of output frame j: q_seg0 + (j - j_seg0) * pitch. During a
 # glide (2.8.3, dh_str_reseg_glide) the span before the break o_seg0 reads at the glide
-# rate instead, and from the break on, the new settings' first frame m * hs is read at
+# rate instead, and from the break on, the new settings' first frame (at s_seg0) is read at
 # pitch.
 #must_use
 fn dh_str_q(self, j) {
@@ -81,7 +102,7 @@ fn dh_str_q(self, j) {
         var jf = f64_from(j);
         var o = DhStretcher_o_seg0(self);
         if (f64_lt(jf, o) == 0) {
-            var sm = f64_from(DhStretcher_seg_m0(self) * (DhStretcher_nw(self) / 4));
+            var sm = f64_from(DhStretcher_s_seg0(self));
             return f64_add(sm, f64_mul(f64_sub(jf, o), DhStretcher_pitch(self)));
         }
         return f64_add(DhStretcher_q_seg0(self), f64_mul(f64_from(j - DhStretcher_j_seg0(self)), g));
@@ -109,7 +130,9 @@ fn dh_str_resegment(self) {
     var m = DhStretcher_frame(self);
     var j = DhStretcher_out_total(self);
     var q = dh_str_q(self, j);
+    var s0 = dh_str_spos(self, m);
     DhStretcher_set_seg_p0(self, dh_str_pos(self, m));
+    DhStretcher_set_s_seg0(self, s0);
     DhStretcher_set_seg_m0(self, m);
     DhStretcher_set_q_seg0(self, q);
     DhStretcher_set_j_seg0(self, j);
@@ -119,13 +142,12 @@ fn dh_str_resegment(self) {
 
 # after a setting changed: the output timeline's break, where the new settings first reach
 # the output. That is not the output frame already pulled but the frame that reads vocoder
-# frame m (the first at the new settings): its stretched position m * hs through the read-
-# back segment just begun, j_seg0 + (m * hs - q_seg0) / pitch, at input position seg_p0.
+# frame m (the first at the new settings): its stretched position s_seg0 through the read-
+# back segment just begun, j_seg0 + (s_seg0 - q_seg0) / pitch, at input position seg_p0.
 # finish() maps the input's end through it. 2.6.3: the break was the output frame pulled,
 # which miscounted input pushed but not yet pulled by (s_new - s_old) a frame.
 fn dh_str_reseg_out(self) {
-    var hs = DhStretcher_nw(self) / 4;
-    var sm = f64_from(DhStretcher_seg_m0(self) * hs);
+    var sm = f64_from(DhStretcher_s_seg0(self));
     var dq = f64_div(f64_sub(sm, DhStretcher_q_seg0(self)), DhStretcher_pitch(self));
     var jf = f64_add(f64_from(DhStretcher_j_seg0(self)), dq);
     DhStretcher_set_o_seg0(self, jf);
@@ -154,7 +176,7 @@ fn dh_str_lookahead(self, reach) {
 # - after the break, the new settings' lookahead with a read-back of lr taps:
 #   base + sq / (r * stretch) >= ceil((lr + N/2) / (stretch * pitch) + 0.5) + N/2;
 # - before it, the first new frame's window, which the read needs once it comes within kr
-#   of the stretched samples that frame finalizes (from m * hs - N/2, the first N/2 being
+#   of the stretched samples that frame finalizes (from s_seg0 - N/2, the first N/2 being
 #   dropped): base + (sq - N/2 - kr) / (r * stretch) >= N/2 + 1.
 #must_use
 fn dh_str_glide_fits(self, r, kr, lr, sq, base) {
@@ -168,7 +190,7 @@ fn dh_str_glide_fits(self, r, kr, lr, sq, base) {
 }
 
 # 2.8.3: the output timeline's break after a setting changed, as dh_str_reseg_out, but
-# with the stretched samples already made (sq = m * hs - q_seg0 of them, made for the old
+# with the stretched samples already made (sq = s_seg0 - q_seg0 of them, made for the old
 # settings) read at a rate r of its choosing. r_old, fs_old and reach_old are the read
 # rate and kernel the next output frame had before the change.
 # - A raise read at the new pitch at once runs the output ahead of its input: the read
@@ -184,7 +206,7 @@ fn dh_str_glide_fits(self, r, kr, lr, sq, base) {
 fn dh_str_reseg_glide(self, r_old, fs_old, reach_old) {
     var p = DhStretcher_pitch(self);
     if (f64_lt(r_old, p) == 0) { return dh_str_reseg_out(self); }
-    var sm = f64_from(DhStretcher_seg_m0(self) * (DhStretcher_nw(self) / 4));
+    var sm = f64_from(DhStretcher_s_seg0(self));
     var sq = f64_sub(sm, DhStretcher_q_seg0(self));
     # nothing made ahead of the read (a change before the stream starts): nothing to glide
     if (f64_gt(sq, 0) == 0) { return dh_str_reseg_out(self); }
@@ -279,6 +301,8 @@ fn dh_str_clear(self) {
     DhStretcher_set_frame(self, 0);
     DhStretcher_set_seg_m0(self, 0);
     DhStretcher_set_seg_p0(self, 0);
+    DhStretcher_set_s_seg0(self, 0);
+    DhStretcher_set_s_prev(self, 0);
     DhStretcher_set_a_prev(self, 0);
     DhStretcher_set_st_head(self, 0);
     DhStretcher_set_st_len(self, 0);
@@ -306,14 +330,15 @@ fn dh_str_fill0(v, n) {
 }
 
 # stretcher_new(channels, sample_rate, window_size, max_block) -- a streaming time
-# stretcher / pitch shifter at stretch 1 and pitch 1, or 0 on bad arguments: channels >= 1,
+# stretcher / pitch shifter at stretch 1 and pitch 1, or 0 on bad arguments: channels 1 ..
+# DH_MAX_CHANNELS,
 # a rate of 1 .. DH_MAX_SAMPLE_RATE, a window as dhvani_time_stretch_win takes (a power of
 # two, 256 .. 65536), and max_block 1 .. DH_STR_MAX_BLOCK, the largest block the caller
 # will push or pull in one call (larger calls are accepted in part; see push / pull).
 #must_use
 fn dhvani_stretcher_new(channels, sample_rate, window_size, max_block) {
-    if (sample_rate < 1) { return 0; }
-    if (sample_rate > DH_MAX_SAMPLE_RATE) { return 0; }
+    if (channels > DH_MAX_CHANNELS) { return 0; }
+    if (dh_rate_ok(sample_rate) == 0) { return 0; }
     return dh_str_build(channels, sample_rate, window_size, max_block);
 }
 
@@ -345,6 +370,7 @@ fn dh_str_build(channels, sample_rate, window_size, max_block) {
     DhStretcher_set_max_block(self, max_block);
     DhStretcher_set_stretch(self, 1.0);
     DhStretcher_set_pitch(self, 1.0);
+    DhStretcher_set_hs(self, dh_str_hop_for(nw, 1.0));
     DhStretcher_set_fs(self, 1.0);
     DhStretcher_set_reach(self, dh_pv_read_reach(1.0));
     DhStretcher_set_sc(self, sc);
@@ -453,10 +479,11 @@ fn dh_str_st_compact(self, want) {
 #must_use
 fn dh_str_pump(self) {
     var nw = DhStretcher_nw(self);
-    var hs = nw / 4;
+    var hs = DhStretcher_hs(self);
     var half = nw / 2;
     var ch = DhStretcher_channels(self);
     var m = DhStretcher_frame(self);
+    var sm = dh_str_spos(self, m);
     var a = dh_str_tpos(self, m);
     if (DhStretcher_finished(self) == 0) {
         # with transients on, half a window more: a transient's frame may move that far on
@@ -502,10 +529,10 @@ fn dh_str_pump(self) {
         # primes the detector, scoring 0
         var prime = DhStretcher_t_prime(self);
         if (prime == 1) { DhStretcher_set_t_rn(self, 0); DhStretcher_set_t_prime(self, 0); }
-        # scored against a frame a synthesis hop back at least (2.10.3: against the last,
-        # which at a slow-down is a fraction of the hop back, so a slow attack rose by under
+        # scored against a frame a quarter window back at least (2.10.3: against the last,
+        # which at a slow-down is a fraction of that back, so a slow attack rose by under
         # 3 dB a frame and was missed), the rise test as wide as a glide moves between them
-        var ri = dh_str_ring_pick(self, a, hs);
+        var ri = dh_str_ring_pick(self, a, nw / 4);
         var rref = 0;
         var dw = 1;
         if (ri >= 0) {
@@ -587,7 +614,8 @@ fn dh_str_pump(self) {
     DhStretcher_set_t_df(self, df);
     # the reset's rise test against the last frame, as wide as a glide moves over the hop
     if (trans == 1) { DhPvScratch_set_rw(sc, dh_pv_rise_width(a - DhStretcher_a_prev(self), nw, sr)); }
-    dh_pv_phase_step(sc, nw, ch, phb, psb, reset, ha, DhStretcher_lock(self), md);
+    # sm less the last frame's: the last hop, which is not this one's right after a change
+    dh_pv_phase_step(sc, nw, ch, phb, psb, reset, ha, sm - DhStretcher_s_prev(self), DhStretcher_lock(self), md);
     if (DhStretcher_formants(self) == 1) {
         var lift = dh_pv_formant_lift(DhStretcher_sample_rate(self), nw);
         dh_pv_formants(sc, nw, ch, DhStretcher_pitch(self), lift, DhStretcher_lock(self));
@@ -605,14 +633,15 @@ fn dh_str_pump(self) {
         store64(np + k * 8, f64_add(load64(np + k * 8), f64_mul(w, w)));
         k = k + 1;
     }
-    # the first hop is final: normalize it into the stretched FIFO (accumulator index
-    # m * hs + i is stretched sample m * hs + i - N/2; the ones before 0 are the centring
-    # pad and are dropped, as the offline path drops them)
+    # the first hop is final: normalize it into the stretched FIFO (accumulator index i is
+    # stretched sample sm + i - N/2; the ones before 0 are the centring pad and are dropped,
+    # as the offline path drops them). The division is by the windows that covered it, so a
+    # change of hop needs nothing more.
     var slot = dh_vec_data(DhStretcher_st_buf(self)) + (DhStretcher_st_head(self) + DhStretcher_st_len(self)) * ch * 8;
     var put = 0;
     var i2 = 0;
     while (i2 < hs) {
-        var t = m * hs + i2 - half;
+        var t = sm + i2 - half;
         if (t >= 0) {
             var d = load64(np + i2 * 8);
             c = 0;
@@ -635,6 +664,7 @@ fn dh_str_pump(self) {
     dh_str_slide(np, nw, hs);
     DhStretcher_set_first(self, 0);
     DhStretcher_set_a_prev(self, a);
+    DhStretcher_set_s_prev(self, sm);
     DhStretcher_set_frame(self, m + 1);
     dh_str_tstep(self);
     return 1;
@@ -658,11 +688,11 @@ fn dh_str_ring_push(self, nb, a) {
     return 0;
 }
 
-# which past frame the frame at a is scored against: the latest at least hs before it,
+# which past frame the frame at a is scored against: the latest at least `back` before it,
 # else the oldest kept; -1 when none is kept (the stream's first frame, or the first after
 # transients were switched on)
 #must_use
-fn dh_str_ring_pick(self, a, hs) {
+fn dh_str_ring_pick(self, a, back) {
     var n = DhStretcher_t_rn(self);
     if (n == 0) { return 0 - 1; }
     var pp = dh_vec_data(DhStretcher_t_rpos(self));
@@ -671,7 +701,7 @@ fn dh_str_ring_pick(self, a, hs) {
     var idx = h;
     while (i < n) {
         idx = (h - i + DH_STR_T_RING) % DH_STR_T_RING;
-        if (a - load64(pp + idx * 8) >= hs) { return idx; }
+        if (a - load64(pp + idx * 8) >= back) { return idx; }
         i = i + 1;
     }
     return idx;
@@ -689,7 +719,7 @@ fn dh_str_ring_pick(self, a, hs) {
 #     shortened so tdev stays within its bounds: ahead of the grid (slowing down) by at
 #     most a window, which latency_frames() counts; behind it (speeding up) by at most what
 #     two hops of a whole window repay, and 1.5 windows (dh_str_behind), so the stream's
-#     end is reached (near 4x speed-up a hold shrinks to nothing).
+#     end is reached.
 #   - Every move and every change of stretch or pitch plans the payback again from where
 #     tdev is (2.10.3). The steps keep every hop between half the nominal hop and a whole
 #     window: no input is read twice or skipped. They span a window of input at least.
@@ -720,12 +750,12 @@ fn dh_str_place(self, d) {
 }
 
 # how far behind the grid tdev may go (2.10.1, a helper since 2.10.3): what two whole-window
-# hops repay, 2 (N - ha), and at most the 1.5 windows a frame may move back; 0 at a 4x
-# speed-up, where the nominal hop is a window
+# hops repay, 2 (N - ha), and at most the 1.5 windows a frame may move back. The nominal hop
+# ha is at most half a window (2.11.7: at a 4x speed-up it was a whole one, and this 0)
 #must_use
 fn dh_str_behind(self) {
     var nw = f64_from(DhStretcher_nw(self));
-    var ha = f64_div(f64_from(DhStretcher_nw(self) / 4), dh_str_pv(self));
+    var ha = f64_div(f64_from(DhStretcher_hs(self)), dh_str_pv(self));
     return f64_max(0, f64_min(f64_mul(1.5, nw), f64_mul(2.0, f64_sub(nw, ha))));
 }
 
@@ -734,7 +764,7 @@ fn dh_str_behind(self) {
 #must_use
 fn dh_str_hold_len(self, want) {
     var nw = DhStretcher_nw(self);
-    var hs = f64_from(nw / 4);
+    var hs = f64_from(DhStretcher_hs(self));
     var ha = f64_div(hs, dh_str_pv(self));
     var per = f64_sub(hs, ha);            # tdev a held frame adds
     var t = DhStretcher_tdev(self);
@@ -756,7 +786,7 @@ fn dh_str_hold_len(self, want) {
 fn dh_str_tstep(self) {
     var hold = DhStretcher_thold(self);
     if (hold > 0) {
-        var hs = f64_from(DhStretcher_nw(self) / 4);
+        var hs = f64_from(DhStretcher_hs(self));
         DhStretcher_set_tdev(self, f64_add(DhStretcher_tdev(self), f64_sub(hs, f64_div(hs, dh_str_pv(self)))));
         DhStretcher_set_thold(self, hold - 1);
         if (hold == 1) { dh_str_repay(self); }
@@ -772,29 +802,23 @@ fn dh_str_tstep(self) {
 }
 
 # start paying tdev back: J equal steps, J at least N / ha (a window of input; 8 until
-# 2.10.3) and enough that a step stays within half the nominal hop and, behind the grid,
-# within a whole window's hop. After finish() a debt behind the grid is paid at the largest
-# step, so the input's end is reached.
+# 2.10.3) and enough that a step stays within half the nominal hop. (Behind the grid that is
+# within a whole window's hop too, the hop being at most half a window since 2.11.7.) After
+# finish() a debt behind the grid is paid at the largest step, so the input's end is reached.
 fn dh_str_repay(self) {
     var t = DhStretcher_tdev(self);
     if (f64_eq(t, 0) == 1) { DhStretcher_set_trep(self, 0); return 0; }
     var nw = f64_from(DhStretcher_nw(self));
-    var ha = f64_div(f64_from(DhStretcher_nw(self) / 4), dh_str_pv(self));
-    # behind the grid a step stays within a whole window's hop, N - ha; at a 4x speed-up that
-    # is 0, and a debt left behind by a change of settings is paid in steps of an eighth of
-    # the hop, skipping that much input a frame (2.10.3: the step was 0, the count infinite)
-    var full = f64_sub(nw, ha);
-    if (f64_gt(full, 0) == 0) { full = f64_div(ha, 8.0); }
-    var lim = f64_mul(ha, F64_HALF);
-    if (f64_lt(t, 0) == 1) { lim = f64_min(lim, full); }
-    var j = f64_to(f64_ceil(f64_div(f64_abs(t), lim)));
+    var ha = f64_div(f64_from(DhStretcher_hs(self)), dh_str_pv(self));
+    var j = f64_to(f64_ceil(f64_div(f64_abs(t), f64_mul(ha, F64_HALF))));
     if (DhStretcher_finished(self) == 0) {
         # over a window of input at least (2.10.3: 8 frames, which at a speed-up outlasted
         # the gap to the next attack, so the debt grew until attacks played half-faded)
         var least = f64_to(f64_ceil(f64_div(nw, ha)));
         if (j < least) { j = least; }
     } elif (f64_lt(t, 0) == 1) {
-        j = f64_to(f64_ceil(f64_div(f64_abs(t), full)));
+        # the largest step behind the grid makes the hop a whole window: N - ha
+        j = f64_to(f64_ceil(f64_div(f64_abs(t), f64_sub(nw, ha))));
     }
     if (j < 1) { j = 1; }
     DhStretcher_set_tstep(self, f64_div(t, f64_from(j)));
@@ -1056,11 +1080,10 @@ fn dhvani_stretcher_prime(self) {
 fn dhvani_stretcher_finish(self) {
     if (DhStretcher_finished(self) == 1) { return 0; }
     var n = f64_from(DhStretcher_in_total(self));
-    var hs = DhStretcher_nw(self) / 4;
-    # the stretched position of the input's end: m * hs at the (fractional) frame m whose
-    # centre is the end
+    # the stretched position of the input's end: that of the (fractional) frame whose centre
+    # is the end
     var span = f64_mul(f64_sub(n, DhStretcher_seg_p0(self)), dh_str_pv(self));
-    var s = f64_add(f64_from(DhStretcher_seg_m0(self) * hs), span);
+    var s = f64_add(f64_from(DhStretcher_s_seg0(self)), span);
     DhStretcher_set_st_limit(self, f64_to(f64_floor(f64_add(s, F64_HALF))));
     # o_seg0 is an f64 output position (0 until a setting changes, so then this is
     # round(n * stretch) exactly)
@@ -1088,8 +1111,9 @@ fn dhvani_stretcher_reset(self) {
 
 # set_stretch(ratio) -- output duration / input duration (0.25 .. 4; 2 = half speed). The
 # product stretch * pitch must also stay in 0.25 .. 4, so the vocoder's analysis hop never
-# passes its window. DHVANI_ERR_INVALID_PARAMETER (nothing changed) otherwise, or after
-# finish().
+# passes half its window and every input sample is well inside some frame's. Below a product
+# of 0.5 the vocoder does twice the work (2.11.7). DHVANI_ERR_INVALID_PARAMETER (nothing
+# changed) otherwise, or after finish().
 fn dhvani_stretcher_set_stretch(self, ratio) {
     if (DhStretcher_finished(self) == 1) { return DHVANI_ERR_INVALID_PARAMETER; }
     if (dh_pv_factor_ok(ratio) == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
@@ -1103,6 +1127,7 @@ fn dhvani_stretcher_set_stretch(self, ratio) {
     }
     dh_str_resegment(self);
     DhStretcher_set_stretch(self, ratio);
+    DhStretcher_set_hs(self, dh_str_hop_for(DhStretcher_nw(self), dh_str_pv(self)));
     dh_str_reseg_glide(self, r_old, fs_old, reach_old);
     dh_str_replan(self);
     return DHVANI_ERR_NONE;
@@ -1199,6 +1224,7 @@ fn dhvani_stretcher_set_pitch(self, factor) {
     }
     dh_str_resegment(self);
     DhStretcher_set_pitch(self, factor);
+    DhStretcher_set_hs(self, dh_str_hop_for(DhStretcher_nw(self), dh_str_pv(self)));
     var fs = dh_pv_read_fs(factor);
     DhStretcher_set_fs(self, fs);
     DhStretcher_set_reach(self, dh_pv_read_reach(fs));

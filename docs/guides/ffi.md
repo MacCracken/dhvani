@@ -8,8 +8,9 @@ languages. **The Cyrius port does not provide a C-ABI.** FFI is a deliberate
 post-port non-goal, for two reasons:
 
 - **No C boundary in Cyrius.** There is no `extern "C"` / `#[no_mangle]` /
-  raw-pointer handle story; the consumers (shruti, jalwa, aethersafta, kiran)
-  are all Cyrius-native and link the in-language bundle directly.
+  raw-pointer handle story. The consumer that has ported (jalwa) links the
+  in-language bundle directly; shruti, aethersafta and kiran, which are still
+  Rust, will when they port.
 - **The free-less bump allocator breaks `*_free`.** The Rust FFI's
   `nada_buffer_free` / `nada_free_string` contract has no meaning under a
   bump allocator that never frees, so the create/free handle model can't be
@@ -27,7 +28,7 @@ surface directly — the same operations the Rust FFI wrapped, minus the handle
 lifecycle:
 
 ```cyr
-# Create 1 second of stereo silence at 44.1 kHz (0 sentinel on bad args —
+# Create 1 second of stereo silence at 44.1 kHz (0 for sizes it cannot make;
 # no NULL handle, no free)
 var buf = dhvani_buffer_silence(2, 44100, 44100);
 
@@ -43,9 +44,14 @@ var len = dhvani_buffer_total_samples(buf);
 
 Notes for anyone porting off the old C API:
 
-- Constructors return a **0 sentinel** on invalid parameters (zero channels,
-  zero/oversized sample rate, mis-sized interleaved length) instead of a `NULL`
-  handle — check `== 0`.
+- Constructors return a **0 sentinel** instead of a `NULL` handle: check `== 0`.
+  What they refuse differs:
+  - `dhvani_buffer_from_interleaved()` returns 0 for zero channels, a rate outside
+    1 .. 768,000, or a length that is no multiple of the channels.
+  - `dhvani_buffer_silence()` returns 0 for a negative count or rate, a rate past 768,000,
+    or a size past the vec limit. It takes 0 channels and a rate of 0.
+  - Both return 0 past 1,024 channels (`DH_MAX_CHANNELS`, 2.11.7), as every constructor
+    that takes a channel count does, and for a refused allocation (2.11.5).
 - There is **no `_free`**: the bump allocator reclaims nothing during a render,
   so buffers are not individually released. Size the workload accordingly (see
   `rt-safety.md`).

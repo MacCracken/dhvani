@@ -13,8 +13,10 @@
 # crvoice_new comes back as a negative result and maps to 0 here too.
 
 # render_vocalization: vocalize the voice (mono samples), wrap in a 1-channel
-# AudioBuffer. sample_rate is an integer (u32 in Rust); prani wants it as f64.
+# AudioBuffer. sample_rate is an integer (u32 in Rust); prani wants it as f64. A rate no
+# buffer can have is refused before the render, here and below (2.11.7).
 fn dhvani_creature_render_vocalization(voice, vocalization, sample_rate, duration) {
+    if (dh_rate_ok(sample_rate) == 0) { return 0; }
     var samples = crvoice_vocalize(voice, vocalization, f64_from(sample_rate), duration);
     if (samples < 0) { return 0; }
     return dhvani_buffer_from_interleaved(samples, 1, sample_rate);
@@ -23,6 +25,7 @@ fn dhvani_creature_render_vocalization(voice, vocalization, sample_rate, duratio
 # render_vocalization_with_intent: same, threading a CallIntent through prani's
 # intent-modifier chain.
 fn dhvani_creature_render_vocalization_with_intent(voice, vocalization, intent, sample_rate, duration) {
+    if (dh_rate_ok(sample_rate) == 0) { return 0; }
     var samples = crvoice_vocalize_with_intent(voice, vocalization, intent, f64_from(sample_rate), duration);
     if (samples < 0) { return 0; }
     return dhvani_buffer_from_interleaved(samples, 1, sample_rate);

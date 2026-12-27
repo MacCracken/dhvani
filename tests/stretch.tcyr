@@ -422,6 +422,7 @@ fn ref_stretch_ltf(buf, ratio, nw, lock, trans, fp) {
     if (n == 0) { out_frames = 0; }
     if (out_frames == 0) { return dhvani_buffer_silence(ch, 0, sr); }
     var hs = nw / 4;
+    if (f64_lt(ratio, F64_HALF) == 1) { hs = nw / 8; }   # 2.11.7, dh_str_hop_for
     var half = nw / 2;
     var nb = half + 1;
     var nframes = (half + out_frames - 1) / hs + 1;
@@ -466,7 +467,7 @@ fn ref_stretch_ltf(buf, ratio, nw, lock, trans, fp) {
             if (dh_pv_transient(df, tdf, a, tlast, tgap) == 1) { reset = 1; tlast = a; }
         }
         tdf = df;
-        dh_pv_phase_step(sc, nw, ch, phb, psb, reset, a - a_prev, lock, 0);
+        dh_pv_phase_step(sc, nw, ch, phb, psb, reset, a - a_prev, hs, lock, 0);
         if (f64_eq(fp, 1.0) == 0) { dh_pv_formants(sc, nw, ch, fp, dh_pv_formant_lift(sr, nw), lock); }
         c = 0;
         while (c < ch) {

@@ -487,13 +487,13 @@ fn dh_mbc_build(xs_in, sample_rate, channels, split) {
 }
 
 # new(crossovers, sample_rate, channels) -- the IIR (Linkwitz-Riley) crossover: no latency.
-# A handle, or 0 if the crossovers or rate fail dh_mbc_check, channels < 1, or the scratch
-# cannot be allocated. The crossovers vec is copied. Every band starts on
+# A handle, or 0 if the crossovers or rate fail dh_mbc_check, channels is outside 1 ..
+# DH_MAX_CHANNELS, or the scratch cannot be allocated. The crossovers vec is copied. Every band starts on
 # dhvani_compparams_default(), as a lone compressor does.
 #must_use
 fn dhvani_mbcomp_new(crossovers, sample_rate, channels) {
     if (channels < 1) { return 0; }
-    if (channels > VEC_CAP_MAX / DH_MBC_CHUNK) { return 0; }
+    if (channels > DH_MAX_CHANNELS) { return 0; }
     if (dhvani_is_err(dh_mbc_check(crossovers, sample_rate)) == 1) { return 0; }
     return dh_mbc_build(crossovers, sample_rate, channels, dh_mbs_new_iir(crossovers, sample_rate, channels));
 }
@@ -506,7 +506,7 @@ fn dhvani_mbcomp_new(crossovers, sample_rate, channels) {
 #must_use
 fn dhvani_mbcomp_new_linear_phase(crossovers, sample_rate, channels, taps) {
     if (channels < 1) { return 0; }
-    if (channels > VEC_CAP_MAX / DH_MBC_CHUNK) { return 0; }
+    if (channels > DH_MAX_CHANNELS) { return 0; }
     if (taps < DH_MBC_MIN_TAPS) { return 0; }
     if (taps > DH_MBC_MAX_TAPS) { return 0; }
     if ((taps & 1) == 0) { return 0; }
@@ -529,7 +529,7 @@ fn dhvani_mbcomp_new_linear_phase(crossovers, sample_rate, channels, taps) {
 #must_use
 fn dhvani_mbcomp_new_low_delay(crossovers, sample_rate, channels, taps, delay) {
     if (channels < 1) { return 0; }
-    if (channels > VEC_CAP_MAX / DH_MBC_CHUNK) { return 0; }
+    if (channels > DH_MAX_CHANNELS) { return 0; }
     if (taps < DH_MBC_MIN_TAPS) { return 0; }
     if (taps > DH_MBC_MAX_TAPS) { return 0; }
     if ((taps & 1) == 0) { return 0; }

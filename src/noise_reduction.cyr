@@ -267,8 +267,10 @@ fn dhvani_noise_reducer_process(self, buf, strength) {
 
     var ch = DhAudioBuffer_channels(buf);
     if (ch < 1) { return 0; }
-    # never walk past the storage, whatever `frames` claims
+    # never walk past the storage, whatever `frames` claims; with none in it there is
+    # nothing to do for however many channels the header claims (2.11.7)
     frames = dh_imin(frames, slen / ch);
+    if (frames < 1) { return 0; }
     var mono = dh_nr_fit(DhNoiseReducer_mono(self), frames);
     DhNoiseReducer_set_mono(self, mono);
     var md = dh_vec_data(mono);

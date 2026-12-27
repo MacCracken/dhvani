@@ -9,7 +9,7 @@
 
 ## Design Principles
 
-1. **f64 internally** — all processing in 64-bit float; format conversion at I/O boundaries only (i16/i24/i32/f32/f64/u8)
+1. **f64 internally** — all processing in 64-bit float; format conversion at I/O boundaries only (i16/i24/i32/f32/f64/u8/i8, G.711 A-law / µ-law)
 2. **Sample-accurate** — clock, mixing, and DSP operate at sample granularity
 3. **Zero-allocation hot path** — mixing and DSP reuse buffers; the free-less bump allocator makes per-frame alloc a leak
 4. **Packed kernels** — mixing, gain, RMS, resampling and the stereo biquad run on Cyrius packed verbs (SSE2/AVX2/NEON), each with its scalar form kept as the parity oracle (`docs/guides/simd.md`)
@@ -19,14 +19,14 @@
 
 ## Module Structure
 
-Every module is a flat `src/<name>.cyr` unit in one bundle namespace (all
-symbols `dhvani_`/`DHVANI_`/`DH_`-prefixed). Modules never `include` each
-other — the entry file (`src/main.cyr`) orders them in dependency order.
-Grouped below by the original Rust layer:
+Every module is a flat `src/<name>.cyr` unit in one bundle namespace: public functions
+are `dhvani_*`, internal ones `dh_*`, constants `DHVANI_*` or `DH_*`, structs `Dh*`.
+Modules never `include` each other: `[lib].modules` in `cyrius.cyml` orders them, in
+dependency order. Grouped below by the original Rust layer:
 
 ```
 src/
-├── main.cyr            Entry: orders all modules in dependency order
+├── main.cyr           Smoke binary: prints "dhvani ready", includes no module
 ├── error.cyr          DHVANI_ERR_* codes (was NadaError enum), f64 tolerances/sentinels
 │   buffer layer
 ├── buffer.cyr         AudioBuffer, SampleFormat, Layout, mix(), BufferPool
@@ -34,19 +34,20 @@ src/
 ├── g711.cyr           G.711 A-law / µ-law codecs and converters, 16-bit scale (2.6.0, ADR 016)
 ├── resample.cyr       Linear + sinc resampling (Blackman-Harris window)
 ├── resample_hq.cyr    Multi-stage resampling: halfband stages + a polyphase stage, to a stated spec (2.6.1, ADR 017)
+├── resample_rt.cyr    The multi-stage resampler, streamed: push / pull, alloc-free (2.8.0, ADR 017)
+├── resample_mp.cyr    The low-latency (IIR halfband) multi-stage plan (2.8.1, ADR 017)
 ├── oversample.cyr     Streaming 2x / 4x oversampling for nonlinear stages + a tanh saturator (2.6.2, ADR 018)
 ├── dither.cyr         Dither for bit-depth reduction
+├── dop.cyr            DSD over PCM (DoP): pack, unpack, detect, idle (2.11.0, ADR 021)
+├── ambisonics.cyr     AmbiX (ACN / SN3D): encode, rotate, decode, orders 0–7 (2.11.1, ADR 022)
+├── ops.cyr            Crossfade, fades, normalize to a loudness
 │   dsp layer
-├── dsp.cyr            noise_gate, hard_limiter, normalize, dB conversions
+├── dsp.cyr            noise_gate, hard_limiter, normalize, soft_knee_gain
 ├── biquad.cyr         BiquadFilter (8 types, Bristow-Johnson cookbook)
 ├── svf.cyr            State-variable filter
 ├── eq.cyr            ParametricEq (N-band cascade)
 ├── graphic_eq.cyr     GraphicEq
 ├── compressor.cyr     Compressor (envelope follower, soft knee, makeup gain)
-├── mpe.cyr          MPE: zones (MCM / RPN), per-note bend / pressure / timbre into voices, channel allocator (2.5.3, ADR 015)
-├── sysex.cyr        SysEx: MIDI 1.0 framing, UMP SysEx7 / SysEx8 encoders + assembler (2.5.2, ADR 014)
-├── midi_sync.cyr    MIDI clock / SPP / MTC on the AudioClock timeline, followers (2.5.1, ADR 013)
-├── smf.cyr          Standard MIDI Files: reader, writer, tempo map, clip conversion (2.5.0, ADR 012)
 ├── multiband.cyr      MultibandCompressor (LR4 or linear-phase crossovers, a compressor per band, sidechain, solo / mute, graph node; ADR 007, 011)
 ├── stretch.cyr        time stretch + pitch shift (phase vocoder, offline; 2.4.0, ADR 008)
 ├── stretch_rt.cyr     Stretcher: the vocoder streamed, push / pull, alloc-free (2.4.1, ADR 009)
@@ -61,6 +62,8 @@ src/
 ├── pan.cyr           StereoPanner (constant-power law)
 ├── gain_smoother.cyr  Gain smoothing
 ├── noise_reduction.cyr  Spectral noise reduction (STFT gating)
+├── convolution.cyr    Convolution reverb: partitioned FFT, streamed
+├── routing.cyr        N×M channel routing matrix
 │   analysis layer
 ├── analysis.cyr       Spectrum type, spectrum_dft, loudness_lufs, is_silent
 ├── fft.cyr           Radix-2 Cooley-Tukey FFT
@@ -76,21 +79,24 @@ src/
 │   clock / automation
 ├── clock.cyr          AudioClock (position, tempo, beats, PTS, seek)
 ├── automation.cyr     Parameter automation
-├── ops.cyr           Buffer/parameter ops
 │   midi layer
 ├── midi.cyr           NoteEvent, ControlChange, MidiEvent, MidiClip
 ├── midi_v2.cyr        MIDI 2.0 / UMP types
-├── voice.cyr          VoiceManager (16-voice pool, 4 steal modes)
+├── voice.cyr          VoiceManager (a pool the caller sizes; steals the oldest, quietest or lowest voice, or none)
 ├── midi_routing.cyr   VelocityCurve, MidiRoute, CcMapping
-├── routing.cyr        Routing helpers
 ├── translate.cyr      MIDI 1.0 ↔ 2.0 conversion
+├── smf.cyr          Standard MIDI Files: reader, writer, tempo map, clip conversion (2.5.0, ADR 012)
+├── midi_sync.cyr    MIDI clock / SPP / MTC on the AudioClock timeline, followers (2.5.1, ADR 013)
+├── sysex.cyr        SysEx: MIDI 1.0 framing, UMP SysEx7 / SysEx8 encoders + assembler (2.5.2, ADR 014)
+├── mpe.cyr          MPE: zones (MCM / RPN), per-note bend / pressure / timbre into voices, channel allocator (2.5.3, ADR 015)
+├── midi_ci.cyr      MIDI-CI: discovery, profile configuration, the MPE Profile (2.9.4, ADR 020)
 │   graph / meter
 ├── graph.cyr          AudioNode, Graph, ExecutionPlan, GraphProcessor; live node state, stale plans (2.8.2)
 ├── graph_nodes.cyr    Graph-node forms of the streaming processors (2.8.2, ADR 019)
 ├── meter.cyr          PeakMeter, MeterBank, LevelMeter
 │   device I/O layer  (vani/ALSA, no PipeWire)
 ├── capture.cyr        CaptureConfig, OutputConfig, AudioDevice descriptors
-├── record.cyr         RecordManager, LoopRecordManager (ring-buffer)
+├── record.cyr         RecordManager, LoopRecordManager (accumulate in fixed-size chunks)
 ├── playback.cyr       AudioBuffer ↔ vani PCM (S16/S24/S32): blocking + RT ring player/recorder
 ├── device.cyr         Device enumeration + default-device open (via yukti)
 │   compute
@@ -102,12 +108,11 @@ src/
 ├── environment.cyr    Nature/environmental sounds via garjan
 ├── mechanical.cyr     Mechanical sounds via ghurni
 ├── sampler.cyr        Sample playback via nidhi
-├── convolution.cyr    Convolution
 ├── acoustics.cyr      Room acoustics via goonj (IR, convolution, FDN, ambisonics, presets)
 └── g2p.cyr            Text → phonemes via shabda / shabdakosh / varna
 
 tests/                 tests/*.tcyr (one per module) + proptest.tcyr;
-                       tests/hw/ = hardware I/O, skipped by name without a sound card;
+                       tests/hw/ = hardware tests, skipped by name without a sound card;
                        *.bcyr = benchmarks
 ```
 

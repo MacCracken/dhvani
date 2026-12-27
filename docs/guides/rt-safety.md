@@ -4,14 +4,14 @@
 
 Audio processing runs in real-time (RT) threads where allocation, locking, and syscalls cause audio glitches. This guide documents which dhvani operations are RT-safe and which are not.
 
-Cyrius runs a **free-less bump allocator**: an allocation is never reclaimed, so a per-sample or per-block `alloc()` in a render loop leaks unboundedly and eventually exhausts the heap. "Not RT-safe" here therefore means *worse* than in the Rust original — the hot path must allocate **zero bytes per sample/block**, reusing scratch owned by the processor struct. The type names below use the `dhvani_*` bundle surface (`dist/dhvani.cyr`).
+Cyrius runs a **free-less bump allocator**: an allocation is never reclaimed, so a per-sample or per-block `alloc()` in a render loop leaks unboundedly and eventually exhausts the heap. "Not RT-safe" here therefore means *worse* than in the Rust original — the hot path must allocate **zero bytes per sample/block**, reusing scratch owned by the processor struct. The tables use the Rust type and module names; the functions in the bundle (`dist/dhvani.cyr`) are `dhvani_*`: `BiquadFilter::process` is `dhvani_biquad_process`, `GainSmoother::smooth` is `dhvani_gs_smooth`.
 
 ## RT-Safe Types (no alloc, no lock, no syscall in hot path)
 
 | Type | Module | Notes |
 |------|--------|-------|
 | `AudioBuffer` | `buffer` | Pre-allocated. `apply_gain()`, `clamp()`, `peak()`, `rms()` are allocation-free |
-| `AudioClock` | `clock` | Pure arithmetic — `advance()`, `position_ms()`, `beat_position()` |
+| `AudioClock` | `clock` | Pure arithmetic — `advance()`, `position_ms()`, `position_beats()` |
 | `BiquadFilter` | `dsp::biquad` | `process()` and `process_sample()` — no allocation, fixed state. Use one or the other: a block with fewer channels resets the ones it does not carry (2.11.6), and `process_sample()` does not tell it about them |
 | `SvfFilter` | `dsp::svf` | `process()` — allocation-free, safe for modulation |
 | `Compressor` | `dsp::compressor` | `process()` — fixed state per channel |
@@ -25,11 +25,11 @@ Cyrius runs a **free-less bump allocator**: an allocation is never reclaimed, so
 | `Resampler`, low-latency | `resample_rt` (2.8.1) | `dhvani_resampler_new_min_phase()`: the same calls and the same 0 bytes per call, over IIR halfbands and a short fractional stage. Lookahead of a few frames (5 at 48 → 44.1 kHz GOOD, against 85); the signal comes out `dhvani_resampler_dc_delay()` output frames late at low frequencies |
 | `Oversampler`, minimum phase | `oversample` (2.8.1) | `dhvani_oversampler_new_min_phase()`: `up()` / `down()` / `process()` as `new()`'s, 0 bytes per block. Delay a few base frames (4 at 2× GOOD, against 79), `dhvani_oversampler_dc_delay()` exactly at 0 Hz |
 | `Resampler` | `resample_rt` (2.8.0) | `push()` / `pull()` / `process()` / `prime()` / `finish()` / `reset()`: 0 bytes per call (every stage's FIFO and the fractional stage's table are made in `new()`). Input lookahead `dhvani_resampler_latency_frames()`; after `prime()`, `process()` returns exactly ceil(N · target / source) frames in all after N in, the offline output delayed by `dhvani_resampler_delay_frames()`. `process()` takes a block whole or refuses it (2.8.3: `DHVANI_ERR_LENGTH_MISMATCH` when output left unpulled after `push()` would back it up); input past a per-instance frame limit (181 days at 768 kHz) is refused until `reset()` |
-| `Stretcher` | `stretch_rt` (2.4.1) | `push()` / `pull()` / `process()` and the setters: 0 bytes per call (FIFOs, phase rows and the kernel table are made in `new()`). Input lookahead `dhvani_stretcher_latency_frames()`; `prime()` then `process()` returns full blocks, pitch changes included (2.8.3: a raise glides in). `dhvani_stretcher_output_delay()` is how late the output is; a pitch change moves it |
+| `Stretcher` | `stretch_rt` (2.4.1) | `push()` / `pull()` / `process()` and the setters: 0 bytes per call (FIFOs, phase rows and the kernel table are made in `new()`). Input lookahead `dhvani_stretcher_latency_frames()`; `prime()` then `process()` returns full blocks, pitch changes included (2.8.3: a raise glides in). `dhvani_stretcher_output_delay()` is how late the output is; a pitch change moves it. **Below a stretch × pitch of 0.5 it does twice the work** for a second of output (2.11.7, ADR 009): budget a block at 0.25×, not at 1× |
 | `Envelope` | `dsp::envelope` | `tick()` — pure arithmetic |
 | `Lfo` | `dsp::lfo` | `tick()` — pure arithmetic |
 | `Oscillator` | `dsp::oscillator` | `sample()` — pure arithmetic |
-| `GainSmoother` | `dsp::gain_smoother` | `next()` — pure arithmetic |
+| `GainSmoother` | `dsp::gain_smoother` | `smooth()` — pure arithmetic |
 | `GraphProcessor` | `graph` | `process()`; a plan swap reuses the processor's buffers (2.3.3). `process_parallel` was not ported |
 | `GraphSwapHandle` | `graph` | `swap()` stores the plan in the processor's pending cell: 0 bytes, no lock. The next `process()` takes it and reuses the processor's buffers; it allocates for a plan larger than any before, and can once more at the first swap away from that one. Swap between cycles, on the thread that calls `process()` |
 | Graph nodes | `graph_nodes` (2.8.2) | Compressor (plain, keyed), limiter, saturator, convolution, denoiser, oversampler and pitch-shift nodes: 0 bytes per cycle. Build them off the RT thread; `dhvani_conv_graph_node(conv, channels)` makes the reverb's channel state up front |
@@ -41,11 +41,11 @@ Cyrius runs a **free-less bump allocator**: an allocation is never reclaimed, so
 
 | Type | Module | When it allocates |
 |------|--------|-------------------|
-| `dhvani_buffer_from_interleaved()` | `buffer` | Constructor allocates a `vec` |
+| `dhvani_buffer_from_interleaved()` | `buffer` | Allocates the 32-byte header. It keeps the caller's vec and copies nothing, so the buffer and the vec share their samples |
 | `dhvani_buffer_silence()` | `buffer` | Constructor allocates |
 | `mix()` | `buffer` | Creates new output buffer |
 | `resample_linear()` / `resample_sinc()` / `resample_multistage()` | `buffer::resample`, `resample_hq` | Allocates output buffer; use `DhResampler` (`resample_rt`, 2.8.0) on the RT thread |
-| `dhvani_time_stretch()` / `dhvani_pitch_shift()` | `stretch` (2.4.0) | Offline: allocates the output and O(window + output) scratch per call. The real-time form is `Stretcher` (2.4.1) |
+| `dhvani_time_stretch()` / `dhvani_pitch_shift()` | `stretch` (2.4.0) | Offline: allocates the output and O(window) scratch per call (2.7.0). The real-time form is `Stretcher` (2.4.1) |
 | `Graph::compile()` | `graph` | Allocates the plan: the sorted order, a copy of the node table, and the vecs that hold each node's inputs and latency |
 | `ParametricEq::new()` | `dsp::eq` | Allocates band vector |
 | `spectrum_fft()` | `analysis::fft` | Allocates work buffers |
@@ -110,5 +110,6 @@ Recompiling allocates, so do not follow every step of a pitch automation lane wi
    **Bypass toggles** are too: leaving a bypass restarts the processor's stream in place, allocation-free (2.8.3, ADR 005), so call `set_bypass` between blocks on the render thread, as any setter
 
    **A block with fewer channels** than the last resets the channels it does not carry, in the biquad, SVF, EQs, delays and reverb (2.11.6, ADR 005). It allocates nothing, but a delay or reverb clears those rings in that one block
+   **A sample rate past 768,000** changes nothing: every `set_sample_rate()` answers `DHVANI_ERR_INVALID_SAMPLE_RATE` (2.11.7)
 5. **Graph plan swaps** happen between cycles on the render thread; there is no lock (the oracle's `try_lock` became a plain pending cell)
 6. **`SvfFilter`** is preferred over `BiquadFilter` for modulated parameters (no coefficient discontinuities)

@@ -1153,5 +1153,14 @@ dhvani_mbcomp_set_band_params(bro, 0, dhvani_compparams_new(f64_neg(30.0), 1.0, 
 dhvani_mbcomp_process(bro, sine_buf(200.0, 0.8, 480, 1, 48000));
 assert_eq(dhvani_mbcomp_band_gain_reduction_db(bro, 0), 0, "at ratio 1 its meter reads 0 (-34.7 before)");
 
+# ---- channel_limit_2_11_7 ----
+test_group("channel_limit_2_11_7");
+var chl_x = xs1(1000.0);
+var chl_u = alloc_used();
+assert_eq(dhvani_mbcomp_new(chl_x, 48000, DH_MAX_CHANNELS + 1), 0, "1,025 channels -> 0");
+assert_eq(dhvani_mbcomp_new_linear_phase(chl_x, 48000, DH_MAX_CHANNELS + 1, 255), 0, "linear phase: 0");
+assert_eq(dhvani_mbcomp_new_low_delay(chl_x, 48000, DH_MAX_CHANNELS + 1, 255, 64), 0, "low delay: 0");
+assert_eq(alloc_used() - chl_u, 0, "before anything is allocated");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

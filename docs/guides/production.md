@@ -2,11 +2,11 @@
 
 ## Build and packaging
 
-There are no Cargo features. Build the engine with the cyrius toolchain:
+There are no Cargo features. Build with the cyrius toolchain (what ships is the bundle):
 
 ```sh
 cyrius deps                              # resolve/vendor deps into lib/
-cyrius build src/main.cyr build/dhvani    # compile
+cyrius build src/main.cyr build/dhvani    # compile the smoke binary
 cyrius distlib                           # (re)build dist/dhvani.cyr consumer bundle
 ```
 
@@ -79,6 +79,19 @@ Typical configurations:
 
 Larger buffers amortize per-buffer overhead but increase latency.
 
+## Limits, and what a constructor answers
+
+Every constructor answers a handle, or 0 for arguments it cannot use, so test for 0 before the
+handle goes to the render thread. Two limits hold everywhere (`error.cyr`, 2.11.7):
+
+- **`DH_MAX_CHANNELS`, 1,024.** A buffer, a processor, a routing matrix (inputs and outputs) or a
+  graph processor for more is refused.
+- **`DH_MAX_SAMPLE_RATE`, 768,000 Hz.** Rates are integers: `44100`, not `44100.0`. The f64 reads
+  as a number near 4.7e18, and it is refused like any other rate past the limit.
+
+A processor given a buffer whose header claims more than its samples hold works on the frames that
+are there.
+
 ## Device I/O (vani / ALSA)
 
 The Rust dhvani did device I/O via PipeWire (an FFI backend). The Cyrius port
@@ -117,4 +130,4 @@ Enumerate endpoints without hardcoding card/device numbers via
 - Each `AudioBuffer` of 1 second stereo at 48kHz uses 768 KB (48000 * 2 * 8 bytes)
 - DSP effects pre-allocate internal state at construction time
 - Reverb delay lines: 111 KB at 44100 Hz (4 combs + 2 allpasses, stereo)
-- MeterBank: 24 bytes per slot (two f64 levels and a handle)
+- MeterBank: 24 bytes per slot, two f64 levels and a handle (2.11.7; about 32 before)

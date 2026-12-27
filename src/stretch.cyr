@@ -457,13 +457,13 @@ fn dh_pv_lock_all(sc, nb, ch, ha, hs, bin_w, phb, psb, md) {
 # transient, 2.10.1) keeps every channel's analysis phases; otherwise the channels are
 # locked together (lock = 1, two or more channels: dh_pv_lock_all) or each locked alone
 # (dh_pv_lock). Then every channel's rows are stored (dh_pv_store). dh_pv_resynth then
-# makes each channel's frame. phb / psb are the channels' phase rows, nb apart. md is the
+# makes each channel's frame. ha and hs are the input and the stretched samples since the
+# last frame. phb / psb are the channels' phase rows, nb apart. md is the
 # transient mode (2.10.3, dh_pv_lock; 0 with transients off); with md on, the frame's
 # magnitudes are kept (mprev) for the next frame's rise test.
-fn dh_pv_phase_step(sc, nw, ch, phb, psb, reset, ha, lock, md) {
+fn dh_pv_phase_step(sc, nw, ch, phb, psb, reset, ha, hs, lock, md) {
     var nb = nw / 2 + 1;
     var row = nb * 8;
-    var hs = nw / 4;
     var bin_w = f64_div(F64_TAU, f64_from(nw));
     var c = 0;
     if (reset == 1) {

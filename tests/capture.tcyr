@@ -92,5 +92,12 @@ assert_eq(dhvani_capture_output_config_validate(dhvani_capture_output_config_new
   DHVANI_ERR_INVALID_PARAMETER, "output: device_id below the sentinel invalid");
 assert_eq(dhvani_capture_output_config_validate(0), DHVANI_ERR_INVALID_PARAMETER, "output: null config invalid");
 
+# ---- channel_limit_2_11_7 ----
+test_group("channel_limit_2_11_7");
+assert_eq(dhvani_capture_config_validate(dhvani_capture_config_new(48000, DH_MAX_CHANNELS + 1, 256, DH_CAPTURE_NO_DEVICE)),
+  DHVANI_ERR_INVALID_CHANNELS, "1,025 channels refused");
+assert_eq(dhvani_capture_config_validate(dhvani_capture_config_new(48000, DH_MAX_CHANNELS, 256, DH_CAPTURE_NO_DEVICE)),
+  DHVANI_ERR_NONE, "1,024 taken");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

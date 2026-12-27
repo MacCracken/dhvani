@@ -21,11 +21,13 @@
 # render_mechanical: fill a `frames`-length mono buffer via process_fp(state,out),
 # then assemble a 1-channel interleaved AudioBuffer (silence fallback on failure,
 # matching the Rust unwrap_or_else). One exact allocation for the samples; 0 for a
-# null fn-ptr, a state handle <= 0, or a refused allocation.
+# null fn-ptr, a state handle <= 0, a rate past DH_MAX_SAMPLE_RATE (2.11.7), or a refused
+# allocation.
 #must_use
 fn dhvani_mech_render(process_fp, state, frames, sample_rate) {
     if (process_fp == 0) { return 0; }
     if (state <= 0) { return 0; }
+    if (sample_rate > DH_MAX_SAMPLE_RATE) { return 0; }
     var nf = frames;
     if (nf < 0) { nf = 0; }
     var samples = dh_vec_zeros(nf);
@@ -67,9 +69,10 @@ fn dhvani_mech_render_into(process_fp, state, buf) {
 # render_engine(engine, rpm, load, sample_rate, duration) -> AudioBuffer, or 0.
 # Calls ghurni_engine_synthesize (returns vec<f64> or GH_ERR_*); a synthesis error,
 # a buffer-construction failure (rust-old's map_err -> Err) or an engine handle
-# <= 0 answers 0.
+# <= 0 answers 0. The rate is checked before the synthesis (2.11.7).
 #must_use
 fn dhvani_mech_render_engine(engine, rpm, load, sample_rate, duration) {
+    if (dh_rate_ok(sample_rate) == 0) { return 0; }
     if (engine <= 0) { return 0; }
     var samples = ghurni_engine_synthesize(engine, rpm, load, duration);
     if (samples <= 0) { return 0; }

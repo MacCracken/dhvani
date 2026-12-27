@@ -7,7 +7,7 @@ the MIDI 1.0 specification (Timing Clock, Start / Continue / Stop, Song Position
 MIDI Time Code quarter-frame and full-frame messages), the SMPTE drop-frame rule, and
 `DhAudioClock` itself. Amended in 2.6.3 (the close-out sweep), 2.9.1 (reverse-play
 quarter frames, MTC user bits and cueing), 2.9.2 (the system messages as UMP), 2.9.5
-(the 2.9.x close-out sweep) and 2.11.5 (the review of 2.11.4).
+(the 2.9.x close-out sweep), and 2.11.5 and 2.11.7 (the review of 2.11.4).
 
 ## Context
 
@@ -337,3 +337,19 @@ Packets, so `midi_sync` speaks UMP as well as bytes.
   120 BPM in 2,048-frame blocks read 58.6. They count now, so the error is the stamps' own,
   under one block in 24 clocks. The tempo is NaN while every interval held is 0. A clock
   stamped before the last one is still no interval.
+
+## Amended in 2.11.7 (the review of 2.11.4)
+
+- **`spp_to_samples` answers on the tick grid too,** with the sample `clock_ticks_into` gives tick 6p.
+  It gave the nearest sample, which is one early wherever it rounds down: 23,718 of 56,259
+  positions read back one sixteenth low. Every position now comes back, and an answer is 0 or 1
+  sample later than it was. The position is held to 0 .. 16383, a 14-bit value.
+- **A song position received while running is a new cue.** The follower kept that it had played a
+  clock, and `clockfollow_apply` counts from the last one played, so a position of 0 put the clock
+  at sample −1,000. The next clock plays the cue.
+- **`clockfollow_apply` places the clock before it knows a tempo.** It left the position alone until
+  two clocks had come. It uses the clock's own tempo until then, and without one only position 0
+  can be placed.
+- **The timeline ends at sample 2^62** (`DH_MSYNC_END`). A block that reached past 2^63 wrapped, and
+  one that ended exactly there never returned from `clock_ticks_into`. A block past the end holds
+  the ticks before it.

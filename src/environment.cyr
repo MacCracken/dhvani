@@ -21,9 +21,11 @@
 # render_environment: call synth_fp(state, duration) to get a mono samples vec,
 # then wrap it in an AudioBuffer. 0 when the synthesizer fails, when the buffer
 # cannot be built (bad sample rate: rust-old's map_err returns Err there -- it is
-# not a silence fallback), or for a null fn-ptr / state handle <= 0.
+# not a silence fallback; checked before the synthesizer runs since 2.11.7, as in
+# render_impact), or for a null fn-ptr / state handle <= 0.
 #must_use
 fn dhvani_env_render_environment(synth_fp, state, sample_rate, duration) {
+    if (dh_rate_ok(sample_rate) == 0) { return 0; }
     if (synth_fp == 0) { return 0; }
     if (state <= 0) { return 0; }
     var samples = fncall2(synth_fp, state, duration);
@@ -36,6 +38,7 @@ fn dhvani_env_render_environment(synth_fp, state, sample_rate, duration) {
 # built (rust-old's map_err -> Err), or for an impact handle <= 0.
 #must_use
 fn dhvani_env_render_impact(impact, impact_type, sample_rate) {
+    if (dh_rate_ok(sample_rate) == 0) { return 0; }
     if (impact <= 0) { return 0; }
     var samples = impact_synthesize(impact, impact_type);
     if (samples <= 0) { return 0; }
@@ -46,11 +49,13 @@ fn dhvani_env_render_impact(impact, impact_type, sample_rate) {
 # then assemble an interleaved AudioBuffer (silence fallback on construction
 # failure, matching the Rust unwrap_or_else). block_fp is a process_block fn (e.g.
 # &rain_process_block). One exact allocation for the samples; 0 for a null fn-ptr,
-# a state handle <= 0, or a refused allocation. Per block: dhvani_env_render_block_into.
+# a state handle <= 0, a rate past DH_MAX_SAMPLE_RATE (2.11.7), or a refused allocation. Per
+# block: dhvani_env_render_block_into.
 #must_use
 fn dhvani_env_render_block(block_fp, state, frames, sample_rate) {
     if (block_fp == 0) { return 0; }
     if (state <= 0) { return 0; }
+    if (sample_rate > DH_MAX_SAMPLE_RATE) { return 0; }
     var nf = frames;
     if (nf < 0) { nf = 0; }
     var samples = dh_vec_zeros(nf);

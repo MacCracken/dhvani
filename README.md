@@ -2,7 +2,7 @@
 
 **Core audio engine for Cyrius.**
 
-Buffers, DSP, resampling, mixing, analysis, synthesis, and device I/O — in a single bundle. The Cyrius port of a 23,695-line Rust library (frozen at `rust-old/` as the parity oracle).
+Buffers, DSP, resampling, mixing, analysis, synthesis, and device I/O — in a single bundle (but for `src/device.cyr`, the device list, which needs yukti). The Cyrius port of a 23,695-line Rust library (frozen at `rust-old/` as the parity oracle).
 
 > **Name**: Dhvani (ध्वनि, Sanskrit) — sound, resonance.
 
@@ -41,7 +41,7 @@ Build against the consumer bundle:
 
 ```sh
 cyrius deps                              # resolve/vendor deps into lib/
-cyrius build src/main.cyr build/dhvani   # compile
+cyrius build src/main.cyr build/dhvani   # compile the smoke binary (the tests compile the modules)
 cyrius test                              # run every suite under tests/
 ```
 
@@ -176,7 +176,7 @@ git clone https://github.com/MacCracken/dhvani.git
 cd dhvani
 
 cyrius deps                              # resolve/vendor deps into lib/
-cyrius build src/main.cyr build/dhvani   # compile
+cyrius build src/main.cyr build/dhvani   # compile the smoke binary
 cyrius test                              # run every suite under tests/ (CI)
 cyrius distlib                           # (re)build dist/dhvani.cyr consumer bundle
 ```

@@ -24,9 +24,10 @@ stay scalar, but over the raw element storage instead of a `vec_get` call per sa
 
 The other IIR-feedback effects are sequential per channel and stay scalar, as in the
 Rust source: `Reverb`, `Compressor`, `Limiter`, and mono or part-wet biquads. Per
-second of stereo audio, gain is 54× and biquad lowpass 3.85×, while the compressor and
-limiter are unchanged. See [`benchmarks-rust-v-cyrius.md`](benchmarks-rust-v-cyrius.md)
-and `BENCHMARKS.md`.
+second of stereo audio, 2.3.2 made gain 54× and biquad lowpass 3.85× faster, and left the
+compressor and limiter as they were; 2.3.3 made those 1.29× and 1.37× faster. See
+[`BENCHMARKS.md`](../BENCHMARKS.md) for every release, and
+[`benchmarks-rust-v-cyrius.md`](benchmarks-rust-v-cyrius.md), which stops at 2.3.2.
 
 ## Benchmarking
 

@@ -132,6 +132,57 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.11.7 — the review's last repairs, and the three releases together (A/B in instructions, no new rows)
+
+2.11.6 against 2.11.7 on cyrius 6.7.24, all 106 rows, measured as in the 2.11.5 section below. 101
+rows are within 0.5 %. The others:
+
+| row | 2.11.6 | 2.11.7 | |
+|-----|------:|------:|------:|
+| `midi clock ticks 512` | 526 | 553 | +5.1 % |
+| `osc_sample triangle` | 458 | 463 | +1.1 % |
+| `osc_sample sine` | 389 | 391 | +0.5 % |
+| `resample 1s st 48k` | 1,145 M | 1,130 M | −1.3 % |
+| `rs sinc 768k->44.1k 1s` | 16.58 G | 16.36 G | −1.4 % |
+
+- **The MIDI clock** compares the block with the end of its timeline. **The sinc resampler** finds the
+  taps inside the buffer once a frame, where it tested each one.
+- **A stretch under a ratio of 0.5** takes twice the vocoder's frames, and no row covers it. Half a
+  second of audio, window 1024, in instructions: at 0.25× 53.5 M → 99.4 M in mono and 102.8 M →
+  192.9 M in stereo (1.86 and 1.88 times); at 0.4× 81.8 M → 153.7 M and 157.3 M → 298.6 M (1.88 and
+  1.90). At 0.5× it is 98.7 M and 189.7 M on both sides.
+
+**The close-out: 2.11.4's baseline against 2.11.7.** 82 rows are within 0.5 %. The 24 others:
+
+| row | 2.11.4 | 2.11.7 | |
+|-----|------:|------:|------:|
+| `noise_red st 4096` | 39.51 M | 56.24 M | +42.4 % |
+| `r128 stereo_1s` | 43.24 M | 31.89 M | −26.2 % |
+| `svf per-sample` | 252 | 289 | +14.7 % |
+| `biquad per-sample` | 208 | 236 | +13.5 % |
+| `midi clock ticks 512` | 517 | 553 | +7.0 % |
+| `osc_sample triangle` | 438 | 463 | +5.7 % |
+| `dynamics mono_1s` | 20.07 M | 19.28 M | −4.0 % |
+| `delay stereo 512` | 156.1 k | 160.3 k | +2.7 % |
+| `moddelay stereo 512` | 384.6 k | 376.0 k | −2.2 % |
+| `clock follow F8 + bpm` | 325 | 330 | +1.5 % |
+| `rs sinc 768k->44.1k 1s` | 16.58 G | 16.36 G | −1.3 % |
+| `resample 1s st 48k` | 1.14 G | 1.13 G | −1.3 % |
+| `biquad set_params` | 835 | 845 | +1.2 % |
+| `clock follow ump + bpm` | 470 | 475 | +1.1 % |
+| `tempo 1s` | 179.74 M | 181.45 M | +1.0 % |
+| `onsets 1s 2048/512` | 179.66 M | 181.36 M | +0.9 % |
+| `denoise 1s stereo` | 414.44 M | 418.26 M | +0.9 % |
+| `denoise stereo 512` | 4.566 M | 4.608 M | +0.9 % |
+| `gain smoother step` | 122 | 122 | −0.8 % |
+| `fft spectrum 1024` | 1.437 M | 1.446 M | +0.7 % |
+| `fft 4096 mono` | 6.565 M | 6.604 M | +0.6 % |
+| `direct 4 procs st 512` | 7.905 M | 7.947 M | +0.5 % |
+| `graph 4 nodes st 512` | 8.085 M | 8.128 M | +0.5 % |
+| `osc_sample sine` | 389 | 391 | +0.5 % |
+
+Every one is explained in the section of the release that moved it.
+
 ## 2.11.6 — the review's second repairs (A/B in instructions, no new rows)
 
 2.11.5 against 2.11.6 on cyrius 6.7.24, all 106 rows, measured as in the 2.11.5 section below. 89

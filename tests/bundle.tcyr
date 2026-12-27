@@ -19,7 +19,7 @@ assert_eq(dhvani_buffer_frames(buf), 512, "buffer frames");
 
 # ---- dsp: biquad (L1) ----
 test_group("bundle_dsp");
-var lp = dhvani_biquad_new(DH_BQ_LOWPASS, 0, f64_from(1000), 0.707, f64_from(44100), 1);
+var lp = dhvani_biquad_new(DH_BQ_LOWPASS, 0, f64_from(1000), 0.707, 44100, 1);
 assert(lp != 0, "biquad lowpass built");
 var mbx = vec_new();
 vec_push(mbx, 200.0);

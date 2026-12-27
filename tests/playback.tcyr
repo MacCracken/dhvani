@@ -632,5 +632,23 @@ fn g_wrapped_counts() {
 }
 g_wrapped_counts();
 
+# ---- arguments_first_2_11_7 ----
+# A capture read asked the device for its frames and then refused the rate: they were lost.
+fn g_arguments_first() {
+    test_group("arguments_first_2_11_7");
+    var fd = fake_dev(2, 16, vani_alsa_for(16, 1));
+    var c0 = _dh_cap_scratch_cap;
+    assert_eq(dhvani_capture_read(fd, 1 << 20, 2, 0), 0, "capture_read at a rate of 0 -> 0");
+    assert_eq(dhvani_capture_read(fd, 1 << 20, 2, 48000.0), 0, "at 48000.0 -> 0");
+    assert_eq(_dh_cap_scratch_cap, c0, "before the read's scratch is made");
+    var u = alloc_used();
+    assert_eq(dhvani_player_new(4096, 1, DH_MAX_CHANNELS + 1), 0, "a player of 1,025 channels -> 0");
+    assert_eq(dhvani_recorder_new(4096, 1, DH_MAX_CHANNELS + 1, 48000), 0, "a recorder: the same");
+    assert_eq(dhvani_recorder_new(1 << 20, 4096, 2, 0), 0, "a recorder at a rate of 0 -> 0");
+    assert_eq(alloc_used() - u, 0, "before its ring is made");
+    return 0;
+}
+g_arguments_first();
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

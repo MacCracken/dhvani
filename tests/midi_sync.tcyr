@@ -1523,5 +1523,93 @@ assert_eq(dhvani_clockfollow_bpm(fe_3), 240.0, "intervals 0 and 1000: 240 BPM");
 dhvani_clockfollow_byte(fe_3, 0xF8, 500);
 assert_eq(dhvani_clockfollow_bpm(fe_3), 240.0, "a clock stamped before the last is no interval");
 
+# ---- the_timeline_ends_2_11_7 ----
+# A block whose end was exactly 2^63 was never counted to its end.
+test_group("the_timeline_ends_2_11_7");
+var tte = dhvani_clock_with_tempo(48000, 120.0);
+var tte_o = vec_new();
+DhAudioClock_set_position_samples(tte, 1);
+assert_eq(dhvani_midisync_clock_ticks_into(tte, 0x7FFFFFFFFFFFFFFF, tte_o), 0, "2^63 - 1 frames from sample 1: more ticks than a vec holds, so 0");
+DhAudioClock_set_position_samples(tte, DH_MSYNC_END - 1500);
+var tte_n = dhvani_midisync_clock_ticks_into(tte, 0x7FFFFFFFFFFFFFFF, tte_o);
+assert(tte_n >= 1 && tte_n <= 2, "near the end of the timeline: the ticks before it");
+DhAudioClock_set_position_samples(tte, DH_MSYNC_END);
+assert_eq(dhvani_midisync_clock_ticks_into(tte, 512, tte_o), 0, "at it: none");
+DhAudioClock_set_position_samples(tte, 0);
+assert_eq(dhvani_midisync_clock_ticks_into(tte, 48000, tte_o), 48, "a second at 120 BPM: 48, as ever");
+
+# ---- positions_come_back_2_11_7 ----
+# spp_to_samples rounded to the nearest sample, one before the sixteenth begins where that
+# was down, and spp_from_clock read the one before.
+test_group("positions_come_back_2_11_7");
+assert_eq(dhvani_midisync_spp_to_samples(2, 44100, 133.0), 9948, "sixteenth 2 at 133 BPM: 9947.37 -> 9948 (9947 before)");
+assert_eq(dhvani_midisync_spp_to_samples(0 - 5, 48000, 120.0), 0, "a negative position is held at 0 (-30000 before)");
+assert_eq(dhvani_midisync_spp_to_samples(20000, 48000, 120.0), dhvani_midisync_spp_to_samples(16383, 48000, 120.0), "one past 16383 at 16383");
+var pcb_bad = 0;
+var pcb_t = 60;
+while (pcb_t <= 200) {
+    var pcb_c = dhvani_clock_with_tempo(48000, f64_from(pcb_t));
+    var pcb_p = 0;
+    while (pcb_p < 16384) {
+        DhAudioClock_set_position_samples(pcb_c, dhvani_midisync_spp_to_samples(pcb_p, 48000, f64_from(pcb_t)));
+        if (dhvani_midisync_spp_from_clock(pcb_c) != pcb_p) { pcb_bad = pcb_bad + 1; }
+        pcb_p = pcb_p + 41;
+    }
+    pcb_t = pcb_t + 1;
+}
+assert_eq(pcb_bad, 0, "56,400 positions, 60 to 200 BPM: every one reads back");
+
+# ---- cues_2_11_7 ----
+# n clocks 1000 samples apart from sample 0 (2.5 a second: 125 BPM at 50 kHz)
+fn cue_clocks(f, n) { var i = 0; while (i < n) { dhvani_clockfollow_byte(f, 0xF8, i * 1000); i = i + 1; } return 0; }
+test_group("cues_2_11_7");
+var cue_f = dhvani_clockfollow_new(48000);
+var cue_c = dhvani_clock_new(48000);
+dhvani_clockfollow_byte(cue_f, 0xFA, 0);
+cue_clocks(cue_f, 25);
+dhvani_clockfollow_byte(cue_f, 0xF2, 0);
+dhvani_clockfollow_byte(cue_f, 0, 0);
+dhvani_clockfollow_byte(cue_f, 0, 0);
+dhvani_clockfollow_apply(cue_f, cue_c);
+assert_eq(dhvani_clock_position_samples(cue_c), 0, "song position 0 while running: sample 0 (-1000 before)");
+dhvani_clockfollow_byte(cue_f, 0xF2, 0);
+dhvani_clockfollow_byte(cue_f, 1, 0);
+dhvani_clockfollow_byte(cue_f, 0, 0);
+dhvani_clockfollow_apply(cue_f, cue_c);
+assert_eq(dhvani_clock_position_samples(cue_c), 6000, "position 1: 6 clocks on (5000 before)");
+dhvani_clockfollow_byte(cue_f, 0xF8, 25000);
+dhvani_clockfollow_apply(cue_f, cue_c);
+assert_eq(dhvani_clock_position_samples(cue_c), 6000, "and the next clock plays it");
+# with no tempo received yet
+var cue_g = dhvani_clockfollow_new(48000);
+var cue_d = dhvani_clock_with_tempo(48000, 120.0);
+DhAudioClock_set_position_samples(cue_d, 1000000);
+dhvani_clockfollow_byte(cue_g, 0xFA, 0);
+dhvani_clockfollow_byte(cue_g, 0xF8, 0);
+dhvani_clockfollow_apply(cue_g, cue_d);
+assert_eq(dhvani_clock_position_samples(cue_d), 0, "start and one clock: the clock starts at 0 (1000000 before)");
+assert_eq(dhvani_clock_is_running(cue_d), 1, "running");
+dhvani_clockfollow_byte(cue_g, 0xFC, 0);
+dhvani_clockfollow_byte(cue_g, 0xF2, 0);
+dhvani_clockfollow_byte(cue_g, 4, 0);
+dhvani_clockfollow_byte(cue_g, 0, 0);
+dhvani_clockfollow_apply(cue_g, cue_d);
+assert_eq(dhvani_clock_position_samples(cue_d), 24000, "a cue of one beat, by the clock's own 120 BPM");
+var cue_e = dhvani_clock_new(48000);
+DhAudioClock_set_position_samples(cue_e, 77);
+dhvani_clockfollow_apply(cue_g, cue_e);
+assert_eq(dhvani_clock_position_samples(cue_e), 77, "with no tempo anywhere the clock stays where it is");
+
+# ---- cue_without_a_tempo_2_11_7 ----
+test_group("cue_without_a_tempo_2_11_7");
+var cwt_f = dhvani_clockfollow_new(48000);
+var cwt_c = dhvani_clock_new(48000);
+DhAudioClock_set_position_samples(cwt_c, 5000);
+dhvani_clockfollow_byte(cwt_f, 0xF2, 0);
+dhvani_clockfollow_byte(cwt_f, 0, 0);
+dhvani_clockfollow_byte(cwt_f, 0, 0);
+dhvani_clockfollow_apply(cwt_f, cwt_c);
+assert_eq(dhvani_clock_position_samples(cwt_c), 0, "song position 0 is sample 0 at any tempo, and at none");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

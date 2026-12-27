@@ -98,9 +98,11 @@ fn dhvani_resample_sinc(buf, target_rate, quality) {
     }
     var out = dh_vec_zeros(new_frames * ch);
     if (vec_len(out) != new_frames * ch) { return 0; }
-    # The weight row and the gathered-tap row: once per call, like `out`, never per frame.
-    var max_kernel_len = f64_to(f64_ceil(f64_div(f64_from(half_width), filter_scale))) * 2 + 1;
-    if (max_kernel_len > VEC_CAP_MAX) { return 0; }
+    # The weight row and the gathered-tap row: once per call, like `out`, never per frame. As
+    # long as the kernel, or as the buffer when that is shorter: only the taps inside it are
+    # stored (2.11.7: 10 frames at 768 kHz to 1 Hz took 49 MB, never given back).
+    var scaled_half = f64_to(f64_ceil(f64_div(f64_from(half_width), filter_scale)));
+    var max_kernel_len = dh_imin(scaled_half * 2 + 1, frames);
     var kw = dh_vec_zeros(max_kernel_len);
     var ks = dh_vec_zeros(max_kernel_len);
     # the loops below store through all three with no bounds check (2.11.5: a refused
@@ -111,32 +113,28 @@ fn dhvani_resample_sinc(buf, target_rate, quality) {
     var kp = dh_vec_data(ks);
     var sp = dh_vec_data(DhAudioBuffer_samples(buf));
     var op = dh_vec_data(out);
+    # The window spans the kernel in x's own units: scaled_half source samples are
+    # scaled_half * kernel_scale in x. rust-old passed scaled_half (source units)
+    # while x is scaled, so downsampling saw only the window's flat middle (2.6.3,
+    # ADR 005); kernel_scale is 1 when upsampling, so that case is unchanged.
+    var win_half = f64_mul(f64_from(scaled_half), kernel_scale);
     var frame = 0;
     while (frame < new_frames) {
         var src_pos = f64_div(f64_from(frame), ratio);
         var src_center = f64_to(f64_floor(src_pos));
         var frac = f64_sub(src_pos, f64_from(src_center));
-        var scaled_half = f64_to(f64_ceil(f64_div(f64_from(half_width), filter_scale)));
-        # The window spans the kernel in x's own units: scaled_half source samples are
-        # scaled_half * kernel_scale in x. rust-old passed scaled_half (source units)
-        # while x is scaled, so downsampling saw only the window's flat middle (2.6.3,
-        # ADR 005); kernel_scale is 1 when upsampling, so that case is unchanged.
-        var win_half = f64_mul(f64_from(scaled_half), kernel_scale);
-        # this frame's weights, for the taps inside the buffer (a contiguous run from
-        # first_valid, since the buffer's indices are)
-        var kernel_len = 0;
-        var first_valid = 0;
+        # this frame's weights, for the taps inside the buffer: the contiguous run of
+        # offsets i from the centre, first .. last
         var i = 0 - scaled_half;
-        while (i <= scaled_half) {
-            var src_idx = src_center + i;
-            if (src_idx >= 0) {
-                if (src_idx < frames) {
-                    if (kernel_len == 0) { first_valid = src_idx; }
-                    var x = f64_mul(f64_sub(f64_from(i), frac), kernel_scale);
-                    store64(wp + kernel_len * 8, dhvani_resample_windowed_sinc(x, win_half));
-                    kernel_len = kernel_len + 1;
-                }
-            }
+        if (src_center + i < 0) { i = 0 - src_center; }
+        var last = scaled_half;
+        if (src_center + last > frames - 1) { last = frames - 1 - src_center; }
+        var first_valid = src_center + i;
+        var kernel_len = 0;
+        while (i <= last) {
+            var x = f64_mul(f64_sub(f64_from(i), frac), kernel_scale);
+            store64(wp + kernel_len * 8, dhvani_resample_windowed_sinc(x, win_half));
+            kernel_len = kernel_len + 1;
             i = i + 1;
         }
         # the weight total is the same for every channel (the oracle recomputes it per

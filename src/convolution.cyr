@@ -287,9 +287,11 @@ fn dhvani_conv_reset(self) {
 # ensure_channels(ch) -- on a channel-count change, give the first ch channels
 # fresh (zeroed) buffers and restart the block/FDL positions, as the oracle's
 # reallocation does. Storage is grow-only: only a count above the largest seen,
-# or a partition count above the FDL slots, allocates.
+# or a partition count above the FDL slots, allocates. DHVANI_ERR_INVALID_CHANNELS, nothing
+# changed, past DH_MAX_CHANNELS (2.11.7).
 fn dhvani_conv_ensure_channels(self, ch) {
     if (DhConvolutionReverb_channels(self) == ch) { return 0; }
+    if (ch > DH_MAX_CHANNELS) { return DHVANI_ERR_INVALID_CHANNELS; }
     DhConvolutionReverb_set_channels(self, ch);
     var num_partitions = vec_len(DhConvolutionReverb_ir_partitions(self));
     if (num_partitions < 1) { num_partitions = 1; }
@@ -394,7 +396,8 @@ fn dhvani_conv_latency_frames(self) {
 }
 
 # process(buf) -- convolution reverb in place, streaming with ONE BLOCK of latency.
-# No-op if the IR is empty or the buffer has no channels.
+# No-op if the IR is empty, or the buffer has no channels, more than DH_MAX_CHANNELS or no
+# frames: such a buffer does not restart the stream either (2.11.7).
 #
 # OUTPUT TIMING (2.3.3). Output frame t is dry * x[t - B] + mix * wet[t - B], with
 # B = block_size, the dry path delayed with the wet one so they stay aligned. The
@@ -420,15 +423,15 @@ fn dhvani_conv_process(self, buf) {
     if (vec_len(ir_partitions) == 0) { return 0; }
 
     var ch = DhAudioBuffer_channels(buf);
-    dhvani_conv_ensure_channels(self, ch);
     if (ch < 1) { return 0; }
+    var samples = DhAudioBuffer_samples(buf);
+    # never walk past the storage, whatever `frames` claims
+    var frames = dh_imin(DhAudioBuffer_frames(buf), vec_len(samples) / ch);
+    if (frames < 1) { return 0; }
+    if (dhvani_conv_ensure_channels(self, ch) != 0) { return 0; }
 
     var mix = DhConvolutionReverb_mix(self);
     var dry = f64_sub(1.0, mix);
-    var samples = DhAudioBuffer_samples(buf);
-    var samples_len = vec_len(samples);
-    # never walk past the storage, whatever `frames` claims
-    var frames = dh_imin(DhAudioBuffer_frames(buf), samples_len / ch);
     var block_size = DhConvolutionReverb_block_size(self);
     var fft_size = DhConvolutionReverb_fft_size(self);
     var input_buffers = DhConvolutionReverb_input_buffers(self);

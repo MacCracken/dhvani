@@ -330,5 +330,88 @@ alloc_pop();
 assert_eq(bl_r, 0, "measure_r128: a refused allocation is 0");
 assert_eq(bl_k, 0, "and so is apply_k_weighting");
 
+# ---- shapes_2_11_7 ----
+test_group("shapes_2_11_7");
+var shl = dhvani_buffer_silence(1, 10, 48000);
+DhAudioBuffer_set_channels(shl, 1 << 40);
+var shl_u = alloc_used();
+assert_eq(dhvani_loudness_measure_r128(shl), 0, "a header of 2^40 channels -> 0 (it crashed)");
+DhAudioBuffer_set_channels(shl, 1 << 20);
+assert_eq(dhvani_loudness_measure_r128(shl), 0, "2^20 -> 0");
+assert_eq(alloc_used() - shl_u, 0, "nothing allocated (2^20 took 64 MB)");
+DhAudioBuffer_set_channels(shl, 1);
+DhAudioBuffer_set_sample_rate(shl, 48000.0);
+assert_eq(dhvani_loudness_measure_r128(shl), 0, "a rate past the maximum -> 0");
+
+# ---- loudness_range_tech_3342_2_11_7 ----
+# EBU Tech 3342's compliance signals: a stereo 1 kHz sine, 20 s at each level (dBFS), made at
+# 8 kHz (K-weighting is flat to 0.1 dB there). Case 3 read 0: its quiet part is past the
+# integrated measure's 10 LU gate.
+fn lra_of(levels) {
+    var sr = 8000;
+    var seg = sr * 20;
+    var n = seg * vec_len(levels);
+    var v = dh_vec_zeros(n * 2);
+    var f = 0;
+    while (f < n) {
+        var amp = f64_pow(10.0, f64_div(vec_get(levels, f / seg), 20.0));
+        var x = f64_mul(amp, f64_sin(f64_mul(F64_TAU, f64_div(f64_from(f % 8), 8.0))));
+        vec_set(v, f * 2, x);
+        vec_set(v, f * 2 + 1, x);
+        f = f + 1;
+    }
+    return dhvani_r128_range_lu(dhvani_loudness_measure_r128(dhvani_buffer_from_interleaved(v, 2, sr)));
+}
+fn lra_case(a, b, c, d, e, n) {
+    var l = vec_new();
+    vec_push(l, f64_neg(a)); vec_push(l, f64_neg(b));
+    if (n == 5) { vec_push(l, f64_neg(c)); vec_push(l, f64_neg(d)); vec_push(l, f64_neg(e)); }
+    return lra_of(l);
+}
+fn lra_near(x, want) { return f64_lt(f64_abs(f64_sub(x, want)), 1.0); }
+test_group("loudness_range_tech_3342_2_11_7");
+assert_eq(lra_near(lra_case(20.0, 30.0, 0, 0, 0, 2), 10.0), 1, "case 1: -20 then -30: 10 +-1 LU");
+assert_eq(lra_near(lra_case(20.0, 15.0, 0, 0, 0, 2), 5.0), 1, "case 2: -20 then -15: 5");
+assert_eq(lra_near(lra_case(40.0, 20.0, 0, 0, 0, 2), 20.0), 1, "case 3: -40 then -20: 20 (0 before)");
+assert_eq(lra_near(lra_case(50.0, 35.0, 20.0, 35.0, 50.0, 5), 15.0), 1, "case 4: -50 -35 -20 -35 -50: 15");
+# the windows: 3 s, one a hop, so 3.1 s are the least there is a range in
+fn lra_short(frames) {
+    var v = dh_vec_zeros(frames);
+    var f = 0;
+    while (f < frames) {
+        var a = 0.01;
+        if (f >= 24000) { a = 0.5; }
+        vec_set(v, f, f64_mul(a, f64_sin(f64_mul(F64_TAU, f64_div(f64_from(f % 8), 8.0)))));
+        f = f + 1;
+    }
+    return dhvani_r128_range_lu(dhvani_loudness_measure_r128(dhvani_buffer_from_interleaved(v, 1, 8000)));
+}
+assert_eq(lra_short(24799), 0, "a sample under 3.1 s: 0");
+assert(f64_gt(lra_short(24800), 1.0), "3.1 s, the last 0.1 s loud: a range");
+
+# ---- loudness_range_gates_2_11_7 ----
+test_group("loudness_range_gates_2_11_7");
+# -70.35 LUFS is under the absolute gate; -76 would pass the relative one, 20 LU under
+# the mean, were it not for the absolute one
+assert(f64_lt(lra_case(60.0, 70.35, 0, 0, 0, 2), 5.0), "-60 then -70.35: the quiet part is gated out (a range of 10.35 with it)");
+assert(f64_lt(lra_case(62.0, 76.0, 0, 0, 0, 2), 5.0), "-62 then -76: gated out");
+# 5.1, the left steady and one other channel stepping 20 dB: BS.1770 leaves the LFE out
+fn lrg_51(ch_step) {
+    var n = 8000 * 40;
+    var v = dh_vec_zeros(n * 6);
+    var f = 0;
+    while (f < n) {
+        var x = f64_sin(f64_mul(F64_TAU, f64_div(f64_from(f % 8), 8.0)));
+        vec_set(v, f * 6, f64_mul(0.01, x));
+        var a = 0.01;
+        if (f >= n / 2) { a = 0.1; }
+        vec_set(v, f * 6 + ch_step, f64_mul(a, x));
+        f = f + 1;
+    }
+    return dhvani_r128_range_lu(dhvani_loudness_measure_r128(dhvani_buffer_from_interleaved(v, 6, 8000)));
+}
+assert(f64_lt(lrg_51(3), 0.1), "an LFE that steps 20 dB has no range");
+assert(f64_lt(f64_abs(f64_sub(lrg_51(4), 17.7)), 1.0), "a surround that does has 17.7 LU: it weighs 1.41");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

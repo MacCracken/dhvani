@@ -243,5 +243,13 @@ fn rf_sweep(scalar) {
 assert_eq(rf_sweep(0), 3, "resample_sinc: 0 or a whole buffer at every arena size, and both occur");
 assert_eq(rf_sweep(1), 3, "resample_sinc_scalar: the same");
 
+# ---- kernel_rows_2_11_7 ----
+# The rows were as long as the whole kernel, however short the buffer: 49 MB for 10 frames.
+test_group("kernel_rows_2_11_7");
+var krw = dhvani_buffer_silence(1, 10, 768000);
+var krw_u = alloc_used();
+assert_eq(dhvani_buffer_frames(dhvani_resample_sinc(krw, 1, DH_RESAMPLE_DRAFT)), 1, "10 frames, 768 kHz to 1 Hz: 1 frame");
+assert(alloc_used() - krw_u < 1024, "in under 1 KB");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);
