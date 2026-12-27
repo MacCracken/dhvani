@@ -177,5 +177,36 @@ assert_eq(vec_get(dhvani_buffer_samples(flb), 0), 1.0, "1,000 frames over 5: fro
 assert_eq(vec_get(dhvani_buffer_samples(flb), 2), 0.5, "halfway at the middle");
 assert_eq(vec_get(dhvani_buffer_samples(flb), 4), 0, "to 0 at the last");
 
+# ---- crossfade_headers_that_lie_2_12_1 ----
+# Two headers that claimed the same frames, more than there are, gave a buffer that claimed them
+# too. The fade is over the frames both hold.
+test_group("crossfade_headers_that_lie_2_12_1");
+var chl_a = const_buf(6, 1.0, 48000);
+var chl_b = const_buf(5, 0, 48000);
+DhAudioBuffer_set_frames(chl_a, 1000000);
+DhAudioBuffer_set_frames(chl_b, 1000000);
+var chl_o = dhvani_ops_crossfade(chl_a, chl_b, DH_XFADE_LINEAR);
+assert_eq(dhvani_buffer_frames(chl_o), 5, "a million claimed, 6 and 5 there: 5");
+assert_eq(dhvani_buffer_frames(dhvani_ops_crossfade(chl_b, chl_a, DH_XFADE_LINEAR)), 5, "5 and 6 there: 5");
+assert_eq(vec_get(dhvani_buffer_samples(chl_o), 0), 1.0, "from the first buffer");
+assert_eq(vec_get(dhvani_buffer_samples(chl_o), 2), 0.5, "halfway at the middle");
+assert_eq(vec_get(dhvani_buffer_samples(chl_o), 4), 0, "to the second");
+DhAudioBuffer_set_frames(chl_a, 0 - 3);
+DhAudioBuffer_set_frames(chl_b, 0 - 3);
+assert_eq(dhvani_buffer_frames(dhvani_ops_crossfade(chl_a, chl_b, DH_XFADE_LINEAR)), 0, "a negative count: none");
+DhAudioBuffer_set_frames(chl_a, 3);
+DhAudioBuffer_set_frames(chl_b, 3);
+chl_o = dhvani_ops_crossfade(chl_b, chl_a, DH_XFADE_LINEAR);
+assert_eq(vec_get(dhvani_buffer_samples(chl_o), 2), 1.0, "3 of 5: over on the third");
+assert_eq(vec_get(dhvani_buffer_samples(chl_o), 3), 0, "and nothing after it");
+DhAudioBuffer_set_channels(chl_a, DH_MAX_CHANNELS + 1);
+DhAudioBuffer_set_channels(chl_b, DH_MAX_CHANNELS + 1);
+assert_eq(dhvani_ops_crossfade(chl_a, chl_b, DH_XFADE_LINEAR), 0, "more channels than a buffer has: refused");
+var chl_w = dhvani_buffer_silence(DH_MAX_CHANNELS, 2, 48000);
+assert_eq(dhvani_buffer_frames(dhvani_ops_crossfade(chl_w, chl_w, DH_XFADE_LINEAR)), 2, "as many as one has: taken");
+DhAudioBuffer_set_channels(chl_a, 0 - 1);
+DhAudioBuffer_set_channels(chl_b, 0 - 1);
+assert_eq(dhvani_ops_crossfade(chl_a, chl_b, DH_XFADE_LINEAR), 0, "fewer than none: refused");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

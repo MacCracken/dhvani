@@ -81,7 +81,7 @@ past the frames that a header claims.
   - A ramp costs about 7 times a constant gain in a mix (`BENCHMARKS.md`): it works out a gain a frame and
     is not packed. Four stereo inputs of 512 frames, all moving, take 113,000 cycles, about 0.3 % of the
     block's time at 48 kHz on a 3.2 GHz core.
-  - The mixer and gain nodes of 2.12.1 are to be built on these.
+  - The mixer and gain nodes of 2.12.1 are built on these (ADR 024).
 
 ## Alternatives considered
 

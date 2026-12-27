@@ -14,6 +14,8 @@
 #                 holds what its header claims.
 #   - mix         any inputs, gains and ramps into a caller's buffer (2.12.0): its sum, bit for
 #                 bit, or a refusal that leaves it alone.
+#   - desk        a graph of input, gain, pan or effect, mixer and meter nodes (2.12.1), with
+#                 pushes, gains, pans and bypasses at any moment: what the same calls give.
 # Rounds take their memory from one arena, given back after each, so any count runs in the
 # same memory, and what dhvani keeps in globals has to survive that (2.11.4).
 
@@ -636,6 +638,273 @@ fn fz_mix() {
     return 0;
 }
 
+# ---- a mixing desk of graph nodes (2.12.1) ----
+
+# x, at frame f of `frames`, times a gain that goes from g0 to g1 over them
+fn fz_ramped(x, g0, g1, f, frames) {
+    if (f64_eq(g0, g1) == 1) { return f64_mul(x, g0); }
+    var t = f64_div(f64_from(f + 1), f64_from(frames));
+    return f64_mul(x, f64_add(f64_mul(f64_sub(1.0, t), g0), f64_mul(t, g1)));
+}
+# An effect of kind 0 .. 9 (panner first) for the desk, or 0; its node's constructor in
+# fz_node_fp and its reset in fz_reset_fp.
+var fz_node_fp = 0;
+var fz_reset_fp = 0;
+fn fz_effect(kind, ch) {
+    var w = fz_u(2);
+    if (kind == 1) { fz_node_fp = &dhvani_eq_graph_node; fz_reset_fp = &dhvani_eq_reset; return fz_make(2, ch, w); }
+    if (kind == 2) { fz_node_fp = &dhvani_geq_graph_node; fz_reset_fp = &dhvani_geq_reset; return fz_make(3, ch, w); }
+    if (kind == 3) {
+        fz_node_fp = &dhvani_delay_graph_node;
+        fz_reset_fp = &dhvani_delay_reset;
+        return fz_make(4, ch, w);
+    }
+    if (kind == 4) {
+        fz_node_fp = &dhvani_reverb_graph_node;
+        fz_reset_fp = &dhvani_reverb_reset;
+        return fz_make(6, ch, w);
+    }
+    if (kind == 5) {
+        fz_node_fp = &dhvani_deesser_graph_node;
+        fz_reset_fp = &dhvani_deesser_reset;
+        return fz_make(9, ch, w);
+    }
+    fz_node_fp = &dhvani_pan_graph_node;
+    fz_reset_fp = 0;
+    fz_fp = 0;
+    return dhvani_pan_new(f64_neg(fz_f()));
+}
+# One to four sources through a mixer into a peak meter, and the model of them kept here: each
+# source's frames in a vec of its own, each gain and pan worked out a sample at a time, and each
+# effect a twin run directly.
+fn fz_desk() {
+    fz_part = "desk";
+    var ch = 1 + fz_u(4);
+    var bf = fz_u(150);
+    var k = 1 + fz_u(4);
+    var g = dhvani_graph_new();
+    var places = 1 + fz_u(5);
+    var mix = dhvani_mixer_graph_node(places);
+    var pm = dhvani_meter_peak_new();
+    dhvani_graph_add_node(g, 50, mix);
+    dhvani_graph_add_node(g, 51, dhvani_meter_peak_graph_node(pm));
+    dhvani_graph_connect(g, 50, 51);
+    var ins = vec_new(); var caps = vec_new(); var qs = vec_new(); var qat = vec_new();
+    var gns = vec_new(); var g0 = vec_new(); var g1 = vec_new(); var gb = vec_new();
+    var fxs = vec_new(); var fxn = vec_new(); var tws = vec_new(); var fps = vec_new(); var rfs = vec_new();
+    var fb = vec_new(); var l0 = vec_new(); var r0 = vec_new();
+    var m0 = vec_new(); var m1 = vec_new();
+    var i = 0;
+    while (i < 5) { vec_push(m0, 1.0); vec_push(m1, 1.0); i = i + 1; }
+    i = 0;
+    while (i < k) {
+        var cap = 1 + fz_u(400);
+        var gain = fz_f();
+        vec_push(caps, cap);
+        vec_push(ins, dhvani_input_graph_node(ch, 48000, cap));
+        vec_push(qs, vec_new());
+        vec_push(qat, 0);
+        vec_push(gns, dhvani_gain_graph_node(gain));
+        vec_push(g0, gain); vec_push(g1, gain); vec_push(gb, 0);
+        var kind = fz_u(9);
+        var seed = fz_seed;
+        var fx = fz_effect(kind, ch);
+        fz_seed = seed;
+        vec_push(tws, fz_effect(kind, ch));      # the same effect again
+        vec_push(fxs, fx);
+        vec_push(fps, fz_fp);
+        vec_push(rfs, fz_reset_fp);
+        var node = fncall1(fz_node_fp, fx);
+        fz_ok((node == 0) == (fx == 0), "an effect has a node, and none has none");
+        vec_push(fxn, node);
+        vec_push(fb, 0); vec_push(l0, 2.0); vec_push(r0, 2.0);
+        dhvani_graph_add_node(g, i * 3 + 1, vec_get(ins, i));
+        dhvani_graph_add_node(g, i * 3 + 2, vec_get(gns, i));
+        dhvani_graph_connect(g, i * 3 + 1, i * 3 + 2);
+        if (node != 0) {
+            dhvani_graph_add_node(g, i * 3 + 3, node);
+            dhvani_graph_connect(g, i * 3 + 2, i * 3 + 3);
+            dhvani_graph_connect(g, i * 3 + 3, 50);
+        } else { dhvani_graph_connect(g, i * 3 + 2, 50); }
+        i = i + 1;
+    }
+    var proc = dhvani_graph_proc_new(ch, 48000, bf);
+    var plan = dhvani_graph_compile(g);
+    fz_ok(plan != 0, "a desk compiles");
+    fz_ok(dhvani_plan_total_latency(plan) == 0, "and adds no latency");
+    dhvani_swap_handle_swap(dhvani_graph_proc_swap_handle(proc), plan);
+    var played = 0;     # 1 once a block of some frames has
+    var cycle = 0;
+    while (cycle < 8) {
+        var sum = dhvani_buffer_silence(ch, bf, 48000);
+        var sv = dhvani_buffer_samples(sum);
+        var s = 0;
+        i = 0;
+        while (i < k) {
+            # pushes: anything fz_input makes, from anywhere in it
+            var j = fz_u(3);
+            var q = vec_get(qs, i);
+            while (j > 0) {
+                var b = fz_input(ch, 48000);
+                var at = 0;
+                if (fz_u(3) == 0) { at = fz_int(); }
+                var waits = vec_len(q) / ch - vec_get(qat, i);
+                var rc = dhvani_input_graph_node_push_from(vec_get(ins, i), b, at);
+                if (b == 0) { fz_ok(rc < 0, "no buffer is refused"); }
+                elif (dhvani_buffer_channels(b) != ch || dhvani_buffer_sample_rate(b) != 48000) {
+                    fz_ok(rc == DHVANI_ERR_FORMAT_MISMATCH, "another format is refused");
+                }
+                elif (at < 0 || at > fz_held(b)) { fz_ok(rc < 0, "a start outside the buffer is refused"); }
+                else {
+                    var want = fz_held(b) - at;
+                    if (want > vec_get(caps, i) - waits) { want = vec_get(caps, i) - waits; }
+                    fz_ok(rc == want, "a push takes what fits");
+                    var x = 0;
+                    while (x < rc * ch) { vec_push(q, vec_get(dhvani_buffer_samples(b), at * ch + x)); x = x + 1; }
+                }
+                j = j - 1;
+            }
+            if (fz_u(12) == 0) {
+                dhvani_input_graph_node_clear(vec_get(ins, i));
+                vec_set(qat, i, vec_len(q) / ch);
+            }
+            var holds = dhvani_input_graph_node_frames(vec_get(ins, i));
+            fz_ok(holds == vec_len(q) / ch - vec_get(qat, i), "the frames waiting");
+            # settings
+            if (fz_u(2) == 0) {
+                var ng = fz_gain();
+                var ok = dhvani_is_finite(ng);
+                var gc = dhvani_gain_graph_node_set_gain(vec_get(gns, i), ng);
+                fz_ok((gc == DHVANI_ERR_NONE) == ok, "a gain is finite");
+                if (ok == 1) {
+                    vec_set(g1, i, ng);
+                    if (played == 0) { vec_set(g0, i, ng); }
+                }
+            }
+            if (fz_u(2) == 0) {
+                var place = fz_u(7) - 1;
+                var mg = fz_gain();
+                var mk = dhvani_is_finite(mg);
+                if (place < 0 || place >= places) { mk = 0; }
+                var mc = dhvani_mixer_graph_node_set_gain(mix, place, mg);
+                fz_ok((mc == DHVANI_ERR_NONE) == mk, "a place and a gain");
+                if (mk == 1) {
+                    vec_set(m1, place, mg);
+                    if (played == 0) { vec_set(m0, place, mg); }
+                }
+            }
+            if (fz_u(5) == 0) {
+                var was = vec_get(gb, i);
+                dhvani_plan_set_bypass(plan, i * 3 + 2, 1 - was);
+                vec_set(gb, i, 1 - was);
+                if (was == 1) { vec_set(g0, i, vec_get(g1, i)); }
+            }
+            var eff = vec_get(fxs, i);
+            var pan = 0;
+            if (eff != 0) {
+                if (vec_get(fps, i) == 0) { pan = 1; }
+                if (pan == 1) { if (fz_u(2) == 0) { dhvani_pan_set_pan(eff, fz_setting(1.0)); } }
+                if (fz_u(5) == 0) {
+                    var fwas = vec_get(fb, i);
+                    dhvani_plan_set_bypass(plan, i * 3 + 3, 1 - fwas);
+                    vec_set(fb, i, 1 - fwas);
+                    if (fwas == 1) {
+                        vec_set(l0, i, 2.0);
+                        if (pan == 0) { fncall1(vec_get(rfs, i), vec_get(tws, i)); }
+                    }
+                }
+            }
+            i = i + 1;
+        }
+        # the model: what each source puts into the mixer
+        i = 0;
+        while (i < k) {
+            var q = vec_get(qs, i);
+            var eff = vec_get(fxs, i);
+            var pan = 0;
+            if (eff != 0 && vec_get(fps, i) == 0) { pan = 1; }
+            var blk = dhvani_buffer_silence(ch, bf, 48000);
+            var v = dhvani_buffer_samples(blk);
+            var from = vec_get(g0, i);
+            var to = vec_get(g1, i);
+            var gl = 1.0;
+            var gr = 1.0;
+            if (pan == 1) {
+                gl = dhvani_pan_gain_l(eff);
+                gr = dhvani_pan_gain_r(eff);
+                if (f64_eq(vec_get(l0, i), 2.0) == 1) { vec_set(l0, i, gl); vec_set(r0, i, gr); }
+            }
+            s = 0;
+            while (s < ch * bf) {
+                var in_at = vec_get(qat, i) * ch + s;
+                var y = 0;
+                if (in_at < vec_len(q)) { y = vec_get(q, in_at); }
+                if (vec_get(gb, i) == 0) {
+                    if (f64_eq(from, 0) == 1 && f64_eq(to, 0) == 1) { y = 0; }
+                    else { y = fz_ramped(y, from, to, s / ch, bf); }
+                }
+                if (pan == 1 && ch > 1 && vec_get(fb, i) == 0) {
+                    if (s % ch == 0) { y = fz_ramped(y, vec_get(l0, i), gl, s / ch, bf); }
+                    if (s % ch == 1) { y = fz_ramped(y, vec_get(r0, i), gr, s / ch, bf); }
+                }
+                vec_set(v, s, y);
+                s = s + 1;
+            }
+            if (eff != 0 && pan == 0 && vec_get(fb, i) == 0) { fncall2(vec_get(fps, i), vec_get(tws, i), blk); }
+            if (bf > 0) {
+                if (vec_get(gb, i) == 0) { vec_set(g0, i, to); }
+                if (vec_get(fb, i) == 0) { vec_set(l0, i, gl); vec_set(r0, i, gr); }
+            }
+            var took = vec_len(q) / ch - vec_get(qat, i);
+            if (took > bf) { took = bf; }
+            vec_set(qat, i, vec_get(qat, i) + took);
+            # into the sum, at its place's gain
+            from = 1.0;
+            to = 1.0;
+            if (i < places) { from = vec_get(m0, i); to = vec_get(m1, i); }
+            if (f64_eq(from, 0) == 0 || f64_eq(to, 0) == 0) {
+                s = 0;
+                while (s < ch * bf) {
+                    vec_set(sv, s, f64_add(vec_get(sv, s), fz_ramped(vec_get(v, s), from, to, s / ch, bf)));
+                    s = s + 1;
+                }
+            }
+            i = i + 1;
+        }
+        var out = dhvani_graph_proc_process(proc);
+        s = 0;
+        while (s < ch * bf) {
+            var a = vec_get(dhvani_buffer_samples(out), s);
+            var e = vec_get(sv, s);
+            if (a != e) { fz_ok(dh_is_nan(a) == 1 && dh_is_nan(e) == 1, "the desk is its calls"); }
+            s = s + 1;
+        }
+        # the meter: each side's largest finite sample
+        var side = 0;
+        while (side < 2) {
+            var peak = 0;
+            s = side;
+            if (ch == 1) { s = 0; }
+            while (s < ch * bf) {
+                var mag = f64_abs(vec_get(sv, s));
+                if (dhvani_is_finite(mag) == 1) { peak = f64_max(peak, mag); }
+                s = s + ch;
+            }
+            var read = dhvani_meter_peak_left(pm);
+            if (side == 1) { read = dhvani_meter_peak_right(pm); }
+            fz_ok(read == peak, "the meter reads the peak");
+            side = side + 1;
+        }
+        if (bf > 0) {
+            played = 1;
+            i = 0;
+            while (i < 5) { vec_set(m0, i, vec_get(m1, i)); i = i + 1; }
+        }
+        cycle = cycle + 1;
+    }
+    return 0;
+}
+
 # ---- the run ----
 
 fn fz_main() {
@@ -650,6 +919,8 @@ fn fz_main() {
         fz_headers();
         var m = 0;
         while (m < 25) { fz_mix(); m = m + 1; }
+        m = 0;
+        while (m < 5) { fz_desk(); m = m + 1; }
         alloc_pop();
         reset_via(al);
         fz_round = fz_round + 1;

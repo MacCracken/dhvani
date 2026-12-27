@@ -29,15 +29,9 @@
 ## 2.12.x — mixer building blocks
 
 For aethersafta's pipeline and shruti's effects, in the order the maintainer settled on 2026-12-26.
-2.12.0 shipped the mixing calls, the gain ramps and the delay's setters (ADRs 023 and 005).
+2.12.0 shipped the mixing calls, the gain ramps and the delay's setters (ADRs 023 and 005), and 2.12.1 the
+graph nodes of a mixer (ADR 024).
 
-- **2.12.1: graph-node forms** of gain, pan, the parametric and the graphic EQ, de-esser, delay, reverb,
-  a mixer and a meter, in ADR 019's pattern.
-  - Gain and mixer build on 2.12.0's ramps: a change moves across the next block.
-  - The delay node reports latency 0. `dhvani_delay_latency_frames()` is the echo's time, and
-    compensating for it would hold every other path back by it.
-  - To settle when it starts: an input node, which hands a captured buffer to the graph.
-    aethersafta's graph begins with one, and the gap analysis did not list it.
 - **2.12.2: a gate with attack, hold and release,** and its node. Today's `noise_gate` stays as it is, for
   parity. It zeroes samples at every zero crossing: 201 holes a second in a 100 Hz tone 14 dB over the
   threshold, 13 % of the samples.
@@ -45,7 +39,9 @@ For aethersafta's pipeline and shruti's effects, in the order the maintainer set
   - `dhvani_plan_compensation_delay()` holds one delay a node, which is wrong for a node that feeds two
     paths: with 100 frames needed into one and 40 into the other, it says 40. So the delay has to be
     worked out for each connection, beside that call, which stays as rust-old has it.
-- **2.12.4: the closing sweep.**
+- **2.12.4: the closing sweep.** Noted for it so far:
+  - `dhvani_buffer_mix()` takes a channel count past `DH_MAX_CHANNELS` from headers that lie, as `crossfade` did
+    until 2.12.1. It holds no frames then, so nothing is read past its samples.
 
 ## Later, demand-gated
 

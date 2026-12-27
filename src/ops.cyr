@@ -19,18 +19,22 @@ var DH_FADE_LINEAR      = 0;
 var DH_FADE_EXPONENTIAL = 1;
 
 # crossfade(a, b, kind) -- `a` fades out, `b` fades in over their full length.
-# Requires equal channels/rate/frames; returns 0 on mismatch, or for a refused allocation.
+# Requires equal channels/rate/frames; returns 0 on mismatch, for a refused allocation, or for
+# channels no buffer has (2.12.1: under 0, or more than DH_MAX_CHANNELS).
 #must_use
 fn dhvani_ops_crossfade(a, b, kind) {
     var channels = DhAudioBuffer_channels(a);
+    if (channels < 0 || channels > DH_MAX_CHANNELS) { return 0; }
     if (channels != DhAudioBuffer_channels(b)) { return 0; }
     if (DhAudioBuffer_sample_rate(a) != DhAudioBuffer_sample_rate(b)) { return 0; }
     var frames = DhAudioBuffer_frames(a);
     if (frames != DhAudioBuffer_frames(b)) { return 0; }
     var sa = DhAudioBuffer_samples(a);
     var sb = DhAudioBuffer_samples(b);
-    var len = dh_imin(vec_len(sa), vec_len(sb));
-    if (channels < 1) { len = 0; }
+    # the frames both hold, whatever their headers claim: two that lied alike gave a header that
+    # did too (2.12.1)
+    frames = dh_imin(dh_buffer_frames_held(a), dh_buffer_frames_held(b));
+    var len = frames * channels;
     var out = dh_vec_zeros(vec_len(sa));
     if (vec_len(out) != vec_len(sa)) { return 0; }   # 2.11.5: stored past an empty vec
     var pa = dh_vec_data(sa);
@@ -55,22 +59,14 @@ fn dhvani_ops_crossfade(a, b, kind) {
         }
         var c = 0;
         while (c < channels) {
-            if (i < len) {
-                var off = i * 8;
-                store64(po + off, f64_add(f64_mul(load64(pa + off), gain_a), f64_mul(load64(pb + off), gain_b)));
-            }
+            var off = i * 8;
+            store64(po + off, f64_add(f64_mul(load64(pa + off), gain_a), f64_mul(load64(pb + off), gain_b)));
             i = i + 1;
             c = c + 1;
         }
         frame = frame + 1;
     }
-    var ob = alloc(sizeof(DhAudioBuffer));
-    if (ob == 0) { return 0; }
-    DhAudioBuffer_set_samples(ob, out);
-    DhAudioBuffer_set_channels(ob, channels);
-    DhAudioBuffer_set_sample_rate(ob, DhAudioBuffer_sample_rate(a));
-    DhAudioBuffer_set_frames(ob, frames);
-    return ob;
+    return dh_buffer_make(out, channels, DhAudioBuffer_sample_rate(a), frames);
 }
 
 # fade_in(buf, fade_frames, curve) -- ramp the first `fade_frames` up from

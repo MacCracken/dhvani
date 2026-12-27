@@ -84,9 +84,9 @@ modules = [
     "src/midi_ci.cyr",          # 2.9.4: MIDI-CI discovery + profile configuration, the MPE Profile (sysex + mpe)
     "src/translate.cyr",
     "src/graph.cyr",
-    "src/graph_nodes.cyr",      # 2.8.2: graph-node forms of the streaming processors (graph + each processor)
-    # L3/L4
     "src/graphic_eq.cyr",
+    "src/graph_nodes.cyr",      # 2.8.2, 2.12.1: graph-node forms of the processors (graph + each processor)
+    # L3/L4
     "src/key.cyr",
     "src/onset.cyr",
     "src/beat.cyr",

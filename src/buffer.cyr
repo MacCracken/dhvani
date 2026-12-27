@@ -392,9 +392,9 @@ fn dhvani_buffer_copy_into(dst, src) {
     var n = dh_imin(have, dh_buffer_frames_held(src)) * ch;
     var d = dh_vec_data(DhAudioBuffer_samples(dst));
     var s = dh_vec_data(DhAudioBuffer_samples(src));
-    var end = d + n * 8;
-    while (d < end) { store64(d, load64(s)); s = s + 8; d = d + 8; }
-    end = d + (have * ch - n) * 8;
+    dh_simd_row_copy(d, s, n);
+    d = d + n * 8;
+    var end = d + (have * ch - n) * 8;
     while (d < end) { store64(d, 0); d = d + 8; }
     return DHVANI_ERR_NONE;
 }

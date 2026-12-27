@@ -31,6 +31,7 @@ runs; see `BENCHMARKS.md`):
 | `add_buffers` | packed add, 256-bit from 64 elements | **58×** | identical |
 | `apply_gain` | packed scale, 256-bit from 64 elements | **61×** | identical |
 | `add_scaled` (2.12.0) | packed scale into a 256-sample row, then packed add | 20× | identical |
+| `dh_simd_row_copy` (2.12.1, internal) | packed scale by 1.0 | an eighth of a loop's instructions | identical, but a signalling NaN comes out quiet |
 | `sum_of_squares` | packed dot (128-bit) | **14.7×** | lane order (see below) |
 | `weighted_sum` | packed dot ×2 (128-bit) | **12.7×** | lane order |
 | `biquad_stereo` | one interleaved L/R frame = one 2-lane vector | **4.3×** | identical |

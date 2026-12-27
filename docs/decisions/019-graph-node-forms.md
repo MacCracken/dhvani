@@ -7,6 +7,8 @@ each wrapped processor's ADR: 009 (the real-time pitch shift), 010 (the denoiser
 (the multiband compressor's node, tested in its low-delay mode) and 018 (the oversampler
 and the saturator).
 
+Extended by ADR 024 (2.12.1): the nodes of a mixer.
+
 There is no oracle. rust-old's `AudioNode` methods are the model for live state, and it
 has no node forms of these processors. The reference for each node is its processor run
 directly on the same blocks: the node's output must be the same bits.

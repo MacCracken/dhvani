@@ -147,6 +147,11 @@ fn dh_simd_row_scale(out, a, s, n) {
     return 0;
 }
 
+# out[i] = a[i], i < n. The packed scale by 1.0 keeps every bit pattern but a signalling NaN's,
+# which comes out quiet, and takes a quarter of a load-and-store loop's cycles on a long row
+# (2.12.1). The stdlib's memcpy is slower than that loop.
+fn dh_simd_row_copy(out, a, n) { return dh_simd_row_scale(out, a, 1.0, n); }
+
 # out[i] = out[i] + a[i] * s, i < n: the product rounded, then the sum, as apply_gain and
 # then add_buffers give it. Never fused, so the bits are the scalar form's on every target
 # (f64v_fmadd rounds once). A few products at a time, in a row on the stack.

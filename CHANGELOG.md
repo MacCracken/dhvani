@@ -7,6 +7,76 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.12.1] — a mixing desk out of graph nodes
+
+The second release of the 2.12.x line. aethersafta's audio graph clones its input at every node and builds the
+whole graph again when a fader moves. Its nodes are here now: they allocate nothing in a cycle, and a
+gain or a pan that moves is heard as a glide, with nothing rebuilt. No function is removed and no
+signature changes. No dependency or toolchain change (cyrius 6.7.24, and 6.7.23 or newer for a consumer).
+
+### Added — a mixer's graph nodes (`src/graph_nodes.cyr`, ADR 024)
+
+- **`dhvani_input_graph_node(channels, sample_rate, capacity)`,** where captured or decoded audio enters a graph.
+  It queues frames, so blocks of any length go in and the graph's come out.
+  - `dhvani_input_graph_node_push(node, buf)` answers how many frames it took, and `_push_from(node, buf,
+    start_frame)` pushes the rest. `_frames(node)` says how many wait; `_clear(node)` drops them.
+  - A cycle that finds too few plays them, then silence.
+- **`dhvani_gain_graph_node(gain)`** with `_set_gain(node, gain)` and `_gain(node)`. A new gain moves across the next
+  block and is exact at its last frame (2.12.0's ramp). The first block starts at the gain set.
+- **`dhvani_mixer_graph_node(inputs)`** with `_set_gain(node, input, gain)` and `_gain(node, input)`: the sum of
+  what is connected, each input at a gain of its own that moves in the same way. Inputs are in the order they
+  were connected.
+- **`dhvani_pan_graph_node(panner)`.** `dhvani_pan_set_pan()` moves it, and each side's gain goes to its new value
+  across the next block, where the panner alone jumps.
+- **`dhvani_eq_graph_node`, `dhvani_geq_graph_node`, `dhvani_deesser_graph_node`, `dhvani_delay_graph_node`** and
+  **`dhvani_reverb_graph_node`,** each around a processor the caller keeps, whose settings apply at the next
+  cycle. The delay's node reports latency 0: its delay is an echo, not something to compensate for.
+- **`dhvani_meter_level_graph_node`** and **`dhvani_meter_peak_graph_node`** pass their input on and measure it.
+  The second stores each block's stereo peak in a `DhPeakMeter`.
+
+### Fixed
+
+- **`dhvani_ops_crossfade()` on headers that lie.** Two buffers whose headers claimed the same frames, more than
+  their samples hold, gave a buffer that claimed them too. It now fades over the frames both hold, and
+  refuses channels under 0 or past `DH_MAX_CHANNELS`. Sound buffers give the bits they gave. The longer
+  fuzz run found it; 2.12.0 and earlier have it.
+
+### Performance
+
+- **A copy is packed:** `dhvani_buffer_copy_into()` takes 2.7 k instructions for 512 stereo frames, where it took
+  21.8 k. Every node copies its input the same way, which takes 0.9 % off the older nodes' benchmark row. One bit
+  pattern does not survive it: a signalling NaN comes out quiet.
+
+### Docs
+
+- ADR 024 is new; ADRs 019 and 023 point to it. The getting-started guide has a source on a graph's mixer,
+  and the live-path guides say what may be called in a render loop.
+
+### Tests
+
+**84 suites, 7,813 assertions, all green headless** (2.12.0: 84 / 7,616), +197: `graph_nodes` 104 → 287,
+`ops` 27 → 38, `bundle` +2, `simd` +1.
+
+- **aethersafta's graph with three sources,** 30 nodes, gives the bits of the same calls made directly for 60
+  cycles while its gains and pans move.
+- **The fuzz harness has a desk part:** random graphs of one to four sources, with pushes, settings and
+  bypasses at any moment, against a model that works out each queue, gain and pan a sample at a time.
+  It ran 200 rounds from each of six seeds.
+- **147 mutants of the new and changed lines: 146 caught, 1 equivalent** (a limit the allocator has too).
+  The first run left 11 more; each got a test, or was a check made twice and is gone.
+
+### Benchmarks
+
+110 of the 112 rows are within 0.02 % of 2.12.0, in instructions. The other two are the copies above. Four are
+new:
+
+| row (stereo, 512 frames) | instructions | cycles, best |
+|---|---:|---:|
+| `desk 39 nodes st 512` (four sources, every effect) | 8.60 M | 2.85 M |
+| `desk direct st 512` (the same calls, no graph) | 7.69 M | 2.58 M |
+| `mixer nodes 4 st 512` (inputs, gains, mixer) | 220 k | 59 k |
+| `mixer moving 4 st 512` (all eight gains moving) | 725 k | 169 k |
+
 ## [2.12.0] — mixing into a buffer you own, gains that ramp, and a delay's live settings
 
 The first release of the 2.12.x line, the mixer building blocks. aethersafta mixes with

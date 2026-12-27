@@ -53,6 +53,25 @@ var gp = dhvani_graph_compile(g);
 assert_eq(dhvani_plan_total_latency(gp), 511, "denoiser -> compressor nodes: latency 511 (2.8.2)");
 dhvani_denoiser_set_bypass(gn_dn, 1);
 assert_eq(dhvani_plan_is_stale(gp), 1, "the denoiser's bypass makes the plan stale (2.8.2)");
+var dsk = dhvani_graph_new();
+var dsk_in = dhvani_input_graph_node(2, 48000, 128);
+var dsk_mix = dhvani_mixer_graph_node(1);
+var dsk_m = dhvani_meter_peak_new();
+dhvani_graph_add_node(dsk, 1, dsk_in);
+dhvani_graph_add_node(dsk, 2, dhvani_geq_graph_node(dhvani_geq_new(48000, 2)));
+dhvani_graph_add_node(dsk, 3, dhvani_gain_graph_node(0.5));
+dhvani_graph_add_node(dsk, 4, dhvani_pan_graph_node(dhvani_pan_new(1.0)));
+dhvani_graph_add_node(dsk, 5, dsk_mix);
+dhvani_graph_add_node(dsk, 6, dhvani_meter_peak_graph_node(dsk_m));
+var dsk_i = 1;
+while (dsk_i < 6) { dhvani_graph_connect(dsk, dsk_i, dsk_i + 1); dsk_i = dsk_i + 1; }
+var dsk_p = dhvani_graph_proc_new(2, 48000, 64);
+dhvani_swap_handle_swap(dhvani_graph_proc_swap_handle(dsk_p), dhvani_graph_compile(dsk));
+var dsk_b = dhvani_buffer_silence(2, 64, 48000);
+vec_set(dhvani_buffer_samples(dsk_b), 41, 0.5);
+assert_eq(dhvani_input_graph_node_push(dsk_in, dsk_b), 64, "audio pushed into a graph (2.12.1)");
+dhvani_graph_proc_process(dsk_p);
+assert_eq(dhvani_meter_peak_right(dsk_m), 0.25, "through a graphic EQ, gain, pan and mixer to a meter (2.12.1)");
 
 # ---- midi (L0) ----
 test_group("bundle_midi");

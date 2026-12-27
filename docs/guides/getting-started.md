@@ -70,5 +70,34 @@ while (i < vec_len(last)) { vec_set(last, i, vec_get(next, i)); i = i + 1; }
 One send onto a bus is `dhvani_buffer_add_into(bus, track, level)`, after `dhvani_buffer_clear(bus)` at the
 start of the block.
 
+Or let a graph do it (2.12.1). Each source is a chain of nodes into a mixer, and a gain or a pan that is set
+moves across the next block:
+
+```cyr
+# before the loop: one source through a gain, a reverb and a pan into a mixer
+var g = dhvani_graph_new();
+var mic = dhvani_input_graph_node(2, 48000, 2048);   # holds up to 2,048 frames
+var fader = dhvani_gain_graph_node(0.8);
+var room = dhvani_reverb_new(dhvani_reverbparams_default(), 48000);
+var pan = dhvani_pan_new(0.0);
+dhvani_graph_add_node(g, 1, mic);
+dhvani_graph_add_node(g, 2, fader);
+dhvani_graph_add_node(g, 3, dhvani_reverb_graph_node(room));
+dhvani_graph_add_node(g, 4, dhvani_pan_graph_node(pan));
+dhvani_graph_add_node(g, 5, dhvani_mixer_graph_node(1));
+dhvani_graph_connect(g, 1, 2);
+dhvani_graph_connect(g, 2, 3);
+dhvani_graph_connect(g, 3, 4);
+dhvani_graph_connect(g, 4, 5);
+var proc = dhvani_graph_proc_new(2, 48000, 512);
+dhvani_swap_handle_swap(dhvani_graph_proc_swap_handle(proc), dhvani_graph_compile(g));
+
+# every block: `captured` can be of any length
+dhvani_input_graph_node_push(mic, captured);
+dhvani_gain_graph_node_set_gain(fader, 0.5);
+dhvani_pan_set_pan(pan, 0.3);
+var out = dhvani_graph_proc_process(proc);    # the processor's own buffer, good until the next call
+```
+
 When a non-trivial design choice deserves an ADR, add it to [`docs/decisions/`](../decisions/);
 [`../adr/template.md`](../adr/template.md) lists the sections.

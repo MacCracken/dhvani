@@ -5,6 +5,19 @@
 
 ## Version
 
+**2.12.1** — **A mixing desk out of graph nodes** (ADR 024, new), the second release of the 2.12.x mixer line. No
+signature, dependency or toolchain changes.
+- **Nodes for a mixer's parts:** input (a queue that takes blocks of any length), gain, pan, both EQs, de-esser,
+  delay, reverb, mixer, level meter and peak meter. 0 bytes a cycle.
+- **Gains and pans glide:** one that is set moves across the next block, and nothing is rebuilt.
+- **For** aethersafta, whose graph these nodes make up. It is not ported yet, so it has not used them.
+- **An old fault fixed:** `crossfade` of two buffers whose headers lied alike gave a header that lied too. The
+  fuzzer found it, and 2.12.0 has it.
+- +197 assertions. 147 mutants: 146 caught, 1 equivalent. The fuzz harness checks random desks against a model.
+- **Speed:** 110 of 112 rows within 0.02 % of 2.12.0; `copy_into` takes an eighth of the instructions. A desk of
+  four sources and 39 nodes takes 12 % more than the calls it stands for.
+- **Checked on x86_64 only.**
+
 **2.12.0** — **Mixing into the caller's buffer, ramped gains, and a delay's live settings** (ADR 023, new;
 ADR 005 amended), the first release of the 2.12.x mixer line. No existing function, output,
 dependency or toolchain changes.
@@ -796,6 +809,8 @@ Direct (declared in `cyrius.cyml`):
   - **Checked for 2.12.0** (2026-12-26): a copy of jalwa's sources of that day with this bundle and no change
     passes the same four suites (53, 46, 30, 15). Nothing it calls changed, and it uses none of the new
     calls.
+  - **Checked for 2.12.1** (2026-12-26): a copy of jalwa 1.6.0 with this bundle and no change passes the same
+    four suites (53, 46, 30, 15). Nothing it calls changed.
   - **Before changing that surface**, grep jalwa for the symbol.
 - **shruti** (dhvani 0.21.3), **aethersafta** (1.x) and **kiran** (1.1, optional) are still Rust.
   Every call they make is mapped to the bundle in
@@ -977,7 +992,7 @@ error across 8 dhvani DSP modules. Fixed upstream (abaco 2.3.2), re-vendored;
 
 **Bundle:** `[lib].modules` = 73 modules in L0→L4 order: the 54 ports of 2.0.0, g2p, playback,
 and the 17 modules added since (the multiband compressor of 2.3.4 to the ambisonics of 2.11.1).
-`cyrius distlib` → `dist/dhvani.cyr` (30.7k lines at 2.12.0). It **externalizes abaco and the
+`cyrius distlib` → `dist/dhvani.cyr` (31.2k lines at 2.12.1). It **externalizes abaco and the
 siblings** — dhvani ships only its own auditable code; a consumer links the siblings for the
 features it uses (unused refs DCE-prune). A core consumer links it with abaco alone (checked by
 hand at 2.11.4). `tests/bundle.tcyr` calls only the core, and `tests/bundle_synth.tcyr` the
@@ -1016,7 +1031,7 @@ done, and the review and gap analysis scheduled on 2026-12-04 has reported.
 The review's repairs are done with 2.11.7 ([`review-2.11.4.md`](review-2.11.4.md), Part 3).
 
 **The 2.12.x line is open:** the mixer building blocks, which the gap analysis puts first. 2.12.0
-shipped the mixing calls and the delay's setters. Next is 2.12.1, the graph-node forms; then the gate,
+shipped the mixing calls and the delay's setters, 2.12.1 the graph nodes. Next is 2.12.2, the gate; then
 the applied latency compensation, and the closing sweep.
 
 Waiting on something outside dhvani (2.x.x), each rechecked on 2026-12-26:

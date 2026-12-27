@@ -29,7 +29,7 @@ dhvani is the **audio processing core** — it owns the audio math so nobody els
 | **Acoustics** | Room IR generation, convolution/FDN reverb, ambisonics decode, room presets (via [goonj](https://github.com/MacCracken/goonj)) |
 | **MIDI** | MIDI 1.0/2.0, voice management, clip operations, routing, translation |
 | **Transport clock** | Sample-accurate position, tempo/beats, PTS timestamps for A/V sync |
-| **Audio graph** | RT-safe graph with topological execution, per-path latency compensation delays (reported for the host to apply), double-buffered plan swap; nodes report latency live and a plan says when it is stale; node forms of the compressor, limiter, saturator, convolution, denoiser, oversampler, pitch shift and multiband compressor |
+| **Audio graph** | RT-safe graph with topological execution, per-path latency compensation delays (reported for the host to apply), double-buffered plan swap; nodes report latency live and a plan says when it is stale; node forms of the compressor, limiter, saturator, convolution, denoiser, oversampler, pitch shift and multiband compressor, and of a mixing desk: input queue, gain, pan, EQs, de-esser, delay, reverb, mixer and meters, whose gains and pans move without a click |
 | **Metering** | Peak/RMS/LUFS metering, peak hold with decay |
 | **Device I/O** | ALSA PCM via [vani](https://github.com/MacCracken/vani) (raw `/dev/snd` ioctls, no FFI) — blocking play/record, lock-free RT ring player/recorder, DoP to a DSD DAC; device enumeration via [yukti](https://github.com/MacCracken/yukti), in `src/device.cyr` beside the bundle |
 
@@ -118,7 +118,7 @@ src/                (flat bundle — one namespace, dhvani_* prefix)
 ├── analysis.cyr …   FFT, STFT, R128 loudness, dynamics, chromagram, onset/beat/key detection
 ├── midi.cyr …       MIDI 1.0/2.0, voice management, routing, translation
 ├── graph.cyr        RT-safe audio graph, topological execution, latency compensation
-├── graph_nodes.cyr  Graph-node forms of the streaming processors (2.8.2)
+├── graph_nodes.cyr  Graph-node forms of the processors, and a mixer's input, gain and mixer nodes
 ├── meter.cyr        Peak/RMS/LUFS metering, shared peak levels
 ├── playback.cyr     AudioBuffer ↔ vani PCM (S16/S24/S32) play/record + RT ring player/recorder
 ├── device.cyr       ALSA device enumeration (via yukti) + default-open (via vani); not in the bundle

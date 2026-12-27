@@ -132,6 +132,35 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.12.1 — a mixing desk of graph nodes (four new rows, and an A/B in instructions)
+
+2.12.0 against 2.12.1 on cyrius 6.7.24, measured as in the 2.11.5 section below. 110 of the 112 rows are within
+0.02 %. The other two copy with the packed scale now:
+
+| row | 2.12.0 | 2.12.1 | |
+|-----|------:|------:|------:|
+| `copy into st 512` | 21.8 k | 2.7 k | −87 % |
+| `graph 4 nodes st 512` | 8.13 M | 8.05 M | −0.9 % |
+
+The new rows, in `tests/bench_dsp.bcyr`:
+
+| row (stereo, 512 frames) | instructions | cycles, best |
+|---|---:|---:|
+| `desk 39 nodes st 512` | 8.60 M | 2.85 M |
+| `desk direct st 512` | 7.69 M | 2.58 M |
+| `mixer nodes 4 st 512` | 220 k | 59 k |
+| `mixer moving 4 st 512` | 725 k | 169 k |
+
+- **The desk** is aethersafta's graph: four sources, each pushed into an input node and through gain, a
+  three-band EQ, compressor, de-esser, delay, reverb, pan and a peak meter, then the mixer, a limiter and a level
+  meter. 2.85 M cycles is about 8 % of a 512-frame block at 48 kHz on a 3.2 GHz core.
+- **The graph costs 12 % over the calls themselves.** That holds a copy and a cleared block for each node,
+  the input nodes' queues, and four peak meters that the direct row does not have.
+- **The mixer rows** are input, gain and mixer nodes alone. Eight moving gains cost 3.3 times the same at
+  rest, and only in the blocks where they move.
+- **The packed copy** is the scale by 1.0. On 512 stereo frames the loop took 3,614 cycles, the stdlib's `memcpy`
+  5,219, and this 988.
+
 ## 2.12.0 — mixing into the caller's buffer (six new rows, and an A/B in instructions)
 
 2.11.7 against 2.12.0 on cyrius 6.7.24, measured as in the 2.11.5 section below. All 106 rows are within

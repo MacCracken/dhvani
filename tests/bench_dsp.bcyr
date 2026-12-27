@@ -144,6 +144,18 @@ var _gl = 0;
 var _go = 0;
 var _gs = 0;
 var _gd = 0;
+var _dkp = 0;       # a desk of graph nodes: four sources, each with 8 nodes to the mixer (2.12.1)
+var _dki = 0;       # its input nodes
+var _dkt = 0;       # the direct row's processors, 6 a source
+var _dkl = 0;       # and its limiter, level meter, bus and source block
+var _dkm = 0;
+var _dkb = 0;
+var _dkw = 0;
+var _dks = 0;       # a 48 kHz source block
+var _fdp = 0;       # four sources, a gain node each, and a mixer
+var _fdi = 0;
+var _fdg = 0;
+var _fdx = 0;
 var _mxl = 0;       # four stereo sources of 512 frames (2.12.0)
 var _mxg = 0;       # a gain for each
 var _mxh = 0;       # and the gain each ramps to
@@ -426,6 +438,51 @@ fn b_mxin() { return dhvani_buffer_mix_into(_mxd, _mxl, _mxg); }
 fn b_mxrm() { return dhvani_buffer_mix_into_ramp(_mxd, _mxl, _mxg, _mxh); }
 fn b_grmp() { return dhvani_buffer_apply_gain_ramp(_mxd, 1.0, 0.9999999); }
 fn b_mxnw() { return dhvani_buffer_mix(_mxl); }
+# row: a mixing desk's cycle, 512 stereo (2.12.1): four sources pushed, each through gain, EQ,
+# compressor, de-esser, delay, reverb, pan and peak meter nodes, then the mixer, a limiter and a
+# level meter: 39 nodes
+fn b_desk() {
+    var i = 0;
+    while (i < 4) { dhvani_input_graph_node_push(vec_get(_dki, i), _dks); i = i + 1; }
+    return dhvani_graph_proc_process(_dkp);
+}
+# row: the same work without the graph
+fn b_dskd() {
+    dhvani_buffer_clear(_dkb);
+    var i = 0;
+    while (i < 4) {
+        dhvani_buffer_copy_into(_dkw, _dks);
+        dhvani_buffer_apply_gain(_dkw, 0.5);
+        dhvani_eq_process(vec_get(_dkt, i * 6), _dkw);
+        dhvani_comp_process(vec_get(_dkt, i * 6 + 1), _dkw);
+        dhvani_deesser_process(vec_get(_dkt, i * 6 + 2), _dkw);
+        dhvani_delay_process(vec_get(_dkt, i * 6 + 3), _dkw);
+        dhvani_reverb_process(vec_get(_dkt, i * 6 + 4), _dkw);
+        dhvani_pan_process(vec_get(_dkt, i * 6 + 5), _dkw);
+        dhvani_buffer_add_into(_dkb, _dkw, 0.8);
+        i = i + 1;
+    }
+    dhvani_lim_process(_dkl, _dkb);
+    return dhvani_meter_level_process(_dkm, _dkb);
+}
+# rows: four sources pushed, a gain node each, and the mixer (2.12.1): the gains at rest, and all
+# eight moving in every block
+fn b_fade() {
+    var i = 0;
+    while (i < 4) { dhvani_input_graph_node_push(vec_get(_fdi, i), _dks); i = i + 1; }
+    return dhvani_graph_proc_process(_fdp);
+}
+var _fdn = 0;
+fn b_fadm() {
+    _fdn = 1 - _fdn;
+    var i = 0;
+    while (i < 4) {
+        dhvani_gain_graph_node_set_gain(vec_get(_fdg, i), f64_div(f64_from(1 + _fdn + i), 10.0));
+        dhvani_mixer_graph_node_set_gain(_fdx, i, f64_div(f64_from(2 + _fdn + i), 10.0));
+        i = i + 1;
+    }
+    return b_fade();
+}
 # row: one graph cycle, source and four processor nodes, 512 stereo (2.8.2)
 fn b_gr4() { return dhvani_graph_proc_process(_gproc); }
 # row: the same work without the graph: the source's copy, then the four processors
@@ -686,6 +743,75 @@ fn main() {
     _go = dhvani_oversampler_new_min_phase(2, 2, 512, DH_RESAMPLE_GOOD);
     _gs = dhvani_saturator_new(4.0);
     _gd = dhvani_denoiser_new(2, 48000, 1024);
+    _dks = _gsrc;
+    _dkb = dhvani_buffer_silence(2, 512, 48000);
+    _dkw = dhvani_buffer_silence(2, 512, 48000);
+    _dki = vec_new();
+    _dkt = vec_new();
+    _fdi = vec_new();
+    _fdg = vec_new();
+    _fdx = dhvani_mixer_graph_node(4);
+    var dkx = dhvani_mixer_graph_node(4);
+    var dkg = dhvani_graph_new();
+    var fdg = dhvani_graph_new();
+    dhvani_graph_add_node(fdg, 100, _fdx);
+    dhvani_graph_add_node(dkg, 100, dkx);
+    dhvani_graph_add_node(dkg, 101, dhvani_lim_graph_node(dhvani_lim_new(dhvani_limparams_default(), 48000)));
+    dhvani_graph_add_node(dkg, 102, dhvani_meter_level_graph_node(dhvani_meter_level_new(2, 48000)));
+    dhvani_graph_connect(dkg, 100, 101);
+    dhvani_graph_connect(dkg, 101, 102);
+    var dki = 0;
+    while (dki < 4) {
+        vec_push(_dki, dhvani_input_graph_node(2, 48000, 1024));
+        vec_push(_fdi, dhvani_input_graph_node(2, 48000, 1024));
+        vec_push(_fdg, dhvani_gain_graph_node(0.5));
+        dhvani_mixer_graph_node_set_gain(dkx, dki, 0.8);
+        dhvani_mixer_graph_node_set_gain(_fdx, dki, 0.8);
+        dhvani_graph_add_node(fdg, dki * 2, vec_get(_fdi, dki));
+        dhvani_graph_add_node(fdg, dki * 2 + 1, vec_get(_fdg, dki));
+        dhvani_graph_connect(fdg, dki * 2, dki * 2 + 1);
+        dhvani_graph_connect(fdg, dki * 2 + 1, 100);
+        var dkr = 0;
+        while (dkr < 2) {
+            # once for the graph, once for the direct row
+            var dke = dhvani_eq_new(bands, 48000, 2);
+            var dkc = dhvani_comp_new(dhvani_compparams_default(), 48000);
+            var dkd = dhvani_deesser_new(dhvani_deesserparams_default(), 48000, 2);
+            var dkl = dhvani_delay_new(5.0, 50.0, 0.3, 0.5, 48000, 2);
+            var dkv = dhvani_reverb_new(dhvani_reverbparams_default(), 48000);
+            var dkn = dhvani_pan_new(0.3);
+            if (dkr == 0) {
+                var dk0 = dki * 10;
+                dhvani_graph_add_node(dkg, dk0, vec_get(_dki, dki));
+                dhvani_graph_add_node(dkg, dk0 + 1, dhvani_gain_graph_node(0.5));
+                dhvani_graph_add_node(dkg, dk0 + 2, dhvani_eq_graph_node(dke));
+                dhvani_graph_add_node(dkg, dk0 + 3, dhvani_comp_graph_node(dkc));
+                dhvani_graph_add_node(dkg, dk0 + 4, dhvani_deesser_graph_node(dkd));
+                dhvani_graph_add_node(dkg, dk0 + 5, dhvani_delay_graph_node(dkl));
+                dhvani_graph_add_node(dkg, dk0 + 6, dhvani_reverb_graph_node(dkv));
+                dhvani_graph_add_node(dkg, dk0 + 7, dhvani_pan_graph_node(dkn));
+                dhvani_graph_add_node(dkg, dk0 + 8, dhvani_meter_peak_graph_node(dhvani_meter_peak_new()));
+                var dkk = 0;
+                while (dkk < 8) { dhvani_graph_connect(dkg, dk0 + dkk, dk0 + dkk + 1); dkk = dkk + 1; }
+                dhvani_graph_connect(dkg, dk0 + 8, 100);
+            } else {
+                vec_push(_dkt, dke);
+                vec_push(_dkt, dkc);
+                vec_push(_dkt, dkd);
+                vec_push(_dkt, dkl);
+                vec_push(_dkt, dkv);
+                vec_push(_dkt, dkn);
+            }
+            dkr = dkr + 1;
+        }
+        dki = dki + 1;
+    }
+    _dkl = dhvani_lim_new(dhvani_limparams_default(), 48000);
+    _dkm = dhvani_meter_level_new(2, 48000);
+    _dkp = dhvani_graph_proc_new(2, 48000, 512);
+    dhvani_swap_handle_swap(dhvani_graph_proc_swap_handle(_dkp), dhvani_graph_compile(dkg));
+    _fdp = dhvani_graph_proc_new(2, 48000, 512);
+    dhvani_swap_handle_swap(dhvani_graph_proc_swap_handle(_fdp), dhvani_graph_compile(fdg));
     _mxl = vec_new();
     _mxg = vec_new();
     _mxh = vec_new();
@@ -806,6 +932,10 @@ fn main() {
     bench_block("mix 4 ramp st 512    ", &b_mxrm, 5000);
     bench_block("gain ramp st 512     ", &b_grmp, 20000);
     bench_block("mix 4 new buf st 512 ", &b_mxnw, 5000);
+    bench_block("desk 39 nodes st 512 ", &b_desk, 500);
+    bench_block("desk direct st 512   ", &b_dskd, 500);
+    bench_block("mixer nodes 4 st 512 ", &b_fade, 5000);
+    bench_block("mixer moving 4 st 512", &b_fadm, 5000);
     return 0;
 }
 
