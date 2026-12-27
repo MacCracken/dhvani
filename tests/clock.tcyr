@@ -76,5 +76,24 @@ dhvani_clock_start(c9);
 dhvani_clock_advance(c9, 441);     # 10ms
 assert(near(dhvani_clock_position_ms(c9), 10.0, 0.1), "10ms after 441 frames");
 
+# ---- tempo_and_position_2_11_6 ----
+# with_tempo kept what set_tempo refuses, so samples_per_beat was 0 or NaN; the position
+# went below 0 on a negative advance, and past the top of the range.
+test_group("tempo_and_position_2_11_6");
+assert_eq(dhvani_clock_tempo_bpm(dhvani_clock_with_tempo(48000, DH_POS_INF)), 0, "with_tempo(+Inf): no tempo");
+assert_eq(dhvani_clock_tempo_bpm(dhvani_clock_with_tempo(48000, DH_NAN)), 0, "NaN: no tempo");
+assert_eq(dhvani_clock_tempo_bpm(dhvani_clock_with_tempo(48000, f64_neg(5.0))), 0, "-5: no tempo");
+assert_eq(dhvani_clock_tempo_bpm(dhvani_clock_with_tempo(48000, 120.0)), 120.0, "120 is kept");
+var tp = dhvani_clock_new(48000);
+dhvani_clock_start(tp);
+dhvani_clock_advance(tp, 0 - 100);
+assert_eq(dhvani_clock_position_samples(tp), 0, "advance(-100) from 0 stays at 0");
+dhvani_clock_advance(tp, 512);
+dhvani_clock_advance(tp, 0 - 100);
+assert_eq(dhvani_clock_position_samples(tp), 512, "and moves nothing later");
+dhvani_clock_seek_secs(tp, f64_pow(10.0, 300.0));
+dhvani_clock_advance(tp, 1);
+assert_eq(dhvani_clock_position_samples(tp), 0x7FFFFFFFFFFFFFFF, "a sum past the range stays at its top");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

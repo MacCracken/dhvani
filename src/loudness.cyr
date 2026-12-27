@@ -50,10 +50,6 @@ fn dhvani_r128_new(integrated_lufs, range_lu, short_term_lufs, momentary_lufs) {
     return self;
 }
 
-# Exponent field of 2^480. A sample at or past it, NaN and the infinities included, has no
-# loudness to measure: its square, summed over a block, would pass the f64 range.
-var DH_LOUDNESS_BAD_EXP = 0x5DF;
-
 # Read every sample of `v` that is not finite, or is 2^480 (3.1e144) or more, as 0. The
 # filters below run the whole file as one block, so one NaN would hold their state, and
 # every sample after it, at NaN (2.11.5, ADR 005).
@@ -61,7 +57,7 @@ fn dh_loudness_scrub(v) {
     var p = dh_vec_data(v);
     var end = p + vec_len(v) * 8;
     while (p < end) {
-        if (((load64(p) >> 52) & 0x7FF) >= DH_LOUDNESS_BAD_EXP) { store64(p, 0); }
+        if (((load64(p) >> 52) & 0x7FF) >= 0x5DF) { store64(p, 0); }   # DH_EXP_2_480
         p = p + 8;
     }
     return 0;

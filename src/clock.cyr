@@ -24,13 +24,14 @@ fn dhvani_clock_new(sample_rate) {
     return self;
 }
 
-# with_tempo(sample_rate, bpm) -- clock at 0 with tempo (bpm is f64).
+# with_tempo(sample_rate, bpm) -- clock at 0 with tempo (bpm is f64), which set_tempo
+# checks: 0, no tempo, for one that is not finite or not above 0 (2.11.6).
 #must_use
 fn dhvani_clock_with_tempo(sample_rate, bpm) {
     var self = alloc(sizeof(DhAudioClock));
     DhAudioClock_set_position_samples(self, 0);
     DhAudioClock_set_sample_rate(self, sample_rate);
-    DhAudioClock_set_tempo_bpm(self, bpm);
+    dhvani_clock_set_tempo(self, bpm);
     DhAudioClock_set_running(self, 0);
     return self;
 }
@@ -59,11 +60,16 @@ fn dhvani_clock_position_beats(self) {
     return f64_div(f64_mul(dhvani_clock_position_secs(self), tempo), 60.0);
 }
 
-# advance(frames) -- add frames to position, only when running.
+# advance(frames) -- add frames to position, only when running. The position is never
+# negative (it is Rust's u64): a negative count is ignored, and a sum past the i64 range
+# stays at its top (2.11.6).
 fn dhvani_clock_advance(self, frames) {
     if (DhAudioClock_running(self) == 1) {
-        DhAudioClock_set_position_samples(self,
-          DhAudioClock_position_samples(self) + frames);
+        if (frames > 0) {
+            var pos = DhAudioClock_position_samples(self) + frames;
+            if (pos < 0) { pos = 0x7FFFFFFFFFFFFFFF; }
+            DhAudioClock_set_position_samples(self, pos);
+        }
     }
     return 0;
 }

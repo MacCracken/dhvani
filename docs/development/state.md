@@ -5,6 +5,28 @@
 
 ## Version
 
+**2.11.6** — **The second repairs from the review of 2.11.4: values, state and live paths** (ADRs
+005, 010 and 019 amended). 31 findings of the [ledger](review-2.11.4.md). No public function,
+dependency or toolchain change.
+- **NaN parameters** are refused, or answered with 0, by the calls the 2.7.2 sweep missed. The
+  CHANGELOG lists them; a consumer that ignores what `pan_new`, `lfo_new` or `env_new` answers has
+  to look.
+- **One bad sample costs its own block at the most:** the FDN, `process_sample` on the biquad and
+  the SVF, the noise-shaped dither, the gain smoother, and finite samples too large to square in
+  the meter, the dynamics and the convolver. A click is not the denoiser's noise floor any more.
+- **No old audio:** a channel that leaves the stream and returns, a compressor at a ratio of 1, an
+  SVF whose design could not be used, and the pitch node at another stretch all start afresh.
+- **Moved numbers:** the level meter's peak hold is never under the peak, and the dynamic range
+  leaves silent channels out.
+- **Live paths:** `eq_set_params` with the same band count, and the level meter's `process`, allocate
+  nothing.
+- **Ordinary audio keeps its bits:** every changed module gave 2.11.5's output, hashed, on mono,
+  stereo and three-channel test signals, but for the peak hold.
+- +156 assertions, each new group failing on 2.11.5. 93 mutants, all caught.
+- **Speed:** 89 of 106 rows are within 0.5 %. The per-sample biquad and SVF calls take 13–14 % more
+  instructions.
+- **Not done:** the ledger's last part, proposed as 2.11.7.
+
 **2.11.5** — **The first repairs from the review of 2.11.4** (ADR 005 and ADR 013 amended;
 [`review-2.11.4.md`](review-2.11.4.md) is the ledger). No public function, dependency or toolchain
 change.
@@ -668,7 +690,7 @@ zero per-block allocation, as the free-less bump allocator requires.
 
 **As of 2.2.3 all of these are real `[deps.X]` entries** (`git`+`tag`; no committed `path` since 2.2.6),
 resolved by `cyrius deps` into `lib/` and hash-locked in `cyrius.lock` — 18
-declared, 88 locked, 100% tag-pinned (versions below as of 2.11.5, unchanged since 2.11.4). `cyrius
+declared, 88 locked, 100% tag-pinned (versions below as of 2.11.6, unchanged since 2.11.4). `cyrius
 build` compiles every one into each unit, in the order `cyrius.cyml` declares them; the `include`
 lines repeat that order for a unit built without the prepend.
 Bump a version via its `tag`, never by hand-copying into `lib/`.
@@ -725,6 +747,9 @@ Direct (declared in `cyrius.cyml`):
   - **Checked for 2.11.5** (2026-12-26): a copy of jalwa 1.5.2 with this bundle and no source
     change passes its `dsp` (42), `engine` (46) and `engine_playback` (30) suites. Nothing it calls
     changed.
+  - **Checked for 2.11.6** (2026-12-26): the same copy passes the same suites (42, 46, 30) with this
+    bundle and no source change. Of what changed it calls `suggest_gain`, which no longer answers NaN,
+    and the gain smoother.
   - **Before changing that surface**, grep jalwa for the symbol.
 - **shruti** (dhvani 0.21.3), **aethersafta** (1.x) and **kiran** (1.1, optional) are still Rust.
   Every call they make is mapped to the bundle in
@@ -751,6 +776,14 @@ externalized from the dist like the Wave F siblings; stdlib gained only `hashmap
 (the dictionary `map_*`) — not `mmap`/`bayan` (unreachable, DCE-prune). Parity `tests/g2p.tcyr` (14 one-for-one) +
 `tests/bundle_g2p.tcyr`. **Full CI suite: 1692 assertions across 64 top-level
 suites, all green on 6.4.12** (+ `tests/hw/device.tcyr`, HW-gated, excluded from CI).
+**As of 2.11.6: 84 suites green on 6.7.24**: 7,196 assertions headless (the CI shape).
+- New since 2.11.5, +156, in `*_2_11_6` groups: delay +14 (105), svf +11 (52), simd +9 (95), clock
+  +7 (21), biquad +7 (59), oscillator +7 (35), meter +7 (108), pan +6 (20), ops +6 (21), routing +6
+  (40), eq +6 (50), dsp +6 (39), dynamics +6 (47), acoustics +6 (62), graph_nodes +6 (104), analysis
+  +5 (36), dither +4 (13), graphic_eq +4 (46), compressor +4 (50), gain_smoother +4 (31), envelope
+  +4 (30), deesser +4 (42), convolution +4 (59), denoise +4 (69), reverb +2 (36), lfo +2 (29), stft
+  +2 (28), multiband +2 (208), fft +1 (55).
+
 **As of 2.11.5: 84 suites green on 6.7.24**: 7,040 assertions headless (the CI shape).
 - New since 2.11.4, +143, in `*_2_11_5` groups: loudness +22 (36), midi_sync +20 (379), fft +16
   (54), delay +15 (91), buffer +12 (52), playback +12 (164), noise_reduction +10 (22), convert +8
@@ -898,7 +931,7 @@ error across 8 dhvani DSP modules. Fixed upstream (abaco 2.3.2), re-vendored;
 
 **Bundle:** `[lib].modules` = 73 modules in L0→L4 order: the 54 ports of 2.0.0, g2p, playback,
 and the 17 modules added since (the multiband compressor of 2.3.4 to the ambisonics of 2.11.1).
-`cyrius distlib` → `dist/dhvani.cyr` (30.0k lines at 2.11.5). It **externalizes abaco and the
+`cyrius distlib` → `dist/dhvani.cyr` (30.3k lines at 2.11.6). It **externalizes abaco and the
 siblings** — dhvani ships only its own auditable code; a consumer links the siblings for the
 features it uses (unused refs DCE-prune). A core consumer links it with abaco alone (checked by
 hand at 2.11.4). `tests/bundle.tcyr` calls only the core, and `tests/bundle_synth.tcyr` the
@@ -925,8 +958,8 @@ Per-module parity ledger + conventions: [`port-audit.md`](port-audit.md).
 
 One `tests/<module>.tcyr` per ported module, each Rust `#[test]` ported one-for-one
 (serde round-trip + Display tests dropped), plus the integration / dsp-reference /
-proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **84 suites, 7,040
-assertions headless** (6,897 at 2.11.4, 6,853 at 2.11.3, 6,821 at 2.11.2, 6,699 at 2.11.1, 6,502 at 2.11.0, 6,342 at 2.10.3, 6,266 at 2.10.2, 6,198 at 2.10.1, 6,074 at 2.10.0, 6,031 at 2.9.5, 5,806 at 2.9.4, 5,531 at 2.9.3, 5,383 at 2.9.2, 5,307 at 2.9.1, 5,062 at 2.9.0, 4,839 at 2.8.3, 4,634 at 2.8.2, 4,523 at 2.8.1, 4,372 at 2.8.0, 4,306 at 2.7.2, 4,165 at 2.7.1, 4,153 at 2.7.0, 4,137 at 2.6.3, 4,005 at 2.6.2, 3,911 at 2.6.1, 3,809 at 2.6.0, 3,715 at 2.5.3, 3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
+proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **84 suites, 7,196
+assertions headless** (7,040 at 2.11.5, 6,897 at 2.11.4, 6,853 at 2.11.3, 6,821 at 2.11.2, 6,699 at 2.11.1, 6,502 at 2.11.0, 6,342 at 2.10.3, 6,266 at 2.10.2, 6,198 at 2.10.1, 6,074 at 2.10.0, 6,031 at 2.9.5, 5,806 at 2.9.4, 5,531 at 2.9.3, 5,383 at 2.9.2, 5,307 at 2.9.1, 5,062 at 2.9.0, 4,839 at 2.8.3, 4,634 at 2.8.2, 4,523 at 2.8.1, 4,372 at 2.8.0, 4,306 at 2.7.2, 4,165 at 2.7.1, 4,153 at 2.7.0, 4,137 at 2.6.3, 4,005 at 2.6.2, 3,911 at 2.6.1, 3,809 at 2.6.0, 3,715 at 2.5.3, 3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
 tests, dropped while only the scalar path existed, are ported since 2.3.2.
 
 ## Next
@@ -934,11 +967,9 @@ tests, dropped while only the scalar path existed, are ported since 2.3.2.
 The release lines are in [`roadmap.md`](roadmap.md). Every line from 2.4.x through 2.11.x is
 done, and the review and gap analysis scheduled on 2026-12-04 has reported.
 
-**Next: the rest of the review's repairs** ([`review-2.11.4.md`](review-2.11.4.md), Part 3), each
-proposed and waiting for the maintainer's word:
-1. **2.11.6:** the NaN parameters and bad samples 2.7.2 missed, old audio replayed, and two
-   allocations on live paths;
-2. **2.11.7:** sizes and channel counts, the MIDI findings, tests and docs, then the close-out.
+**Next: the last part of the review's repairs** ([`review-2.11.4.md`](review-2.11.4.md), Part 3),
+proposed as **2.11.7** and waiting for the maintainer's word: sizes and channel counts, the MIDI
+findings, tests and docs, then the close-out.
 
 After them the gap analysis puts mixer building blocks first (proposed as 2.12.x): what
 aethersafta's and shruti's ports would otherwise write themselves, or leak memory without.

@@ -152,5 +152,15 @@ assert_eq(dhvani_buffer_frames(dhvani_routing_apply(ac_m, ac_b)), 4000, "with ro
 assert_eq(dhvani_buffer_frames(dhvani_routing_apply(ac_m, dhvani_buffer_silence(1, 0, 48000))), 0,
   "an empty buffer is still one");
 
+# ---- non_finite_gain_2_11_6 ----
+test_group("non_finite_gain_2_11_6");
+var ng = dhvani_routing_identity(2);
+assert_eq(dhvani_routing_set_gain(ng, 0, 0, DH_NAN), 0, "NaN refused");
+assert_eq(dhvani_routing_set_gain(ng, 0, 1, DH_POS_INF), 0, "+Inf refused");
+assert_eq(dhvani_routing_set_gain(ng, 1, 0, DH_NEG_INF), 0, "-Inf refused");
+assert(dhvani_routing_gain(ng, 0, 0) == 1.0 && dhvani_routing_gain(ng, 0, 1) == 0, "the crosspoints keep their gains");
+assert_eq(dhvani_routing_gain(ng, 1, 0), 0, "all three");
+assert_eq(dhvani_routing_set_gain(ng, 0, 1, f64_neg(0.5)), 1, "a finite one is taken");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

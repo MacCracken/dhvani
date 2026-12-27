@@ -146,6 +146,17 @@ fn dh_analysis_mono(buf, want) {
     return out;
 }
 
+# |re + i im| for the spectra: the square root of the sum of squares, or where that sum is
+# past the f64 range (a part of 1e154 or more), f64_hypot, which scales first. Finite
+# samples gave infinite bins there through 2.11.5. Below it the bits are the oracle's.
+#inline
+#must_use
+fn dh_spectrum_mag(re, im) {
+    var sq = f64_add(f64_mul(re, re), f64_mul(im, im));
+    if ((sq & 0x7FF0000000000000) == 0x7FF0000000000000) { return f64_hypot(re, im); }
+    return f64_sqrt(sq);
+}
+
 # spectrum_dft(buf, window_size) -- O(n^2) DFT magnitude spectrum of the first window_size
 # frames, or 0 on error. More than one channel is averaged to one first.
 #must_use
@@ -172,7 +183,7 @@ fn dhvani_analysis_spectrum_dft(buf, window_size) {
             im = f64_add(im, f64_mul(s, f64_sin(angle)));
             i = i + 1;
         }
-        vec_set(magnitudes, k, f64_div(f64_sqrt(f64_add(f64_mul(re, re), f64_mul(im, im))), f64_from(n)));
+        vec_set(magnitudes, k, f64_div(dh_spectrum_mag(re, im), f64_from(n)));
         k = k + 1;
     }
     dhvani_analysis_normalize(magnitudes, num_bins);
@@ -213,10 +224,14 @@ fn dhvani_analysis_is_silent(buf, threshold_db) {
     return 0;
 }
 
-# suggest_gain(buf, target_rms) -- linear gain clamped to [0.1, 10.0]; 1.0 for silence.
+# suggest_gain(buf, target_rms) -- linear gain clamped to [0.1, 10.0]; 1.0 for silence, and
+# where there is no gain to suggest: a target that is not finite, or a buffer whose RMS is
+# not (one NaN sample does that). A NaN came out through 2.11.5, past the clamp.
 #must_use
 fn dhvani_analysis_suggest_gain(buf, target_rms) {
     var rms = dhvani_buffer_rms(buf);
+    if (dhvani_is_finite(rms) == 0) { return 1.0; }
+    if (dhvani_is_finite(target_rms) == 0) { return 1.0; }
     if (f64_lt(rms, 0.000001) == 1) { return 1.0; }
     return f64_clamp(f64_div(target_rms, rms), 0.1, 10.0);
 }

@@ -17,11 +17,17 @@ fn dhvani_dsp_hard_limiter(buf, ceiling) {
     return 0;
 }
 
-# normalize(buf, target_peak) -- scale so the peak reaches target_peak.
+# normalize(buf, target_peak) -- scale so the peak reaches target_peak. The buffer is left
+# as it is when no finite gain does that: a peak of 0, one so small that the quotient
+# overflows (under about 1e-308), an infinite one, or a target that is not finite. Through
+# 2.11.5 the last three filled it with NaN, or silenced it (ADR 005).
 fn dhvani_dsp_normalize(buf, target_peak) {
     var peak = dhvani_buffer_peak(buf);
     if (f64_gt(peak, 0) == 1) {
-        dhvani_buffer_apply_gain(buf, f64_div(target_peak, peak));
+        if (dhvani_is_finite(peak) == 0) { return 0; }
+        var gain = f64_div(target_peak, peak);
+        if (dhvani_is_finite(gain) == 0) { return 0; }
+        dhvani_buffer_apply_gain(buf, gain);
     }
     return 0;
 }

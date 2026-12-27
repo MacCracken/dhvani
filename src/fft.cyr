@@ -409,7 +409,7 @@ fn dhvani_fft_spectrum(buf, window_size) {
     while (k < num_bins) {
         var re = load64(rd + k * 8);
         var im = load64(id + k * 8);
-        store64(md + k * 8, f64_div(f64_sqrt(f64_add(f64_mul(re, re), f64_mul(im, im))), f64_from(ws)));
+        store64(md + k * 8, f64_div(dh_spectrum_mag(re, im), f64_from(ws)));
         k = k + 1;
     }
     dhvani_analysis_normalize(magnitudes, num_bins);

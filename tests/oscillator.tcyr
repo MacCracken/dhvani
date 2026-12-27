@@ -250,5 +250,55 @@ while (onw < 4) {
 }
 assert_eq(onok, 1, "sine, saw, square, triangle: NaN / +Inf / -Inf, then as fresh");
 
+# ---- triangle_at_any_frequency_2_11_6 ----
+# The integrator's leak is 1 - dt: over 1 in size for a negative frequency or one past twice
+# the rate, so it ran to 1e308 and the output sat at -1 or 1.
+# samples at exactly -1 or 1 of the last n of 2n, after `pre` samples at `first`
+fn taf_stuck(first, pre, freq, n) {
+    var o = dhvani_osc_new(DH_WAVE_TRIANGLE, 48000);
+    var i = 0;
+    while (i < pre) { dhvani_osc_sample(o, first); i = i + 1; }
+    var s = 0;
+    i = 0;
+    while (i < 2 * n) {
+        var v = f64_abs(dhvani_osc_sample(o, freq));
+        if (i >= n) { if (f64_ge(v, 1.0) == 1) { s = s + 1; } }
+        i = i + 1;
+    }
+    return s;
+}
+test_group("triangle_at_any_frequency_2_11_6");
+assert_eq(taf_stuck(0, 0, 440.0, 4800), 0, "440 Hz: never at the clamp");
+assert_eq(taf_stuck(0, 0, f64_neg(440.0), 4800), 0, "-440 Hz: nor there");
+assert_eq(taf_stuck(f64_pow(10.0, 100.0), 1, 440.0, 4800), 0, "440 Hz after one sample at 1e100 Hz");
+assert_eq(taf_stuck(200000.0, 100, 440.0, 4800), 0, "440 Hz after 100 samples at 200 kHz");
+# past the rate it plays what it aliases to, and backwards it is the wave reversed
+var taf_a = dhvani_osc_new(DH_WAVE_TRIANGLE, 48000);
+var taf_b = dhvani_osc_new(DH_WAVE_TRIANGLE, 48000);
+var taf_c = dhvani_osc_new(DH_WAVE_TRIANGLE, 48000);
+var taf_i = 0;
+var taf_ea = 0;
+var taf_pk = 0;
+var taf_pn = 0;
+while (taf_i < 9600) {
+    var taf_x = dhvani_osc_sample(taf_a, 440.0);
+    var taf_y = dhvani_osc_sample(taf_b, 48440.0);
+    var taf_z = dhvani_osc_sample(taf_c, f64_neg(440.0));
+    taf_ea = f64_max(taf_ea, f64_abs(f64_sub(taf_x, taf_y)));
+    if (taf_i > 4800) { taf_pk = f64_max(taf_pk, f64_abs(taf_x)); taf_pn = f64_max(taf_pn, f64_abs(taf_z)); }
+    taf_i = taf_i + 1;
+}
+assert(f64_lt(taf_ea, 0.0000001), "the rate + 440 Hz plays the 440 Hz triangle");
+assert(f64_lt(f64_abs(f64_sub(taf_pk, taf_pn)), 0.01), "-440 Hz has 440 Hz's level");
+var taf_up = 1;
+taf_i = 0;
+while (taf_i < 4800) {
+    var taf_ph = dhvani_osc_phase(taf_c);
+    var taf_w = dhvani_osc_sample(taf_c, f64_neg(440.0));
+    if (f64_lt(f64_abs(f64_sub(taf_ph, 0.5)), 0.02) == 1) { if (f64_lt(taf_w, 0.8) == 1) { taf_up = 0; } }
+    taf_i = taf_i + 1;
+}
+assert_eq(taf_up, 1, "and its shape: the top is at phase 0.5, as going forwards");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

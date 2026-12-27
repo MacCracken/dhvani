@@ -57,8 +57,10 @@ fn rms_range(v, from, to) {
     while (j < to) { a = f64_add(a, f64_mul(vec_get(v, j), vec_get(v, j))); j = j + 1; }
     return f64_sqrt(f64_div(a, f64_from(to - from)));
 }
-# 10 log10(x)
+# 10 log10(x), for a ratio of powers
 fn db10(x) { return f64_mul(10.0, f64_div(f64_ln(x), f64_ln(10.0))); }
+# 20 log10(a / b), for two RMS levels
+fn db_rms(a, b) { return f64_mul(2.0, db10(f64_div(a, b))); }
 # a new mono suppressor at 48 kHz with window nw and reduction red dB
 fn mk(nw, red) {
     var d = dhvani_denoiser_new(1, 48000, nw);
@@ -400,7 +402,8 @@ var sp_w = 0;
 while (sp_w < 8) {
     var sp_from = sp_t0 + 4096 + sp_w * 12000;
     var sp_ra = rms_range(sp_oa, sp_from, sp_from + 12000);
-    var sp_d = f64_abs(db10(f64_div(sp_ra, rms_range(sp_ob, sp_from, sp_from + 12000))));
+    # db_rms since 2.11.6: this took 10 log10 of the RMS ratio, so its 0.5 was 1 dB
+    var sp_d = f64_abs(db_rms(sp_ra, rms_range(sp_ob, sp_from, sp_from + 12000)));
     if (f64_gt(sp_d, sp_worst) == 1) { sp_worst = sp_d; }
     sp_w = sp_w + 1;
 }
@@ -524,6 +527,41 @@ while (s83_k < 20) {
     s83_k = s83_k + 1;
 }
 assert_eq(alloc_used() - s83_used, 0, "20 bypass round trips: 0 bytes");
+
+# ---- clicks_are_not_the_floor_2_11_6 ----
+# 2.6.3 dealt with a sample that overflows a frame. One of 1e7 does not, and after the
+# minima from before it aged out it was the noise floor: every bin at the reduction for
+# seconds, 19.5 dB down.
+var cnf_src = dh_vec_zeros(sp_n);
+sp_i = 0;
+while (sp_i < sp_n) { vec_set(cnf_src, sp_i, vec_get(sp_b, sp_i)); sp_i = sp_i + 1; }
+# the worst window of the 2 s after `len` samples of +-x at sp_t0, dB from the clean stream
+fn cnf_worst(x, len, clean) {
+    var v = dh_vec_zeros(sp_n);
+    var i = 0;
+    while (i < sp_n) { vec_set(v, i, vec_get(cnf_src, i)); i = i + 1; }
+    i = 0;
+    while (i < len) { vec_set(v, sp_t0 + i, x); if ((i % 7) > 3) { vec_set(v, sp_t0 + i, f64_neg(x)); } i = i + 1; }
+    var o = run_blocks(dhvani_denoiser_new(1, 48000, 1024), v, 1, 512);
+    var worst = 0;
+    var w = 0;
+    while (w < 8) {
+        var from = sp_t0 + 5120 + w * 12000;
+        worst = f64_max(worst, f64_abs(db_rms(rms_range(o, from, from + 12000), rms_range(clean, from, from + 12000))));
+        w = w + 1;
+    }
+    return worst;
+}
+test_group("clicks_are_not_the_floor_2_11_6");
+assert_flt(cnf_worst(8388608.0, 1, sp_ob), 0.5, "one sample of 2^23: within 0.5 dB of the clean stream");
+assert_flt(cnf_worst(f64_pow(10.0, 14.0), 1, sp_ob), 0.5, "one of 1e14");
+assert_flt(cnf_worst(1000000.0, 1000, sp_ob), 0.5, "a window's length of 1e6");
+var cnf_z = noise_vec(96000, 1, 0.03);
+sp_i = 0;
+while (sp_i < 12000) { vec_set(cnf_z, sp_i, 0); sp_i = sp_i + 1; }
+var cnf_o = run_blocks(dhvani_denoiser_new(1, 48000, 1024), cnf_z, 1, 512);
+assert_flt(db_rms(rms_range(cnf_o, 84000, 96000), rms_range(cnf_z, 84000, 96000)), f64_neg(18.0),
+  "noise after digital silence is still learned: 1.5 s on, it is down by the reduction");
 
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

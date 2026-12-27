@@ -13,9 +13,11 @@ var DH_LFO_SAMPLE_AND_HOLD = 5;
 #derive(accessors)
 struct DhLfo { shape; rate; depth; phase; sample_rate; sh_value; rng_state; prev_phase; }
 
-# new(shape, rate, depth, sample_rate) -- depth clamped to [0,1]; RNG seeded.
+# new(shape, rate, depth, sample_rate) -- depth clamped to [0,1]; RNG seeded. 0 for a NaN
+# depth (2.11.6): the clamp passes it on, and every output is NaN.
 #must_use
 fn dhvani_lfo_new(shape, rate, depth, sample_rate) {
+    if (dh_is_nan(depth) == 1) { return 0; }
     var self = alloc(sizeof(DhLfo));
     DhLfo_set_shape(self, shape);
     DhLfo_set_rate(self, rate);

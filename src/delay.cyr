@@ -15,14 +15,17 @@
 #     and process clamps the read delay to the ring. The oracle does neither: its
 #     usize index underflows (a debug panic, a silent wrap in release), and here it
 #     was a vec_get abort.
+#   - A channel a block does not carry has its ring silenced (2.11.6, dh_delay_set_live):
+#     the oracle leaves the audio in it, and plays it when the channel comes back.
 #   - A NaN feedback or mix is refused (2.7.2): the constructors return 0 and
 #     ModulatedDelay::set_params returns an error and changes nothing. The oracle's
 #     clamp keeps a NaN, and a NaN mix makes every output NaN. ModulatedDelay::process
 #     reads the clamped feedback and mix (the oracle reads the raw params, so a feedback
 #     above 1 ran away), and a non-finite LFO increment (a NaN or infinite rate) is 0.
 
+# live = how many channels the last block ran.
 #derive(accessors)
-struct DhDelayLine { buffers; write_pos; delay_samples; max_delay_samples; feedback; mix; bypassed; }
+struct DhDelayLine { buffers; write_pos; delay_samples; max_delay_samples; feedback; mix; bypassed; live; }
 
 #derive(accessors)
 struct DhModulatedDelayParams { base_delay_ms; depth_ms; rate_hz; feedback; mix; }
@@ -76,7 +79,28 @@ fn dhvani_delay_new(delay_ms, max_delay_ms, feedback, mix, sample_rate, channels
     DhDelayLine_set_feedback(self, f64_clamp(feedback, 0, 0.99));
     DhDelayLine_set_mix(self, f64_clamp(mix, 0, 1.0));
     DhDelayLine_set_bypassed(self, 0);
+    DhDelayLine_set_live(self, 0);
     return self;
+}
+
+# fill a ring with zeros
+fn dh_delay_silence(ring) {
+    var p = dh_vec_data(ring);
+    var end = p + vec_len(ring) * 8;
+    while (p < end) { store64(p, 0); p = p + 8; }
+    return 0;
+}
+
+# This block has ch channels: silence the ring of those the last one ran and this one does
+# not carry, so they come back from silence, not with the audio buffered before they left
+# (2.11.6, ADR 005). Once, in the block they drop out of.
+fn dh_delay_set_live(self, ch) {
+    var buffers = DhDelayLine_buffers(self);
+    var n = dh_imin(ch, vec_len(buffers));
+    var c = n;
+    while (c < DhDelayLine_live(self)) { dh_delay_silence(vec_get(buffers, c)); c = c + 1; }
+    DhDelayLine_set_live(self, n);
+    return 0;
 }
 
 # The ring of `channel`, or 0 when there is none, or when its length is not the ring
@@ -140,6 +164,7 @@ fn dhvani_delay_process(self, buf) {
     if (ch < 1) { return 0; }
     frames = dh_imin(frames, vec_len(samples) / ch);
     if (frames < 1) { return 0; }
+    dh_delay_set_live(self, ch);
     var max = DhDelayLine_max_delay_samples(self);
     var delay = DhDelayLine_delay_samples(self);
     var fb = DhDelayLine_feedback(self);
@@ -208,13 +233,7 @@ fn dhvani_delay_reset(self) {
     var buffers = DhDelayLine_buffers(self);
     var nc = vec_len(buffers);
     var c = 0;
-    while (c < nc) {
-        var ring = vec_get(buffers, c);
-        var n = vec_len(ring);
-        var i = 0;
-        while (i < n) { vec_set(ring, i, 0); i = i + 1; }
-        c = c + 1;
-    }
+    while (c < nc) { dh_delay_silence(vec_get(buffers, c)); c = c + 1; }
     DhDelayLine_set_write_pos(self, 0);
     return 0;
 }
@@ -340,6 +359,7 @@ fn dhvani_moddelay_process(self, buf) {
     if (frames < 1) { return 0; }
     var p = DhModulatedDelay_params(self);
     var delay = DhModulatedDelay_delay(self);
+    dh_delay_set_live(delay, ch);
     var sr = DhModulatedDelay_sample_rate(self);
     var srf = f64_from(sr);
     var phase_inc = f64_div(DhModulatedDelayParams_rate_hz(p), srf);
@@ -396,7 +416,9 @@ fn dhvani_moddelay_process(self, buf) {
         }
         wp = wp + 1;
         if (wp == max) { wp = 0; }
-        lfo_phase = dh_fmod1(f64_add(lfo_phase, phase_inc));
+        lfo_phase = f64_add(lfo_phase, phase_inc);
+        # out of [0, 1) either way (one test of the sign and exponent bits, as in lfo.cyr)
+        if ((lfo_phase >> 52) >= 0x3FF) { lfo_phase = dh_wrap01(lfo_phase); }
         frame = frame + 1;
     }
     DhDelayLine_set_write_pos(delay, wp);
@@ -411,7 +433,8 @@ fn dhvani_moddelay_latency_frames(self) {
     var p = DhModulatedDelay_params(self);
     return dh_delay_ms_to_samples(DhModulatedDelayParams_base_delay_ms(p), DhModulatedDelay_sample_rate(self));
 }
-# lfo_phase() -- the sine LFO's phase in cycles, 0..1 (wrapped as Rust's `% 1.0`).
+# lfo_phase() -- the sine LFO's phase in cycles, 0..1 (a negative rate, which only new()
+# takes, runs it backwards within the range since 2.11.6).
 #inline
 #must_use
 fn dhvani_moddelay_lfo_phase(self) { return DhModulatedDelay_lfo_phase(self); }
@@ -436,11 +459,17 @@ fn dhvani_moddelay_is_bypassed(self) { if (DhModulatedDelay_bypassed(self) == 1)
 # set_params -- copy the params in (feedback/mix also clamped onto the delay line, as the
 # oracle does). When the new base + depth outgrow the ring it is grown, keeping its
 # history; that allocates, so do it off the RT path. A change that fits allocates nothing.
-# A NaN feedback or mix is refused: nothing changes and DHVANI_ERR_INVALID_PARAMETER is
-# returned (2.7.2).
+# What validate() rejects is refused, but for a feedback or mix out of range, which is
+# clamped as new() clamps it: a NaN anywhere (2.7.2 for feedback and mix), and a negative
+# base, depth or rate (2.11.6). Nothing changes then, and DHVANI_ERR_INVALID_PARAMETER is
+# returned. A base + depth past the largest ring there can be keeps the ring it has: the
+# growth was tried, and lost 304 bytes, on every call (2.11.6).
 fn dhvani_moddelay_set_params(self, params) {
     if (dh_is_nan(DhModulatedDelayParams_feedback(params)) == 1) { return DHVANI_ERR_INVALID_PARAMETER; }
     if (dh_is_nan(DhModulatedDelayParams_mix(params)) == 1) { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (f64_ge(DhModulatedDelayParams_base_delay_ms(params), 0) == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (f64_ge(DhModulatedDelayParams_depth_ms(params), 0) == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (f64_ge(DhModulatedDelayParams_rate_hz(params), 0) == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
     var delay = DhModulatedDelay_delay(self);
     DhDelayLine_set_feedback(delay, f64_clamp(DhModulatedDelayParams_feedback(params), 0, 0.99));
     DhDelayLine_set_mix(delay, f64_clamp(DhModulatedDelayParams_mix(params), 0, 1.0));
@@ -448,7 +477,7 @@ fn dhvani_moddelay_set_params(self, params) {
     var need = dh_delay_ms_to_samples(
       dh_max_ignore_nan(dh_moddelay_max_ms(own), DhModulatedDelayParams_base_delay_ms(own)),
       DhModulatedDelay_sample_rate(self));
-    dh_delay_grow(delay, need);
+    if (need <= VEC_CAP_MAX) { dh_delay_grow(delay, need); }
     return DHVANI_ERR_NONE;
 }
 # set_sample_rate(sample_rate) -- Hz; rebuilds the delay line (a fresh, silent

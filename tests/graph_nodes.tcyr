@@ -685,5 +685,32 @@ assert_eq(s3_same, 1, "set_bypass(0) while running: nothing restarted, the rever
 assert(DhGraphNode_rst_fp(dhvani_comp_graph_node_keyed(s3_ct)) == &dhvani_comp_reset,
   "keyed compressor node: its reset is the compressor's");
 
+# ---- pitch_node_returns_2_11_6 ----
+# At a stretch other than 1 the pitch node passes its input through; what its stretcher had
+# buffered then played when the stretch came back to 1.
+test_group("pitch_node_returns_2_11_6");
+var pnr_sig = dh_vec_zeros(8000);
+var pnr_i = 0;
+while (pnr_i < 2560) { vec_set(pnr_sig, pnr_i, f64_mul(0.8, f64_sin(f64_div(f64_from(pnr_i), 12.0)))); pnr_i = pnr_i + 1; }
+var pnr_st = dhvani_stretcher_new(1, SR, 1024, 64);
+dhvani_stretcher_set_pitch(pnr_st, 0.75);
+var pnr_node = dhvani_stretcher_graph_node(pnr_st);
+var pnr_p = s3_proc(pnr_node, pnr_sig, 64);
+pnr_i = 0;
+while (pnr_i < 40) { dhvani_graph_proc_process(pnr_p); pnr_i = pnr_i + 1; }
+dhvani_stretcher_set_stretch(pnr_st, 1.25);
+assert_eq(s3_silent(pnr_p, 5), 1, "stretch 1.25: the input, silent from here, passes through");
+assert_eq(dhvani_stretcher_frames_in(pnr_st), 0, "the stretcher is back at the stream start");
+dhvani_stretcher_set_stretch(pnr_st, 1.0);
+var pnr_u = alloc_used();
+assert_eq(s3_silent(pnr_p, 60), 1, "back at 1: silence in, silence out (2,239 old frames before)");
+assert_eq(alloc_used() - pnr_u, 0, "nothing allocated");
+var pnr_two = dh_vec_zeros(1);
+vec_set(pnr_two, 0, dhvani_buffer_silence(2, 64, SR));
+dhvani_stretcher_process(pnr_st, dhvani_buffer_silence(1, 64, SR));
+assert(dhvani_stretcher_frames_in(pnr_st) > 0, "(audio in the stretcher)");
+dh_gn_pitch_process(pnr_st, pnr_two, dhvani_buffer_silence(2, 64, SR));
+assert_eq(dhvani_stretcher_frames_in(pnr_st), 0, "a block of another channel count resets it too");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

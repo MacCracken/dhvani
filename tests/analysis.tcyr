@@ -130,5 +130,30 @@ var amn = dhvani_spectrum_bin_count(amsp);
 assert_eq(dh_is_nan(dhvani_spectrum_magnitude(amsp, amn)), 1, "magnitude(bin_count) -> NaN");
 assert_eq(dhvani_spectrum_magnitude(amsp, 1), vec_get(dhvani_spectrum_magnitudes(amsp), 1), "magnitude(1) reads");
 
+# ---- suggest_gain_answers_a_gain_2_11_6 ----
+test_group("suggest_gain_answers_a_gain_2_11_6");
+var sga = make_sine(440.0, 48000, 4800);
+assert_eq(dhvani_analysis_suggest_gain(sga, DH_NAN), 1.0, "a NaN target: 1");
+assert_eq(dhvani_analysis_suggest_gain(sga, DH_POS_INF), 1.0, "an infinite one: 1");
+assert(f64_lt(dhvani_analysis_suggest_gain(sga, 0.1), 1.0), "a real one: a gain");
+vec_set(dhvani_buffer_samples(sga), 7, DH_NAN);
+assert_eq(dhvani_analysis_suggest_gain(sga, 0.1), 1.0, "one NaN sample: 1 (it was NaN, and the buffer after it)");
+
+# ---- dft_of_large_samples_2_11_6 ----
+# Squares past 1e308 made the bins of finite samples infinite.
+test_group("dft_of_large_samples_2_11_6");
+var dls = make_sine(1000.0, 48000, 256);
+var dls_m = dhvani_spectrum_magnitudes(dhvani_analysis_spectrum_dft(dls, 256));
+dhvani_buffer_apply_gain(dls, f64_pow(10.0, 160.0));
+var dls_b = dhvani_spectrum_magnitudes(dhvani_analysis_spectrum_dft(dls, 256));
+var dls_e = 0;
+var dls_i = 0;
+while (dls_i < 128) {
+    if (dhvani_is_finite(vec_get(dls_b, dls_i)) == 0) { dls_e = 9.0; }
+    dls_e = f64_max(dls_e, f64_abs(f64_sub(vec_get(dls_m, dls_i), vec_get(dls_b, dls_i))));
+    dls_i = dls_i + 1;
+}
+assert(f64_lt(dls_e, 0.0000000001), "a tone at 1e160 has the tone's spectrum");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

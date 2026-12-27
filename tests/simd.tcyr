@@ -645,5 +645,53 @@ vec_set(nn_dst, 0, 7);
 dhvani_simd_f32_to_i16_scalar(nn_src, nn_dst);
 assert_eq(vec_get(nn_dst, 0), 0, "i16 scalar oracle: NaN is 0");
 
+# ---- biquad_stereo_state_2_11_6 ----
+# One NaN left the caller's state NaN, so every later block was. The scalar form ended the
+# process on a short vec, where the other answers an error.
+fn bss_coeffs() {
+    var c = vzeros(5);
+    vec_set(c, 0, 0.2); vec_set(c, 1, 0.3); vec_set(c, 2, 0.1); vec_set(c, 3, f64_neg(0.4)); vec_set(c, 4, 0.2);
+    return c;
+}
+# a NaN in channel `side` of block 1 through form `scalar`; the state it leaves
+fn bss_after(scalar, side, bad) {
+    var st = vzeros(4);
+    var b = vzeros(16);
+    var i = 0;
+    while (i < 16) { vec_set(b, i, 0.5); i = i + 1; }
+    vec_set(b, 8 + side, bad);
+    if (scalar == 1) { dhvani_simd_biquad_stereo_scalar(b, bss_coeffs(), st); }
+    else { dhvani_simd_biquad_stereo(b, bss_coeffs(), st); }
+    return st;
+}
+test_group("biquad_stereo_state_2_11_6");
+var bss_clean = bss_after(0, 0, 0.5);
+var bss_l = bss_after(0, 0, DH_NAN);
+var bss_r = bss_after(0, 1, DH_POS_INF);
+assert(vec_get(bss_l, 0) == 0 && vec_get(bss_l, 1) == 0, "NaN on the left: the left state is zeroed");
+assert(vec_get(bss_l, 2) == vec_get(bss_clean, 2) && vec_get(bss_l, 3) == vec_get(bss_clean, 3), "the right one is untouched");
+assert(vec_get(bss_r, 2) == 0 && vec_get(bss_r, 3) == 0, "+Inf on the right: the right state is zeroed");
+assert(vec_get(bss_r, 0) == vec_get(bss_clean, 0) && vec_get(bss_r, 1) == vec_get(bss_clean, 1), "the left one is untouched");
+assert(vec_bits_eq(bss_l, bss_after(1, 0, DH_NAN)) == 1 && vec_bits_eq(bss_r, bss_after(1, 1, DH_POS_INF)) == 1,
+  "the scalar form leaves the same state");
+# z2 alone: b2 overflows on the last frame, b0 and b1 do not
+var bss_c2 = vzeros(5);
+vec_set(bss_c2, 2, 2.0);
+var bss_s2 = vzeros(4);
+var bss_b2 = vzeros(2);
+vec_set(bss_b2, 0, DH_MAX_F64);
+dhvani_simd_biquad_stereo(bss_b2, bss_c2, bss_s2);
+assert(vec_get(bss_s2, 0) == 0 && vec_get(bss_s2, 1) == 0, "a state bad in z2 alone is zeroed too");
+var bss_c1 = vzeros(5);
+vec_set(bss_c1, 1, 2.0);
+vec_set(bss_c1, 2, 0.5);
+var bss_s1 = vzeros(4);
+var bss_b1 = vzeros(2);
+vec_set(bss_b1, 0, DH_MAX_F64);
+dhvani_simd_biquad_stereo(bss_b1, bss_c1, bss_s1);
+assert(vec_get(bss_s1, 0) == 0 && vec_get(bss_s1, 1) == 0, "and one bad in z1 alone");
+assert_eq(dhvani_simd_biquad_stereo_scalar(vzeros(4), vzeros(1), vzeros(4)), DHVANI_ERR_INVALID_PARAMETER, "scalar form: 1 coefficient refused");
+assert_eq(dhvani_simd_biquad_stereo_scalar(vzeros(4), vzeros(5), vzeros(3)), DHVANI_ERR_INVALID_PARAMETER, "3 state slots refused");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

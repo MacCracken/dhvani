@@ -330,7 +330,7 @@ What an engine consumer would expect in each area of the Goal and not find:
 ## Part 3: repairs
 
 Every item is its own change, with a test that fails on 2.11.4 and an ADR 005 row where it
-leaves rust-old. 2.11.6 and 2.11.7 are proposed, and each needs the maintainer's word first.
+leaves rust-old. 2.11.7 is proposed, and needs the maintainer's word first.
 
 ### 2.11.5: wrong output, memory, and what 2.7.2 broke
 
@@ -361,8 +361,19 @@ since `state.md` is refreshed with every release.
 
 ### 2.11.6: values, state and live paths
 
-The rest of the P-2s on parameters, bad samples, replayed audio and allocation, with their P-3
-siblings: H-1, A-5 to A-7, A-12, A-15, B-6 to B-18, B-24 to B-26, C-3, C-8 to C-12, E-1, E-5, E-10.
+**Shipped in 2.11.6** (CHANGELOG; ADRs 005, 010 and 019). The rest of the P-2s on parameters, bad
+samples, replayed audio and allocation, with their P-3 siblings: H-1, A-5 to A-7, A-12, A-15, B-6 to
+B-18, B-24 to B-26, C-3, C-8 to C-12, E-1, E-5, E-10. Where a repair is not the one proposed above:
+
+- **B-6:** `env_new` refuses all that `adsr_validate` does, not a NaN alone.
+- **B-10:** the limit on a bin's power is 100 times the smoothed, not 1e6. A click lands in two or
+  three frames, so 1e6 would let it raise the smoothed power by 100 dB.
+- **B-13:** the state is cleared when a channel leaves, not when it returns.
+- **B-14:** the triangle takes its step modulo one cycle, which bounds the integrator, so there is
+  no clamp. The saw and the square past the sample rate are still open (B-22).
+- **B-17:** the test is for a design with no damping, which a Q past about 1e16 has as well.
+- **C-10:** a spectrum whose transform itself overflows, from samples near 1e308, still has bins
+  that are not finite.
 
 ### 2.11.7: sizes, MIDI, tests and text
 

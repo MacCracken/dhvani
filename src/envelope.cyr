@@ -54,8 +54,11 @@ fn dhvani_adsr_validate(p) {
 }
 
 # ---- Envelope ----
+# new(params, sample_rate) -- an idle envelope on a copy of params, or 0 when validate()
+# rejects them, as set_params() does (2.11.6: a NaN sustain gave an envelope of NaNs).
 #must_use
 fn dhvani_env_new(params, sample_rate) {
+    if (dhvani_is_err(dhvani_adsr_validate(params)) == 1) { return 0; }
     var self = alloc(sizeof(DhEnvelope));
     DhEnvelope_set_params(self, dh_adsr_copy(alloc(sizeof(DhAdsrParams)), params));
     DhEnvelope_set_state(self, DH_ENV_IDLE);

@@ -117,7 +117,8 @@ assert_eq(dhvani_lfo_shape(lx), DH_LFO_SQUARE, "shape = square");
 test_group("validate_rejects_nan");
 var lvn = dhvani_lfo_new(DH_LFO_SINE, 0x7FF8000000000000, 0.5, 44100);
 assert_eq(dhvani_lfo_validate(lvn), DHVANI_ERR_INVALID_PARAMETER, "NaN rate rejected");
-var lvd = dhvani_lfo_new(DH_LFO_SINE, 1.0, 0x7FF8000000000000, 44100);
+var lvd = dhvani_lfo_new(DH_LFO_SINE, 1.0, 0.5, 44100);   # new() refuses a NaN depth (2.11.6)
+DhLfo_set_depth(lvd, 0x7FF8000000000000);
 assert_eq(dhvani_lfo_validate(lvd), DHVANI_ERR_INVALID_PARAMETER, "NaN depth rejected");
 var lv0 = dhvani_lfo_new(DH_LFO_SINE, 1.0, 0.5, 0);
 assert_eq(dhvani_lfo_validate(lv0), DHVANI_ERR_INVALID_SAMPLE_RATE, "0 Hz rejected");
@@ -163,6 +164,11 @@ assert_eq(dhvani_lfo_set_depth(lsd, DH_NAN), DHVANI_ERR_INVALID_PARAMETER, "NaN 
 assert_eq(dhvani_lfo_depth(lsd), 0.5, "depth kept");
 assert_eq(dhvani_lfo_set_depth(lsd, 3.0), DHVANI_ERR_NONE, "out of range still clamps");
 assert_eq(dhvani_lfo_depth(lsd), 1.0, "clamped to 1");
+
+# ---- nan_depth_2_11_6 ----
+test_group("nan_depth_2_11_6");
+assert_eq(dhvani_lfo_new(DH_LFO_SINE, 1.0, DH_NAN, 48000), 0, "new(NaN depth) -> 0, as set_depth refuses it");
+assert_eq(dhvani_lfo_depth(dhvani_lfo_new(DH_LFO_SINE, 1.0, DH_POS_INF, 48000)), 1.0, "+Inf clamps to 1");
 
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

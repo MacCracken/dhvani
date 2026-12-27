@@ -124,3 +124,33 @@ The node's output is the denoiser's, bit for bit.
   - the estimate kept;
   - 0 → 0 and 1 → 1 changing nothing;
   - 0 bytes.
+
+## Amended in 2.11.6 (the review of 2.11.4)
+
+- **A click is not the noise floor.** The 2.6.3 rule above begins at the 1e30 cap, so it missed
+  every spike under about 1e14. One sample of 8,388,608 (a 24-bit integer sample in a float
+  stream) had the stream 19.5 dB down for a second; one of 1e14, for the rest of it.
+  - The cause is the same: the smoothed power falls 0.7 dB a frame, and 96 frames later the
+    minima from before the spike are gone while the spike is still in it.
+  - The tracker now counts a bin's power for at most 100 times its smoothed power (or the
+    1e-30 floor, after silence), so the smoothed power rises 12 dB a frame at the most. A
+    spike lands in two or three frames: 36 dB, whatever its size, which is gone in about 50.
+    The limit is relative, so the gains stay scale-invariant.
+  - **Measured** on the 2.6.3 test's tone bursts, the worst 0.25 s window against the
+    spike-free stream:
+
+    | Spike | 2.11.5 | 2.11.6 |
+    |---|---:|---:|
+    | one sample, 1e4 | −0.24 dB | −0.17 dB |
+    | one sample, 1e6 to 1e14 | −19.5 dB | −0.17 dB |
+    | 256 samples, 1e6 to 1e10 | −19.5 dB | −0.16 dB |
+    | 2,048 samples or more, 1e6 to 1e10 | −19.5 dB | −19.4 dB |
+
+    A limit of 30 also held 2,048 samples, and 1000 let 256 through at −0.8 dB. A burst of
+    several windows is taken for a signal, as it should be.
+  - **Unchanged:** noise that is stationary, which never reaches the limit, keeps its estimate
+    bit for bit. A rise that lasts is followed long before the 96-frame search is up: a floor
+    60 dB higher is learned as fast as before.
+  - **The cost:** after digital silence the smoothed power starts from the 1e-30 floor, so the
+    noise that follows is learned about a quarter of a second later than it was.
+  - **Not covered:** a spike in the stream's first frame, whose power seeds the estimate.

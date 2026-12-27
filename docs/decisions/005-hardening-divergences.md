@@ -4,7 +4,7 @@
 **Accepted** (2026-11-18, dhvani 2.3.3). Extended with the MIDI 1.0 → 2.0 upscaling
 section, which shipped in 2.3.4, with the 2.6.3 section (the 2.6.x close-out sweep),
 with the 2.7.2 section (what the 2.7.1 docs pass found), with the 2.8.3 section (the 2.8.x
-close-out sweep), and with the 2.11.5 section (the review of 2.11.4).
+close-out sweep), and with the 2.11.5 and 2.11.6 sections (the review of 2.11.4).
 
 ## Context
 
@@ -399,6 +399,84 @@ the 2.11.4 sources.
   finite, or whose magnitude is at least 2^480, is read as 0. One NaN had held the K-weighting
   at NaN for the rest of the file, and the loudness was of what came before it. 2^480 is the
   IIR halfbands' rule (2.8.3) with room for the sum of a block's squares.
+
+### Added in 2.11.6 (the review of 2.11.4, values and state)
+
+The members of this ADR's rules that the earlier sweeps missed, each with its proof in
+[`review-2.11.4.md`](../development/review-2.11.4.md) and a regression test that fails on the
+2.11.5 sources. All but the last group are divergences: rust-old does what 2.11.5 did, at f32's
+limits where a limit is involved.
+
+**NaN parameters** (the 2.7.2 rule):
+
+- **Refused, with nothing changed:** `pan_set_pan`; `routing_set_gain`, for any gain that is not
+  finite; the graphic EQ's own `set_band`, which had returned 0 and restarted every band; the
+  modulated delay's `set_params` for what its `validate` rejects, except a feedback or mix out
+  of range, which it clamps as `new()` does.
+- **Constructors that answer 0:** `pan_new` for a NaN position, `lfo_new` for a NaN depth, and
+  `env_new` for parameters `adsr_validate` rejects, as `env_set_params` refuses them.
+- **`deesserparams_validate` requires a finite threshold and Q.** A NaN threshold left the
+  de-esser silently off.
+- **A gain that is not finite is never applied.** `normalize_to_lufs` answers NaN, its error, and
+  `dsp_normalize` does nothing, where there is no finite gain to the target; `suggest_gain`
+  answers 1. The buffer keeps its samples.
+- **`process_fdn` refuses a NaN mix,** as `convolve_multiband` does since 2.11.5.
+- **`clock_with_tempo` checks its tempo as `set_tempo` does.** The clock's position is a `u64` in
+  the oracle, so it is never negative here: `advance` ignores a negative count and stops at the
+  top of the range.
+
+**Designs that cannot be played.** A biquad or SVF design with no damping left is a pass-through
+too. A Q of +Inf or past about 1e16 puts the poles on the unit circle, and 0.1 at the centre
+reached 3,132 in 10 s. A peak or shelf gain of many hundreds of dB does the same; past about
+6,170 dB the SVF gave NaN out of silence. On the other side, the SVF no longer turns into a
+pass-through for a bad gain in a mode that does not use it.
+
+**One bad sample costs its own block at the most:**
+
+- `process_sample` on the biquad and the SVF, and `simd_biquad_stereo`, clear a state that went
+  non-finite, as the block forms do.
+- The FDN is fed 0 for a frame whose mono sum is not finite or is 2^512 or more. One NaN had
+  gone to every delay line and stayed.
+- The noise-shaped dither feeds back 0 for a sample with no finite error.
+- The gain smoother keeps `current` when a step gives a value that is not finite, whatever the
+  cause: two targets whose difference overflows, or a NaN coefficient (`from_params`,
+  `set_params` and the live handle do not check them).
+- **Finite samples too large to use** count as bad ones. The convolver reads a sample, in the
+  stream or the IR, of 2^512 or more as 0 (the IIR halfbands' rule, 2.8.3). The level meter and
+  `analyze_dynamics` skip one of 2^480 or more, whose square no sum can hold (the loudness
+  measurement's rule, 2.11.5).
+- `analyze_dynamics` reads a bad sample as silence, as the meter does. One NaN had made a loud
+  buffer's LUFS −inf.
+- The spectra (`fft_spectrum`, `spectrum_dft`, the STFT) take a bin's magnitude with `hypot`
+  where the sum of its squares overflows. Every other bin keeps the oracle's bits.
+
+**No old audio** (the 2.8.3 bypass rule, for state frozen by other means):
+
+- **A channel a block does not carry is reset,** in the biquad (and so the EQs, the de-esser's
+  detector and the K-weighting), the SVF, both delays and the reverb's right path. The oracle
+  leaves its state in place and plays it when the channel comes back: a stereo stream that went
+  mono for two seconds rang out on the right at up to 15 times full scale. An empty block, and
+  one with no channels, reset nothing.
+- **A compressor at a ratio of 1 is at rest:** the envelope and the gain reduction are reset,
+  per band in the multiband compressor. The oracle freezes them, so a ratio automated to 1 and
+  back ducked quiet audio by the old gain reduction.
+- **An SVF that becomes a pass-through forgets its integrators.**
+
+**Where the oracle is wrong:**
+
+- **The level meter's peak hold is never under the block's own peak.** The oracle decays the
+  hold whenever the peak does not exceed it and does not compare again, so a steady 0.5 read
+  0.5 and 0.387 by turns.
+- **The dynamic range leaves silent channels out,** and is 0 when every channel is silent. The
+  oracle takes the mean of their −inf dB, which gave +inf, or NaN.
+- **The triangle oscillator is stable at any frequency.** Its integrator leaks by 1 − dt, over 1
+  in size for a negative frequency or one past twice the sample rate, so it ran to 1e308. It
+  leaks by |dt| now, and past one cycle a sample by the part beyond whole cycles, so it plays
+  what the sine does there (2.7.2). For 0 ≤ dt ≤ 1 its bits are the oracle's.
+
+**Real-time contracts** (group 4; no output changes): `eq_set_params` rewrites its bands in
+place when their number is the same, where it allocated 3,816 bytes for 10 stereo bands; the
+level meter reserves its LUFS blocks in `new()`.
 
 ### Convolution streams with one block of latency (user decision, 2026-11-18)
 

@@ -136,5 +136,29 @@ while (cr_i < 192000) {
 var cr_g = dhvani_ops_normalize_to_lufs(cr_t, f64_neg(14.0));
 assert(f64_lt(f64_abs(f64_sub(cr_g, 16.0)), 0.1) == 1, "normalize_to_lufs(-14): 16 dB");
 
+# ---- normalize_bad_target_2_11_6 ----
+# A target with no finite gain: NaN back, and the buffer as it was. It was multiplied by the
+# NaN or Inf, and 7000 LUFS even answered a finite number, which means success.
+test_group("normalize_bad_target_2_11_6");
+fn nbt_refused(target) {
+    var b = sine_buf(24000, 440.0, 44100);
+    var was = dh_vec_copy(dhvani_buffer_samples(b));
+    var ret = dhvani_ops_normalize_to_lufs(b, target);
+    if (dhvani_is_finite(ret) == 1) { return 0; }
+    var i = 0;
+    while (i < vec_len(was)) {
+        if (vec_get(dhvani_buffer_samples(b), i) != vec_get(was, i)) { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+assert_eq(nbt_refused(DH_NAN), 1, "NaN");
+assert_eq(nbt_refused(DH_POS_INF), 1, "+Inf");
+assert_eq(nbt_refused(DH_NEG_INF), 1, "-Inf");
+assert_eq(nbt_refused(7000.0), 1, "7000 LUFS, whose gain is past the f64 range");
+assert_eq(nbt_refused(f64_neg(14.0)), 0, "-14 LUFS is applied");
+assert_eq(dhvani_is_finite(dhvani_ops_normalize_to_lufs(dhvani_buffer_silence(1, 24000, 44100), DH_NAN)), 0,
+  "a NaN target is refused for a silent buffer too");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

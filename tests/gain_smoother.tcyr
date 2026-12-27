@@ -102,5 +102,22 @@ assert_eq(dhvani_gs_current(gna), dhvani_gs_current(gnb), "current kept");
 assert_eq(dhvani_gs_reset(gna, 0.75), DHVANI_ERR_NONE, "reset(0.75) accepted");
 assert_eq(dhvani_gs_current(gna), 0.75, "current 0.75");
 
+# ---- current_stays_finite_2_11_6 ----
+# from_params, set_params and the live params handle check nothing, and two finite targets
+# far enough apart overflow: each left current NaN for good.
+test_group("current_stays_finite_2_11_6");
+var csf = dhvani_gs_from_params(dhvani_gsparams_new(DH_NAN, DH_NAN));
+assert_eq(dhvani_gs_smooth(csf, 0.5), 1.0, "NaN coefficients: current is kept");
+dhvani_gs_set_params(csf, dhvani_gsparams_new(0.5, 0.5));
+assert_eq(dhvani_gs_smooth(csf, 0.5), 0.75, "good ones work after them");
+DhGainSmootherParams_set_attack(dhvani_gs_params(csf), DH_NAN);
+assert_eq(dhvani_gs_smooth(csf, 0.25), 0.75, "through the live handle too");
+var csf2 = dhvani_gs_new(0.3, 0.05);
+var csf_big = f64_mul(DH_MAX_F64, 0.95);
+dhvani_gs_smooth(csf2, f64_neg(csf_big));
+dhvani_gs_smooth(csf2, f64_neg(csf_big));
+dhvani_gs_smooth(csf2, csf_big);
+assert_eq(dhvani_is_finite(dhvani_gs_current(csf2)), 1, "targets of -1.7e308, then 1.7e308: still finite");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

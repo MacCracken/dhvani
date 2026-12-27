@@ -14,7 +14,8 @@
 # set_band (the oracle moves them in), so a caller reusing or mutating its own
 # config handle afterwards cannot half-apply a change (`enabled` read live while
 # the coefficients stay stale). set_band rewrites the owned config and the band's
-# coefficients in place: zero bytes per call, so band automation does not leak.
+# coefficients in place, and so does set_params while the band count stays the same
+# (2.11.6): zero bytes per call, so automation does not leak.
 
 # ---- BandType (was enum) ----
 var DH_BAND_PEAKING   = 0;
@@ -306,9 +307,35 @@ fn dhvani_eq_band(self, index) {
     return 0;
 }
 
-# set_params(bands) -- replace all bands + rebuild all filters (fresh state, as the
-# oracle). bands is a vec of DhEqBandConfig handles (copied).
+# 1 iff bands holds one of the eq's own configs (from dhvani_eq_band) after the place it
+# has here: rewriting the bands in order would overwrite it before it is read.
+#must_use
+fn dh_eq_bands_reordered(self, bands) {
+    var configs = DhParametricEq_configs(self);
+    var n = dh_imin(vec_len(bands), vec_len(configs));
+    var i = 1;
+    while (i < n) {
+        var src = vec_get(bands, i);
+        var j = 0;
+        while (j < i) {
+            if (vec_get(configs, j) == src) { return 1; }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+# set_params(bands) -- replace all bands, every filter starting from fresh state, as the
+# oracle rebuilds them. bands is a vec of DhEqBandConfig handles (copied). With as many
+# bands as the eq has, it rewrites the owned configs and filters in place and allocates
+# nothing, so it is safe on the audio thread (2.11.6: it built them all anew, 3,816 bytes a
+# call for 10 stereo bands, never freed). Another count, or the eq's own band handles in
+# another order, allocates: do that off it.
 fn dhvani_eq_set_params(self, bands) {
+    if (vec_len(bands) == vec_len(DhParametricEq_configs(self))) {
+        if (dh_eq_bands_reordered(self, bands) == 0) { return dh_eq_rewrite(self, bands); }
+    }
     var configs = vec_new();
     var filts = vec_new();
     var band_on = vec_new();
@@ -326,6 +353,21 @@ fn dhvani_eq_set_params(self, bands) {
     DhParametricEq_set_configs(self, configs);
     DhParametricEq_set_filts(self, filts);
     DhParametricEq_set_band_on(self, band_on);
+    return 0;
+}
+
+# set_params on the storage the eq has: each band's config and coefficients rewritten, its
+# filter state zeroed. The output is a rebuilt eq's, bit for bit (band_on, which the next
+# block writes, only says whose state to zero, and it is zero).
+fn dh_eq_rewrite(self, bands) {
+    var filts = DhParametricEq_filts(self);
+    var n = vec_len(filts);
+    var i = 0;
+    while (i < n) {
+        dhvani_eq_set_band(self, i, vec_get(bands, i));
+        dhvani_biquad_reset(vec_get(filts, i));
+        i = i + 1;
+    }
     return 0;
 }
 

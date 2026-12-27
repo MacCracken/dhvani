@@ -77,6 +77,16 @@ fn dhvani_is_finite(x) {
     return f64_lt(f64_abs(x), DH_POS_INF);
 }
 
+# Exponent fields a sample is held under where one bad value would outlive its block (ADR
+# 005). A sample whose field, (x >> 52) & 0x7FF, is at or past the constant is read as 0;
+# NaN and +-Inf are 0x7FF, so one integer test covers them.
+#   - DH_EXP_2_512, 2^512 (1.3e154): recursions and FFTs that add and scale, which cannot
+#     overflow from below it.
+#   - DH_EXP_2_480, 2^480 (3.1e144): sums of squares, whose terms then stay under 2^960.
+# The per-sample loops write the number out; these name it.
+var DH_EXP_2_512 = 0x5FF;
+var DH_EXP_2_480 = 0x5DF;
+
 # Range test: 1 iff lo <= x <= hi, as the oracle's `(lo..=hi).contains(&x)`, so a NaN
 # x is OUTSIDE. Write every validate() bound this way: the negated form
 # `f64_lt(x, lo) || f64_gt(x, hi)` lets a NaN through, since both compares are false.

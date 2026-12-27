@@ -472,5 +472,21 @@ dhvani_geq_process(s83_fa, s83_t1);
 dhvani_geq_process(s83_fb2, s83_t2);
 assert_eq(sw83_same(s83_t1, s83_t2), 1, "a flat band made active: a new EQ's output at those settings");
 
+# ---- set_band_nan_2_11_6 ----
+# It returned 0 and rebuilt, which zeroed the filters: a click for a refused gain.
+test_group("set_band_nan_2_11_6");
+var sbn_a = sw83_geq();
+var sbn_b = sw83_geq();
+dhvani_geq_process(sbn_a, sw83_tone(1000, 2, 500.0, 0.5));
+dhvani_geq_process(sbn_b, sw83_tone(1000, 2, 500.0, 0.5));
+assert_eq(dhvani_geq_set_band(sbn_a, 4, DH_NAN), DHVANI_ERR_INVALID_PARAMETER, "NaN refused");
+var sbn_x = sw83_tone(1000, 2, 500.0, 0.5);
+var sbn_y = sw83_copy(sbn_x);
+dhvani_geq_process(sbn_a, sbn_x);
+dhvani_geq_process(sbn_b, sbn_y);
+assert_eq(sw83_same(sbn_x, sbn_y), 1, "the EQ plays on, bit for bit");
+assert_eq(dhvani_geq_set_band(sbn_a, 4, 3.0), 0, "a good gain is still taken");
+assert_eq(dhvani_geq_settings_band(dhvani_geq_settings(sbn_a), 4), 3.0, "and stored");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

@@ -138,7 +138,20 @@ fn dhvani_dynamics_mean_crest_factor_db(self) {
     return f64_div(sum, f64_from(n));
 }
 
-# analyze_dynamics(buf) -- comprehensive per-channel dynamics analysis.
+# A sample as the analysis reads it: 0 for one that is not finite, or is 2^480 (3e144) or
+# more, whose square no sum can hold (DH_EXP_2_480). The level meter's rule.
+#inline
+#must_use
+fn dh_dyn_sample(x) {
+    if (((x >> 52) & 0x7FF) >= 0x5DF) { return 0; }
+    return x;
+}
+
+# analyze_dynamics(buf) -- comprehensive per-channel dynamics analysis. A NaN, an infinity
+# or a sample of 2^480 or more counts as silence (2.11.6: one NaN made the RMS NaN and the
+# LUFS -inf, "silent", for a loud buffer). The dynamic range is the loudest peak less the
+# mean RMS, both in dB, over the channels that carry a signal, and 0 when none does; the
+# oracle takes in the silent ones, whose -inf dB makes it +inf, or NaN for silence.
 #must_use
 fn dhvani_analyze_dynamics(buf) {
     var ch = DhAudioBuffer_channels(buf);
@@ -156,6 +169,7 @@ fn dhvani_analyze_dynamics(buf) {
     if (ch > 0) {
         if (nf > vec_len(samples) / ch) { nf = vec_len(samples) / ch; }
     } else { nf = 0; }
+    if (nf < 0) { nf = 0; }
     var sd = dh_vec_data(samples);
     var stride = ch * 8;
 
@@ -179,7 +193,7 @@ fn dhvani_analyze_dynamics(buf) {
         var sp = sd + c * 8;
         var frame = 0;
         while (frame < nf) {
-            var s = load64(sp);
+            var s = dh_dyn_sample(load64(sp));
             var absv = f64_abs(s);
             if (f64_gt(absv, pk) == 1) { pk = absv; }
             sq = f64_add(sq, f64_mul(s, s));
@@ -192,22 +206,20 @@ fn dhvani_analyze_dynamics(buf) {
         # True peak: 4x oversampled inter-sample detection using 4-point cubic
         # Hermite (Catmull-Rom) interpolation. The frame's polynomial terms are
         # hoisted out of the k loop; each interp keeps the original operation
-        # order, so the result is bit-identical. NaN interps are ignored
-        # (dh_max_ignore_nan), as the oracle's `f32::max` does, so
-        # true_peak >= peak holds even with NaN samples present.
+        # order, so the result is bit-identical. The four points slide along, one
+        # load a frame.
         if (nf > 1) {
             var tp = pk;
             var f2 = 0;
             var last = nf - 1;
-            var base = sd + c * 8;
+            var ahead = sd + c * 8 + 2 * stride;
+            # the points at frames f2 - 1, f2, f2 + 1 and f2 + 2, the ends repeated
+            var s0 = dh_dyn_sample(load64(ahead - 2 * stride));
+            var s1 = dh_dyn_sample(load64(ahead - stride));
+            var sm1 = s0;
+            var s2 = s1;
             while (f2 < last) {
-                var p0 = base + f2 * stride;
-                var s0 = load64(p0);
-                var s1 = load64(p0 + stride);
-                var sm1 = s0;
-                if (f2 > 0) { sm1 = load64(p0 - stride); }
-                var s2 = s1;
-                if ((f2 + 2) < nf) { s2 = load64(p0 + stride + stride); }
+                if ((f2 + 2) < nf) { s2 = dh_dyn_sample(load64(ahead)); }
                 # 0.5 * (2*s0 + (-sm1 + s1)*t
                 #        + (2*sm1 - 5*s0 + 4*s1 - s2)*t2
                 #        + (-sm1 + 3*s0 - 3*s1 + s2)*t3)
@@ -224,6 +236,10 @@ fn dhvani_analyze_dynamics(buf) {
                 var ic = f64_add(f64_add(f64_add(c0, f64_mul(d1, tc)), f64_mul(c2quad, tc2)), f64_mul(c3cub, tc3));
                 ic = f64_mul(0.5, ic);
                 tp = dh_max_ignore_nan(tp, f64_abs(ic));
+                sm1 = s0;
+                s0 = s1;
+                s1 = s2;
+                ahead = ahead + stride;
                 f2 = f2 + 1;
             }
             vec_set(true_peak, c, tp);
@@ -285,18 +301,20 @@ fn dhvani_analyze_dynamics(buf) {
         lufs = f64_add(f64_neg(0.691), f64_mul(10.0, log10_rms));
     }
 
-    # dynamic range: max peak dB - mean RMS dB.
+    # dynamic range: max peak dB - mean RMS dB, over the channels with any signal.
     var max_peak_db = DH_NEG_INF;
     var mi = 0;
     while (mi < ch) { max_peak_db = dh_max_ignore_nan(max_peak_db, vec_get(peak_db, mi)); mi = mi + 1; }
-    var mean_rms_db = DH_NEG_INF;
-    if (ch > 0) {
-        var sum_rms_db = 0;
-        var mj = 0;
-        while (mj < ch) { sum_rms_db = f64_add(sum_rms_db, vec_get(rms_db, mj)); mj = mj + 1; }
-        mean_rms_db = f64_div(sum_rms_db, f64_from(ch));
+    var dynamic_range_db = 0;
+    var sum_rms_db = 0;
+    var heard = 0;
+    var mj = 0;
+    while (mj < ch) {
+        var rdb = vec_get(rms_db, mj);
+        if (f64_gt(rdb, DH_NEG_INF) == 1) { sum_rms_db = f64_add(sum_rms_db, rdb); heard = heard + 1; }
+        mj = mj + 1;
     }
-    var dynamic_range_db = f64_sub(max_peak_db, mean_rms_db);
+    if (heard > 0) { dynamic_range_db = f64_sub(max_peak_db, f64_div(sum_rms_db, f64_from(heard))); }
 
     var self = alloc(sizeof(DhDynamicsAnalysis));
     DhDynamicsAnalysis_set_peak(self, peak);

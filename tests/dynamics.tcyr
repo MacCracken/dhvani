@@ -252,5 +252,46 @@ assert_eq(vec_get(dhvani_dynamics_rms(dbad), 0), vec_get(dhvani_dynamics_rms(dgo
 assert_eq(dhvani_dynamics_lufs(dbad), dhvani_dynamics_lufs(dgood), "lufs of the stored frames");
 assert_eq(dhvani_dynamics_frame_count(dbad), 4800, "frame_count: the frames analyzed");
 
+# ---- bad_samples_read_as_silence_2_11_6 ----
+# One NaN made the RMS NaN and the LUFS -inf, "silent", for a loud buffer.
+# 1 iff the analysis of a tone with `bad` at frame 9 is that of the tone with 0 there
+fn brs_same(bad) {
+    var a = make_sine(0.8, 440.0, 4800);
+    var b = make_sine(0.8, 440.0, 4800);
+    vec_set(dhvani_buffer_samples(a), 9, bad);
+    vec_set(dhvani_buffer_samples(b), 9, 0);
+    var x = dhvani_analyze_dynamics(a);
+    var y = dhvani_analyze_dynamics(b);
+    if (vec_get(dhvani_dynamics_peak(x), 0) != vec_get(dhvani_dynamics_peak(y), 0)) { return 0; }
+    if (vec_get(dhvani_dynamics_true_peak(x), 0) != vec_get(dhvani_dynamics_true_peak(y), 0)) { return 0; }
+    if (vec_get(dhvani_dynamics_rms(x), 0) != vec_get(dhvani_dynamics_rms(y), 0)) { return 0; }
+    if (dhvani_dynamics_lufs(x) != dhvani_dynamics_lufs(y)) { return 0; }
+    if (dhvani_dynamics_dynamic_range_db(x) != dhvani_dynamics_dynamic_range_db(y)) { return 0; }
+    return dhvani_is_finite(dhvani_dynamics_lufs(x));
+}
+test_group("bad_samples_read_as_silence_2_11_6");
+assert_eq(brs_same(DH_NAN), 1, "NaN");
+assert_eq(brs_same(DH_POS_INF), 1, "+Inf");
+assert_eq(brs_same(f64_pow(10.0, 160.0)), 1, "1e160, whose square is infinite");
+
+# ---- dynamic_range_of_silence_2_11_6 ----
+test_group("dynamic_range_of_silence_2_11_6");
+assert_eq(dhvani_dynamics_dynamic_range_db(dhvani_analyze_dynamics(dhvani_buffer_silence(2, 480, 48000))), 0, "silence: 0 (it was NaN)");
+var drs_v = dyn_filled(960, 0);
+var drs_m = dyn_filled(480, 0);
+var drs_i = 0;
+while (drs_i < 480) {
+    var drs_x = f64_mul(0.5, f64_sin(f64_div(f64_from(drs_i), 10.0)));
+    vec_set(drs_v, drs_i * 2, drs_x);
+    vec_set(drs_m, drs_i, drs_x);
+    drs_i = drs_i + 1;
+}
+assert_eq(dhvani_dynamics_dynamic_range_db(dhvani_analyze_dynamics(dhvani_buffer_from_interleaved(drs_v, 2, 48000))),
+  dhvani_dynamics_dynamic_range_db(dhvani_analyze_dynamics(dhvani_buffer_from_interleaved(drs_m, 1, 48000))),
+  "one silent channel of two: the other's range (it was +inf)");
+var drs_n = dhvani_buffer_silence(2, 480, 48000);
+DhAudioBuffer_set_frames(drs_n, 0 - 7);
+assert_eq(dhvani_dynamics_frame_count(dhvani_analyze_dynamics(drs_n)), 0, "a frames field of -7: 0 frames analyzed");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

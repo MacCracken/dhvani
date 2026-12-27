@@ -1143,5 +1143,15 @@ while (s83_k < 20) {
 }
 assert_eq(alloc_used() - s83_used, 0, "20 bypass round trips with the sidechain: 0 bytes");
 
+# ---- band_at_ratio_one_2_11_6 ----
+test_group("band_at_ratio_one_2_11_6");
+var bro = dhvani_mbcomp_new(xs1(1000.0), 48000, 1);
+dhvani_mbcomp_set_band_params(bro, 0, dhvani_compparams_new(f64_neg(30.0), 8.0, 1.0, 400.0, 0, 0, 1.0));
+dhvani_mbcomp_process(bro, sine_buf(200.0, 0.8, 4800, 1, 48000));
+assert(f64_lt(dhvani_mbcomp_band_gain_reduction_db(bro, 0), f64_neg(10.0)), "band 0 compresses");
+dhvani_mbcomp_set_band_params(bro, 0, dhvani_compparams_new(f64_neg(30.0), 1.0, 1.0, 400.0, 0, 0, 1.0));
+dhvani_mbcomp_process(bro, sine_buf(200.0, 0.8, 480, 1, 48000));
+assert_eq(dhvani_mbcomp_band_gain_reduction_db(bro, 0), 0, "at ratio 1 its meter reads 0 (-34.7 before)");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

@@ -178,5 +178,26 @@ dhvani_eq_set_params(pe, pebands);
 assert_eq(dhvani_eq_band_count(pe), 2, "2 bands after set_params");
 assert_eq(dhvani_eq_band_config_band_type(dhvani_eq_band(pe, 0)), DH_BAND_PEAKING, "band 0 is peaking");
 
+# ---- normalize_without_a_gain_2_11_6 ----
+# 1 iff normalize(target) leaves { 0.5, -0.25, first } as it is
+fn nwg_same(first, target) {
+    var v = fill(3, 0.5);
+    vec_set(v, 1, f64_neg(0.25));
+    vec_set(v, 2, first);
+    var w = dh_vec_copy(v);
+    dhvani_dsp_normalize(dhvani_buffer_from_interleaved(v, 1, 48000), target);
+    return vecs_equal(v, w, 3);
+}
+test_group("normalize_without_a_gain_2_11_6");
+assert_eq(nwg_same(DH_POS_INF, 1.0), 1, "an infinite peak: untouched (it was silenced)");
+assert_eq(nwg_same(0, DH_NAN), 1, "a NaN target: untouched");
+assert_eq(nwg_same(0, DH_POS_INF), 1, "an infinite target: untouched");
+var nwg_s = fill(4, 0);
+vec_set(nwg_s, 2, 0x0000123456789ABC);   # about 1e-310
+dhvani_dsp_normalize(dhvani_buffer_from_interleaved(nwg_s, 1, 48000), 1.0);
+assert(vec_get(nwg_s, 0) == 0 && vec_get(nwg_s, 2) == 0x0000123456789ABC, "a subnormal peak: untouched (its zeros became NaN)");
+assert_eq(nwg_same(0, 0.5), 1, "already at the target");
+assert_eq(nwg_same(0, 0.9), 0, "a real target is applied");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

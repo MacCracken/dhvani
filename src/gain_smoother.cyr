@@ -71,18 +71,20 @@ fn dhvani_gs_from_params(params) {
 }
 
 # smooth(target) -- converge toward target (attack coeff if decreasing, else
-# release); returns the new smoothed value. A non-finite target is skipped: current is
-# kept and returned (2.7.2). In the oracle one NaN or Inf target leaves current NaN
-# for good.
+# release); returns the new smoothed value. A step whose result is not finite is skipped:
+# current is kept and returned. A non-finite target gives one (2.7.2; in the oracle one NaN
+# or Inf target leaves current NaN for good), and so do two targets whose difference
+# overflows and a NaN coefficient, which from_params, set_params and the live params handle
+# do not check (2.11.6). current is finite whatever came in, so a good step works after it.
 fn dhvani_gs_smooth(self, target) {
     var current = DhGainSmoother_current(self);
-    if ((target & 0x7FF0000000000000) == 0x7FF0000000000000) { return current; }   # exponent all ones: NaN or +-Inf
     var p = DhGainSmoother_params(self);
     var alpha = DhGainSmootherParams_release(p);
     if (f64_lt(target, current) == 1) { alpha = DhGainSmootherParams_attack(p); }
-    current = f64_add(current, f64_mul(alpha, f64_sub(target, current)));
-    DhGainSmoother_set_current(self, current);
-    return current;
+    var next = f64_add(current, f64_mul(alpha, f64_sub(target, current)));
+    if ((next & 0x7FF0000000000000) == 0x7FF0000000000000) { return current; }   # NaN or +-Inf
+    DhGainSmoother_set_current(self, next);
+    return next;
 }
 
 # current() -- the current smoothed gain.

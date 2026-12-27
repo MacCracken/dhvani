@@ -730,5 +730,72 @@ assert(f64_lt(u1_sweep(1.0, 1.0, 1), 0.000001) == 1,
 assert(f64_lt(u1_sweep(1.0, 3.0, 2), 0.000001) == 1, "1 ms +- 3 ms, held at 0, on both channels");
 assert(f64_lt(u1_sweep(7.0, 3.0, 1), 0.000001) == 1, "a chorus that never gets there");
 
+# ---- channel_returns_2_11_6 ----
+# A channel that left the stream came back with the audio buffered before it left.
+# non-zero samples of channel c of b
+fn chr_nz(b, c) {
+    var v = dhvani_buffer_samples(b);
+    var ch = dhvani_buffer_channels(b);
+    var n = 0;
+    var i = c;
+    while (i < vec_len(v)) { if (vec_get(v, i) != 0) { n = n + 1; } i = i + ch; }
+    return n;
+}
+test_group("channel_returns_2_11_6");
+var chr_d = dhvani_delay_new(20.0, 20.0, 0.5, 0.5, 48000, 2);
+dhvani_delay_process(chr_d, sw83_tone(1200, 2, 440.0, 0.8));
+dhvani_delay_process(chr_d, dhvani_buffer_silence(1, 100, 48000));
+var chr_b = dhvani_buffer_silence(2, 800, 48000);
+dhvani_delay_process(chr_d, chr_b);
+assert_eq(chr_nz(chr_b, 1), 0, "delay, stereo -> mono -> stereo: the right channel comes back silent");
+assert(chr_nz(chr_b, 0) > 700, "the left one's echo plays on");
+var chr_m = dhvani_moddelay_new(dhvani_moddelayparams_new(15.0, 3.0, 1.0, 0.5, 0.5), 48000, 2);
+dhvani_moddelay_process(chr_m, sw83_tone(1200, 2, 440.0, 0.8));
+dhvani_moddelay_process(chr_m, dhvani_buffer_silence(1, 100, 48000));
+var chr_c = dhvani_buffer_silence(2, 500, 48000);
+dhvani_moddelay_process(chr_m, chr_c);
+assert_eq(chr_nz(chr_c, 1), 0, "modulated delay: the same");
+assert(chr_nz(chr_c, 0) > 400, "the left one's echo plays on");
+# a buffer wider than the delay, then back: channels it has rings for are not touched
+var chr_w = dhvani_delay_new(20.0, 20.0, 0.5, 0.5, 48000, 2);
+dhvani_delay_process(chr_w, sw83_tone(1200, 3, 440.0, 0.8));
+var chr_e = dhvani_buffer_silence(2, 800, 48000);
+dhvani_delay_process(chr_w, chr_e);
+assert(chr_nz(chr_e, 1) > 700, "three channels, then two: both echoes play on");
+
+# ---- moddelay_set_params_checks_2_11_6 ----
+# What validate() rejects was stored, and a ring that cannot grow was tried, and leaked, on
+# every call.
+test_group("moddelay_set_params_checks_2_11_6");
+fn msp_refused(base, depth, rate) {
+    var m = dhvani_moddelay_new(dhvani_moddelayparams_default(), 48000, 1);
+    if (dhvani_moddelay_set_params(m, dhvani_moddelayparams_new(base, depth, rate, 0.9, 0.9)) != DHVANI_ERR_INVALID_PARAMETER) { return 0; }
+    var o = DhModulatedDelay_params(m);
+    var d = dhvani_moddelayparams_default();
+    if (DhModulatedDelayParams_base_delay_ms(o) != DhModulatedDelayParams_base_delay_ms(d)) { return 0; }
+    if (DhModulatedDelayParams_depth_ms(o) != DhModulatedDelayParams_depth_ms(d)) { return 0; }
+    if (DhModulatedDelayParams_rate_hz(o) != DhModulatedDelayParams_rate_hz(d)) { return 0; }
+    if (DhDelayLine_feedback(DhModulatedDelay_delay(m)) != DhModulatedDelayParams_feedback(d)) { return 0; }
+    return 1;
+}
+assert_eq(msp_refused(DH_NAN, 1.0, 1.0), 1, "NaN base: refused, nothing changed");
+assert_eq(msp_refused(1.0, DH_NAN, 1.0), 1, "NaN depth");
+assert_eq(msp_refused(1.0, 1.0, DH_NAN), 1, "NaN rate");
+assert_eq(msp_refused(f64_neg(1.0), 1.0, 1.0), 1, "negative base");
+assert_eq(msp_refused(1.0, f64_neg(1.0), 1.0), 1, "negative depth");
+assert_eq(msp_refused(1.0, 1.0, f64_neg(1.0)), 1, "negative rate");
+var msp_m = dhvani_moddelay_new(dhvani_moddelayparams_default(), 48000, 1);
+assert_eq(dhvani_moddelay_set_params(msp_m, dhvani_moddelayparams_new(7.0, 3.0, 0.5, 5.0, 5.0)), DHVANI_ERR_NONE,
+  "a feedback and mix past their range are clamped, as in new()");
+var msp_p = dhvani_moddelayparams_new(f64_pow(10.0, 15.0), 3.0, 0.5, 0.3, 0.5);
+var msp_u = alloc_used();
+var msp_i = 0;
+while (msp_i < 100) { dhvani_moddelay_set_params(msp_m, msp_p); msp_i = msp_i + 1; }
+assert_eq(alloc_used() - msp_u, 0, "a base of 1e15 ms, 100 times: 0 bytes");
+var msp_n = dhvani_moddelay_new(dhvani_moddelayparams_new(5.0, 2.0, f64_neg(1.0), 0, 1.0), 48000, 1);
+var msp_c = dhvani_buffer_silence(1, 4800, 48000);
+dhvani_moddelay_process(msp_n, msp_c);
+assert(near(dhvani_moddelay_lfo_phase(msp_n), 0.9, 0.000001) == 1, "a negative rate from new(): the phase runs back inside 0..1");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

@@ -443,5 +443,28 @@ assert_eq(sw83_one_one(sw83_rv(), s83_fp, s83_fb, &sw83_rv_state, s83_h), 1,
   "set_bypass(1) while bypassed keeps the state; leaving the bypass clears it");
 assert_eq(sw83_bytes(sw83_rv(), s83_fp, s83_fb, sw83_tone(256, 2, 440.0, 0.5)), 0, "20 bypass round trips: 0 bytes");
 
+# ---- channel_returns_2_11_6 ----
+test_group("channel_returns_2_11_6");
+var chr_r = dhvani_reverb_new(dhvani_reverbparams_new(0.8, 0.3, 0.5), 44100);
+var chr_t = dhvani_reverb_new(dhvani_reverbparams_new(0.8, 0.3, 0.5), 44100);
+dhvani_reverb_process(chr_r, rv_sig(4000, 2, 0));
+dhvani_reverb_process(chr_t, rv_sig(4000, 2, 0));
+dhvani_reverb_process(chr_r, dhvani_buffer_silence(1, 100, 44100));
+dhvani_reverb_process(chr_t, dhvani_buffer_silence(2, 100, 44100));
+var chr_b = dhvani_buffer_silence(2, 3000, 44100);
+var chr_c = dhvani_buffer_silence(2, 3000, 44100);
+dhvani_reverb_process(chr_r, chr_b);
+dhvani_reverb_process(chr_t, chr_c);
+var chr_right = 0;
+var chr_left = 0;
+var chr_i = 0;
+while (chr_i < 3000) {
+    if (vec_get(dhvani_buffer_samples(chr_b), chr_i * 2 + 1) != 0) { chr_right = chr_right + 1; }
+    if (vec_get(dhvani_buffer_samples(chr_b), chr_i * 2) != vec_get(dhvani_buffer_samples(chr_c), chr_i * 2)) { chr_left = chr_left + 1; }
+    chr_i = chr_i + 1;
+}
+assert_eq(chr_right, 0, "stereo -> mono -> stereo: the right path comes back silent");
+assert_eq(chr_left, 0, "the left path's tail is what it was, bit for bit");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

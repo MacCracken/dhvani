@@ -79,5 +79,18 @@ constant_power_pan(f64_div(f64_from(999), 1000.0), spn_lp, spn_rp);
 assert_eq(dhvani_pan_gain_l(spn), load64(spn_lp), "gain_l as constant_power_pan gives it");
 assert_eq(dhvani_pan_gain_r(spn), load64(spn_rp), "gain_r as constant_power_pan gives it");
 
+# ---- nan_pan_2_11_6 ----
+# A NaN position went through the clamp into both gains, and every later block was NaN.
+test_group("nan_pan_2_11_6");
+assert_eq(dhvani_pan_new(DH_NAN), 0, "new(NaN) -> 0");
+var np = dhvani_pan_new(0.25);
+var np_l = dhvani_pan_gain_l(np);
+var np_r = dhvani_pan_gain_r(np);
+assert_eq(dhvani_pan_set_pan(np, DH_NAN), DHVANI_ERR_INVALID_PARAMETER, "set_pan(NaN) refused");
+assert_eq(dhvani_pan_pan(np), 0.25, "the position is kept");
+assert(dhvani_pan_gain_l(np) == np_l && dhvani_pan_gain_r(np) == np_r, "and both gains");
+assert_eq(dhvani_pan_set_pan(np, DH_NEG_INF), DHVANI_ERR_NONE, "-Inf clamps");
+assert_eq(dhvani_pan_pan(np), f64_neg(1.0), "to hard left");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

@@ -343,9 +343,12 @@ fn dhvani_geq_load_preset(self, name) {
 }
 
 # set_band(band, gain_db) -- set a band's gain, rebuild coeffs (state zeroed, as
-# the oracle; an out-of-range band still rebuilds, as the oracle). Zero bytes.
+# the oracle; an out-of-range band still rebuilds, as the oracle). Zero bytes. A NaN gain
+# is refused: DHVANI_ERR_INVALID_PARAMETER, and the EQ plays on untouched (through 2.11.5
+# it returned 0 and restarted every band).
 fn dhvani_geq_set_band(self, band, gain_db) {
-    dhvani_geq_settings_set_band(DhGraphicEq_settings(self), band, gain_db);
+    var rc = dhvani_geq_settings_set_band(DhGraphicEq_settings(self), band, gain_db);
+    if (dhvani_is_err(rc) == 1) { return rc; }
     dhvani_geq_rebuild(self);
     return 0;
 }

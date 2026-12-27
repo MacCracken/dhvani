@@ -20,8 +20,9 @@ struct DhBiquadCoeffs { b0; b1; b2; a1; a2; }
 #derive(accessors)
 struct DhBiquadState { z1; z2; }
 
+# live = how many channels the last block ran (2.11.6, dh_biquad_set_live).
 #derive(accessors)
-struct DhBiquadFilter { coeffs; states; filter_type; gain_db; freq_hz; q; sample_rate; bypassed; mix; }
+struct DhBiquadFilter { coeffs; states; filter_type; gain_db; freq_hz; q; sample_rate; bypassed; mix; live; }
 
 # design_into(c, filter_type, gain_db, freq_hz, q, sample_rate) -- write the RBJ
 # coefficients into the existing DhBiquadCoeffs `c`. Allocation-free, so a parameter
@@ -32,7 +33,10 @@ struct DhBiquadFilter { coeffs; states; filter_type; gain_db; freq_hz; q; sample
 # under 3) gives unity coefficients: the oracle's `f32::clamp(1.0, sr * 0.499)` panics
 # there, and w0 = 0/0 would otherwise make every later output NaN. So does a design whose
 # coefficients come out non-finite (a NaN frequency or a NaN / infinite gain, which the
-# oracle keeps, so every later output is NaN), 2.7.2.
+# oracle keeps, so every later output is NaN), 2.7.2. And so does one with no damping left,
+# a2 = 1 (2.11.6): a Q of +Inf or past about 1e16, or a peak or shelf gain of many hundreds
+# of dB, puts the poles on the unit circle, and a tone at the centre then grows for as long
+# as it plays.
 fn dhvani_biquad_design_into(c, filter_type, gain_db, freq_hz, q, sample_rate) {
     var sr = f64_from(sample_rate);
     if (f64_lt(f64_mul(sr, 0.499), 1.0) == 1) { return dh_bq_set_unity(c); }
@@ -102,6 +106,7 @@ fn dhvani_biquad_design_into(c, filter_type, gain_db, freq_hz, q, sample_rate) {
     # non-finite (only coefficients near f64::MAX could overflow a finite sum)
     var sum = f64_add(f64_add(f64_add(f64_add(nb0, nb1), nb2), na1), na2);
     if ((sum & 0x7FF0000000000000) == 0x7FF0000000000000) { return dh_bq_set_unity(c); }   # NaN or +-Inf
+    if (f64_ge(na2, 1.0) == 1) { return dh_bq_set_unity(c); }
     DhBiquadCoeffs_set_b0(c, nb0);
     DhBiquadCoeffs_set_b1(c, nb1);
     DhBiquadCoeffs_set_b2(c, nb2);
@@ -136,7 +141,9 @@ fn dhvani_biquad_coeffs_unity() {
     return c;
 }
 
-# process one sample through a state (Direct Form II Transposed).
+# process one sample through a state (Direct Form II Transposed). The bare step: it keeps
+# whatever the sample leaves in the state, a NaN included (dhvani_biquad_process_sample
+# does not).
 fn dhvani_biquad_state_process(st, input, c) {
     var out = f64_add(f64_mul(DhBiquadCoeffs_b0(c), input), DhBiquadState_z1(st));
     var z1n = f64_sub(f64_mul(DhBiquadCoeffs_b1(c), input), f64_mul(DhBiquadCoeffs_a1(c), out));
@@ -167,7 +174,24 @@ fn dhvani_biquad_new(filter_type, gain_db, freq_hz, q, sample_rate, channels) {
     DhBiquadFilter_set_sample_rate(self, sample_rate);
     DhBiquadFilter_set_bypassed(self, 0);
     DhBiquadFilter_set_mix(self, 1.0);
+    DhBiquadFilter_set_live(self, vec_len(states));
     return self;
+}
+
+# This block runs n channels: zero the state of those the last one ran and this one does
+# not carry. Their stream has stopped, so when they come back they start from silence, not
+# from the state frozen when they left (2.11.6, ADR 005; the bypass rule of 2.8.3).
+fn dh_biquad_set_live(self, n) {
+    var states = DhBiquadFilter_states(self);
+    var c = n;
+    while (c < DhBiquadFilter_live(self)) {
+        var st = vec_get(states, c);
+        DhBiquadState_set_z1(st, 0);
+        DhBiquadState_set_z2(st, 0);
+        c = c + 1;
+    }
+    DhBiquadFilter_set_live(self, n);
+    return 0;
 }
 
 # A state that went non-finite (a NaN or Inf input reached it) is cleared at the end
@@ -183,7 +207,8 @@ fn dh_biquad_state_sanitize(st) {
 }
 
 # process(buf) -- filter in place with dry/wet mix. Channels beyond the filter's state
-# count pass through untouched (the oracle panics on its out-of-range state index).
+# count pass through untouched (the oracle panics on its out-of-range state index). A
+# channel this block does not carry is reset (dh_biquad_set_live).
 fn dhvani_biquad_process(self, buf) {
     if (DhBiquadFilter_bypassed(self) == 1) { return 0; }
     var ch = DhAudioBuffer_channels(buf);
@@ -196,6 +221,7 @@ fn dhvani_biquad_process(self, buf) {
     var coeffs = DhBiquadFilter_coeffs(self);
     var states = DhBiquadFilter_states(self);
     var nst = dh_imin(ch, vec_len(states));
+    if (nst != DhBiquadFilter_live(self)) { dh_biquad_set_live(self, nst); }
     var stp = dh_vec_data(states);
     var mix = DhBiquadFilter_mix(self);
     var d = dh_vec_data(samples);
@@ -248,14 +274,18 @@ fn dhvani_biquad_process(self, buf) {
 }
 
 # process_sample(sample, channel) -- passthrough if channel out of range (negative too).
+# A state the sample leaves non-finite is cleared at once, as process() clears it at the
+# end of its block: through 2.11.5 one NaN here held every later output at NaN (ADR 005).
 #must_use
 fn dhvani_biquad_process_sample(self, sample, channel) {
     if (channel < 0) { return sample; }
     if (channel < vec_len(DhBiquadFilter_states(self))) {
-        return dhvani_biquad_state_process(
-          vec_get(DhBiquadFilter_states(self), channel),
-          sample,
-          DhBiquadFilter_coeffs(self));
+        var st = vec_get(DhBiquadFilter_states(self), channel);
+        var out = dhvani_biquad_state_process(st, sample, DhBiquadFilter_coeffs(self));
+        # the sum is not finite when either is not, so one test does for a good sample
+        var sum = f64_add(load64(st), load64(st + 8));
+        if ((sum & 0x7FF0000000000000) == 0x7FF0000000000000) { dh_simd_state_scrub(st); }
+        return out;
     }
     return sample;
 }

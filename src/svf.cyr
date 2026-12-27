@@ -11,11 +11,18 @@
 #     (any rate under 3) makes the filter a pass-through: the oracle's
 #     `f64::clamp(1.0, sr * 0.499)` panics there, and tan(pi * 0 / 0) would make every
 #     later output NaN.
-#   - So does a design whose coefficients come out non-finite: a NaN frequency, or a NaN
-#     or infinite gain (2.7.2). The oracle keeps them, and every later output is NaN.
+#   - So does a design whose coefficients come out non-finite: a NaN frequency, or, in the
+#     peak and shelf modes, a NaN or infinite gain (2.7.2; since 2.11.6 a gain the mode does
+#     not use is left alone). The oracle keeps them, and every later output is NaN.
+#   - So does one with no damping left: a Q of +Inf, or a Q or a peak or shelf gain (many
+#     hundreds of dB) so high that g * k rounds away (2.11.6). A tone at the centre would
+#     grow for as long as it plays, and past about 6,170 dB silence gave NaN.
+#   - A pass-through has no memory (2.11.6): entering it zeroes every channel's
+#     integrators, or they would ring out when a usable design returned.
 #   - A state that went non-finite (a NaN or Inf input reached it) is cleared at the end
 #     of the block it arrived in. The oracle keeps it, so one bad sample made every later
 #     output NaN until reset().
+#   - A channel a block does not carry is reset (2.11.6, dh_svf_set_live).
 
 var DH_SVF_LOWPASS   = 0;
 var DH_SVF_HIGHPASS  = 1;
@@ -29,9 +36,10 @@ var DH_SVF_HIGHSHELF = 7;
 #derive(accessors)
 struct DhSvfState { ic1eq; ic2eq; }
 
-# thru = 1 while the sample rate is too low for the coefficients (see the header).
+# thru = 1 while the design is a pass-through (see the header); live = how many channels
+# the last block ran.
 #derive(accessors)
-struct DhSvfFilter { mode; freq_hz; q; gain_db; sample_rate; states; bypassed; mix; g; k; a1; a2; a3; a; thru; }
+struct DhSvfFilter { mode; freq_hz; q; gain_db; sample_rate; states; bypassed; mix; g; k; a1; a2; a3; a; thru; live; }
 
 # new(mode, freq_hz, q, gain_db, sample_rate, channels).
 #must_use
@@ -61,12 +69,31 @@ fn dhvani_svf_new(mode, freq_hz, q, gain_db, sample_rate, channels) {
     DhSvfFilter_set_a3(self, 0);
     DhSvfFilter_set_a(self, 1.0);
     DhSvfFilter_set_thru(self, 0);
+    DhSvfFilter_set_live(self, vec_len(states));
     dhvani_svf_update_coeffs(self);
     return self;
 }
 
-# Make the filter a pass-through (thru = 1, coefficients zeroed, a = 1); returns 0.
+# This block runs n channels: zero the integrators of those the last one ran and this one
+# does not carry, so they come back from silence, not from the state frozen when they left
+# (2.11.6, ADR 005).
+fn dh_svf_set_live(self, n) {
+    var states = DhSvfFilter_states(self);
+    var c = n;
+    while (c < DhSvfFilter_live(self)) {
+        var st = vec_get(states, c);
+        DhSvfState_set_ic1eq(st, 0);
+        DhSvfState_set_ic2eq(st, 0);
+        c = c + 1;
+    }
+    DhSvfFilter_set_live(self, n);
+    return 0;
+}
+
+# Make the filter a pass-through (thru = 1, coefficients zeroed, a = 1) with silent
+# integrators; returns 0.
 fn dh_svf_set_thru(self) {
+    if (DhSvfFilter_thru(self) == 0) { dhvani_svf_reset(self); }
     DhSvfFilter_set_thru(self, 1);
     DhSvfFilter_set_g(self, 0);
     DhSvfFilter_set_k(self, 0);
@@ -99,10 +126,15 @@ fn dhvani_svf_update_coeffs(self) {
     var a1 = f64_div(1.0, denom);
     var a2 = f64_mul(g, a1);
     var a3 = f64_mul(g, a2);
-    # one test covers all six: a NaN or an infinity in any of them makes the sum
-    # non-finite (only values near f64::MAX could overflow a finite sum)
-    var sum = f64_add(f64_add(f64_add(f64_add(f64_add(g, k), a), a1), a2), a3);
+    # one test covers them all: a NaN or an infinity in any of them makes the sum
+    # non-finite (only values near f64::MAX could overflow a finite sum). The outputs of the
+    # peak, the shelves and an unknown code (the high shelf's) also use a * a; the other
+    # modes do not read a.
+    var sum = f64_add(f64_add(f64_add(f64_add(g, k), a1), a2), a3);
+    if (mode < 0 || mode >= DH_SVF_PEAK) { sum = f64_add(sum, f64_mul(a, a)); }
     if ((sum & 0x7FF0000000000000) == 0x7FF0000000000000) { return dh_svf_set_thru(self); }   # NaN or +-Inf
+    # no damping: g * k rounds away beside 1 + g * g
+    if (f64_le(denom, f64_add(1.0, f64_mul(g, g))) == 1) { return dh_svf_set_thru(self); }
     DhSvfFilter_set_thru(self, 0);
     DhSvfFilter_set_a(self, a);
     DhSvfFilter_set_g(self, g);
@@ -157,7 +189,8 @@ fn dh_svf_state_sanitize(st) {
 # process(buf) -- filter in place with dry/wet mix. The per-sample step of
 # dhvani_svf_process_sample_internal, with the coefficients read once per block, the
 # channel state in locals and the samples walked in place: the same operations in the
-# same order, so the same bits. Channels beyond the state count pass through.
+# same order, so the same bits. Channels beyond the state count pass through; one this
+# block does not carry is reset (dh_svf_set_live).
 fn dhvani_svf_process(self, buf) {
     if (DhSvfFilter_bypassed(self) == 1) { return 0; }
     if (DhSvfFilter_thru(self) == 1) { return 0; }
@@ -169,6 +202,7 @@ fn dhvani_svf_process(self, buf) {
     if (frames < 1) { return 0; }
     var states = DhSvfFilter_states(self);
     var nst = dh_imin(ch, vec_len(states));
+    if (nst != DhSvfFilter_live(self)) { dh_svf_set_live(self, nst); }
     var mix = DhSvfFilter_mix(self);
     var dry = f64_sub(1.0, mix);
     var k = DhSvfFilter_k(self);
@@ -228,13 +262,19 @@ fn dhvani_svf_process(self, buf) {
 }
 
 # process_sample(sample, channel) -- passthrough if channel out of range (negative
-# too), or while the sample rate is too low for the coefficients.
+# too), or while the design is a pass-through. A state the sample leaves non-finite is
+# cleared at once: through 2.11.5 one NaN here held every later output at NaN (ADR 005).
 #must_use
 fn dhvani_svf_process_sample(self, sample, channel) {
     if (channel < 0) { return sample; }
     if (DhSvfFilter_thru(self) == 1) { return sample; }
     if (channel < vec_len(DhSvfFilter_states(self))) {
-        return dhvani_svf_process_sample_internal(self, sample, channel);
+        var out = dhvani_svf_process_sample_internal(self, sample, channel);
+        var st = load64(dh_vec_data(DhSvfFilter_states(self)) + channel * 8);   # { ic1eq, ic2eq }
+        # the sum is not finite when either is not, so one test does for a good sample
+        var sum = f64_add(load64(st), load64(st + 8));
+        if ((sum & 0x7FF0000000000000) == 0x7FF0000000000000) { dh_simd_state_scrub(st); }
+        return out;
     }
     return sample;
 }

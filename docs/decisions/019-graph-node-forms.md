@@ -168,6 +168,8 @@ regression test that fails on the 2.8.2 sources.
   - At a stretch other than 1 the node passes input 0 through undelayed. It now reports
     latency 0 then, and no longer primes the stretcher first.
   - With a graph of another channel count it passes input 0 through without priming.
+  - In both cases it resets a stretcher that has audio in it (2.11.6). The stretch going from 1
+    to 1.25 and back played what had been buffered before, 2,239 frames of it, out of silence.
   - After `finish()`, its latency keeps the value `finish()` saw while the tail drains. 2.8.2
     derived it from counters only the output side still moved, so it fell to 0. A plan read
     stale on every drain cycle, though the tail stays that late.

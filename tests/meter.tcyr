@@ -94,11 +94,11 @@ fn ref_process(self, win, buf) {
     var decay = f64_pow(DhLevelMeter_peak_decay(self), f64_from(frames));
     var hc = 0;
     while (hc < channels) {
-        if (f64_gt(vec_get(peak, hc), vec_get(peak_hold, hc)) == 1) {
-            vec_set(peak_hold, hc, vec_get(peak, hc));
-        } else {
-            vec_set(peak_hold, hc, f64_mul(vec_get(peak_hold, hc), decay));
-        }
+        # the larger of the two, not rust-old's rule: it decayed a hold the peak did not
+        # exceed, and could leave it under the peak (2.11.6, ADR 005)
+        var held = f64_mul(vec_get(peak_hold, hc), decay);
+        if (f64_gt(vec_get(peak, hc), held) == 1) { held = vec_get(peak, hc); }
+        vec_set(peak_hold, hc, held);
         hc = hc + 1;
     }
     return 0;
@@ -512,6 +512,48 @@ assert_eq(dhvani_meter_bank_len(ng), 0, "set_active(-3) clamps to 0");
 assert_eq(dhvani_meter_bank_is_empty(ng), 1, "empty after set_active(-3)");
 var ngb = dhvani_meter_bank_new(0 - 2);
 assert_eq(dhvani_meter_bank_len(ngb), 0, "bank_new(-2) has 0 active");
+
+# ---- finite_but_unusable_2_11_6 ----
+# The square of 1e160 is infinite, so one such sample did what an Inf had: RMS +Inf until
+# reset, LUFS at the floor for the next 1500 blocks.
+fn fbu_meter(first) {
+    var m = dhvani_meter_level_new(1, 1000);
+    var b = constbuf(1, 1200, 0.1);
+    vec_set(dhvani_buffer_samples(b), 0, first);
+    dhvani_meter_level_process(m, b);
+    return m;
+}
+test_group("finite_but_unusable_2_11_6");
+assert_eq(meters_same(fbu_meter(f64_pow(10.0, 160.0)), fbu_meter(0)), 1, "1e160 reads as silence");
+assert_eq(meters_same(fbu_meter(f64_pow(2.0, 480.0)), fbu_meter(0)), 1, "so does 2^480");
+assert_eq(vec_get(dhvani_meter_level_peak(fbu_meter(f64_pow(2.0, 479.0))), 0), f64_pow(2.0, 479.0), "2^479 is measured");
+
+# ---- peak_hold_covers_the_peak_2_11_6 ----
+# It decayed whenever the peak did not exceed it, without comparing again: a steady 0.5 read
+# 0.5 and 0.387 by turns.
+test_group("peak_hold_covers_the_peak_2_11_6");
+var phc = dhvani_meter_level_new(1, 48000);
+var phc_ok = 1;
+var phc_i = 0;
+while (phc_i < 6) {
+    dhvani_meter_level_process(phc, constbuf(1, 512, 0.5));
+    if (vec_get(dhvani_meter_level_peak_hold(phc), 0) != 0.5) { phc_ok = 0; }
+    phc_i = phc_i + 1;
+}
+assert_eq(phc_ok, 1, "a steady level: the hold is the peak, every block");
+dhvani_meter_level_process(phc, constbuf(1, 512, 0.4));
+assert_eq(vec_get(dhvani_meter_level_peak_hold(phc), 0), 0.4, "a peak the decay falls under is held");
+dhvani_meter_level_process(phc, constbuf(1, 100, 0.1));
+assert(near(vec_get(dhvani_meter_level_peak_hold(phc), 0), f64_mul(0.4, f64_pow(0.9995, 100.0)), 0.0000001), "one above the peak decays");
+
+# ---- process_allocates_nothing_2_11_6 ----
+# At 3 Hz the LUFS window is one frame, so each frame is a block: past the 1500 it keeps.
+test_group("process_allocates_nothing_2_11_6");
+var pan_m = dhvani_meter_level_new(1, 3);
+var pan_b = constbuf(1, 1600, 0.1);
+var pan_u = alloc_used();
+dhvani_meter_level_process(pan_m, pan_b);
+assert_eq(alloc_used() - pan_u, 0, "1,600 blocks: 0 bytes");
 
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

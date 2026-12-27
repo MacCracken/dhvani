@@ -33,8 +33,8 @@ at runtime from CPUID, so there is nothing to toggle (`simd.md`). Capture hot-pa
 - `dhvani_buffer_apply_gain()`, `dhvani_buffer_clamp()`, `dhvani_buffer_peak()`, `dhvani_buffer_rms()`
 - All DSP `process()` paths (each reuses pre-allocated per-instance state), and since
   2.3.3 their parameter setters (`set_params`, `set_band`, …), which rewrite the existing
-  coefficients in place. The exceptions, which allocate: `dhvani_eq_set_params()` (use
-  `dhvani_eq_set_band()`), `dhvani_moddelay_set_params()` for a longer delay,
+  coefficients in place. The exceptions, which allocate: `dhvani_eq_set_params()` for
+  another band count (2.11.6), `dhvani_moddelay_set_params()` for a longer delay,
   `set_sample_rate()` on the reverb and the modulated delay, and `dhvani_conv_set_ir()` for a
   longer IR
 - `dhvani_meter_peak_store()`, and the allocation-free readers `dhvani_meter_peak_left/right()`,

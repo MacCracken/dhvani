@@ -12,7 +12,7 @@ Cyrius runs a **free-less bump allocator**: an allocation is never reclaimed, so
 |------|--------|-------|
 | `AudioBuffer` | `buffer` | Pre-allocated. `apply_gain()`, `clamp()`, `peak()`, `rms()` are allocation-free |
 | `AudioClock` | `clock` | Pure arithmetic — `advance()`, `position_ms()`, `beat_position()` |
-| `BiquadFilter` | `dsp::biquad` | `process()` and `process_sample()` — no allocation, fixed state |
+| `BiquadFilter` | `dsp::biquad` | `process()` and `process_sample()` — no allocation, fixed state. Use one or the other: a block with fewer channels resets the ones it does not carry (2.11.6), and `process_sample()` does not tell it about them |
 | `SvfFilter` | `dsp::svf` | `process()` — allocation-free, safe for modulation |
 | `Compressor` | `dsp::compressor` | `process()` — fixed state per channel |
 | `MultibandCompressor` | `multiband` (2.3.4) | `process()` / `process_sidechain()`: 0 bytes per call at any block size (fixed 256-frame internal chunks over scratch made in the constructor; `enable_sidechain()` is a setup call). The setters redesign in place. IIR: no latency; `new_linear_phase()`: `dhvani_mbcomp_latency_frames()` = 256 + (taps − 1) / 2; `new_low_delay()` (2.8.1): 256 + delay, the bands still summing exactly |
@@ -101,12 +101,14 @@ Recompiling allocates, so do not follow every step of a pitch automation lane wi
 1. **Pre-allocate everything** before entering the RT loop
 2. **Never call** `dhvani_buffer_from_interleaved()`, `dhvani_buffer_silence()`, `mix()` or `resample_*()` from the RT thread: they allocate, and the free-less allocator never reclaims it. For live rate conversion, build a `DhResampler` off the RT thread and `process()` on it
 3. **`AutomationLane::render_fast()`** is RT-safe if the lane is pre-built
-4. **Parameter changes** are RT-safe where they redesign in place: `set_frequency()`, `set_band()`, and the `set_params()` of the biquad, SVF, compressor, limiter, de-esser and reverb. **Four are not:**
-   - `dhvani_eq_set_params()` rebuilds every band, so it allocates and restarts the filters: change bands with `dhvani_eq_set_band()`
+4. **Parameter changes** are RT-safe where they redesign in place: `set_frequency()`, `set_band()`, and the `set_params()` of the biquad, SVF, EQ (2.11.6), compressor, limiter, de-esser and reverb. **Four allocate:**
+   - `dhvani_eq_set_params()` when the band count changes. With the same count it allocates nothing, but it restarts every band's filter, which can click: to move one band under a signal, use `dhvani_eq_set_band()`
    - `dhvani_moddelay_set_params()` allocates when the delay gets longer
    - `set_sample_rate()` on the reverb and the modulated delay rebuilds the rings
    - `dhvani_conv_set_ir()` allocates for a longer IR
 
    **Bypass toggles** are too: leaving a bypass restarts the processor's stream in place, allocation-free (2.8.3, ADR 005), so call `set_bypass` between blocks on the render thread, as any setter
+
+   **A block with fewer channels** than the last resets the channels it does not carry, in the biquad, SVF, EQs, delays and reverb (2.11.6, ADR 005). It allocates nothing, but a delay or reverb clears those rings in that one block
 5. **Graph plan swaps** happen between cycles on the render thread; there is no lock (the oracle's `try_lock` became a plain pending cell)
 6. **`SvfFilter`** is preferred over `BiquadFilter` for modulated parameters (no coefficient discontinuities)

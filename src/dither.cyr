@@ -48,7 +48,9 @@ fn dhvani_dither_tpdf(samples, out, target_bits) {
 }
 
 # noise_shaped_dither(samples, out, target_bits) -- first-order error-feedback
-# dither into `out`. Returns 0.
+# dither into `out`. Returns 0. A sample that gives no finite error (a NaN, an infinity, or
+# one too large to scale) feeds back 0, so the ones after it are unhurt: through 2.11.5 it
+# made every later output NaN (ADR 005). Its own output is still not finite.
 fn dhvani_dither_noise_shaped(samples, out, target_bits) {
     var lsb = 1 << (target_bits - 1);
     var quant_step = f64_div(1.0, f64_from(lsb));
@@ -68,6 +70,7 @@ fn dhvani_dither_noise_shaped(samples, out, target_bits) {
         var dithered = f64_add(shaped, dither);
         var quantized = f64_mul(f64_round_half_away(f64_div(dithered, quant_step)), quant_step);
         error = f64_sub(quantized, shaped);
+        if ((error & 0x7FF0000000000000) == 0x7FF0000000000000) { error = 0; }   # NaN or +-Inf
         vec_set(out, i, quantized);
         i = i + 1;
     }

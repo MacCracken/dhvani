@@ -478,5 +478,93 @@ assert_eq(sw83_one_one(sw83_sv(), s83_fp, s83_fb, &sw83_sv_state, s83_h), 1,
   "set_bypass(1) while bypassed keeps the state; leaving the bypass clears it");
 assert_eq(sw83_bytes(sw83_sv(), s83_fp, s83_fb, sw83_tone(256, 2, 440.0, 0.5)), 0, "20 bypass round trips: 0 bytes");
 
+# ---- process_sample_recovers_2_11_6 ----
+test_group("process_sample_recovers_2_11_6");
+var psr_f = dhvani_svf_new(DH_SVF_LOWPASS, 1000.0, 0.707, 0, 48000, 2);
+var psr_g = dhvani_svf_new(DH_SVF_LOWPASS, 1000.0, 0.707, 0, 48000, 2);
+dhvani_svf_process_sample(psr_f, 0.5, 1);
+dhvani_svf_process_sample(psr_g, 0.5, 1);
+dhvani_svf_process_sample(psr_f, DH_NAN, 0);
+var psr_ok = 1;
+var psr_i = 0;
+while (psr_i < 64) {
+    if (dhvani_svf_process_sample(psr_f, 0.1, 0) != dhvani_svf_process_sample(psr_g, 0.1, 0)) { psr_ok = 0; }
+    if (dhvani_svf_process_sample(psr_f, 0.1, 1) != dhvani_svf_process_sample(psr_g, 0.1, 1)) { psr_ok = 0; }
+    psr_i = psr_i + 1;
+}
+assert_eq(psr_ok, 1, "after a NaN on channel 0: a fresh filter's outputs there, channel 1 undisturbed");
+
+# ---- unusable_designs_2_11_6 ----
+# The test for a usable design missed a * a, which overflows past about 6,170 dB, and an
+# undamped Q; and it switched off a lowpass for a gain that mode never reads.
+test_group("unusable_designs_2_11_6");
+var uds_m = DH_SVF_PEAK;
+var uds_ok = 1;
+while (uds_m <= DH_SVF_HIGHSHELF) {
+    var uds_b = dhvani_buffer_silence(1, 64, 48000);
+    dhvani_svf_process(dhvani_svf_new(uds_m, 1000.0, 0.707, 6200.0, 48000, 1), uds_b);
+    if (sw83_silent(uds_b) == 0) { uds_ok = 0; }
+    if (sv_is_thru(dhvani_svf_new(uds_m, 1000.0, 0.707, 6200.0, 48000, 1), 64) == 0) { uds_ok = 0; }
+    uds_m = uds_m + 1;
+}
+assert_eq(uds_ok, 1, "peak and shelves at 6,200 dB: a pass-through (NaN out of silence before)");
+assert_eq(sv_is_thru(dhvani_svf_new(0 - 1, 1000.0, 0.707, DH_NAN, 48000, 1), 64), 1, "a NaN gain under an unknown mode code");
+assert_eq(sv_is_thru(dhvani_svf_new(8, 1000.0, 0.707, 6200.0, 48000, 1), 64), 1, "and 6,200 dB");
+var uds_t = 0;
+uds_ok = 1;
+while (uds_t < 8) {
+    if (sv_is_thru(dhvani_svf_new(uds_t, 1000.0, DH_POS_INF, 6.0, 48000, 1), 64) == 0) { uds_ok = 0; }
+    if (sv_is_thru(dhvani_svf_new(uds_t, 1000.0, f64_pow(10.0, 19.0), 6.0, 48000, 1), 64) == 0) { uds_ok = 0; }
+    if (sv_is_thru(dhvani_svf_new(uds_t, 1000.0, f64_pow(10.0, 9.0), 6.0, 48000, 1), 64) == 1) { uds_ok = 0; }
+    uds_t = uds_t + 1;
+}
+assert_eq(uds_ok, 1, "all eight modes: Q +Inf and 1e19 -> a pass-through; 1e9 still filters");
+var uds_a = sw83_tone(512, 1, 10000.0, 0.5);
+var uds_c = sw83_copy(uds_a);
+dhvani_svf_process(dhvani_svf_new(DH_SVF_LOWPASS, 200.0, 0.707, DH_NAN, 48000, 1), uds_a);
+dhvani_svf_process(dhvani_svf_new(DH_SVF_LOWPASS, 200.0, 0.707, 0, 48000, 1), uds_c);
+assert_eq(sw83_same(uds_a, uds_c), 1, "a lowpass with a NaN gain filters as one with none");
+
+# ---- pass_through_has_no_memory_2_11_6 ----
+# The integrators froze while the design was a pass-through and rang out after it: 15.4 from
+# silence, two seconds later.
+test_group("pass_through_has_no_memory_2_11_6");
+var ptm = dhvani_svf_new(DH_SVF_BANDPASS, 440.0, 20.0, 0, 48000, 2);
+dhvani_svf_process(ptm, sw83_tone(4800, 2, 440.0, 0.8));
+dhvani_svf_set_frequency(ptm, DH_NAN);
+dhvani_svf_set_frequency(ptm, 440.0);
+var ptm_b = dhvani_buffer_silence(2, 256, 48000);
+dhvani_svf_process(ptm, ptm_b);
+assert_eq(sw83_silent(ptm_b), 1, "NaN frequency, then a good one: silence in, silence out");
+
+# ---- channel_returns_2_11_6 ----
+test_group("channel_returns_2_11_6");
+var chr_f = dhvani_svf_new(DH_SVF_BANDPASS, 440.0, 20.0, 0, 48000, 2);
+dhvani_svf_process(chr_f, sw83_tone(4800, 2, 440.0, 0.8));
+dhvani_svf_process(chr_f, dhvani_buffer_silence(1, 256, 48000));
+var chr_b = dhvani_buffer_silence(2, 256, 48000);
+dhvani_svf_process(chr_f, chr_b);
+var chr_l = 0;
+var chr_r = 0;
+var chr_i = 0;
+while (chr_i < 256) {
+    if (vec_get(dhvani_buffer_samples(chr_b), chr_i * 2) != 0) { chr_l = chr_l + 1; }
+    if (vec_get(dhvani_buffer_samples(chr_b), chr_i * 2 + 1) != 0) { chr_r = chr_r + 1; }
+    chr_i = chr_i + 1;
+}
+assert_eq(chr_r, 0, "stereo -> mono -> stereo: the right channel comes back silent");
+assert(chr_l > 200, "the left one, never gone, still rings");
+dhvani_svf_process(chr_f, sw83_tone(4800, 2, 440.0, 0.8));
+dhvani_svf_process(chr_f, dhvani_buffer_silence(1, 256, 48000));
+chr_b = dhvani_buffer_silence(2, 4, 48000);
+dhvani_svf_process(chr_f, chr_b);
+assert(vec_get(dhvani_buffer_samples(chr_b), 1) == 0 && vec_get(dhvani_buffer_samples(chr_b), 0) != 0, "and when it leaves again");
+var chr_s = dhvani_svf_new(DH_SVF_BANDPASS, 440.0, 20.0, 0, 48000, 2);
+dhvani_svf_process_sample(chr_s, 0.8, 1);
+dhvani_svf_process(chr_s, dhvani_buffer_silence(1, 4, 48000));
+chr_b = dhvani_buffer_silence(2, 4, 48000);
+dhvani_svf_process(chr_s, chr_b);
+assert_eq(vec_get(dhvani_buffer_samples(chr_b), 1), 0, "a state process_sample left goes with the first mono block");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

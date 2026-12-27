@@ -490,5 +490,73 @@ dhvani_biquad_set_bypass(s83_two, 1);
 dhvani_biquad_set_bypass(s83_two, 2);
 assert_eq(sw83_bq_state(s83_two), 0, "set_bypass(2) leaves the bypass too: the state cleared");
 
+# ---- process_sample_recovers_2_11_6 ----
+# process() clears a state one bad sample spoiled; process_sample kept it, and every later
+# output was NaN.
+test_group("process_sample_recovers_2_11_6");
+var psr_f = dhvani_biquad_new(DH_BQ_LOWPASS, 0, 1000.0, 0.707, 48000, 2);
+var psr_g = dhvani_biquad_new(DH_BQ_LOWPASS, 0, 1000.0, 0.707, 48000, 2);
+dhvani_biquad_process_sample(psr_f, 0.5, 1);
+dhvani_biquad_process_sample(psr_g, 0.5, 1);
+dhvani_biquad_process_sample(psr_f, DH_NAN, 0);
+var psr_ok = 1;
+var psr_i = 0;
+while (psr_i < 64) {
+    if (dhvani_biquad_process_sample(psr_f, 0.1, 0) != dhvani_biquad_process_sample(psr_g, 0.1, 0)) { psr_ok = 0; }
+    if (dhvani_biquad_process_sample(psr_f, 0.1, 1) != dhvani_biquad_process_sample(psr_g, 0.1, 1)) { psr_ok = 0; }
+    psr_i = psr_i + 1;
+}
+assert_eq(psr_ok, 1, "after a NaN on channel 0: a fresh filter's outputs there, channel 1 undisturbed");
+
+# ---- undamped_design_2_11_6 ----
+# A Q of +Inf kept every coefficient finite and took the damping away: 0.1 at the centre
+# reached 3,132 in 10 s.
+test_group("undamped_design_2_11_6");
+var und_t = 0;
+var und_ok = 1;
+while (und_t < 8) {
+    if (bq_is_unity(dhvani_biquad_design(und_t, 6.0, 1000.0, DH_POS_INF, 48000)) == 0) { und_ok = 0; }
+    if (bq_is_unity(dhvani_biquad_design(und_t, 6.0, 1000.0, f64_pow(10.0, 18.0), 48000)) == 0) { und_ok = 0; }
+    if (bq_is_unity(dhvani_biquad_design(und_t, 6.0, 1000.0, f64_pow(10.0, 9.0), 48000)) == 1) { und_ok = 0; }
+    und_t = und_t + 1;
+}
+assert_eq(und_ok, 1, "all eight types: Q +Inf and 1e18 -> unity; 1e9 still filters");
+
+# ---- channel_returns_2_11_6 ----
+# A channel that left the stream came back with the state frozen when it left.
+test_group("channel_returns_2_11_6");
+var chr_f = dhvani_biquad_new(DH_BQ_BANDPASS, 0, 440.0, 20.0, 48000, 2);
+dhvani_biquad_process(chr_f, sw83_tone(4800, 2, 440.0, 0.8));
+dhvani_biquad_process(chr_f, dhvani_buffer_silence(1, 256, 48000));
+var chr_b = dhvani_buffer_silence(2, 256, 48000);
+dhvani_biquad_process(chr_f, chr_b);
+var chr_l = 0;
+var chr_r = 0;
+var chr_i = 0;
+while (chr_i < 256) {
+    if (vec_get(dhvani_buffer_samples(chr_b), chr_i * 2) != 0) { chr_l = chr_l + 1; }
+    if (vec_get(dhvani_buffer_samples(chr_b), chr_i * 2 + 1) != 0) { chr_r = chr_r + 1; }
+    chr_i = chr_i + 1;
+}
+assert_eq(chr_r, 0, "stereo -> mono -> stereo: the right channel comes back silent");
+assert(chr_l > 200, "the left one, never gone, still rings");
+# a second time round, and after process_sample put the state there
+dhvani_biquad_process(chr_f, sw83_tone(4800, 2, 440.0, 0.8));
+dhvani_biquad_process(chr_f, dhvani_buffer_silence(1, 256, 48000));
+chr_b = dhvani_buffer_silence(2, 4, 48000);
+dhvani_biquad_process(chr_f, chr_b);
+assert(vec_get(dhvani_buffer_samples(chr_b), 1) == 0 && vec_get(dhvani_buffer_samples(chr_b), 0) != 0, "and when it leaves again");
+var chr_s = dhvani_biquad_new(DH_BQ_BANDPASS, 0, 440.0, 20.0, 48000, 2);
+dhvani_biquad_process_sample(chr_s, 0.8, 1);
+dhvani_biquad_process(chr_s, dhvani_buffer_silence(1, 4, 48000));
+chr_b = dhvani_buffer_silence(2, 4, 48000);
+dhvani_biquad_process(chr_s, chr_b);
+assert_eq(vec_get(dhvani_buffer_samples(chr_b), 1), 0, "a state process_sample left goes with the first mono block");
+var chr_e = dhvani_biquad_new(DH_BQ_BANDPASS, 0, 440.0, 20.0, 48000, 2);
+dhvani_biquad_process(chr_e, sw83_tone(4800, 2, 440.0, 0.8));
+dhvani_biquad_process(chr_e, dhvani_buffer_silence(1, 0, 48000));
+dhvani_biquad_process(chr_e, chr_b);
+assert(vec_get(dhvani_buffer_samples(chr_b), 1) != 0, "an empty mono block is no block: the right one rings on");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

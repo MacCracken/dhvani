@@ -326,6 +326,21 @@ alloc_pop();
 assert_eq(sp_ref, 0, "FFT: a refused allocation is 0");
 assert_eq(sp_ref2, 0, "DFT: a refused allocation is 0");
 
+# ---- large_samples_2_11_6 ----
+test_group("large_samples_2_11_6");
+var lgs = make_sine(1000.0, 48000, 2048);
+var lgs_m = dhvani_spectrum_magnitudes(dhvani_fft_spectrum(lgs, 2048));
+dhvani_buffer_apply_gain(lgs, f64_pow(10.0, 160.0));
+var lgs_b = dhvani_spectrum_magnitudes(dhvani_fft_spectrum(lgs, 2048));
+var lgs_e = 0;
+var lgs_i = 0;
+while (lgs_i < 1024) {
+    if (dhvani_is_finite(vec_get(lgs_b, lgs_i)) == 0) { lgs_e = 9.0; }
+    lgs_e = f64_max(lgs_e, f64_abs(f64_sub(vec_get(lgs_m, lgs_i), vec_get(lgs_b, lgs_i))));
+    lgs_i = lgs_i + 1;
+}
+assert(f64_lt(lgs_e, 0.0000000001), "a tone at 1e160 has the tone's spectrum (infinite bins before)");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);
 

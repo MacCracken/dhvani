@@ -279,7 +279,11 @@ fn dhvani_meter_level_new(channels, sample_rate) {
     DhLevelMeter_set_channels(self, channels);
     DhLevelMeter_set_rms_sum(self, dh_vec_zeros(channels));
     DhLevelMeter_set_rms_count(self, 0);
-    DhLevelMeter_set_lufs_blocks(self, vec_new());
+    # every block it will ever hold, so process() allocates nothing (2.11.6: the vec grew
+    # under it, 7 times over the first 10 minutes)
+    var blocks = vec_with_capacity(DH_METER_MAX_LUFS_BLOCKS + 1);
+    if (blocks == 0) { return 0; }
+    DhLevelMeter_set_lufs_blocks(self, blocks);
     DhLevelMeter_set_lufs_len(self, buf_len);
     DhLevelMeter_set_lufs_acc(self, 0);   # +0.0
     DhLevelMeter_set_lufs_buffer_pos(self, 0);
@@ -295,7 +299,11 @@ fn dhvani_meter_level_new(channels, sample_rate) {
 # NON-FINITE samples (NaN/Inf) are skipped -- no peak, and silence in the
 # RMS/LUFS sums. rust-old let one NaN make RMS NaN for the meter's lifetime (the
 # sums are cumulative) and one Inf pin peak_hold at Inf and gate LUFS to the floor
-# for 1500 blocks; for finite input the result is bit-identical to rust-old's.
+# for 1500 blocks. So are samples of 2^480 (3e144) or more, whose squares did the same as
+# an Inf (2.11.6). For every other input peak, RMS and LUFS are bit-identical to rust-old's.
+# The peak hold is never under this block's peak (2.11.6): the oracle decays it when the
+# peak does not exceed it, without looking again, so a steady level read low every other
+# block. Allocation-free.
 fn dhvani_meter_level_process(self, buf) {
     if (self == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
     if (buf == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
@@ -337,8 +345,8 @@ fn dhvani_meter_level_process(self, buf) {
         var ch = 0;
         while (ch < active_channels) {
             var sample = load64(fp + ch * 8);
-            # finite <=> exponent field not all ones
-            if (((sample >> 52) & 0x7FF) != 0x7FF) {
+            # under 2^480 (DH_EXP_2_480), so finite
+            if (((sample >> 52) & 0x7FF) < 0x5DF) {
                 var absval = f64_abs(sample);
                 var pslot = pk + ch * 8;
                 if (f64_gt(absval, load64(pslot)) == 1) { store64(pslot, absval); }
@@ -391,11 +399,7 @@ fn dhvani_meter_level_process(self, buf) {
     while (hc < channels) {
         var pv = load64(pk + hc * 8);
         var hslot = hd + hc * 8;
-        if (f64_gt(pv, load64(hslot)) == 1) {
-            store64(hslot, pv);
-        } else {
-            store64(hslot, f64_mul(load64(hslot), decay));
-        }
+        store64(hslot, f64_max(pv, f64_mul(load64(hslot), decay)));
         hc = hc + 1;
     }
     return 0;

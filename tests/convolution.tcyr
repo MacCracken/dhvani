@@ -545,5 +545,30 @@ dhvani_conv_process(cnpb, cnxb);
 var cnxq = vec_bits_equal(DhAudioBuffer_samples(cnxa), DhAudioBuffer_samples(cnxb));
 assert_eq(cnxq, 1, "NaN / -Inf input samples = 0 there");
 
+# ---- large_samples_2_11_6 ----
+# A few samples past the f64 range's root overflow the transform, and the wet output was NaN
+# for the IR's length; in the IR itself, for good.
+# the output of a 0.5 stream with four samples of x at frame 700, through ir
+fn lgs_run(ir, x) {
+    var v = const_vec(6000, 0.5);
+    var i = 0;
+    while (i < 4) { vec_set(v, 700 + i, x); i = i + 1; }
+    dhvani_conv_process(dhvani_conv_with_block_size(ir, 256, 0.7, 44100), dhvani_buffer_from_interleaved(v, 1, 44100));
+    return v;
+}
+test_group("large_samples_2_11_6");
+var lgs_ir = cv_ir(1000, 5);
+var lgs_max = f64_mul(DH_MAX_F64, 0.9);
+assert_eq(vec_bits_equal(lgs_run(lgs_ir, lgs_max), lgs_run(lgs_ir, 0)), 1, "four samples of 1.6e308: the output for 0 there, bit for bit");
+assert_eq(vec_bits_equal(lgs_run(lgs_ir, f64_pow(2.0, 512.0)), lgs_run(lgs_ir, 0)), 1, "so for 2^512");
+assert_eq(vec_bits_equal(lgs_run(lgs_ir, f64_pow(2.0, 511.0)), lgs_run(lgs_ir, 0)), 0, "2^511 is audio");
+var lgs_i2 = cv_ir(1000, 5);
+var lgs_i3 = cv_ir(1000, 5);
+vec_set(lgs_i2, 3, lgs_max);
+vec_set(lgs_i2, 4, lgs_max);
+vec_set(lgs_i3, 3, 0);
+vec_set(lgs_i3, 4, 0);
+assert_eq(vec_bits_equal(lgs_run(lgs_i2, 0.5), lgs_run(lgs_i3, 0.5)), 1, "two in the IR: the output for 0 there");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

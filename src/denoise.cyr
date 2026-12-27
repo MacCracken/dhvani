@@ -20,6 +20,8 @@
 #     allocate nothing.
 #   - A non-finite input sample is taken as 0; a frame power past 1e30 is held there, so the
 #     smoothed floor cannot reach Inf; a non-finite accumulator or output sample becomes 0.
+#   - A click does not become the noise floor: the tracker counts a bin's power for at most
+#     100 times what it has smoothed (2.11.6, dh_dn_track).
 
 var DH_DN_WINDOW = 1024;          # default STFT window (samples)
 var DH_DN_MIN_WINDOW = 128;
@@ -32,6 +34,7 @@ var DH_DN_XI_MIN = 0.001;         # a priori SNR floor (-30 dB)
 var DH_DN_BIAS = 2.0;             # minimum -> mean (+3.01 dB; calibrated on white noise, ADR 010)
 var DH_DN_PW_MAX = 0x46293E5939A08CEA;   # 1e30, the frame power cap
 var DH_DN_FLOOR = 0x39B4484BFEEBC2A0;    # 1e-30, the smallest noise estimate (silence)
+var DH_DN_RISE = 100.0;           # the most a frame's power counts for, over the smoothed (20 dB)
 var DH_DN_MAX_REDUCTION = 80.0;   # dB
 
 #derive(accessors)
@@ -167,7 +170,14 @@ fn dhvani_denoiser_new(channels, sample_rate, window_size) {
 
 # ---- one STFT frame ----
 
-# update the noise estimate from this frame's power row pw (minimum statistics)
+# update the noise estimate from this frame's power row pw (minimum statistics).
+# A frame's power counts for at most DH_DN_RISE times the smoothed power (2.11.6). A click
+# lands in two or three frames, and the smoothed power falls only 0.7 dB a frame after it:
+# left whole, one sample of 1e7 was still in it when the minima from before the click aged
+# out of the search, 96 frames on, and every bin was taken for noise and pulled to the floor
+# for seconds. Limited, it is back in time, whatever the click's size; a rise that lasts
+# is followed 12 dB a frame, long before the search span is up. Stationary noise never
+# reaches the limit, so its estimate keeps its bits.
 fn dh_dn_track(self) {
     var nb = DhDenoiser_nb(self);
     var pw = dh_vec_data(DhDenoiser_pw(self));
@@ -186,7 +196,11 @@ fn dh_dn_track(self) {
     while (k < nb) {
         var p = load64(pw + k * 8);
         var s = p;
-        if (first == 0) { s = f64_add(f64_mul(a, load64(ps + k * 8)), f64_mul(b, p)); }
+        if (first == 0) {
+            var old = load64(ps + k * 8);
+            p = f64_min(p, f64_mul(DH_DN_RISE, f64_max(old, DH_DN_FLOOR)));
+            s = f64_add(f64_mul(a, old), f64_mul(b, p));
+        }
         store64(ps + k * 8, s);
         var cm = s;
         if (restart == 0) { cm = f64_min(load64(cu + k * 8), s); }

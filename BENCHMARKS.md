@@ -132,6 +132,34 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.11.6 — the review's second repairs (A/B in instructions, no new rows)
+
+2.11.5 against 2.11.6 on cyrius 6.7.24, all 106 rows, measured as in the 2.11.5 section below. 89
+rows are within 0.5 %. The others:
+
+| row | 2.11.5 | 2.11.6 | |
+|-----|------:|------:|------:|
+| `svf per-sample` | 252 | 288 | +14 % |
+| `biquad per-sample` | 208 | 235 | +13 % |
+| `osc_sample triangle` | 438 | 458 | +4.6 % |
+| `midi clock ticks 512` | 517 | 526 | +1.7 % |
+| `biquad set_params` | 835 | 845 | +1.2 % |
+| `onsets 1s 2048/512`, `tempo 1s` | 179.7 M | 181.4 M | +1.0 % |
+| `denoise 1s stereo`, `denoise stereo 512` | 414.4 M | 418.3 M | +0.9 % |
+| `fft spectrum 1024`, `fft 4096 mono` | 1.437 M | 1.446 M | +0.7 % |
+| `direct 4 procs st 512`, `graph 4 nodes st 512` | 7.905 M | 7.947 M | +0.5 % |
+| `gain smoother step` | 122 | 122 | −0.8 % |
+| `r128 stereo_1s` | 32.33 M | 31.89 M | −1.4 % |
+| `moddelay stereo 512` | 390.7 k | 376.0 k | −3.8 % |
+| `dynamics mono_1s` | 20.07 M | 19.28 M | −4.0 % |
+
+- **The two per-sample filters** test their state after every sample: 27 and 36 instructions. The
+  block forms do it once a block and do not move.
+- **The denoiser** limits each bin's power before it tracks it, and the spectra test each bin's sum
+  of squares.
+- **`dynamics`** loads one sample a frame for the true peak, where it loaded four. **`moddelay`** wraps
+  its phase only when it has left the range.
+
 ## 2.11.5 — the review's first repairs (A/B in instructions, no new rows)
 
 2.11.4 against 2.11.5 on cyrius 6.7.24, all 106 rows, by the CPU's own counters in user space for

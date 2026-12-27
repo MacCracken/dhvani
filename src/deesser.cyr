@@ -56,12 +56,16 @@ fn dh_deesserparams_copy_into(dst, src) {
 
 # validate -- freq_hz>0, reduction_db>=0, q>0. Each test is written in its positive
 # form, so a NaN fails it (2.7.2): the oracle's `freq_hz <= 0.0` / `< 0.0` let a NaN
-# through, and a NaN frequency or reduction made every output NaN.
+# through, and a NaN frequency or reduction made every output NaN. The threshold and q must
+# be finite too (2.11.6): no level is above a NaN threshold, so the de-esser was silently
+# off, and a q of +Inf leaves the detector no band to listen to.
 #must_use
 fn dhvani_deesserparams_validate(p) {
     if (f64_gt(DhDeEsserParams_freq_hz(p), 0) == 0)      { return DHVANI_ERR_INVALID_PARAMETER; }
     if (f64_ge(DhDeEsserParams_reduction_db(p), 0) == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
     if (f64_gt(DhDeEsserParams_q(p), 0) == 0)            { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (dhvani_is_finite(DhDeEsserParams_q(p)) == 0)     { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (dhvani_is_finite(DhDeEsserParams_threshold_db(p)) == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
     return DHVANI_ERR_NONE;
 }
 

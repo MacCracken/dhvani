@@ -88,7 +88,8 @@ fn dh_conv_num_partitions(ir_len, block_size) {
 
 # FFT one zero-padded IR segment ir[start..end) into the partition buffer cb. A
 # non-finite IR sample is read as 0 (2.7.2): one would make every partition product, so
-# every later wet output, NaN (the oracle's does).
+# every later wet output, NaN (the oracle's does). So is one of 2^512 (1e154) or more
+# (2.11.6): a few of those overflow the transform, to the same end.
 fn dh_conv_fill_partition(cb, ir, start, end, fft_size) {
     var real = DhComplexBuf_real(cb);
     dh_conv_zero(real, fft_size);
@@ -98,7 +99,7 @@ fn dh_conv_fill_partition(cb, ir, start, end, fft_size) {
     var send = dh_vec_data(ir) + end * 8;
     while (src < send) {
         var v = load64(src);
-        if (dhvani_is_finite(v) == 0) { v = 0; }
+        if (((v >> 52) & 0x7FF) >= 0x5FF) { v = 0; }   # DH_EXP_2_512
         store64(dst, v);
         src = src + 8;
         dst = dst + 8;
@@ -413,7 +414,7 @@ fn dhvani_conv_latency_frames(self) {
 # every other call was dry), and a one-shot call left its last frames % B raw.
 # Nothing here aborts: `frames` is clamped to the sample storage. A non-finite input
 # sample is stored (dry path and FFT block) as 0, so it costs one output sample, not
-# the IR's length of NaN output (2.7.2).
+# the IR's length of NaN output (2.7.2). So is one of 2^512 (1e154) or more (2.11.6).
 fn dhvani_conv_process(self, buf) {
     var ir_partitions = DhConvolutionReverb_ir_partitions(self);
     if (vec_len(ir_partitions) == 0) { return 0; }
@@ -455,8 +456,9 @@ fn dhvani_conv_process(self, buf) {
                 var x = load64(sp);
                 store64(sp, f64_add(f64_mul(load64(ib), dry), f64_mul(load64(ov), mix)));
                 # a non-finite sample enters the block (so the FDL) as 0: in the oracle it
-                # makes the wet output NaN for the IR's whole length (2.7.2, ADR 005)
-                if ((x & 0x7FF0000000000000) == 0x7FF0000000000000) { x = 0; }   # NaN or +-Inf
+                # makes the wet output NaN for the IR's whole length (2.7.2, ADR 005), and a
+                # few finite ones past 2^512 (DH_EXP_2_512) did it here through 2.11.5
+                if (((x >> 52) & 0x7FF) >= 0x5FF) { x = 0; }
                 store64(ib, x);
                 ib = ib + 8;
                 ov = ov + 8;

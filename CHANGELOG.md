@@ -7,6 +7,140 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.11.6] — the review's second repairs: bad values, old audio, live paths
+
+The rest of what the review of 2.11.4 (`docs/development/review-2.11.4.md`) found about values and
+state: NaN parameters the 2.7.2 sweep missed, single bad samples that outlived their block, old
+audio played back after a pause, and two allocations on the audio path. 31 findings, and none
+changes ordinary audio: every changed module gives 2.11.5's output bit for bit on a mono,
+stereo and three-channel test signal, but for the meter's peak hold. No public function is
+added, removed or changed in signature; no dependency or toolchain change (cyrius 6.7.24, and
+6.7.23 or newer for a consumer).
+
+### Check these calls
+
+Each took a value it could not use, and gave NaN or silence from then on. All leave rust-old
+(ADR 005, 2.11.6 section).
+
+- **They can answer 0 now:** `dhvani_pan_new` for a NaN position, `dhvani_lfo_new` for a NaN depth,
+  and `dhvani_env_new` for parameters `dhvani_adsr_validate` rejects.
+- **They can refuse, with nothing changed:** `dhvani_pan_set_pan`, `dhvani_moddelay_set_params` (a
+  NaN or negative base, depth or rate), `dhvani_geq_set_band` and
+  `dhvani_acoustics_process_fdn` (a NaN) answer `DHVANI_ERR_INVALID_PARAMETER`.
+  `dhvani_routing_set_gain` answers 0 for a gain that is not finite.
+- **`dhvani_deesserparams_validate`** wants a finite threshold and Q. A NaN threshold passed, and the
+  de-esser did nothing.
+
+### Results that change
+
+- **The level meter's peak hold** is never under the block's own peak. A steady 0.5 read 0.5 and
+  0.387 by turns, and a display showed −20.9 dB of hold beside a −0.4 dB peak.
+- **The dynamic range of `dhvani_analyze_dynamics`** is taken over the channels that carry a signal,
+  and is 0 for silence. It was +inf with one silent channel, and NaN for silence.
+- **A compressor at a ratio of 1** shows no gain reduction. It showed what it had when the ratio
+  got there.
+
+### Fixed — one bad sample
+
+- **`dhvani_acoustics_process_fdn`** answered NaN from one NaN to the next `fdn_reset`. The network is
+  fed 0 for such a frame.
+- **`dhvani_biquad_process_sample`, `dhvani_svf_process_sample` and `dhvani_simd_biquad_stereo`** held
+  every later output at NaN. They clear the state, as the block forms do.
+- **The denoiser** took a click for the noise floor: one sample of 8,388,608 had the stream 19.5 dB
+  down for a second. A click of any size, up to a window long, now leaves it within 0.2 dB (ADR
+  010 amended).
+- **`dhvani_dither_noise_shaped`** spoiled the rest of the buffer, usually a whole file.
+- **Finite samples too large to square** did what an infinity had: the level meter's RMS was +inf
+  until its reset and its LUFS at the floor for 10 minutes, and the convolver answered NaN for
+  the IR's length. The meter and `analyze_dynamics` skip a sample of 2^480 or more, and the
+  convolver reads one of 2^512 or more, in the stream or the IR, as 0.
+- **`dhvani_analyze_dynamics`** read a loud buffer with one NaN as silent. The sample counts as
+  silence, not the buffer.
+- **The spectra** (`dhvani_fft_spectrum`, `dhvani_analysis_spectrum_dft`, the STFT) gave infinite bins
+  for finite samples past about 1e154.
+
+### Fixed — old audio
+
+- **A channel that leaves the stream and returns starts from silence.** After stereo, mono, stereo
+  the right channel played what it held when it left: an SVF rang out at 15 times full scale,
+  a delay played its echo. It is so in the biquad, the SVF, both EQs, both delays and the
+  reverb. An empty block changes nothing.
+- **A compressor's ratio automated to 1 and back** ducked quiet audio by the old gain reduction, 12 dB,
+  however long after. The same for a band of the multiband compressor.
+- **An SVF whose design could not be used for a while** rang out when it could again.
+- **The pitch-shift node, its stretch moved from 1 and back,** played 2,239 frames of what it had
+  buffered before.
+
+### Fixed — values
+
+- **`dhvani_ops_normalize_to_lufs`** multiplied the buffer by a gain that was not finite, and with a
+  target of 7000 reported success. It answers NaN and leaves the buffer alone.
+  `dhvani_dsp_normalize` leaves it alone too, where its peak is infinite or too small to divide by.
+- **`dhvani_analysis_suggest_gain`** could answer NaN, outside its 0.1 to 10. It answers 1.
+- **A biquad or SVF with a Q of +Inf** had no damping: 0.1 at its centre reached 3,132 in 10
+  seconds. A design without damping is a pass-through. A bad gain no longer makes one of an SVF
+  mode that has no gain.
+- **The gain smoother** stayed at NaN after a NaN coefficient, or after two targets whose difference
+  overflows. It keeps its last good value.
+- **The triangle oscillator** sat at −1 or 1 for a negative frequency, or for up to a second after one
+  huge one. It is stable at any frequency, and past the sample rate plays what it aliases to.
+- **The clock:** `dhvani_clock_with_tempo` checks its tempo as `set_tempo` does, and
+  `dhvani_clock_advance` cannot take the position below 0 or past the top of its range.
+- **`dhvani_geq_set_band` with a NaN** returned 0 and restarted every band. It answers the error and
+  the EQ plays on.
+- **`dhvani_simd_biquad_stereo_scalar`** ended the process on a short vec. It checks, as the other form
+  does.
+
+### Changed — the audio path
+
+- **`dhvani_eq_set_params` allocates nothing while the band count stays the same.** It took 3,816
+  bytes a call for 10 stereo bands, never freed. It still starts every filter afresh, which can
+  click: to move one band under a signal, use `dhvani_eq_set_band`.
+- **The level meter allocates nothing in `process`.** It reserves its 10 minutes of blocks, 12 KB, in
+  `new`.
+- **`dhvani_moddelay_set_params`** lost 304 bytes a call for a delay longer than any ring can be.
+
+### Docs
+
+- ADR 005 has a 2.11.6 section; ADRs 010 and 019 are amended.
+- The real-time and production guides say what `dhvani_eq_set_params` does now, and that a block with
+  fewer channels resets the ones it leaves out.
+
+### Tests
+
+**84 suites, 7,196 assertions, all green headless** (2.11.5: 84 / 7,040), +156. Every new group
+fails, or crashes, on the 2.11.5 sources.
+
+- By suite: `delay` 91 → 105, `svf` 41 → 52, `simd` 86 → 95, `clock` 14 → 21, `biquad` 52 → 59,
+  `oscillator` 28 → 35, `meter` 101 → 108, `pan` 14 → 20, `ops` 15 → 21, `routing` 34 → 40, `eq` 44
+  → 50, `dsp` 33 → 39, `dynamics` 41 → 47, `acoustics` 56 → 62, `graph_nodes` 98 → 104, `analysis`
+  31 → 36, `dither` 9 → 13, `graphic_eq` 42 → 46, `compressor` 46 → 50, `gain_smoother` 27 → 31,
+  `envelope` 26 → 30, `deesser` 38 → 42, `convolution` 55 → 59, `denoise` 65 → 69, `reverb` 34 → 36,
+  `lfo` 27 → 29, `stft` 26 → 28, `multiband` 206 → 208, `fft` 54 → 55.
+- **Two references changed with the behaviour:** `tests/meter.tcyr`'s copy of rust-old's loop holds the
+  peak as the meter does now, and `tests/lfo.tcyr` sets a NaN depth on the LFO's own field.
+- **`tests/denoise.tcyr`'s 0.5 dB bound was 1 dB:** it took 10 log10 of an RMS ratio. It is 0.5 now, and
+  still holds.
+- **93 mutants of the changed lines, all caught,** five of them only after the tests above were
+  tightened. Three redundant checks found on the way were removed.
+
+### Benchmarks
+
+All 106 rows against 2.11.5, in instructions. 89 are within 0.5 %, and the block processors do not move:
+
+| row | 2.11.5 | now | |
+|---|---:|---:|---:|
+| `svf per-sample` | 252 | 288 | +14 % |
+| `biquad per-sample` | 208 | 235 | +13 % |
+| `osc_sample triangle` | 438 | 458 | +4.6 % |
+| `midi clock ticks 512` | 517 | 526 | +1.7 % |
+| `moddelay stereo 512` | 390.7 k | 376.0 k | −3.8 % |
+| `dynamics mono_1s` | 20.07 M | 19.28 M | −4.0 % |
+
+- **`process_sample`** tests its state after every sample, 27 and 36 instructions. The block forms do it
+  once a block.
+- The rest, ±1.4 % at the most, are in `BENCHMARKS.md`.
+
 ## [2.11.5] — the review's first repairs: loudness, stereo spectra, short delays
 
 A review of the whole engine at 2.11.4 (`docs/development/review-2.11.4.md`) found functions that

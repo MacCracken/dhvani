@@ -18,8 +18,10 @@ fn dhvani_routing_new(inputs, outputs) {
 
 # set_gain(output_ch, input_ch, gain) -- 1 on success, 0 if out of bounds (a
 # negative index included: it would otherwise land on another crosspoint of the flat
-# arena, or abort in vec_set).
+# arena, or abort in vec_set) or for a gain that is not finite, which would make that
+# output NaN on every later block (2.11.6). The crosspoint keeps its gain then.
 fn dhvani_routing_set_gain(self, output_ch, input_ch, gain) {
+    if (dhvani_is_finite(gain) == 0) { return 0; }
     if (output_ch < 0 || input_ch < 0) { return 0; }
     if (output_ch < DhRoutingMatrix_outputs(self)) {
         if (input_ch < DhRoutingMatrix_inputs(self)) {

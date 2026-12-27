@@ -84,11 +84,15 @@ fn dhvani_acoustics_convolve_multiband(buf, multiband, mix) {
 # Sum channels to mono per frame, run through the FDN, mix wet back into all
 # channels. mix is clamped to [0,1]. Walks the sample storage (no per-sample vec
 # call), in the same order and with the same arithmetic as before -- bit-identical.
-# Alloc-free. 0, or DHVANI_ERR_INVALID_PARAMETER for an fdn <= 0, a null buffer, or
-# a buffer whose samples do not cover frames * channels.
+# Alloc-free. 0, or DHVANI_ERR_INVALID_PARAMETER for an fdn <= 0, a null buffer, a NaN mix
+# (2.11.6), or a buffer whose samples do not cover frames * channels.
+# A frame whose mono sum is not finite, or is 2^512 (1e154) or more, feeds the network 0
+# (2.11.6): its feedback matrix spread one NaN to every delay line, and the output was NaN
+# from there to fdn_reset().
 fn dhvani_acoustics_process_fdn(fdn, buf, mix) {
     if (fdn <= 0) { return DHVANI_ERR_INVALID_PARAMETER; }
     if (buf == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (dh_is_nan(mix) == 1) { return DHVANI_ERR_INVALID_PARAMETER; }
     var m = f64_clamp(mix, 0, 1.0);
     var dry = f64_sub(1.0, m);
     var ch = DhAudioBuffer_channels(buf);
@@ -113,6 +117,7 @@ fn dhvani_acoustics_process_fdn(fdn, buf, mix) {
             q = q + 8;
         }
         mono_in = f64_div(mono_in, div);
+        if (((mono_in >> 52) & 0x7FF) >= 0x5FF) { mono_in = 0; }   # DH_EXP_2_512
 
         var wet = fdn_process_sample(fdn, mono_in);
         var wm = f64_mul(wet, m);

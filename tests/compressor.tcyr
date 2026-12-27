@@ -440,5 +440,24 @@ assert_eq(sw83_one_one(sw83_cp(), s83_fp, s83_fb, &sw83_cp_state, s83_h), 1,
   "set_bypass(1) while bypassed keeps the state; leaving the bypass clears it");
 assert_eq(sw83_bytes(sw83_cp(), s83_fp, s83_fb, sw83_tone(256, 2, 440.0, 0.5)), 0, "20 bypass round trips: 0 bytes");
 
+# ---- ratio_one_rests_2_11_6 ----
+# At a ratio of 1 the envelope froze: back at 8, a quiet tone was 12 dB down, however long
+# after, and the meter showed 34 dB of gain reduction meanwhile.
+test_group("ratio_one_rests_2_11_6");
+fn ror_params(ratio) { return dhvani_compparams_new(f64_neg(30.0), ratio, 1.0, 400.0, 0, 0, 1.0); }
+var ror = dhvani_comp_new(ror_params(8.0), 48000);
+dhvani_comp_process(ror, sw83_tone(4800, 1, 440.0, 0.8));
+assert(f64_lt(dhvani_comp_gain_reduction_db(ror), f64_neg(10.0)), "a loud tone is compressed");
+dhvani_comp_set_params(ror, ror_params(1.0));
+dhvani_comp_process(ror, sw83_tone(64, 1, 440.0, 0.8));
+assert_eq(dhvani_comp_gain_reduction_db(ror), 0, "ratio 1: no gain reduction");
+assert_eq(dhvani_comp_envelope_db(ror), f64_neg(120.0), "the envelope at rest");
+dhvani_comp_set_params(ror, ror_params(8.0));
+var ror_a = sw83_tone(4800, 1, 440.0, 0.01);
+var ror_b = sw83_copy(ror_a);
+dhvani_comp_process(ror, ror_a);
+dhvani_comp_process(dhvani_comp_new(ror_params(8.0), 48000), ror_b);
+assert_eq(sw83_same(ror_a, ror_b), 1, "back at 8: a new compressor's output, bit for bit");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

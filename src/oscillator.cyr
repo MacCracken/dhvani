@@ -67,10 +67,20 @@ fn dhvani_osc_sample(self, freq) {
         naive = f64_neg(1.0);
         if (f64_lt(phase, 0.5) == 1) { naive = 1.0; }
         p2 = dh_fmod1(f64_add(phase, 0.5));
-        var sq_blep = f64_sub(f64_add(naive, poly_blep(phase, dt)), poly_blep(p2, dt));
-        # leaky integrator (stored unclamped; returned value is clamped)
-        var tri = f64_add(DhOscillator_tri_integrator(self), f64_mul(f64_mul(sq_blep, 4.0), dt));
-        tri = f64_mul(tri, f64_sub(1.0, dt));
+        # The size of the step: |dt| cycles up to one, and past that the part beyond whole
+        # cycles, which is all a sampled wave shows. The integrator leaks by it and the
+        # square's edges are smoothed over it (2.11.6). Both took dt itself: at a negative
+        # frequency, or past twice the sample rate, the leak 1 - dt was over 1 in size, so
+        # the integrator ran to 1e308 and the triangle sat at -1 or 1, and stayed there for
+        # up to a second once the frequency was good again. For 0 <= dt <= 1 this is dt.
+        var step = dt & 0x7FFFFFFFFFFFFFFF;
+        if (step > 0x3FF0000000000000) { step = dh_fmod1(step); }   # above 1.0; Inf and NaN give NaN
+        var sq_blep = f64_sub(f64_add(naive, poly_blep(phase, step)), poly_blep(p2, step));
+        # leaky integrator (stored unclamped; returned value is clamped). It moves the way
+        # the phase does: by the step, with dt's sign.
+        var tri = f64_add(DhOscillator_tri_integrator(self),
+          f64_mul(f64_mul(sq_blep, 4.0), step | (dt & 0x8000000000000000)));
+        tri = f64_mul(tri, f64_sub(1.0, step));
         if ((tri & 0x7FF0000000000000) == 0x7FF0000000000000) { tri = 0; }   # exponent all ones: NaN or +-Inf
         DhOscillator_set_tri_integrator(self, tri);
         value = f64_clamp(tri, f64_neg(1.0), 1.0);

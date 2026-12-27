@@ -119,5 +119,12 @@ assert_eq(alloc_used() - env_u, 0, "set_params allocates nothing");
 DhAdsrParams_set_sustain(env_q, 0.9);
 assert_eq(dhvani_env_tick(env_o), 0.4, "set_params(): sustain 0.4, not the handle's later 0.9");
 
+# ---- new_validates_2_11_6 ----
+test_group("new_validates_2_11_6");
+assert_eq(dhvani_env_new(dhvani_adsr_new(0.01, 0.1, DH_NAN, 0.3), 48000), 0, "NaN sustain -> 0");
+assert_eq(dhvani_env_new(dhvani_adsr_new(DH_NAN, 0.1, 0.5, 0.3), 48000), 0, "NaN attack -> 0");
+assert_eq(dhvani_env_new(dhvani_adsr_new(0.01, 0.1, 1.5, 0.3), 48000), 0, "a sustain of 1.5 -> 0, as set_params refuses it");
+assert(dhvani_env_new(dhvani_adsr_new(0, 0, 1.0, 0), 48000) != 0, "the bounds are inclusive");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

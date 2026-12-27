@@ -2,8 +2,8 @@
 
 > Open work only. What shipped is in [`CHANGELOG.md`](../../CHANGELOG.md): every line from
 > 2.4.x through 2.11.x is done, and 2.11.3 closed the last with its sweep. The review and
-> gap analysis of 2.11.4 has reported, and 2.11.5 shipped its first repairs: **next are the
-> rest.** Live state is
+> gap analysis of 2.11.4 has reported, and 2.11.5 and 2.11.6 shipped its first repairs: **next
+> are the rest.** Live state is
 > in [`state.md`](state.md), per-module parity in
 > [`port-audit.md`](port-audit.md), and each module's decisions in
 > [`docs/decisions/`](../decisions/).
@@ -31,10 +31,9 @@
 The review and gap analysis scheduled on 2026-12-04 is done, on 2.11.4:
 [`review-2.11.4.md`](review-2.11.4.md) is the ledger, with the proof for each finding. It has
 8 P-1, 49 P-2 and 66 P-3 findings, and Part 3 has each release's list. 2.11.5 shipped the P-1s
-and the worst of the memory faults. The rest are **proposed, and wait for the maintainer's word:**
+and the worst of the memory faults, and 2.11.6 the values, state and live paths. The last part is
+**proposed, and waits for the maintainer's word:**
 
-- **2.11.6: values, state and live paths.** The NaN parameters and bad samples 2.7.2 missed,
-  old audio replayed, and two allocations on live paths.
 - **2.11.7: sizes, MIDI, tests and text,** then the close-out: mutants, and an A/B against the
   [baseline](review-2.11.4/benchmarks.md).
 

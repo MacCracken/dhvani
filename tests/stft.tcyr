@@ -204,5 +204,21 @@ assert_eq(dhvani_spectrogram_frame(sfo, 0 - 1), 0, "frame(-1) -> 0");
 assert_eq(dhvani_spectrogram_frame(sfo, sfo_n), 0, "frame(num_frames) -> 0");
 assert_eq(vec_len(dhvani_spectrogram_frame(sfo, sfo_n - 1)), 512, "the last frame reads");
 
+# ---- large_samples_2_11_6 ----
+test_group("large_samples_2_11_6");
+var lgs = make_sine(1000.0, 48000, 2048);
+dhvani_buffer_apply_gain(lgs, f64_pow(10.0, 160.0));
+var lgs_f = vec_get(dhvani_stft_run(dhvani_stft_hann_window(1024), 1024, lgs, 512), 0);
+var lgs_bad = 0;
+var lgs_top = 0;
+var lgs_i = 0;
+while (lgs_i < 512) {
+    if (dhvani_is_finite(vec_get(lgs_f, lgs_i)) == 0) { lgs_bad = lgs_bad + 1; }
+    if (f64_gt(vec_get(lgs_f, lgs_i), vec_get(lgs_f, lgs_top)) == 1) { lgs_top = lgs_i; }
+    lgs_i = lgs_i + 1;
+}
+assert_eq(lgs_bad, 0, "a tone at 1e160: every bin finite");
+assert_eq(lgs_top, 21, "and the peak at the tone, 1000 / 46.875");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

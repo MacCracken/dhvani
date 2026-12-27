@@ -370,5 +370,48 @@ DhAudioBuffer_set_frames(nm_q, 17);
 assert_eq(dhvani_acoustics_process_fdn(fdnA, nm_q, 0.3), DHVANI_ERR_INVALID_PARAMETER,
   "a frame past the storage -> invalid, as before");
 
+# ---- fdn_bad_samples_2_11_6 ----
+# The feedback matrix spread one NaN to every delay line: NaN from there to fdn_reset().
+# after a block with x in both channels of frame 5: non-finite samples in the 40 after it, or
+# -1 if they are not what 0 in that frame gives
+fn fbs_after(x, y) {
+    var f = fdn_new(fdn_config_for_room(f64_from(10), f64_from(8), f64_from(3), 1.2, 44100));
+    var g = fdn_new(fdn_config_for_room(f64_from(10), f64_from(8), f64_from(3), 1.2, 44100));
+    var bad = 0;
+    var same = 1;
+    var k = 0;
+    while (k < 41) {
+        var a = dhvani_buffer_from_interleaved(const_vec(256, 0.3), 2, 44100);
+        var b = dhvani_buffer_from_interleaved(const_vec(256, 0.3), 2, 44100);
+        if (k == 0) {
+            vec_set(dhvani_buffer_samples(a), 10, x); vec_set(dhvani_buffer_samples(a), 11, y);
+            vec_set(dhvani_buffer_samples(b), 10, 0); vec_set(dhvani_buffer_samples(b), 11, 0);
+        }
+        dhvani_acoustics_process_fdn(f, a, 0.4);
+        dhvani_acoustics_process_fdn(g, b, 0.4);
+        var i = 0;
+        while (i < 256) {
+            var v = vec_get(dhvani_buffer_samples(a), i);
+            if (k > 0) {
+                if (dhvani_is_finite(v) == 0) { bad = bad + 1; }
+                if (v != vec_get(dhvani_buffer_samples(b), i)) { same = 0; }
+            }
+            i = i + 1;
+        }
+        k = k + 1;
+    }
+    if (bad > 0) { return bad; }
+    if (same == 0) { return 0 - 1; }
+    return 0;
+}
+test_group("fdn_bad_samples_2_11_6");
+assert_eq(fbs_after(DH_NAN, 0.3), 0, "NaN: the network is fed 0, and goes on as it would for that");
+assert_eq(fbs_after(DH_NEG_INF, 0.3), 0, "-Inf");
+assert_eq(fbs_after(DH_MAX_F64, DH_MAX_F64), 0, "two finite samples whose sum overflows");
+assert_eq(fbs_after(f64_pow(2.0, 513.0), 0), 0, "a mean of 2^512");
+var fbs_n = dhvani_buffer_from_interleaved(const_vec(512, 0.25), 2, 44100);
+assert_eq(dhvani_acoustics_process_fdn(fdnA, fbs_n, DH_NAN), DHVANI_ERR_INVALID_PARAMETER, "a NaN mix is refused");
+assert_eq(vec_get(dhvani_buffer_samples(fbs_n), 511), 0.25, "the buffer untouched");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

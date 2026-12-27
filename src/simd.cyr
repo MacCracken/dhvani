@@ -588,8 +588,20 @@ fn dh_simd_biquad_stereo_raw(data, frames, c, st_l, st_r) {
     return 0;
 }
 
+# Zero the { z1, z2 } pair at p when either is not finite: one bad sample costs its own
+# block, not every block after it (ADR 005; dhvani_biquad_process does the same for the
+# states it keeps). Returns 1 if it did.
+fn dh_simd_state_scrub(p) {
+    var bad = 0;
+    if ((load64(p) & 0x7FF0000000000000) == 0x7FF0000000000000) { bad = 1; }   # NaN or +-Inf
+    if ((load64(p + 8) & 0x7FF0000000000000) == 0x7FF0000000000000) { bad = 1; }
+    if (bad == 1) { store64(p, 0); store64(p + 8, 0); }
+    return bad;
+}
+
 # biquad_stereo(samples, coeffs, state) -- process interleaved L/R in place.
-# coeffs = [b0,b1,b2,a1,a2] (vec), state = [z1L,z2L,z1R,z2R] (vec, mutated).
+# coeffs = [b0,b1,b2,a1,a2] (vec), state = [z1L,z2L,z1R,z2R] (vec, mutated). A channel's
+# state that comes out not finite is zeroed at the end of the call (2.11.6).
 # DHVANI_ERR_INVALID_PARAMETER for a coeffs vec under 5 or a state vec under 4: the raw
 # kernel reads and writes those slots directly (the oracle's types fixed the lengths).
 fn dhvani_simd_biquad_stereo(samples, coeffs, state) {
@@ -598,11 +610,16 @@ fn dhvani_simd_biquad_stereo(samples, coeffs, state) {
     var st = dh_vec_data(state);
     dh_simd_biquad_stereo_raw(dh_vec_data(samples), vec_len(samples) / 2,
       dh_vec_data(coeffs), st, st + 16);
+    dh_simd_state_scrub(st);
+    dh_simd_state_scrub(st + 16);
     return 0;
 }
 
-# the scalar parity oracle of dhvani_simd_biquad_stereo.
+# the scalar parity oracle of dhvani_simd_biquad_stereo, with its checks (2.11.6: a short
+# vec ended the process here).
 fn dhvani_simd_biquad_stereo_scalar(samples, coeffs, state) {
+    if (vec_len(coeffs) < 5) { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (vec_len(state) < 4) { return DHVANI_ERR_INVALID_PARAMETER; }
     var b0 = vec_get(coeffs, 0);
     var b1 = vec_get(coeffs, 1);
     var b2 = vec_get(coeffs, 2);
@@ -626,5 +643,7 @@ fn dhvani_simd_biquad_stereo_scalar(samples, coeffs, state) {
         vec_set(samples, idx + 1, out_r);
         f = f + 1;
     }
+    dh_simd_state_scrub(dh_vec_data(state));
+    dh_simd_state_scrub(dh_vec_data(state) + 16);
     return 0;
 }

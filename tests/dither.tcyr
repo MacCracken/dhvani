@@ -68,5 +68,29 @@ var so_out2 = vec_new(); vec_push(so_out2, 0); vec_push(so_out2, 0);
 dhvani_dither_noise_shaped(so_in, so_out2, 16);
 assert(vec_get(so_out2, 1) != 0, "noise-shaped: its 2 slots written");
 
+# ---- bad_sample_2_11_6 ----
+# One sample with no finite error fed it back, and every later output was NaN.
+# non-finite outputs of 1000 samples of 0.25 with `bad` at 10; -1 if a later one strays
+fn dbs_count(bad) {
+    var v = fill_vec(1000, 0.25);
+    vec_set(v, 10, bad);
+    var out = fill_vec(1000, 0);
+    dhvani_dither_noise_shaped(v, out, 16);
+    var n = 0;
+    var i = 0;
+    while (i < 1000) {
+        var y = vec_get(out, i);
+        if (dhvani_is_finite(y) == 0) { n = n + 1; }
+        elif (f64_gt(f64_abs(f64_sub(y, 0.25)), 0.0002) == 1) { if (i != 10) { return 0 - 1; } }
+        i = i + 1;
+    }
+    return n;
+}
+test_group("bad_sample_2_11_6");
+assert_eq(dbs_count(DH_NAN), 1, "NaN: its own output only");
+assert_eq(dbs_count(DH_POS_INF), 1, "+Inf: its own output only");
+assert_eq(dbs_count(f64_pow(10.0, 305.0)), 1, "1e305, which the scaling overflows: its own only");
+assert_eq(dbs_count(0.25), 0, "a clean buffer: none");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

@@ -231,12 +231,18 @@ fn dhvani_oversampler_graph_node_set_stage_reset(node, rfp) {
 # process(). After finish(): ignore the input and pull the tail into the output the graph
 # processor zeroed, so silence follows it. 2.8.3: at a stretch other than 1, or with a
 # graph of another channel count, process() would refuse, so input 0 passes through and the
-# stretcher is not primed.
+# stretcher is not primed. 2.11.6: it is reset there, as leaving the graph's bypass resets
+# it, so coming back to stretch 1 does not play the audio buffered before.
 fn dh_gn_pitch_process(st, inputs, output) {
     if (dhvani_stretcher_is_finished(st) == 1) { return dhvani_stretcher_pull(st, output); }
     dh_gn_input(inputs, output);
-    if (f64_eq(dhvani_stretcher_stretch(st), 1.0) == 0) { return 0; }
-    if (DhAudioBuffer_channels(output) != dhvani_stretcher_channels(st)) { return 0; }
+    var thru = 0;
+    if (f64_eq(dhvani_stretcher_stretch(st), 1.0) == 0) { thru = 1; }
+    if (DhAudioBuffer_channels(output) != dhvani_stretcher_channels(st)) { thru = 1; }
+    if (thru == 1) {
+        if (dhvani_stretcher_frames_in(st) != 0) { dhvani_stretcher_reset(st); }
+        return 0;
+    }
     if (dhvani_stretcher_frames_in(st) == 0) { dhvani_stretcher_prime(st); }
     return dhvani_stretcher_process(st, output);
 }
@@ -263,7 +269,7 @@ fn dh_gn_pitch_latency(st) {
 #   silence, and is finished once the tail is drained (dhvani_stretcher_is_drained). Its
 #   latency stays what it was at finish(), since the tail is that late.
 # - A stretch other than 1, set later, makes process() refuse, so input 0 passes through,
-#   undelayed: the latency is 0 then.
+#   undelayed: the latency is 0 then. Back at 1, the stream starts afresh (2.11.6).
 # 0 for a null stretcher, one not at stretch 1, or one already finished. The graph's
 # channel count must be the stretcher's: with another, input 0 passes through unprocessed,
 # while the latency still reads the stretcher's.

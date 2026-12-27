@@ -24,6 +24,8 @@
 #   a permanent subnormal limit cycle (x * 0.95 rounds back to x at a few ulp),
 #   which costs subnormal-arithmetic CPU forever.
 # - A 0-channel buffer is a no-op (the oracle indexes samples[0] and panics).
+# - A mono block silences the right path (2.11.6): it does not run, and its tail from
+#   before would play when the stream turned stereo again.
 # - Params are copied into instance-owned storage on new()/set_params (the oracle
 #   moves them): mutating the caller's handle later cannot half-apply.
 
@@ -36,8 +38,9 @@ struct DhCombFilter { buffer; write_pos; feedback; damp; damp_state; }
 #derive(accessors)
 struct DhAllpassFilter { buffer; write_pos; }
 
+# live = 2 while the right path holds audio (the last block was stereo or wider), else 1.
 #derive(accessors)
-struct DhReverb { combs_l; combs_r; allpasses_l; allpasses_r; params; bypassed; scratch; }
+struct DhReverb { combs_l; combs_r; allpasses_l; allpasses_r; params; bypassed; scratch; live; }
 
 # ring-store guard thresholds, on the f64 bit pattern with the sign cleared:
 # >= +inf bits -> non-finite (store 0); < 1e-30 bits -> flush to signed zero.
@@ -321,6 +324,7 @@ fn dhvani_reverb_new(params, sample_rate) {
     DhReverb_set_params(self, own);
     DhReverb_set_bypassed(self, 0);
     DhReverb_set_scratch(self, vec_new());
+    DhReverb_set_live(self, 1);
     dhvani_reverb_update_params(self, own);
     return self;
 }
@@ -346,9 +350,15 @@ fn dhvani_reverb_process(self, buf) {
     var acc = dh_vec_data(scratch);
     var d = dh_vec_data(samples);
     if (ch == 1) {
+        if (DhReverb_live(self) != 1) {
+            dhvani_reverb_reset_combs(DhReverb_combs_r(self));
+            dhvani_reverb_reset_allpasses(DhReverb_allpasses_r(self));
+            DhReverb_set_live(self, 1);
+        }
         dh_reverb_lane(DhReverb_combs_l(self), DhReverb_allpasses_l(self), d, 8, acc, frames, dry, mix);
     } else {
         var stride = ch * 8;
+        DhReverb_set_live(self, 2);
         dh_reverb_lane(DhReverb_combs_l(self), DhReverb_allpasses_l(self), d, stride, acc, frames, dry, mix);
         dh_reverb_lane(DhReverb_combs_r(self), DhReverb_allpasses_r(self), d + 8, stride, acc, frames, dry, mix);
     }

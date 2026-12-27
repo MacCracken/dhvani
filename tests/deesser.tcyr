@@ -388,5 +388,13 @@ assert_eq(sw83_one_one(sw83_ds(), s83_fp, s83_fb, &sw83_ds_state, s83_h), 1,
   "set_bypass(1) while bypassed keeps the state; leaving the bypass clears it");
 assert_eq(sw83_bytes(sw83_ds(), s83_fp, s83_fb, sw83_tone(256, 2, 6000.0, 0.5)), 0, "20 bypass round trips: 0 bytes");
 
+# ---- validate_threshold_and_q_2_11_6 ----
+fn vtq(thr, q) { return dhvani_deesserparams_validate(dhvani_deesserparams_new(6000.0, thr, 6.0, q)); }
+test_group("validate_threshold_and_q_2_11_6");
+assert_eq(vtq(DH_NAN, 2.0), DHVANI_ERR_INVALID_PARAMETER, "NaN threshold (the de-esser was silently off)");
+assert_eq(vtq(DH_NEG_INF, 2.0), DHVANI_ERR_INVALID_PARAMETER, "-Inf threshold");
+assert_eq(vtq(f64_neg(20.0), DH_POS_INF), DHVANI_ERR_INVALID_PARAMETER, "+Inf q");
+assert_eq(vtq(f64_neg(20.0), 2.0), DHVANI_ERR_NONE, "the defaults pass");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);
