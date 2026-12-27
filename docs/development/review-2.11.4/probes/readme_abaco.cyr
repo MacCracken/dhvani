@@ -1,0 +1,38 @@
+include "lib/abaco.cyr"
+include "dist/dhvani.cyr"
+alloc_init();
+fn mk(n, k) { var v = vec_new(); var i = 0; while (i < n) { vec_push(v, f64_mul(0.5, f64_sin(f64_mul(f64_from(i / 2), k)))); i = i + 1; } return v; }
+var samples_a = mk(88200, 0.06)
+var samples_b = mk(88200, 0.09)
+# Create buffers (f64 interleaved) from sample vecs
+var vocals = dhvani_buffer_from_interleaved(samples_a, 2, 44100)
+var drums  = dhvani_buffer_from_interleaved(samples_b, 2, 44100)
+
+# Mix — dhvani_buffer_mix takes a vec of buffer handles
+var sources = vec_new()
+vec_push(sources, vocals)
+vec_push(sources, drums)
+var mixed = dhvani_buffer_mix(sources)
+
+# Compress: (threshold_db, ratio, attack_ms, release_ms, makeup_db, knee_db, mix).
+var params = dhvani_compparams_new(-18.0, 4.0, 10.0, 100.0, 3.0, 6.0, 1.0)
+var comp = dhvani_comp_new(params, 44100)
+dhvani_comp_process(comp, mixed)
+dhvani_dsp_normalize(mixed, 0.95)
+
+# Analyze
+var spectrum = dhvani_fft_spectrum(mixed, 4096)
+var lufs = dhvani_ops_normalize_to_lufs(mixed, -16.0)
+
+# Resample for output
+var output = dhvani_buffer_resample_linear(mixed, 48000)
+fn pf(name, x) { print(name, strlen(name)); print(" ", 1); fmt_float(x, 9); print("\n", 1); return 0; }
+fn pi(name, x) { print(name, strlen(name)); print(" ", 1); fmt_int(x); print("\n", 1); return 0; }
+pi("mixed", mixed > 0);
+pi("comp", comp > 0);
+pi("spectrum", spectrum > 0);
+pf("lufs", lufs);
+pi("output frames", dhvani_buffer_frames(output));
+var r = dhvani_loudness_measure_r128(mixed);
+pi("r128", r > 0);
+syscall(SYS_EXIT, 0);

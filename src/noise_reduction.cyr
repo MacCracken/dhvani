@@ -67,6 +67,29 @@ fn dh_nr_fit(v, n) {
     return v;
 }
 
+# The frame at pos when part of it lies outside the n samples (pos is -HOP, or runs past the
+# end): that part is 0. Returns the window's sum over the part inside, which scales the
+# gate's threshold to it.
+fn dh_nr_load_edge(sd, n, pos, wd, rd, id) {
+    var inside = 0;
+    var i = 0;
+    while (i < DH_NR_WINDOW_SIZE) {
+        var x = 0;
+        var j = pos + i;
+        if (j >= 0) {
+            if (j < n) {
+                var w = load64(wd + i * 8);
+                x = f64_mul(load64(sd + j * 8), w);
+                inside = f64_add(inside, w);
+            }
+        }
+        store64(rd + i * 8, x);
+        store64(id + i * 8, 0);
+        i = i + 1;
+    }
+    return inside;
+}
+
 # windowed frame at samples[pos..pos+WINDOW_SIZE) -> real; imag zeroed.
 fn dh_nr_load_frame(sd, pos, wd, rd, id) {
     var i = 0;
@@ -81,6 +104,12 @@ fn dh_nr_load_frame(sd, pos, wd, rd, id) {
 }
 
 # process_channel(self, samples, strength) -- gate one mono `vec` in place.
+# The overlap-add runs one hop past each end, over zeros, so every sample lies under two
+# windows and their squares sum to at least 0.499 (2.11.5, ADR 005). rust-old's frames stop at
+# the ends: there one window alone, as small as 1e-5, divided what the gate had changed, and
+# noise of 0.05 came out at up to 116, while the samples past the last whole frame were not
+# processed at all. The noise floor is still the mean of the whole frames, and a sample
+# under two of them keeps its bits.
 fn dhvani_noise_reducer_process_channel(self, samples, strength) {
     var n = vec_len(samples);
     if (n < DH_NR_WINDOW_SIZE) { return 0; }
@@ -136,9 +165,23 @@ fn dhvani_noise_reducer_process_channel(self, samples, strength) {
     var gate_factor = f64_mul(strength, 1.5);
     var scale = f64_div(1.0, f64_from(DH_NR_WINDOW_SIZE));
     var wspan = DH_NR_WINDOW_SIZE * 8;
-    pos = 0;
-    while (pos + DH_NR_WINDOW_SIZE <= n) {
-        dh_nr_load_frame(sd, pos, wd, rd, id);
+    var wtotal = 0;
+    var wi = 0;
+    while (wi < wspan) { wtotal = f64_add(wtotal, load64(wd + wi)); wi = wi + 8; }
+    pos = 0 - DH_NR_HOP_SIZE;
+    while (pos < n) {
+        # the bytes of the frame that lie inside the channel
+        var from = 0;
+        if (pos < 0) { from = (0 - pos) * 8; }
+        var to = wspan;
+        if (pos + DH_NR_WINDOW_SIZE > n) { to = (n - pos) * 8; }
+        # a tone in part of a frame is as much weaker as the window's sum there
+        var part = 1.0;
+        if (to - from == wspan) {
+            dh_nr_load_frame(sd, pos, wd, rd, id);
+        } else {
+            part = f64_div(dh_nr_load_edge(sd, n, pos, wd, rd, id), wtotal);
+        }
         if (dhvani_fft_in_place(real, imag) == 1) {
             # Soft gate: attenuate bins below threshold
             var k2 = 0;
@@ -146,7 +189,7 @@ fn dhvani_noise_reducer_process_channel(self, samples, strength) {
                 var re2 = load64(rd + k2 * 8);
                 var im2 = load64(id + k2 * 8);
                 var mag = f64_sqrt(f64_add(f64_mul(re2, re2), f64_mul(im2, im2)));
-                var threshold = f64_mul(load64(ad + k2 * 8), gate_factor);
+                var threshold = f64_mul(f64_mul(load64(ad + k2 * 8), gate_factor), part);
                 if (f64_lt(mag, threshold) == 1) {
                     if (f64_gt(threshold, 0.0) == 1) {
                         var attenuation = f64_div(mag, threshold);
@@ -171,10 +214,10 @@ fn dhvani_noise_reducer_process_channel(self, samples, strength) {
             }
             if (dhvani_fft_in_place(real, imag) == 1) {
                 # scale, then overlap-add with window
-                var oi = 0;
+                var oi = from;
                 var op = od + pos * 8;
                 var wp = wsd + pos * 8;
-                while (oi < wspan) {
+                while (oi < to) {
                     var wv = load64(wd + oi);
                     var r = f64_mul(load64(rd + oi), scale);
                     store64(op + oi, f64_add(load64(op + oi), f64_mul(r, wv)));

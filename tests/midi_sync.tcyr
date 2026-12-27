@@ -1436,5 +1436,92 @@ assert_eq(dhvani_mtc_count_to_samples(25, 0x4000000000000000, DH_MTC_25), 0 - 1,
   "count_to_samples at a sample rate of 2^62: refused");
 assert_eq(dhvani_mtc_to_samples(tc1, 0x4000000000000000, DH_MTC_30), 0 - 1, "to_samples at 2^62: refused");
 
+# ---- spp_on_the_tick_grid_2_11_5 ----
+# spp_from_clock and clock_ticks_into agree on where a sixteenth begins: p reads p from the
+# sample of its first tick, and p - 1 one sample before. Through 2.11.4 an exact boundary
+# could read one low: 153 of these 1999 at 48 kHz and 100 BPM.
+test_group("spp_on_the_tick_grid_2_11_5");
+# how many of sixteenths 1 .. 1999 read wrong at their first sample, or the sample before it
+fn sg_bad(rate, bpm) { return sg_bad_in(rate, bpm, 1, 2000); }
+# the same for sixteenths k .. k_end - 1
+fn sg_bad_in(rate, bpm, k_from, k_end) {
+    var c = dhvani_clock_with_tempo(rate, bpm);
+    var len = dh_msync_tick_len(rate, bpm);
+    var bad = 0;
+    var k = k_from;
+    while (k < k_end) {
+        var at = dh_msync_tick_at(6 * k, len);
+        DhAudioClock_set_position_samples(c, at);
+        if (dhvani_midisync_spp_from_clock(c) != k) { bad = bad + 1; }
+        DhAudioClock_set_position_samples(c, at - 1);
+        if (dhvani_midisync_spp_from_clock(c) != k - 1) { bad = bad + 1; }
+        k = k + 1;
+    }
+    return bad;
+}
+var sg_c5 = dhvani_clock_with_tempo(48000, 100.0);
+DhAudioClock_set_position_samples(sg_c5, 122400);
+assert_eq(dhvani_midisync_spp_from_clock(sg_c5), 17, "48 kHz, 100 BPM, sample 122400 = 17 x 7200 (2.11.4: 16)");
+assert_eq(sg_bad(48000, 100.0), 0, "48 kHz, 100 BPM: every sixteenth");
+assert_eq(sg_bad(44100, 175.0), 0, "44.1 kHz, 175 BPM");
+var sg_all = 0;
+var sg_b = 40;
+while (sg_b <= 240) {
+    sg_all = sg_all + sg_bad(44100, f64_from(sg_b)) + sg_bad(48000, f64_from(sg_b));
+    sg_b = sg_b + 20;
+}
+assert_eq(sg_all, 0, "40 to 240 BPM in steps of 20, at both rates");
+assert_eq(sg_bad(96000, 133.3), 0, "a tempo whose sixteenths fall between samples");
+# hours in at a high rate the tick itself can round one sample late, and the song position
+# follows it there too: 416 of these came out one high without the step down
+assert_eq(sg_bad_in(384000, 42.0, 12000, 16384), 0, "384 kHz, 42 BPM, the last 4,384 positions");
+var sg_h5 = dhvani_clock_with_tempo(44100, 44.8);
+DhAudioClock_set_position_samples(sg_h5, 241920000);
+assert_eq(dhvani_midisync_spp_from_clock(sg_h5), 16383, "sixteenth 16384, whose estimate is 16383: held");
+# the first tick of the block a sixteenth begins on is that sixteenth's
+var sg_o = vec_new();
+DhAudioClock_set_position_samples(sg_c5, 122400);
+dhvani_midisync_clock_ticks_into(sg_c5, 1, sg_o);
+assert_eq(vec_len(sg_o), 1, "clock_ticks_into lists its tick on that sample");
+DhAudioClock_set_position_samples(sg_c5, 7200 * 16383);
+assert_eq(dhvani_midisync_spp_from_clock(sg_c5), 16383, "the last position");
+DhAudioClock_set_position_samples(sg_c5, 7200 * 16384);
+assert_eq(dhvani_midisync_spp_from_clock(sg_c5), 16383, "held past it");
+DhAudioClock_set_position_samples(sg_c5, 0);
+assert_eq(dhvani_midisync_spp_from_clock(sg_c5), 0, "sample 0");
+
+# ---- follower_counts_equal_stamps_2_11_5 ----
+# Clocks stamped alike are intervals of 0, and count. Through 2.11.4 they were left out of the
+# mean, so 120 BPM stamped at the start of 2048-frame blocks read 58.6.
+test_group("follower_counts_equal_stamps_2_11_5");
+# the tempo after 200 clocks of 120 BPM (1000 samples), each stamped with its block's start
+fn fe_blocks(block) {
+    var f = dhvani_clockfollow_new(48000);
+    var i = 0;
+    while (i < 200) { dhvani_clockfollow_byte(f, 0xF8, i * 1000 / block * block); i = i + 1; }
+    return dhvani_clockfollow_bpm(f);
+}
+# 24 intervals span 24000 samples, and the stamps can move each end by less than a block
+assert_flt(rel_err(fe_blocks(256), 120.0), 0.011, "256-frame blocks: within 256 / 24000");
+assert_flt(rel_err(fe_blocks(1024), 120.0), 0.045, "1024");
+assert_flt(rel_err(fe_blocks(2048), 120.0), 0.094, "2048 (2.11.4: 58.6 BPM)");
+assert_flt(rel_err(fe_blocks(4096), 120.0), 0.21, "4096 (2.11.4: 29.3)");
+var fe_p = dhvani_clockfollow_new(48000);
+var fe_i = 0;
+while (fe_i < 100) { dhvani_clockfollow_byte(fe_p, 0xF8, fe_i / 2 * 2000); fe_i = fe_i + 1; }
+assert_eq(dhvani_clockfollow_bpm(fe_p), 120.0, "clocks delivered in pairs: 120 exactly (2.11.4: 60)");
+var fe_3 = dhvani_clockfollow_new(48000);
+dhvani_clockfollow_byte(fe_3, 0xF8, 0);
+dhvani_clockfollow_byte(fe_3, 0xF8, 0);
+assert_eq(dh_is_nan(dhvani_clockfollow_bpm(fe_3)), 1,
+  "two clocks on one sample: no tempo yet, NaN as before two ticks");
+var fe_c = dhvani_clock_with_tempo(48000, 90.0);
+dhvani_clockfollow_apply(fe_3, fe_c);
+assert_eq(dhvani_clock_tempo_bpm(fe_c), 90.0, "and apply leaves the clock's own");
+dhvani_clockfollow_byte(fe_3, 0xF8, 1000);
+assert_eq(dhvani_clockfollow_bpm(fe_3), 240.0, "intervals 0 and 1000: 240 BPM");
+dhvani_clockfollow_byte(fe_3, 0xF8, 500);
+assert_eq(dhvani_clockfollow_bpm(fe_3), 240.0, "a clock stamped before the last is no interval");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

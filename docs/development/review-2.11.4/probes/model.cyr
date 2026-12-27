@@ -1,0 +1,199 @@
+include "lib/args.cyr"
+include "lib/abaco.cyr"
+include "dist/dhvani.cyr"
+alloc_init();
+args_init();
+fn pf(name, x) { print(name, strlen(name)); print(" ", 1); fmt_float(x, 9); print("\n", 1); return 0; }
+fn pi(name, x) { print(name, strlen(name)); print(" ", 1); fmt_int(x); print("\n", 1); return 0; }
+fn ps(s) { print(s, strlen(s)); print("\n", 1); return 0; }
+var _ts = alloc(16);
+fn ms() { syscall(228, 1, _ts); return load64(_ts) * 1000 + load64(_ts + 8) / 1000000; }
+var _seed = 12345;
+fn rnd() { _seed = (_seed * 6364136223846793005 + 1442695040888963407); return (_seed >> 33); }
+var mode = load8(argv(1)) - 48;
+
+# ---- 1: the follower's running sum against a naive window; MPE RAC against a naive one ----
+if (mode == 1) {
+    var f = dhvani_clockfollow_new(48000);
+    var hist = alloc(24 * 8); var hn = 0; var hh = 0;
+    var last = 0; var have = 0; var at = 0; var bad = 0; var i = 0;
+    while (i < 300000) {
+        var r = rnd() % 100;
+        var step = rnd() % 3000;
+        if (r < 3) { step = 0 - (rnd() % 500); }
+        if (r == 3) { step = 0; }
+        if (r == 4) { step = rnd() * 1000000; }
+        at = at + step;
+        if (at > (1 << 60)) { at = 0; }
+        var b = 0xF8;
+        if (r > 95) { b = 0xFA + rnd() % 3; }
+        if (r == 95) { b = rnd() % 256; }
+        if (rnd() % 20000 == 0) { dhvani_clockfollow_reset(f); hn = 0; hh = 0; have = 0; }
+        dhvani_clockfollow_byte(f, b, at);
+        if (b == 0xF8) {
+            if (have == 1) { if (at > last) {
+                store64(hist + hh * 8, at - last); hh = (hh + 1) % 24; if (hn < 24) { hn = hn + 1; }
+            } }
+            last = at; have = 1;
+        }
+        if (b == 0xFA) { have = 0; } if (b == 0xFB) { have = 0; } if (b == 0xFC) { have = 0; }
+        var sum = 0; var k = 0;
+        while (k < hn) { sum = sum + load64(hist + k * 8); k = k + 1; }
+        if (DhClockFollow_n_iv(f) != hn) { bad = bad + 1; }
+        elif (DhClockFollow_iv_sum(f) != sum) { bad = bad + 1; }
+        i = i + 1;
+    }
+    pi("follower: 300000 random events, running sum differs from the naive window", bad);
+    # RAC
+    var vm = dhvani_voice_manager_new(24, DH_STEAL_OLDEST);
+    var rx = dhvani_mpe_rx_new(vm);
+    var snap = alloc(24 * 3 * 8);
+    bad = 0; var racs = 0; i = 0;
+    while (i < 200000) {
+        var q = rnd() % 100;
+        var ch = rnd() % 16;
+        if (q < 30) { dhvani_mpe_rx_short(rx, 0x90 | ch, rnd() % 128, rnd() % 128); }
+        elif (q < 40) { dhvani_mpe_rx_short(rx, 0x80 | ch, rnd() % 128, 0); }
+        elif (q < 45) { dhvani_voice_manager_free_voice(vm, rnd() % 24); }
+        elif (q < 60) { dhvani_mpe_rx_short(rx, 0xE0 | ch, rnd() % 128, rnd() % 128); }
+        elif (q < 70) { dhvani_mpe_rx_short(rx, 0xD0 | ch, rnd() % 128, 0); }
+        elif (q < 80) { dhvani_mpe_rx_short(rx, 0xB0 | ch, 74, rnd() % 128); }
+        elif (q == 80) { dhvani_mpe_rx_set_zone(rx, rnd() % 2, rnd() % 16); }
+        elif (q == 81) { dhvani_mpe_rx_profile_on(rx, 2 + rnd() % 15); }
+        elif (q == 82) { dhvani_mpe_rx_profile_off(rx); }
+        elif (q < 90) {
+            # naive expectation: per spec, zone of a manager; the channel itself on non-MPE; nothing on a member
+            var lo = DhMpeRx_lower(rx); var up = DhMpeRx_upper(rx);
+            var role = dh_mpe_role(lo, up, ch);
+            var v = 0;
+            while (v < 24) {
+                var vv = dhvani_voice_manager_voice(vm, v);
+                store64(snap + v * 24, dhvani_voice_pitch_bend(vv));
+                store64(snap + v * 24 + 8, dhvani_voice_pressure(vv));
+                store64(snap + v * 24 + 16, dhvani_voice_brightness(vv));
+                var vc = dhvani_voice_channel(vv);
+                var hit = 0;
+                if (role == 0) { if (vc == ch) { hit = 1; } }
+                if (role == 1) { if (dh_mpe_zone(lo, up, vc) == dh_mpe_zone(lo, up, ch)) { hit = 1; } }
+                if (dhvani_voice_state(vv) == 0) { hit = 0; }
+                if (dhvani_voice_state(vv) == 2) { if (dh_mpe_role(lo, up, vc) == 2) { hit = 0; } }
+                if (hit == 1) { store64(snap + v * 24, 0); store64(snap + v * 24 + 8, 0); }
+                v = v + 1;
+            }
+            dhvani_mpe_rx_short(rx, 0xB0 | ch, 121, 0);
+            racs = racs + 1;
+            v = 0;
+            while (v < 24) {
+                var vw = dhvani_voice_manager_voice(vm, v);
+                if (dhvani_voice_pitch_bend(vw) != load64(snap + v * 24)) { bad = bad + 1; }
+                if (dhvani_voice_pressure(vw) != load64(snap + v * 24 + 8)) { bad = bad + 1; }
+                if (dhvani_voice_brightness(vw) != load64(snap + v * 24 + 16)) { bad = bad + 1; }
+                v = v + 1;
+            }
+        } else { dhvani_mpe_rx_short(rx, 0xB0 | ch, rnd() % 128, rnd() % 128); }
+        i = i + 1;
+    }
+    pi("RAC: messages", racs); pi("  voice fields that differ from the model", bad);
+    var au = alloc_used(); i = 0;
+    while (i < 100000) { dhvani_mpe_rx_short(rx, 0x80 | (rnd() % 128), rnd() % 128, rnd() % 128); i = i + 1; }
+    pi("rx_short: bytes allocated over 100000 random messages", alloc_used() - au);
+}
+
+fn put(p, at, v, n) { var k = 0; while (k < n) { store8(p + at + k, (v >> (8 * (n - 1 - k))) & 0xFF); k = k + 1; } return at + n; }
+fn hdr(p, fmt, nt) { put(p, 0, 0x4D546864, 4); put(p, 4, 6, 4); put(p, 8, fmt, 2); put(p, 10, nt, 2); put(p, 12, 480, 2); return 14; }
+# ---- 2: hostile time on SMFs, at N and 2N ----
+fn many_tracks(nt, per, fmt) {
+    var p = alloc(14 + nt * (8 + 11 + per * 4));
+    var at = hdr(p, fmt, nt);
+    var t = 0;
+    while (t < nt) {
+        put(p, at, 0x4D54726B, 4); put(p, at + 4, 11 + per * 4, 4); at = at + 8;
+        # delta 2 bytes: tempo at a falling tick, then note-ons that never close
+        var d = (nt - t) % 16000;
+        store8(p + at, 0x80 | (d >> 7)); store8(p + at + 1, d & 0x7F);
+        store8(p + at + 2, 0xFF); store8(p + at + 3, 0x51); store8(p + at + 4, 3); put(p, at + 5, 400000 + t, 3); at = at + 8;
+        var e = 0;
+        while (e < per) { store8(p + at, 1); store8(p + at + 1, 0x90); store8(p + at + 2, 60); store8(p + at + 3, 1); at = at + 4; e = e + 1; }
+        store8(p + at, 0); store8(p + at + 1, 0xC0); store8(p + at + 2, 5); at = at + 3;
+        t = t + 1;
+    }
+    return str_new(p, at);
+}
+if (mode == 2) {
+    var fm = 1;
+    while (fm <= 2) {
+        var n = 8000;
+        while (n <= 32000) {
+            var by = many_tracks(n, 20, fm);
+            var t0 = ms();
+            var s = dhvani_smf_parse(by);
+            var t1 = ms();
+            var c = dhvani_smf_to_clip(s, 48000, "x");
+            var t2 = ms();
+            var ok = 0; var tt = 0;
+            while (tt < n) { if (dhvani_smf_track_to_clip(s, tt, 48000, "x") != 0) { ok = ok + 1; } tt = tt + 1; }
+            var t3 = ms();
+            var q = dhvani_smf_from_clip(c, 48000, 480, 500000);
+            var t4 = ms();
+            var w = dhvani_smf_write(s);
+            var t5 = ms();
+            pi("format", fm); pi(" tracks", n); pi("  bytes", str_len(by)); pi("  parse ms", t1 - t0); pi("  to_clip ms", t2 - t1);
+            pi("  every track_to_clip ms", t3 - t2); pi("  from_clip ms", t4 - t3); pi("  write ms", t5 - t4);
+            n = n * 2;
+        }
+        fm = fm + 1;
+    }
+    # a lenient file of tiny chunks: bad lengths, alien chunks
+    var m = 200000;
+    while (m <= 800000) {
+        var p2 = alloc(14 + m * 8 + 8);
+        hdr(p2, 1, 3);
+        var j = 0;
+        while (j < m) { put(p2, 14 + j * 8, 0x58585858, 4); put(p2, 18 + j * 8, 0, 4); j = j + 1; }
+        put(p2, 14 + m * 8, 0x4D54726B, 4); put(p2, 18 + m * 8, 0xFFFFFFFF, 4);
+        var u0 = ms();
+        var ls = dhvani_smf_parse_lenient_bytes(p2, 14 + m * 8 + 8);
+        pi("alien chunks", m); pi("  lenient parse ms", ms() - u0); pi("  repairs", dhvani_smf_repairs(ls));
+        m = m * 4;
+    }
+}
+# ---- 3: mutants through the whole seam ----
+if (mode == 3) {
+    var src = many_tracks(4, 12, 1);
+    var ln = str_len(src);
+    var mu = alloc(ln + 16);
+    var it = 0; var strict = 0; var len_ok = 0; var bads = 0; var clips = 0; var wr0 = 0;
+    while (it < 20000) {
+        var k3 = 0;
+        while (k3 < ln) { store8(mu + k3, load8(str_data(src) + k3)); k3 = k3 + 1; }
+        var nm = 1 + rnd() % 6;
+        while (nm > 0) { store8(mu + rnd() % ln, rnd() & 0xFF); nm = nm - 1; }
+        var cut = ln; if (rnd() % 4 == 0) { cut = rnd() % ln; }
+        var cs = dhvani_smf_check_bytes(mu, cut);
+        var sp = dhvani_smf_parse_bytes(mu, cut);
+        if ((cs == 0) != (sp != 0)) { bads = bads + 1; }
+        if (sp != 0) { strict = strict + 1; }
+        var lp = dhvani_smf_parse_lenient_bytes(mu, cut);
+        if (lp != 0) {
+            len_ok = len_ok + 1;
+            var wo = dhvani_smf_write(lp);
+            if (wo == 0) { wr0 = wr0 + 1; } else { if (dhvani_smf_check(wo) != 0) { bads = bads + 1; } }
+            var cl = dhvani_smf_to_clip(lp, 44100, "m");
+            var nn = dhvani_midi_clip_notes(cl);
+            var z = 0;
+            while (z < vec_len(nn)) {
+                if (dhvani_note_event_duration(vec_get(nn, z)) < 0) { bads = bads + 1; }
+                if (z > 0) { if (dhvani_note_event_position(vec_get(nn, z - 1)) > dhvani_note_event_position(vec_get(nn, z))) { bads = bads + 1; } }
+                z = z + 1;
+            }
+            dhvani_midi_clip_merge(cl, cl);
+            dhvani_midi_clip_quantize(cl, 1 + rnd() % 5000);
+            dhvani_midi_clip_transpose(cl, rnd() % 40 - 20);
+            var bk = dhvani_smf_from_clip(cl, 44100, 1 + rnd() % 32767, 1 + rnd() % 0xFFFFFF);
+            if (bk != 0) { clips = clips + 1; var wb = dhvani_smf_write(bk); if (wb != 0) { if (dhvani_smf_check(wb) != 0) { bads = bads + 1; } } }
+        }
+        it = it + 1;
+    }
+    pi("mutants", it); pi(" strict", strict); pi(" lenient", len_ok); pi(" write refused (2^28 gap)", wr0); pi(" back from a clip", clips); pi(" violations", bads);
+}
+syscall(SYS_EXIT, 0);

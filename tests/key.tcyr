@@ -107,5 +107,31 @@ var kwi = 0;
 while (kwi < 64) { vec_push(kw, 0.25); kwi = kwi + 1; }
 assert_eq(dhvani_key_detect(dhvani_buffer_from_interleaved(kw, 1, 44100), 0x20000000), 0, "window 2^29 -> 0, no abort");
 
+# ---- stereo_key_2_11_5 ----
+# A key in one channel of a stereo buffer. Through 2.11.4 the interleaved samples were one
+# channel to the spectrum, and a left-only mix read a wrong key in 8 of 8.
+test_group("stereo_key_2_11_5");
+# 2 s of a C major triad (C4 E4 G4 and C5) at 44.1 kHz over ch channels, in channel `on` only
+fn sk_triad(ch, on) {
+    var v = vec_new();
+    var i = 0;
+    while (i < 88200) {
+        var t = f64_div(f64_mul(f64_mul(2.0, F64_PI), f64_from(i)), 44100.0);
+        var x = f64_add(f64_add(f64_sin(f64_mul(t, 261.6256)), f64_mul(0.6, f64_sin(f64_mul(t, 329.6276)))),
+          f64_add(f64_mul(0.8, f64_sin(f64_mul(t, 391.9954))), f64_mul(0.5, f64_sin(f64_mul(t, 523.2511)))));
+        var c = 0;
+        while (c < ch) { if (c == on) { vec_push(v, f64_mul(0.2, x)); } else { vec_push(v, 0); } c = c + 1; }
+        i = i + 1;
+    }
+    return dhvani_buffer_from_interleaved(v, ch, 44100);
+}
+var sk_m = dhvani_key_detect(sk_triad(1, 0), 8192);
+assert_eq(dhvani_key_result_root(sk_m), 0, "mono: root C");
+assert_eq(dhvani_key_result_is_major(sk_m), 1, "mono: major");
+var sk_l = dhvani_key_detect(sk_triad(2, 0), 8192);
+assert_eq(dhvani_key_result_root(sk_l) * 2 + dhvani_key_result_is_major(sk_l), 1, "left only: C major");
+var sk_r = dhvani_key_detect(sk_triad(2, 1), 8192);
+assert_eq(dhvani_key_result_root(sk_r) * 2 + dhvani_key_result_is_major(sk_r), 1, "right only: C major");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

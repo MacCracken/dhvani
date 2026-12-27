@@ -1,0 +1,18 @@
+# exactly the chains the module headers name
+include "lib/yukti.cyr"
+include "lib/sakshi.cyr"
+include "lib/vani.cyr"
+include "src/error.cyr"
+include "src/simd.cyr"
+include "src/playback.cyr"
+include "src/buffer.cyr"
+include "src/record.cyr"
+alloc_init();
+var d = alloc(64);
+store64(d, 0);
+store64(d + 24, vani_format_new(48000, 2, 24, vani_alsa_for(24, 1)));
+store64(d + 32, 0);
+print("calling write_dop with the header's chain\n", 42);
+var r = dhvani_playback_write_dop(d, d, d, 8);
+print("returned\n", 9);
+syscall(SYS_EXIT, 0);

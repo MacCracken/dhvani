@@ -1,0 +1,142 @@
+include "lib/abaco.cyr"
+include "dist/dhvani.cyr"
+include "probes/cu.cyr"
+alloc_init();
+# spectra: dominant frequency, bins, NaN count
+fn sp(name, s) {
+    s_(name);
+    if (s == 0) { s_(" -> 0"); nl(); return 0; }
+    var n = dhvani_spectrum_bin_count(s); var i = 0; var bad = 0;
+    while (i < n) { if (dhvani_is_finite(dhvani_spectrum_magnitude(s, i)) == 0) { bad = bad + 1; } i = i + 1; }
+    s_(" bins "); fmt_int(n); s_(" non-finite "); fmt_int(bad);
+    s_(" dominant "); fv(dhvani_spectrum_dominant_frequency(s));
+    s_(" res "); fv(dhvani_spectrum_freq_resolution(s));
+    s_(" centroid "); fv(dhvani_spectrum_spectral_centroid(s));
+    s_(" rolloff.95 "); fv(dhvani_spectrum_spectral_rolloff(s, 0.95)); nl();
+    return 0;
+}
+fn withs(b, i, v) { vec_set(dhvani_buffer_samples(b), i, v); return b; }
+# stereo with one channel only: which = 0 left, 1 right, 2 both, 3 opposite
+fn st(which, sr, frames, freq, amp) {
+    var b = dhvani_buffer_silence(2, frames, sr);
+    var d = dh_vec_data(dhvani_buffer_samples(b));
+    var w = f64_div(f64_mul(F64_TAU, freq), f64_from(sr));
+    var i = 0;
+    while (i < frames) {
+        var x = f64_mul(amp, f64_sin(f64_mul(w, f64_from(i))));
+        if (which != 1) { store64(d + 2 * i * 8, x); }
+        if (which == 1) { store64(d + (2 * i + 1) * 8, x); }
+        if (which == 2) { store64(d + (2 * i + 1) * 8, x); }
+        if (which == 3) { store64(d + (2 * i + 1) * 8, f64_neg(x)); }
+        i = i + 1;
+    }
+    return b;
+}
+s_("--- a 1000 Hz tone, window 4096, 44100 Hz"); nl();
+sp("fft mono         ", dhvani_fft_spectrum(sinebuf(1, 44100, 8192, 1000.0, 0.5), 4096));
+sp("fft stereo L=R   ", dhvani_fft_spectrum(st(2, 44100, 8192, 1000.0, 0.5), 4096));
+sp("fft stereo L only", dhvani_fft_spectrum(st(0, 44100, 8192, 1000.0, 0.5), 4096));
+sp("fft stereo L=-R  ", dhvani_fft_spectrum(st(3, 44100, 8192, 1000.0, 0.5), 4096));
+sp("dft mono  (512)  ", dhvani_analysis_spectrum_dft(sinebuf(1, 44100, 8192, 1000.0, 0.5), 512));
+sp("dft stereo(512)  ", dhvani_analysis_spectrum_dft(st(2, 44100, 8192, 1000.0, 0.5), 512));
+s_("--- one bad sample in it"); nl();
+sp("fft NaN at 100   ", dhvani_fft_spectrum(withs(sinebuf(1, 44100, 8192, 1000.0, 0.5), 100, DH_NAN), 4096));
+sp("fft Inf at 100   ", dhvani_fft_spectrum(withs(sinebuf(1, 44100, 8192, 1000.0, 0.5), 100, DH_POS_INF), 4096));
+sp("fft 1e100 at 100 ", dhvani_fft_spectrum(withs(sinebuf(1, 44100, 8192, 1000.0, 0.5), 100, E100), 4096));
+sp("fft 1e300 at 100 ", dhvani_fft_spectrum(withs(sinebuf(1, 44100, 8192, 1000.0, 0.5), 100, E300), 4096));
+sp("dft 1e300 at 100 ", dhvani_analysis_spectrum_dft(withs(sinebuf(1, 44100, 8192, 1000.0, 0.5), 100, E300), 512));
+sp("fft tone * 1e160 (every sample finite)", dhvani_fft_spectrum(sinebuf(1, 44100, 8192, 1000.0, E160), 4096));
+s_("--- windows and shapes"); nl();
+sp("fft window 0     ", dhvani_fft_spectrum(sinebuf(1, 44100, 64, 1000.0, 0.5), 0));
+sp("fft window -8    ", dhvani_fft_spectrum(sinebuf(1, 44100, 64, 1000.0, 0.5), 0 - 8));
+sp("fft window 3     ", dhvani_fft_spectrum(sinebuf(1, 44100, 64, 1000.0, 0.5), 3));
+sp("fft window 1000  ", dhvani_fft_spectrum(sinebuf(1, 44100, 8192, 1000.0, 0.5), 1000));
+sp("fft window 131072", dhvani_fft_spectrum(sinebuf(1, 44100, 200000, 1000.0, 0.5), 131072));
+sp("fft one sample   ", dhvani_fft_spectrum(sinebuf(1, 44100, 1, 1000.0, 0.5), 64));
+sp("fft window > 2^24", dhvani_fft_spectrum(sinebuf(1, 44100, 64, 1000.0, 0.5), 0x1000001));
+sp("fft INT64_MAX    ", dhvani_fft_spectrum(sinebuf(1, 44100, 64, 1000.0, 0.5), 0x7FFFFFFFFFFFFFFF));
+sp("dft window 0     ", dhvani_analysis_spectrum_dft(sinebuf(1, 44100, 64, 1000.0, 0.5), 0));
+sp("dft window -8    ", dhvani_analysis_spectrum_dft(sinebuf(1, 44100, 64, 1000.0, 0.5), 0 - 8));
+sp("dft window 1     ", dhvani_analysis_spectrum_dft(sinebuf(1, 44100, 64, 1000.0, 0.5), 1));
+sp("dft window 1000  ", dhvani_analysis_spectrum_dft(sinebuf(1, 44100, 1000, 1000.0, 0.5), 1000));
+var ng = sinebuf(1, 44100, 64, 1000.0, 0.5); DhAudioBuffer_set_channels(ng, 0 - 1);
+sp("fft channels -1  ", dhvani_fft_spectrum(ng, 64));
+sp("dft channels -1  ", dhvani_analysis_spectrum_dft(ng, 64));
+sp("fft sr 1         ", dhvani_fft_spectrum(sinebuf(1, 1, 64, 0.25, 0.5), 64));
+sp("fft sr 768000    ", dhvani_fft_spectrum(sinebuf(1, 768000, 65536, 96000.0, 0.5), 65536));
+s_("--- helpers"); nl();
+var gb = sinebuf(1, 44100, 1000, 1000.0, 0.5);
+pf("suggest_gain clean", dhvani_analysis_suggest_gain(gb, 0.125));
+pf("suggest_gain target NaN", dhvani_analysis_suggest_gain(gb, DH_NAN));
+pf("suggest_gain target -1", dhvani_analysis_suggest_gain(gb, f64_neg(1.0)));
+vec_set(dhvani_buffer_samples(gb), 7, DH_NAN);
+pf("suggest_gain one NaN sample", dhvani_analysis_suggest_gain(gb, 0.125));
+pf("loudness_lufs one NaN sample", dhvani_analysis_loudness_lufs(gb));
+pi("is_silent one NaN sample", dhvani_analysis_is_silent(gb, f64_neg(60.0)));
+vec_set(dhvani_buffer_samples(gb), 7, DH_POS_INF);
+pf("suggest_gain one Inf sample", dhvani_analysis_suggest_gain(gb, 0.125));
+vec_set(dhvani_buffer_samples(gb), 7, E300);
+pf("suggest_gain one 1e300 sample", dhvani_analysis_suggest_gain(gb, 0.125));
+pf("loudness_lufs 0 frames", dhvani_analysis_loudness_lufs(dhvani_buffer_silence(1, 0, 48000)));
+s_("--- keys: every key's Krumhansl profile as 12 tones (C4..B4), 1.5 s at 44100, window 32768"); nl();
+fn keybuf(root, major, which) {
+    var frames = 66150; var ch = 1; if (which >= 0) { ch = 2; }
+    var b = dhvani_buffer_silence(ch, frames, 44100);
+    var d = dh_vec_data(dhvani_buffer_samples(b));
+    var prof = dhvani_key_minor_profile(); if (major == 1) { prof = dhvani_key_major_profile(); }
+    var k = 0;
+    while (k < 12) {
+        var a = f64_mul(f64_sqrt(vec_get(prof, k)), 0.03);
+        var pc = (root + k) % 12;
+        var f = f64_mul(261.6256, f64_pow(2.0, f64_div(f64_from(pc), 12.0)));
+        var w = f64_div(f64_mul(F64_TAU, f), 44100.0);
+        var i = 0;
+        while (i < frames) {
+            var x = f64_mul(a, f64_sin(f64_mul(w, f64_from(i))));
+            if (ch == 1) { store64(d + i * 8, f64_add(load64(d + i * 8), x)); }
+            else {
+                store64(d + 2 * i * 8, f64_add(load64(d + 2 * i * 8), x));
+                if (which == 2) { store64(d + (2 * i + 1) * 8, f64_add(load64(d + (2 * i + 1) * 8), x)); }
+            }
+            i = i + 1;
+        }
+        k = k + 1;
+    }
+    return b;
+}
+fn keyrun(name, which, step) {
+    var ok = 0; var n = 0; var r = 0;
+    while (r < 12) {
+        var mj = 0;
+        while (mj < 2) {
+            var res = dhvani_key_detect(keybuf(r, mj, which), 32768);
+            n = n + 1;
+            if (dhvani_key_result_root(res) == r && dhvani_key_result_is_major(res) == mj) { ok = ok + 1; }
+            else { s_("   "); s_(dhvani_key_name(r, mj)); s_(" read as "); s_(dhvani_key_result_key(res)); nl(); }
+            mj = mj + 1;
+        }
+        r = r + step;
+    }
+    s_(name); s_(" right "); fmt_int(ok); s_(" of "); fmt_int(n); nl();
+    return 0;
+}
+keyrun("mono", 0 - 1, 3);
+keyrun("stereo L=R", 2, 3);
+keyrun("stereo L only", 0, 3);
+s_("--- chroma / key edges"); nl();
+fn ck(name, b, w) {
+    var c = dhvani_chroma_chromagram(b, w); s_(name);
+    if (c == 0) { s_(" -> 0"); nl(); return 0; }
+    s_(" dominant "); s_(dhvani_chromagram_dominant_name(c));
+    var k = dhvani_key_detect(b, w);
+    s_(" key "); s_(dhvani_key_result_key(k)); s_(" conf "); fv(dhvani_key_result_confidence(k)); nl(); return 0;
+}
+ck("silence", dhvani_buffer_silence(1, 8192, 44100), 8192);
+ck("one frame", sinebuf(1, 44100, 1, 440.0, 0.5), 8192);
+ck("zero frames", dhvani_buffer_silence(1, 0, 44100), 8192);
+ck("440 mono", sinebuf(1, 44100, 8192, 440.0, 0.5), 8192);
+ck("440 with NaN", withs(sinebuf(1, 44100, 8192, 440.0, 0.5), 100, DH_NAN), 8192);
+ck("440 * 1e160", sinebuf(1, 44100, 8192, 440.0, E160), 8192);
+ck("sr 1", sinebuf(1, 1, 8192, 0.1, 0.5), 8192);
+ck("sr 768000", sinebuf(1, 768000, 65536, 440.0, 0.5), 65536);
+syscall(SYS_EXIT, 0);

@@ -1,0 +1,137 @@
+include "lib/abaco.cyr"
+include "dist/dhvani.cyr"
+alloc_init();
+fn pf(name, x) { print(name, strlen(name)); print(" ", 1); fmt_float(x, 9); print("\n", 1); return 0; }
+fn pi(name, x) { print(name, strlen(name)); print(" ", 1); fmt_int(x); print("\n", 1); return 0; }
+fn ps(s) { print(s, strlen(s)); print("\n", 1); return 0; }
+fn pmsg(r) {
+    print("   msg:", 7);
+    var i = 0;
+    while (i < dhvani_ump_sysex_msg_len(r)) { print(" ", 1); fmt_int(dhvani_ump_sysex_msg_at(r, i)); i = i + 1; }
+    print("\n", 1); return 0;
+}
+ps("S1: SysEx7 start(1..6), continue with a data byte 0x80, end(13)");
+var r = dhvani_ump_sysex_rx_new(64, 4);
+pi(" start", dhvani_ump_sysex_rx_packet(r, 0x30160102, 0x03040506, 0, 0));
+pi(" bad continue", dhvani_ump_sysex_rx_packet(r, 0x30268008, 0x090A0B0C, 0, 0));
+pi(" end", dhvani_ump_sysex_rx_packet(r, 0x30310D00, 0, 0, 0));
+pmsg(r); pi("   dropped", dhvani_ump_sysex_dropped(r));
+ps("S2: continue with byte count 7");
+r = dhvani_ump_sysex_rx_new(64, 4);
+dhvani_ump_sysex_rx_packet(r, 0x30160102, 0x03040506, 0, 0);
+pi(" bad continue", dhvani_ump_sysex_rx_packet(r, 0x30270708, 0x090A0B0C, 0, 0));
+pi(" end", dhvani_ump_sysex_rx_packet(r, 0x30310D00, 0, 0, 0));
+pmsg(r); pi("   dropped", dhvani_ump_sysex_dropped(r));
+ps("S3: a type-3 packet with reserved status 5 between start and end (UMP 7.7.1)");
+r = dhvani_ump_sysex_rx_new(64, 4);
+dhvani_ump_sysex_rx_packet(r, 0x30160102, 0x03040506, 0, 0);
+pi(" status 5", dhvani_ump_sysex_rx_packet(r, 0x30560708, 0x090A0B0C, 0, 0));
+pi(" end", dhvani_ump_sysex_rx_packet(r, 0x30310D00, 0, 0, 0));
+pmsg(r); pi("   dropped", dhvani_ump_sysex_dropped(r));
+ps("S3b: the same with a type-5 packet of reserved status 5");
+r = dhvani_ump_sysex_rx_new(64, 4);
+dhvani_ump_sysex_rx_packet(r, 0x30160102, 0x03040506, 0, 0);
+pi(" status 5", dhvani_ump_sysex_rx_packet(r, 0x50560708, 0x090A0B0C, 0, 0));
+pi(" end", dhvani_ump_sysex_rx_packet(r, 0x30310D00, 0, 0, 0));
+pi("   dropped", dhvani_ump_sysex_dropped(r));
+ps("S4: SysEx8 start(stream 9, 1..13), continue with byte count 0, end(27)");
+r = dhvani_ump_sysex_rx_new(64, 4);
+pi(" start", dhvani_ump_sysex_rx_packet(r, 0x501E0901, 0x02030405, 0x06070809, 0x0A0B0C0D));
+pi(" bad continue", dhvani_ump_sysex_rx_packet(r, 0x5020090E, 0, 0, 0));
+pi(" end", dhvani_ump_sysex_rx_packet(r, 0x5032091B, 0, 0, 0));
+pmsg(r); pi("   dropped", dhvani_ump_sysex_dropped(r));
+ps("S5: a malformed new start (data byte 0x80) on a group in progress");
+r = dhvani_ump_sysex_rx_new(64, 4);
+dhvani_ump_sysex_rx_packet(r, 0x30160102, 0x03040506, 0, 0);
+pi(" bad start", dhvani_ump_sysex_rx_packet(r, 0x30168008, 0x090A0B0C, 0, 0));
+pi(" end of the second message", dhvani_ump_sysex_rx_packet(r, 0x30310D00, 0, 0, 0));
+pmsg(r);
+ps("S6: a MDS chunk 2 header malformed (chunk 2: 15 valid bytes) then chunk 2 good; payload with");
+ps("S7: MIDI 1.0 receiver, same fault: F0 01 02 90 03 F7");
+var rx = dhvani_sysex_rx_new(64);
+dhvani_sysex_rx_byte(rx, 0xF0); dhvani_sysex_rx_byte(rx, 1); dhvani_sysex_rx_byte(rx, 2);
+pi(" 90", dhvani_sysex_rx_byte(rx, 0x90)); dhvani_sysex_rx_byte(rx, 3);
+pi(" F7", dhvani_sysex_rx_byte(rx, 0xF7));
+
+ps("P: packet counts");
+pi(" sysex7_packets(-1)", dhvani_ump_sysex7_packets(0 - 1));
+pi(" sysex8_packets(-1)", dhvani_ump_sysex8_packets(0 - 1));
+pi(" mds_packets(-1)", dhvani_ump_mds_packets(0 - 1));
+var ov = vec_new();
+var dat = alloc(16);
+pi(" sysex7_encode_into(n = -1)", dhvani_ump_sysex7_encode_into(0, dat, 0 - 1, ov));
+pi(" sysex8_encode_into(n = -1)", dhvani_ump_sysex8_encode_into(0, 0, dat, 0 - 1, ov));
+pi(" sysex7_packets(INT64_MAX)", dhvani_ump_sysex7_packets(0x7FFFFFFFFFFFFFFF));
+pi(" sysex8_packets(INT64_MAX)", dhvani_ump_sysex8_packets(0x7FFFFFFFFFFFFFFF));
+pi(" mds_packets(INT64_MAX)", dhvani_ump_mds_packets(0x7FFFFFFFFFFFFFFF));
+
+ps("R: velocity curve payload");
+var ev = dhvani_note_event_new(0, 100, 60, 100, 0);
+var o = dhvani_note_event_new(0, 0, 0, 0, 0);
+var rt = dhvani_midiroute_new(0 - 1, DH_MIDIROUTE_CURVE_FIXED, 0 - 5, 0, 127);
+pi(" Fixed(-5): stored", dhvani_midiroute_velocity_fixed(rt));
+dhvani_midiroute_filter_event_into(rt, ev, o);
+pi("  routed velocity", dhvani_note_event_velocity(o));
+dhvani_midiroute_set_velocity_curve(rt, DH_MIDIROUTE_CURVE_FIXED, 300);
+dhvani_midiroute_filter_event_into(rt, ev, o);
+pi(" Fixed(300): routed velocity", dhvani_note_event_velocity(o));
+var clip = dhvani_midi_clip_new("c", 0, 48000);
+dhvani_midi_clip_add_note(clip, 0, 100, 60, dhvani_note_event_velocity(o), 0);
+pi("  from_clip of a clip holding it", dhvani_smf_from_clip(clip, 48000, 480, 500000));
+var h = 0; var hz = 0;
+var hr = dhvani_midiroute_new(0 - 1, DH_MIDIROUTE_CURVE_HARD, 0, 0, 127);
+while (h < 128) {
+    dhvani_note_event_init(ev, 0, 100, 60, h, 0);
+    dhvani_midiroute_filter_event_into(hr, ev, o);
+    if (h > 0) { if (dhvani_note_event_velocity(o) == 0) { hz = hz + 1; } }
+    h = h + 1;
+}
+pi(" Hard: velocities 1..127 routed to 0", hz);
+var vm = dhvani_voice_manager_new(4, DH_STEAL_NONE);
+var mrx = dhvani_mpe_rx_new(vm);
+dhvani_note_event_init(ev, 0, 100, 60, 11, 0);
+dhvani_midiroute_filter_event_into(hr, ev, o);
+pi("  Hard(11)", dhvani_note_event_velocity(o));
+pi("  as a note-on through mpe_rx_event (-301 = handled as a note-off)", dhvani_mpe_rx_event(mrx, dhvani_midi_note_on(0, 60, dhvani_note_event_velocity(o), 0)));
+pi("  voices", dhvani_voice_manager_active_count(vm));
+var v2 = dhvani_miditx_note_event_to_v2(o);
+pi("  to MIDI 2.0 and back", dhvani_note_event_velocity(dhvani_miditx_note_on_v2_to_event(v2, 100)));
+
+ps("CC mapping");
+var cm = dhvani_midiroute_cc_new(7, 0, DH_NAN, 1.0);
+pi(" NaN min: map_value(64) finite", dhvani_is_finite(dhvani_midiroute_cc_map_value(cm, 64)));
+cm = dhvani_midiroute_cc_new(7, 0, 0, 1.0);
+pf(" map_value(300) of 0..1", dhvani_midiroute_cc_map_value(cm, 300));
+pf(" map_value(-127) of 0..1", dhvani_midiroute_cc_map_value(cm, 0 - 127));
+pf(" map_value_32(-1) of 0..1", dhvani_midiroute_cc_map_value_32(cm, 0 - 1));
+
+ps("Clip arithmetic");
+var cl = dhvani_midi_clip_new("c", 0, 48000);
+dhvani_midi_clip_add_note(cl, 1, 0x7FFFFFFFFFFFFFFF, 60, 100, 0);
+pi(" note at 1, duration INT64_MAX: notes_at(100)", vec_len(dhvani_midi_clip_notes_at(cl, 100)));
+pi("  events_in_range(100, 200)", vec_len(dhvani_midi_clip_events_in_range(cl, 100, 200)));
+var cl2 = dhvani_midi_clip_new("d", 0, 48000);
+dhvani_midi_clip_merge(cl2, cl);
+pi("  merge into a 48000 clip: duration", dhvani_midi_clip_duration(cl2));
+var cl0 = dhvani_midi_clip_new("c", 0, 48000);
+dhvani_midi_clip_add_note(cl0, 0, 0x7FFFFFFFFFFFFFFF, 60, 100, 0);
+pi(" note at 0, duration INT64_MAX: notes_at(100)", vec_len(dhvani_midi_clip_notes_at(cl0, 100)));
+var cq = dhvani_midi_clip_new("q", 0, 48000);
+dhvani_midi_clip_add_note(cq, 10000, 100, 60, 100, 0);
+dhvani_midi_clip_quantize(cq, 0 - 480);
+pi(" quantize(-480) of 10000 (nearest 10080)", dhvani_note_event_position(vec_get(dhvani_midi_clip_notes(cq), 0)));
+
+ps("voice manager");
+var vn = dhvani_voice_manager_new(0 - 5, DH_STEAL_OLDEST);
+pi(" new(-5): capacity", dhvani_voice_manager_capacity(vn));
+pi("  slots", vec_len(DhVoiceManager_voices(vn)));
+
+ps("MPE profile shrunk by an upper zone");
+var p = dhvani_mpe_rx_new(0);
+dhvani_mpe_rx_profile_on(p, 16);
+dhvani_mpe_rx_set_zone(p, DH_MPE_ZONE_UPPER, 7);
+pi(" profile", dhvani_mpe_rx_profile(p));
+pi(" lower members", dhvani_mpe_rx_zone_members(p, DH_MPE_ZONE_LOWER));
+pf(" manager 0 range", dhvani_mpe_rx_bend_range(p, 0));
+pf(" member 1 range", dhvani_mpe_rx_bend_range(p, 1));
+syscall(SYS_EXIT, 0);

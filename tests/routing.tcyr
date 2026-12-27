@@ -129,5 +129,28 @@ assert_eq(DhAudioBuffer_frames(rfo), 2, "the 2 stored frames");
 assert_eq(vec_get(DhAudioBuffer_samples(rfo), 0), 0.75, "frame 0 routed");
 assert_eq(vec_get(DhAudioBuffer_samples(rfo), 1), 0.5, "frame 1 routed");
 
+# ---- apply_past_the_vec_cap_2_11_5 ----
+# 1 -> 8 channels past 2^28 samples of output (11 min 39 s at 48 kHz), and a refused
+# allocation, are 0; through 2.11.4 both ended the process. The long input is long by its
+# length word alone: a refusal does not read it.
+test_group("apply_past_the_vec_cap_2_11_5");
+var ac_m = dhvani_routing_new(1, 8);
+dhvani_routing_set_gain(ac_m, 7, 0, 1.0);
+var ac_v = dh_vec_zeros(4);
+store64(ac_v + 8, 33554433);
+assert_eq(dhvani_routing_apply(ac_m, dhvani_buffer_from_interleaved(ac_v, 1, 48000)), 0,
+  "2^25 + 1 frames to 8 channels: 0");
+assert_eq(dhvani_routing_apply(dhvani_routing_new(1, 0x4000000000000000), dhvani_buffer_silence(1, 4, 48000)), 0,
+  "4 frames to 2^62 channels, a product that wraps to 0: 0");
+var ac_b = dhvani_buffer_silence(1, 4000, 48000);
+var ac_al = arena_allocator(8192);
+alloc_push(ac_al);
+var ac_r = dhvani_routing_apply(ac_m, ac_b);
+alloc_pop();
+assert_eq(ac_r, 0, "no room for the output: 0");
+assert_eq(dhvani_buffer_frames(dhvani_routing_apply(ac_m, ac_b)), 4000, "with room: every frame");
+assert_eq(dhvani_buffer_frames(dhvani_routing_apply(ac_m, dhvani_buffer_silence(1, 0, 48000))), 0,
+  "an empty buffer is still one");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

@@ -1,0 +1,23 @@
+include "lib/abaco.cyr"
+include "dist/dhvani.cyr"
+alloc_init();
+fn s(t) { print(t, strlen(t)); return 0; }
+fn pi(t, x) { s(t); fmt_int(x); s("\n"); return 0; }
+fn main() {
+    var m = dhvani_buffer_silence(1, 4096, 48000); var st = dhvani_buffer_silence(2, 1024, 48000); var i = 0;
+    while (i < 4096) { vec_set(dhvani_buffer_samples(m), i, f64_mul(0.5, f64_sin(f64_mul(f64_from(i), 0.13)))); i = i + 1; }
+    dhvani_fft_spectrum(m, 4096); var u = alloc_used(); var k = 0;
+    while (k < 60) { dhvani_fft_spectrum(m, 4096); k = k + 1; }
+    pi("60 spectra of 4096 (one second of a 60 fps visualizer), bytes: ", alloc_used() - u);
+    u = alloc_used(); dhvani_chroma_chromagram(m, 4096); pi("one chromagram, bytes: ", alloc_used() - u);
+    u = alloc_used(); dhvani_loudness_measure_r128(dhvani_buffer_silence(2, 48000, 48000)); pi("R128 of 1 s stereo, bytes (with its 768056 buffer): ", alloc_used() - u);
+    var v = vec_new(); vec_push(v, st); vec_push(v, st);
+    dhvani_buffer_mix(v); u = alloc_used(); k = 0; while (k < 47) { dhvani_buffer_mix(v); k = k + 1; }
+    pi("mix of two 1024-frame stereo blocks, one second, bytes: ", alloc_used() - u);
+    var lv = dhvani_meter_level_new(2, 48000); dhvani_meter_level_process(lv, st); u = alloc_used(); k = 0;
+    while (k < 14000) { dhvani_meter_level_process(lv, st); k = k + 1; }
+    pi("level meter over 5 minutes of 1024-frame blocks, bytes: ", alloc_used() - u);
+    return 0;
+}
+main();
+syscall(SYS_EXIT, 0);

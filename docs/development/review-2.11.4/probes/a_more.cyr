@@ -1,0 +1,49 @@
+include "lib/abaco.cyr"
+include "dist/dhvani.cyr"
+alloc_init();
+fn pf(name, x) { print(name, strlen(name)); print(" ", 1); if (f64_eq(x, x) == 0) { print("NaN\n", 4); return 0; } fmt_float(x, 9); print("\n", 1); return 0; }
+fn pi(name, x) { print(name, strlen(name)); print(" ", 1); fmt_int(x); print("\n", 1); return 0; }
+fn nonfin(v) { var n = 0; var i = 0; while (i < vec_len(v)) { if (dhvani_is_finite(vec_get(v, i)) == 0) { n = n + 1; } i = i + 1; } return n; }
+# a vec of n zeros over a read-only anonymous mapping: reads hit the kernel's zero page, so no memory
+fn romvec(n) { var p = syscall(9, 0, n * 8, 1, 0x4022, 0 - 1, 0); if (p < 0) { return 0; } var v = alloc(24); store64(v, p); store64(v + 8, n); store64(v + 16, n); return v; }
+fn acore_mode(mode) {
+    if (mode == 1) {
+        var m = dhvani_routing_new(1, 8); dhvani_routing_set_gain(m, 0, 0, 1.0);
+        var b = dhvani_buffer_from_interleaved(romvec(33554433), 1, 48000);
+        pi("mono frames (11 min 39 s at 48 kHz)", dhvani_buffer_frames(b)); pi("routing_apply 1 -> 8", dhvani_routing_apply(m, b));
+    }
+    if (mode == 2) {
+        var b2 = dhvani_buffer_from_interleaved(romvec(134217729), 1, 48000);
+        pi("mono frames (46 min 36 s at 48 kHz)", dhvani_buffer_frames(b2)); pi("mono_to_stereo", dhvani_convert_mono_to_stereo(b2));
+    }
+    if (mode == 3) { var v3 = romvec(89478486); pi("samples (15 min 32 s of 48 kHz stereo)", vec_len(v3)); pi("f32_to_i24_packed", dhvani_convert_f32_to_i24_packed(v3)); }
+    if (mode == 4) {
+        # the sinc path on the same kind of input refuses
+        var b4 = dhvani_buffer_from_interleaved(romvec(33554433), 1, 1000); pi("resample_sinc 1 -> 48 kHz past the cap", dhvani_resample_sinc(b4, 48000, 0));
+        var b5 = dhvani_buffer_silence(1, 10, 1000000); pi("source rate 1 MHz: resample_linear handle", dhvani_buffer_resample_linear(b5, 48000) != 0); pi("  resample_sinc", dhvani_resample_sinc(b5, 48000, 0));
+        var f = dhvani_buffer_silence(1, 10, 48000); var i = 0; while (i < 10) { vec_set(dhvani_buffer_samples(f), i, 1.0); i = i + 1; } DhAudioBuffer_set_frames(f, 100);
+        dhvani_ops_fade_out(f, 10, 0); pf("frames 100 over 10 samples: fade_out(10) sample 9", vec_get(dhvani_buffer_samples(f), 9));
+        dhvani_ops_fade_in(f, 10, 0); pf("  fade_in(10) sample 0", vec_get(dhvani_buffer_samples(f), 0));
+        var co = vec_new(); vec_push(co, 0.2); vec_push(co, 0.4); vec_push(co, 0.2); vec_push(co, f64_neg(0.5)); vec_push(co, 0.3);
+        var st = dh_vec_zeros(4); var s = dh_vec_zeros(16); vec_set(s, 0, DH_NAN); dhvani_simd_biquad_stereo(s, co, st);
+        var s2 = dh_vec_zeros(16); dhvani_simd_biquad_stereo(s2, co, st); pi("simd_biquad_stereo: next (silent) block non-finite of 16", nonfin(s2));
+        # with_tempo consumer
+        # process() in place with a backlog
+        var ch = 1; var rz = dhvani_resampler_new(48000, 48000, 1, 0, 16); var a = dhvani_buffer_silence(1, 64, 48000); i = 0; while (i < 64) { vec_set(dhvani_buffer_samples(a), i, f64_from(i)); i = i + 1; }
+        var oo = dhvani_buffer_silence(1, 64, 48000); dhvani_resampler_process(rz, a, a); i = 0; var bad = 0; while (i < 64) { if (vec_get(dhvani_buffer_samples(a), i) != f64_from(i)) { bad = bad + 1; } i = i + 1; } pi("process in place, same rate: mismatches", bad);
+        var hd = dhvani_buffer_silence(2, 4, 48000); DhAudioBuffer_set_frames(hd, 1 << 40); var cl = dhvani_buffer_clone(hd); pi("clone of a header past storage: frames", dhvani_buffer_frames(cl));
+    }
+    return 0;
+}
+fn main(): i64 {
+    var mode = 1;
+    while (mode <= 4) {
+        pi("== mode", mode); var pid = syscall(57);
+        if (pid == 0) { syscall(37, 25); acore_mode(mode); print("  returned normally\n", 20); syscall(SYS_EXIT, 0); }
+        var st[8]; store64(&st, 0); syscall(61, pid, &st, 0, 0); var w = load64(&st) & 0xFFFF;
+        pi("  exit code", (w >> 8) & 0xFF); pi("  signal", w & 0x7F); mode = mode + 1;
+    }
+    return 0;
+}
+fn _entry(): i64 { var r = main(); syscall(SYS_EXIT, r); return 0; }
+_entry();

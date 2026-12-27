@@ -250,5 +250,53 @@ assert_eq(DhAudioBuffer_frames(cfdm), 3, "5.1: the 3 stored frames");
 var cfdw = vec_get(DhAudioBuffer_samples(cfdg), 5);
 assert_eq(vec_get(DhAudioBuffer_samples(cfdm), 5), cfdw, "5.1: as the well-formed buffer");
 
+# ---- past_the_vec_cap_2_11_5 ----
+# A vec holds 2^28 values. An output past that, and a refused allocation, are 0; through
+# 2.11.4 either ended the process. The inputs here are long by their length word alone: a
+# refusal reads none of them, and the real ones take 0.3 to 1 GB.
+test_group("past_the_vec_cap_2_11_5");
+# a vec that says it holds n values
+fn cap_fake(n) { var v = dh_vec_zeros(4); store64(v + 8, n); return v; }
+# a mono buffer that says it holds n frames
+fn cap_mono(n) { return dhvani_buffer_from_interleaved(cap_fake(n), 1, 48000); }
+assert_eq(dhvani_convert_f32_to_i24_packed(cap_fake(89478486)), 0,
+  "f32_to_i24_packed: 15 min 32 s of 48 kHz stereo -> 0");
+assert_eq(dhvani_convert_mono_to_stereo(cap_mono(134217729)), 0, "mono_to_stereo: 46 min 36 s of 48 kHz -> 0");
+var cap_p = vec_new();
+vec_push(cap_p, cap_fake(134217729));
+vec_push(cap_p, cap_fake(134217729));
+assert_eq(dhvani_convert_planar_to_interleaved(cap_p, 48000), 0, "planar_to_interleaved: two such planes -> 0");
+# an arena with no room for the output, for each converter
+var cap_v = dh_vec_zeros(12000);
+var cap_i = 0;
+while (cap_i < 12000) { vec_set(cap_v, cap_i, f64_div(f64_from(cap_i % 200 - 100), 128.0)); cap_i = cap_i + 1; }
+var cap_b1 = dhvani_buffer_from_interleaved(cap_v, 1, 48000);
+var cap_b2 = dhvani_buffer_from_interleaved(cap_v, 2, 48000);
+var cap_b6 = dhvani_buffer_from_interleaved(cap_v, 6, 48000);
+var cap_pl = dhvani_convert_interleaved_to_planar(cap_b2);
+# how many of the seven answer other than 0 with only `bytes` to allocate from
+fn cap_refused(bytes) {
+    var al = arena_allocator(bytes);
+    alloc_push(al);
+    var got = 0;
+    if (dhvani_convert_f32_to_i24_packed(cap_v) != 0) { got = got + 1; }
+    if (dhvani_convert_i24_packed_to_f32(cap_v) != 0) { got = got + 1; }
+    if (dhvani_convert_interleaved_to_planar(cap_b2) != 0) { got = got + 1; }
+    if (dhvani_convert_planar_to_interleaved(cap_pl, 48000) != 0) { got = got + 1; }
+    if (dhvani_convert_mono_to_stereo(cap_b1) != 0) { got = got + 1; }
+    if (dhvani_convert_stereo_to_mono(cap_b2) != 0) { got = got + 1; }
+    if (dhvani_convert_downmix_5_1_to_stereo(cap_b6) != 0) { got = got + 1; }
+    alloc_pop();
+    return got;
+}
+assert_eq(cap_refused(8192), 0, "seven converters with 8 KB to allocate from: 0 from each");
+# one allocation of the exact size: nothing outgrown is left behind
+var cap_u = alloc_used();
+var cap_o = dhvani_convert_mono_to_stereo(cap_b1);
+assert(alloc_used() - cap_u < 24000 * 8 + 128, "mono_to_stereo allocates its output and a header");
+assert_eq(vec_len(dhvani_buffer_samples(cap_o)), 24000, "of two samples a frame");
+assert_eq(vec_get(dhvani_buffer_samples(cap_o), 23999), vec_get(cap_v, 11999), "to the last one");
+assert_eq(vec_len(dhvani_convert_f32_to_i24_packed(vec_new())), 0, "an empty input is still an empty vec, not 0");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

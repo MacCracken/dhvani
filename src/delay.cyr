@@ -92,28 +92,34 @@ fn dh_delay_ring(self, channel) {
 }
 
 # process one sample for a channel (does NOT advance write_pos). A channel the delay
-# has no ring for returns the input unchanged.
+# has no ring for returns the input unchanged. A delay of 0 samples is the input itself:
+# the ring's slot at write_pos still holds the oldest sample there, so rust-old, and dhvani
+# through 2.11.4, played the whole ring's length instead (2.11.5, ADR 005).
 fn dhvani_delay_process_sample(self, input, channel) {
     var ring = dh_delay_ring(self, channel);
     if (ring == 0) { return input; }
     var max = DhDelayLine_max_delay_samples(self);
     var wp = DhDelayLine_write_pos(self);
-    var read_pos = (wp + max - DhDelayLine_delay_samples(self)) % max;
-    var delayed = vec_get(ring, read_pos);
+    var delay = DhDelayLine_delay_samples(self);
+    var delayed = input;
+    if (delay > 0) { delayed = vec_get(ring, (wp + max - delay) % max); }
     vec_set(ring, wp, dh_delay_ring_value(f64_add(input, f64_mul(delayed, DhDelayLine_feedback(self)))));
     var mix = DhDelayLine_mix(self);
     return f64_add(f64_mul(input, f64_sub(1.0, mix)), f64_mul(delayed, mix));
 }
 
 # read a fractional delay position via linear interpolation. The delay is clamped to
-# [0, ring - 1] samples, the deepest read that stays inside the ring.
+# [1, ring - 1] samples: from the newest sample stored, one back, to the deepest read that
+# stays inside the ring. The ring does not hold the current input, so a shorter delay reads
+# the newest sample (2.11.5: it read the slot about to be overwritten, the oldest one). A
+# one-sample ring reads its sample.
 #must_use
 fn dhvani_delay_read_interpolated(self, channel, delay_frac) {
     var ring = dh_delay_ring(self, channel);
     if (ring == 0) { return 0; }
     var max = DhDelayLine_max_delay_samples(self);
     var wp = DhDelayLine_write_pos(self);
-    var df = f64_max(delay_frac, 0);
+    var df = f64_max(delay_frac, 1.0);
     var lim = f64_from(max - 1);
     if (f64_gt(df, lim) == 1) { df = lim; }
     var delay_int = f64_to(f64_trunc(df));
@@ -152,7 +158,8 @@ fn dhvani_delay_process(self, buf) {
             var end = p + frames * stride;
             while (p < end) {
                 var input = load64(p);
-                var delayed = load64(rp + ((wp + max - delay) % max) * 8);
+                var delayed = input;
+                if (delay > 0) { delayed = load64(rp + ((wp + max - delay) % max) * 8); }
                 store64(rp + wp * 8, dh_delay_ring_value(f64_add(input, f64_mul(delayed, fb))));
                 var out = f64_add(f64_mul(input, dry), f64_mul(delayed, mix));
                 if (dhvani_is_finite(out) == 0) { out = 0; }
@@ -375,7 +382,11 @@ fn dhvani_moddelay_process(self, buf) {
         while (c < nring) {
             var rp = dh_vec_data(load64(bp + c * 8));
             var input = load64(fp);
-            var delayed = f64_add(f64_mul(load64(rp + pos0 * 8), inv), f64_mul(load64(rp + pos1 * 8), frac));
+            # under one sample the nearer neighbour is the input itself, which the ring does
+            # not hold yet: its slot is still the oldest sample (2.11.5, ADR 005)
+            var near = input;
+            if (delay_int > 0) { near = load64(rp + pos0 * 8); }
+            var delayed = f64_add(f64_mul(near, inv), f64_mul(load64(rp + pos1 * 8), frac));
             store64(rp + wp * 8, dh_delay_ring_value(f64_add(input, f64_mul(delayed, feedback))));
             var out = f64_add(f64_mul(input, dry), f64_mul(delayed, mix));
             if (dhvani_is_finite(out) == 0) { out = 0; }

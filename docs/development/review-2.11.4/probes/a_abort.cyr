@@ -1,0 +1,66 @@
+include "lib/abaco.cyr"
+include "lib/args.cyr"
+include "dist/dhvani.cyr"
+alloc_init();
+fn pi(name, x) { print(name, strlen(name)); print(" ", 1); fmt_int(x); print("\n", 1); return 0; }
+fn lim(mb) { var rl[16]; store64(&rl, mb * 1048576); store64(&rl + 8, mb * 1048576); return syscall(160, 9, &rl); }
+fn ramp(ch, frames, rate) {
+    var b = dhvani_buffer_silence(ch, frames, rate); var v = dhvani_buffer_samples(b);
+    var i = 0; while (i < frames * ch) { vec_set(v, i, 0.5); i = i + 1; } return b;
+}
+fn acore_mode(mode) {
+    if (mode == 1) { pi("identity(16384) ok", dhvani_routing_inputs(dhvani_routing_new(2, 2))); var m = dhvani_routing_identity(16385); pi("identity(16385) returned", m != 0); }
+    if (mode == 2) { var m2 = dhvani_routing_new(1 << 32, 1 << 32); pi("new(2^32, 2^32) handle", m2 != 0); pi("inputs", dhvani_routing_inputs(m2)); pi("set_gain(0,0)", dhvani_routing_set_gain(m2, 0, 0, 1.0)); }
+    if (mode == 3) { var m3 = dhvani_routing_new(1 << 32, 1 << 32); pi("gain(0,0)", dhvani_routing_gain(m3, 0, 0)); }
+    if (mode == 4) { var m4 = dhvani_routing_new(0, 2); var b4 = dhvani_buffer_silence(0, 1 << 28, 48000); pi("silence(0,2^28) handle", b4 != 0); pi("apply", dhvani_routing_apply(m4, b4)); }
+    if (mode == 5) { lim(400); var b5 = dhvani_buffer_silence(1 << 40, 0, 48000); pi("silence(2^40 ch, 0 frames) handle", b5 != 0); pi("to_planar", dhvani_convert_interleaved_to_planar(b5) != 0); }
+    if (mode == 6) { lim(400); var b6 = dhvani_buffer_silence(1 << 40, 0, 48000); pi("waveform", dhvani_waveform_compute(b6, 100) != 0); }
+    if (mode == 7) { var b7 = ramp(1, 5000, 1); var pad = alloc(_heap_end - _heap_ptr - 1048576); lim(1024); pi("resample_sinc(5000 frames, 1 Hz -> 48 kHz)", dhvani_resample_sinc(b7, 48000, 0)); }
+    if (mode == 8) { lim(1024); var b8 = ramp(1, 5000, 1); pi("resample_sinc_scalar", dhvani_resample_sinc_scalar(b8, 48000, 0)); }
+    if (mode == 9) { lim(1024); var b9 = ramp(1, 5000, 1); pi("resample_linear", dhvani_buffer_resample_linear(b9, 48000)); }
+    if (mode == 10) { lim(1024); var b10 = ramp(1, 5000, 1); pi("resample_multistage", dhvani_resample_multistage(b10, 48000, 0)); }
+    if (mode == 11) { var x = ramp(1, 4000000, 48000); var y = ramp(1, 4000000, 48000); var pad2 = alloc(_heap_end - _heap_ptr - 1048576); lim(300); pi("crossfade", dhvani_ops_crossfade(x, y, 0)); }
+    if (mode == 12) { var x2 = ramp(1, 32000000, 48000); lim(300); var c = dhvani_buffer_clone(x2); pi("clone handle", c != 0); pi("clone frames", dhvani_buffer_frames(c)); pi("clone samples", dhvani_buffer_total_samples(c)); }
+    if (mode == 13) { lim(300); var z = dhvani_buffer_silence(2, 20000000, 48000); pi("silence handle", z != 0); pi("frames", dhvani_buffer_frames(z)); pi("samples", dhvani_buffer_total_samples(z)); }
+    if (mode == 14) { var x3 = ramp(1, 32000000, 48000); lim(300); pi("routing_apply", dhvani_routing_apply(dhvani_routing_identity(1), x3)); }
+    if (mode == 15) { var co = vec_new(); vec_push(co, 1.0); var st = dh_vec_zeros(4); var s = dh_vec_zeros(8); pi("biquad_stereo(1 coeff)", dhvani_simd_biquad_stereo(s, co, st)); pi("biquad_stereo_scalar(1 coeff)", dhvani_simd_biquad_stereo_scalar(s, co, st)); }
+    if (mode == 16) { lim(600); pi("oversampler_new(2, 2^26 ch, 1)", dhvani_oversampler_new(2, 1 << 26, 1, 0)); }
+    if (mode == 17) { lim(600); pi("resampler_new(2^26 ch)", dhvani_resampler_new(48000, 44100, 1 << 26, 0, 64)); }
+    if (mode == 18) { var x4 = ramp(1, 32000000, 48000); lim(300); var v = vec_new(); vec_push(v, x4); var mm = dhvani_buffer_mix(v); pi("mix handle", mm != 0); pi("mix frames", dhvani_buffer_frames(mm)); pi("mix samples", dhvani_buffer_total_samples(mm)); }
+    if (mode == 19) {
+        # an arena scope that runs out: resample_sinc writes past the arena over the caller's heap
+        var b19 = ramp(1, 100, 1000);
+        var ar = arena_allocator(8192); var can = alloc(400000); var i = 0; while (i < 50000) { store64(can + i * 8, 0x1234567); i = i + 1; }
+        alloc_push(ar); var r19 = dhvani_resample_sinc(b19, 48000, 0); alloc_pop();
+        var hit = 0; i = 0; while (i < 50000) { if (load64(can + i * 8) != 0x1234567) { hit = hit + 1; } i = i + 1; }
+        pi("arena 8 KB, 4800-frame output: handle != 0", r19 != 0); pi("caller heap words overwritten", hit);
+    }
+    if (mode == 20) {
+        var b20 = ramp(1, 4800, 48000); var c20 = ramp(1, 4800, 48000);
+        var ar2 = arena_allocator(8192); var can2 = alloc(400000); var i2 = 0; while (i2 < 50000) { store64(can2 + i2 * 8, 0x1234567); i2 = i2 + 1; }
+        alloc_push(ar2); var r20 = dhvani_ops_crossfade(b20, c20, 0); alloc_pop();
+        var hit2 = 0; i2 = 0; while (i2 < 50000) { if (load64(can2 + i2 * 8) != 0x1234567) { hit2 = hit2 + 1; } i2 = i2 + 1; }
+        pi("crossfade, arena 8 KB: handle != 0", r20 != 0); pi("caller heap words overwritten", hit2);
+    }
+    if (mode == 21) {
+        var b21 = ramp(1, 100, 1000); var ar3 = arena_allocator(8192); alloc_push(ar3); var r21 = dhvani_resample_multistage(b21, 48000, 0); var r22 = dhvani_buffer_silence(1, 4800, 48000); alloc_pop();
+        pi("multistage, arena 8 KB (the checked sibling)", r21); pi("silence: handle != 0", r22 != 0); if (r22 != 0) { pi("  frames", dhvani_buffer_frames(r22)); pi("  samples", dhvani_buffer_total_samples(r22)); }
+    }
+    return 0;
+}
+fn main(): i64 {
+    var mode = 1;
+    while (mode <= 21) {
+        pi("== mode", mode);
+        var pid = syscall(57);
+        if (pid == 0) { syscall(37, 10); acore_mode(mode); print("  returned normally\n", 20); syscall(SYS_EXIT, 0); }
+        var st[8]; store64(&st, 0);
+        syscall(61, pid, &st, 0, 0);
+        var w = load64(&st) & 0xFFFF;
+        pi("  exit code", (w >> 8) & 0xFF); pi("  signal", w & 0x7F);
+        mode = mode + 1;
+    }
+    return 0;
+}
+fn _entry(): i64 { var r = main(); syscall(SYS_EXIT, r); return 0; }
+_entry();

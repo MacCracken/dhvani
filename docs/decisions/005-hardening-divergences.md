@@ -2,8 +2,9 @@
 
 ## Status
 **Accepted** (2026-11-18, dhvani 2.3.3). Extended with the MIDI 1.0 → 2.0 upscaling
-section, which shipped in 2.3.4, with the 2.6.3 section (the 2.6.x close-out sweep), and
-with the 2.7.2 section (what the 2.7.1 docs pass found).
+section, which shipped in 2.3.4, with the 2.6.3 section (the 2.6.x close-out sweep),
+with the 2.7.2 section (what the 2.7.1 docs pass found), with the 2.8.3 section (the 2.8.x
+close-out sweep), and with the 2.11.5 section (the review of 2.11.4).
 
 ## Context
 
@@ -338,6 +339,66 @@ regression test that fails on the 2.8.2 sources.
     wrapped the plan's total.
   - A refused resampler build allocates nothing past its plan. It used to keep the FIFOs
     built before the size check, up to 3.2 GB.
+
+### Added in 2.11.5 (the review of 2.11.4)
+
+[`review-2.11.4.md`](../development/review-2.11.4.md) has the proof for each. Every row below
+is wrong output on ordinary input that the port had copied faithfully (group 3 above), or a
+shape the oracle's allocator or panics took care of. Each has a regression test that fails on
+the 2.11.4 sources.
+
+**The oracle was wrong** (user decision, 2026-12-26):
+
+- **EBU R128 loudness.** `measure_r128` read 3.95 LU low in stereo and 0.95 in mono, so
+  `normalize_to_lufs` left a stereo programme 4 dB louder than its target.
+  - The −0.691 offset was applied to each block and again to their mean. It is applied once.
+  - The channels' mean squares were averaged. BS.1770 sums them, by weight: 1.41 for the
+    surrounds and 0 for the LFE of 5.0 and 5.1, in the channel orders dhvani has (L R C Ls Rs,
+    and L R C LFE Ls Rs). Any other count has no layout to go by, and every channel weighs 1.
+  - The K-weighting's shelf sat at 1681 Hz. That is the pole frequency of BS.1770's own shelf
+    form. The cookbook form dhvani designs takes the half-gain frequency, 1500 Hz for the
+    same curve: within 0.043 dB of BS.1770's 48 kHz filters from 25 Hz to 20 kHz, where 1681
+    was up to 0.49 dB off.
+  - **Checked** on EBU Tech 3341's cases 1, 2, 3, 5 and 6 and BS.1770's 997 Hz anchor, each to
+    3341's 0.1 LU. The loudness range is still not Tech 3342's (its windows and gate differ).
+- **Spectra of more than one channel.** `fft_spectrum` and `spectrum_dft` read the interleaved
+  samples as one channel, which halved every frequency of a stereo buffer, and chroma and key
+  detection with it. They take the mean of the channels now. A mono buffer, and one whose
+  channels are equal, give the oracle's mono bits. The STFT, and so onsets and tempo, still
+  read channel 0, as the oracle's do.
+- **The noise reducer's ends.** Its overlap-add stopped at the buffer's first and last whole
+  frame, so one window alone covered the outer hops, and the quotient there divided whatever
+  the gate had changed by as little as 1e-5: noise of 0.05 came out at up to 190. The samples
+  past the last whole frame were not processed. The frames now run a hop past each end over
+  zeros, with the gate's threshold scaled to the part of the window inside. The noise floor is
+  still the mean of the whole frames, and a sample under two of them keeps its bits.
+- **Delays under one sample.** The delay lines read the ring before they write it, so a delay
+  of 0 read the oldest sample, a delay of the whole ring. 0 samples is now the input itself,
+  which negative, −Inf and NaN times (0 samples, above) come to as well, and the modulated
+  delay's interpolation takes the input for the nearer of its two samples. From one sample up
+  nothing changes, bit for bit. `read_interpolated`, which is not given the input, reads the
+  newest sample it holds there.
+
+**Shapes and allocations** (group 1):
+
+- **An output past the vec cap** (2^28 values) is 0 from `routing_apply`, `mono_to_stereo`,
+  `f32_to_i24_packed` and `planar_to_interleaved`, as the resamplers have it. They ended the
+  process on long recordings: 11 min 39 s of mono to 8 channels at 48 kHz.
+- **A refused allocation** is 0 from everything that makes a buffer, never a header that claims
+  frames its vec does not hold, nor (in `resample_sinc` and `crossfade`) a store past an empty
+  vec. A graph cycle that cannot make an output buffer answers 0, and `pool_new` answers 0
+  where it had filled the pool with null handles.
+- **A count that wraps** when it is multiplied by the channels and the sample width is refused
+  by dividing first: in the capture reads, the player, the recorder and `capture_from_pcm`, the
+  synthesis and sampler renders, and the storage checks of `playback_write`,
+  `player_push_from`, `process_fdn` and `conv_render`. `capture_read` had handed the kernel
+  2^28 frames for a 4 KiB block.
+- **`convolve_multiband` refuses a NaN mix.** 2.7.2 made `conv_new` answer 0 for one, and this
+  caller then rendered with the 0.
+- **Bad samples in the loudness measurement** (the first rule above). A sample that is not
+  finite, or whose magnitude is at least 2^480, is read as 0. One NaN had held the K-weighting
+  at NaN for the rest of the file, and the loudness was of what came before it. 2^480 is the
+  IIR halfbands' rule (2.8.3) with room for the sum of a block's squares.
 
 ### Convolution streams with one block of latency (user decision, 2026-11-18)
 

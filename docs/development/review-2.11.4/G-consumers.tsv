@@ -1,0 +1,774 @@
+consumer	file:line	rust call	dhvani function	note
+aethersafta	aethersafta/benches/audio.rs:6	use / type of dhvani	- (one flat namespace; types are i64 handles)	link lib/abaco.cyr, then dist/dhvani.cyr
+aethersafta	aethersafta/benches/audio.rs:11	AudioBuffer::from_interleaved(..)	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error; keeps the vec
+aethersafta	aethersafta/benches/audio.rs:102	EqBandConfig::new(type, f, g, q, on)	dhvani_eq_band_config_new(band_type, freq_hz, gain_db, q, enabled)	same argument order
+aethersafta	aethersafta/benches/audio.rs:103	BandType::{HighPass, Peaking}	DH_BAND_HIGHPASS + DH_BAND_PEAKING	integer codes
+aethersafta	aethersafta/benches/audio.rs:109	EqBandConfig::new(type, f, g, q, on)	dhvani_eq_band_config_new(band_type, freq_hz, gain_db, q, enabled)	same argument order
+aethersafta	aethersafta/benches/audio.rs:110	BandType::{HighPass, Peaking}	DH_BAND_HIGHPASS + DH_BAND_PEAKING	integer codes
+aethersafta	aethersafta/benches/audio.rs:137	dsp::CompressorParams (new / default / type)	dhvani_compparams_default()	
+aethersafta	aethersafta/benches/audio.rs:138	CompressorParams::with_threshold	DhCompressorParams_set_threshold_db(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/benches/audio.rs:139	CompressorParams::with_ratio	DhCompressorParams_set_ratio(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/benches/audio.rs:140	CompressorParams::with_attack	DhCompressorParams_set_attack_ms(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/benches/audio.rs:141	CompressorParams::with_release	DhCompressorParams_set_release_ms(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/benches/audio.rs:142	CompressorParams::with_makeup_gain	DhCompressorParams_set_makeup_gain_db(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/benches/audio.rs:143	CompressorParams::with_knee	DhCompressorParams_set_knee_db(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/benches/audio.rs:144	CompressorParams / ReverbParams::with_mix	DhCompressorParams_set_mix(self, v) + DhReverbParams_set_mix(self, v)	no builder chain
+aethersafta	aethersafta/benches/audio.rs:165	EqBandConfig::new(type, f, g, q, on)	dhvani_eq_band_config_new(band_type, freq_hz, gain_db, q, enabled)	same argument order
+aethersafta	aethersafta/benches/audio.rs:166	BandType::{HighPass, Peaking}	DH_BAND_HIGHPASS + DH_BAND_PEAKING	integer codes
+aethersafta	aethersafta/benches/audio.rs:175	dsp::CompressorParams (new / default / type)	dhvani_compparams_default()	
+aethersafta	aethersafta/benches/audio.rs:176	CompressorParams::with_threshold	DhCompressorParams_set_threshold_db(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/benches/audio.rs:177	CompressorParams::with_ratio	DhCompressorParams_set_ratio(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/benches/audio.rs:178	CompressorParams::with_attack	DhCompressorParams_set_attack_ms(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/benches/audio.rs:179	CompressorParams::with_release	DhCompressorParams_set_release_ms(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/benches/audio.rs:180	CompressorParams::with_makeup_gain	DhCompressorParams_set_makeup_gain_db(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/benches/audio.rs:181	CompressorParams::with_knee	DhCompressorParams_set_knee_db(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/benches/audio.rs:182	CompressorParams / ReverbParams::with_mix	DhCompressorParams_set_mix(self, v) + DhReverbParams_set_mix(self, v)	no builder chain
+aethersafta	aethersafta/benches/audio.rs:220	dsp::DeEsser / DeEsserParams	dhvani_deesser_new(params, sample_rate, channels) + dhvani_deesserparams_default()	.ok() -> 0
+aethersafta	aethersafta/benches/audio.rs:221	DeEsserParams field write	DhDeEsserParams_set_freq_hz(self, v) + DhDeEsserParams_set_threshold_db(self, v) + DhDeEsserParams_set_reduction_db(self, v) + DhDeEsserParams_set_q(self, v)	field write -> derived setter
+aethersafta	aethersafta/benches/audio.rs:242	dsp::GraphicEqSettings (type / flat())	dhvani_geq_settings_flat()	
+aethersafta	aethersafta/benches/audio.rs:243	GraphicEqSettings.enabled / .bands[i] / set_band	dhvani_geq_settings_set_band(self, band, gain_db) + DhGraphicEqSettings_set_enabled(self, v)	field write -> derived setter: there is no dhvani_geq_settings_set_enabled
+aethersafta	aethersafta/benches/audio.rs:244	GraphicEqSettings.enabled / .bands[i] / set_band	dhvani_geq_settings_set_band(self, band, gain_db) + DhGraphicEqSettings_set_enabled(self, v)	field write -> derived setter: there is no dhvani_geq_settings_set_enabled
+aethersafta	aethersafta/benches/audio.rs:266	dsp::Reverb / ReverbParams	dhvani_reverb_new(params, sample_rate) + dhvani_reverbparams_default()	.ok() -> 0
+aethersafta	aethersafta/benches/audio.rs:267	ReverbParams::with_room_size	DhReverbParams_set_room_size(self, v)	no builder chain, or dhvani_reverbparams_new(room_size, damping, mix)
+aethersafta	aethersafta/benches/audio.rs:268	ReverbParams::with_damping	DhReverbParams_set_damping(self, v)	no builder chain, or dhvani_reverbparams_new(room_size, damping, mix)
+aethersafta	aethersafta/benches/audio.rs:269	CompressorParams / ReverbParams::with_mix	DhCompressorParams_set_mix(self, v) + DhReverbParams_set_mix(self, v)	no builder chain
+aethersafta	aethersafta/benches/audio.rs:309	EqBandConfig::new(type, f, g, q, on)	dhvani_eq_band_config_new(band_type, freq_hz, gain_db, q, enabled)	same argument order
+aethersafta	aethersafta/benches/audio.rs:310	BandType::{HighPass, Peaking}	DH_BAND_HIGHPASS + DH_BAND_PEAKING	integer codes
+aethersafta	aethersafta/benches/audio.rs:319	dsp::CompressorParams (new / default / type)	dhvani_compparams_default()	
+aethersafta	aethersafta/benches/audio.rs:320	CompressorParams::with_threshold	DhCompressorParams_set_threshold_db(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/benches/audio.rs:321	CompressorParams::with_ratio	DhCompressorParams_set_ratio(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/benches/audio.rs:322	CompressorParams::with_attack	DhCompressorParams_set_attack_ms(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/benches/audio.rs:323	CompressorParams::with_release	DhCompressorParams_set_release_ms(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/benches/audio.rs:324	CompressorParams::with_makeup_gain	DhCompressorParams_set_makeup_gain_db(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/benches/audio.rs:325	CompressorParams::with_knee	DhCompressorParams_set_knee_db(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/benches/audio.rs:326	CompressorParams / ReverbParams::with_mix	DhCompressorParams_set_mix(self, v) + DhReverbParams_set_mix(self, v)	no builder chain
+aethersafta	aethersafta/benches/audio.rs:329	dsp::DeEsser / DeEsserParams	dhvani_deesser_new(params, sample_rate, channels) + dhvani_deesserparams_default()	.ok() -> 0
+aethersafta	aethersafta/benches/audio.rs:330	DeEsserParams field write	DhDeEsserParams_set_freq_hz(self, v) + DhDeEsserParams_set_threshold_db(self, v) + DhDeEsserParams_set_reduction_db(self, v) + DhDeEsserParams_set_q(self, v)	field write -> derived setter
+aethersafta	aethersafta/benches/audio.rs:336	dsp::Reverb / ReverbParams	dhvani_reverb_new(params, sample_rate) + dhvani_reverbparams_default()	.ok() -> 0
+aethersafta	aethersafta/benches/audio.rs:337	ReverbParams::with_room_size	DhReverbParams_set_room_size(self, v)	no builder chain, or dhvani_reverbparams_new(room_size, damping, mix)
+aethersafta	aethersafta/benches/audio.rs:338	ReverbParams::with_damping	DhReverbParams_set_damping(self, v)	no builder chain, or dhvani_reverbparams_new(room_size, damping, mix)
+aethersafta	aethersafta/benches/audio.rs:339	CompressorParams / ReverbParams::with_mix	DhCompressorParams_set_mix(self, v) + DhReverbParams_set_mix(self, v)	no builder chain
+aethersafta	aethersafta/src/audio/capture.rs:9	use / type of dhvani	- (one flat namespace; types are i64 handles)	link lib/abaco.cyr, then dist/dhvani.cyr
+aethersafta	aethersafta/src/audio/capture.rs:16	PwCapture::new(config) / start()	MISSING (no capture object that runs by itself)	recorded: capture/pw is superseded by vani (ADR 004). Nearest: dhvani_capture_open_fmt(card, device, sample_rate, channels, bit_depth) + dhvani_recorder_new_fmt(ring_bytes, max_frames, channels, sample_rate, bit_depth). PwCapture ran its own thread; here the caller must call dhvani_recorder_fill(self, dev, frames), which blocks until the frames are read
+aethersafta	aethersafta/src/audio/capture.rs:63	CaptureConfig { device_id, .. }	dhvani_capture_config_default() + dhvani_capture_config_new(sample_rate, channels, buffer_frames, device_id)	the type is ported, but no dhvani function takes one: the open calls take (card, device, rate, channels, depth). A PipeWire u32 id has no counterpart
+aethersafta	aethersafta/src/audio/capture.rs:64	CaptureConfig { device_id, .. }	dhvani_capture_config_default() + dhvani_capture_config_new(sample_rate, channels, buffer_frames, device_id)	the type is ported, but no dhvani function takes one: the open calls take (card, device, rate, channels, depth). A PipeWire u32 id has no counterpart
+aethersafta	aethersafta/src/audio/capture.rs:65	CaptureConfig { device_id, .. }	dhvani_capture_config_default() + dhvani_capture_config_new(sample_rate, channels, buffer_frames, device_id)	the type is ported, but no dhvani function takes one: the open calls take (card, device, rate, channels, depth). A PipeWire u32 id has no counterpart
+aethersafta	aethersafta/src/audio/capture.rs:66	CaptureConfig { device_id, .. }	dhvani_capture_config_default() + dhvani_capture_config_new(sample_rate, channels, buffer_frames, device_id)	the type is ported, but no dhvani function takes one: the open calls take (card, device, rate, channels, depth). A PipeWire u32 id has no counterpart
+aethersafta	aethersafta/src/audio/capture.rs:67	CaptureConfig { device_id, .. }	dhvani_capture_config_default() + dhvani_capture_config_new(sample_rate, channels, buffer_frames, device_id)	the type is ported, but no dhvani function takes one: the open calls take (card, device, rate, channels, depth). A PipeWire u32 id has no counterpart
+aethersafta	aethersafta/src/audio/capture.rs:69	PwCapture::new(config) / start()	MISSING (no capture object that runs by itself)	recorded: capture/pw is superseded by vani (ADR 004). Nearest: dhvani_capture_open_fmt(card, device, sample_rate, channels, bit_depth) + dhvani_recorder_new_fmt(ring_bytes, max_frames, channels, sample_rate, bit_depth). PwCapture ran its own thread; here the caller must call dhvani_recorder_fill(self, dev, frames), which blocks until the frames are read
+aethersafta	aethersafta/src/audio/capture.rs:70	PwCapture::new(config) / start()	MISSING (no capture object that runs by itself)	recorded: capture/pw is superseded by vani (ADR 004). Nearest: dhvani_capture_open_fmt(card, device, sample_rate, channels, bit_depth) + dhvani_recorder_new_fmt(ring_bytes, max_frames, channels, sample_rate, bit_depth). PwCapture ran its own thread; here the caller must call dhvani_recorder_fill(self, dev, frames), which blocks until the frames are read
+aethersafta	aethersafta/src/audio/capture.rs:88	PwCapture::stop()	dhvani_playback_close(dev)	closes a capture handle too (its name says playback)
+aethersafta	aethersafta/src/audio/capture.rs:101	use / type of dhvani	- (one flat namespace; types are i64 handles)	link lib/abaco.cyr, then dist/dhvani.cyr
+aethersafta	aethersafta/src/audio/capture.rs:110	PwCapture::try_recv() -> Option<AudioBuffer>	dhvani_recorder_read(self, frames) + dhvani_recorder_read_into(self, buf)	reads the ring only, never blocks; the returned buffer is reused, valid to the next read
+aethersafta	aethersafta/src/audio/capture.rs:123	PwCapture::try_recv_event() -> Option<CaptureEvent>	MISSING (nothing emits an event)	DH_CEVENT_* codes and dhvani_capture_event_* constructors exist, but no dhvani, vani or yukti call produces one: hot-plug would be polling dhvani_devices_list, overflow the vani Result of dhvani_recorder_fill
+aethersafta	aethersafta/src/audio/capture.rs:126	PwCapture::try_recv_event() -> Option<CaptureEvent>	MISSING (nothing emits an event)	DH_CEVENT_* codes and dhvani_capture_event_* constructors exist, but no dhvani, vani or yukti call produces one: hot-plug would be polling dhvani_devices_list, overflow the vani Result of dhvani_recorder_fill
+aethersafta	aethersafta/src/audio/capture.rs:144	PwCapture::is_running()	MISSING (no such query)	the caller keeps the flag
+aethersafta	aethersafta/src/audio/capture.rs:151	PwCapture::stop()	dhvani_playback_close(dev)	closes a capture handle too (its name says playback)
+aethersafta	aethersafta/src/audio/graph.rs:18	use / type of dhvani	- (one flat namespace; types are i64 handles)	link lib/abaco.cyr, then dist/dhvani.cyr
+aethersafta	aethersafta/src/audio/graph.rs:19	use / type of dhvani	- (one flat namespace; types are i64 handles)	link lib/abaco.cyr, then dist/dhvani.cyr
+aethersafta	aethersafta/src/audio/graph.rs:20	use / type of dhvani	- (one flat namespace; types are i64 handles)	link lib/abaco.cyr, then dist/dhvani.cyr
+aethersafta	aethersafta/src/audio/graph.rs:20	type GraphProcessor	dhvani_graph_proc_new(channels, sample_rate, buffer_frames)	
+aethersafta	aethersafta/src/audio/graph.rs:21	use / type of dhvani	- (one flat namespace; types are i64 handles)	link lib/abaco.cyr, then dist/dhvani.cyr
+aethersafta	aethersafta/src/audio/graph.rs:50	impl AudioNode	dhvani_graph_node_new(process_fp, state, ninputs, noutputs, finished, bypassed, supports_byp, latency, name)	trait impl -> fn(state, inputs, output) with fncall3; name / ports / finished / bypass / latency are arguments of node_new, live answers through dhvani_graph_node_set_latency_query / _set_finished_query
+aethersafta	aethersafta/src/audio/graph.rs:55	AudioNode::num_inputs	dhvani_graph_node_new(process_fp, state, ninputs, noutputs, finished, bypassed, supports_byp, latency, name)	an argument of node_new, informational
+aethersafta	aethersafta/src/audio/graph.rs:66	InputNode: *output = buf (replaces the output buffer, any frame count)	MISSING (the output handle cannot be replaced)	the node writes into a channels x buffer_frames buffer. Copy frames in, or store the samples vec and frames field into the handle: then the next cycle clears the source's own samples (probe par2: 0.4 -> 0). Rust takes any frame count per cycle; here a cycle is always buffer_frames
+aethersafta	aethersafta/src/audio/graph.rs:68	AudioBuffer::silence(ch, frames, rate)	dhvani_buffer_silence(channels, frames, sample_rate)	
+aethersafta	aethersafta/src/audio/graph.rs:68	*output = AudioBuffer::silence(..)	-  (nothing to do)	the processor clears the output before each process call
+aethersafta	aethersafta/src/audio/graph.rs:89	impl AudioNode	dhvani_graph_node_new(process_fp, state, ninputs, noutputs, finished, bypassed, supports_byp, latency, name)	trait impl -> fn(state, inputs, output) with fncall3; name / ports / finished / bypass / latency are arguments of node_new, live answers through dhvani_graph_node_set_latency_query / _set_finished_query
+aethersafta	aethersafta/src/audio/graph.rs:94	AudioNode::num_inputs	dhvani_graph_node_new(process_fp, state, ninputs, noutputs, finished, bypassed, supports_byp, latency, name)	an argument of node_new, informational
+aethersafta	aethersafta/src/audio/graph.rs:105	*output = input.clone()	dhvani_simd_add_buffers(dst, src)	no public buffer copy-into: add the input to the cleared output, 0 bytes; dhvani_buffer_clone allocates a buffer per block, for good
+aethersafta	aethersafta/src/audio/graph.rs:107	AudioBuffer::apply_gain	dhvani_buffer_apply_gain(self, gain)	in place
+aethersafta	aethersafta/src/audio/graph.rs:116	impl AudioNode	dhvani_graph_node_new(process_fp, state, ninputs, noutputs, finished, bypassed, supports_byp, latency, name)	trait impl -> fn(state, inputs, output) with fncall3; name / ports / finished / bypass / latency are arguments of node_new, live answers through dhvani_graph_node_set_latency_query / _set_finished_query
+aethersafta	aethersafta/src/audio/graph.rs:121	AudioNode::num_inputs	dhvani_graph_node_new(process_fp, state, ninputs, noutputs, finished, bypassed, supports_byp, latency, name)	an argument of node_new, informational
+aethersafta	aethersafta/src/audio/graph.rs:123	AudioNode::num_inputs	dhvani_graph_node_new(process_fp, state, ninputs, noutputs, finished, bypassed, supports_byp, latency, name)	an argument of node_new, informational
+aethersafta	aethersafta/src/audio/graph.rs:136	*output = input.clone()	dhvani_simd_add_buffers(dst, src)	no public buffer copy-into: add the input to the cleared output, 0 bytes; dhvani_buffer_clone allocates a buffer per block, for good
+aethersafta	aethersafta/src/audio/graph.rs:139	buffer::mix(&[&buf]) -> Result	dhvani_buffer_mix(buffers)	a new buffer per call, for good; no form that mixes into a caller's buffer. Per block: dhvani_simd_add_buffers per source
+aethersafta	aethersafta/src/audio/graph.rs:140	*output = mixed	dhvani_simd_add_buffers(dst, src)	add each input to the cleared output
+aethersafta	aethersafta/src/audio/graph.rs:150	dsp::ParametricEq (new / field)	dhvani_eq_new(bands, sample_rate, channels)	integer rate and channels; bands is a vec of dhvani_eq_band_config_new handles
+aethersafta	aethersafta/src/audio/graph.rs:151	dsp::GraphicEq (new / field)	dhvani_geq_new(sample_rate, channels)	
+aethersafta	aethersafta/src/audio/graph.rs:153	dsp::Compressor (new / field)	dhvani_comp_new(params, sample_rate)	.ok() -> 0 on refused parameters
+aethersafta	aethersafta/src/audio/graph.rs:154	dsp::DeEsser / DeEsserParams	dhvani_deesser_new(params, sample_rate, channels) + dhvani_deesserparams_default()	.ok() -> 0
+aethersafta	aethersafta/src/audio/graph.rs:155	dsp::DelayLine (new / field)	dhvani_delay_new(delay_ms, max_delay_ms, feedback, mix, sample_rate, channels)	
+aethersafta	aethersafta/src/audio/graph.rs:156	dsp::Reverb / ReverbParams	dhvani_reverb_new(params, sample_rate) + dhvani_reverbparams_default()	.ok() -> 0
+aethersafta	aethersafta/src/audio/graph.rs:157	dsp::StereoPanner::new(pan)	dhvani_pan_new(pan)	0 for a NaN pan
+aethersafta	aethersafta/src/audio/graph.rs:158	Arc<PeakMeter>	dhvani_meter_peak_new()	the handle is shared as is; no Arc, one thread
+aethersafta	aethersafta/src/audio/graph.rs:163	Arc<PeakMeter>	dhvani_meter_peak_new()	the handle is shared as is; no Arc, one thread
+aethersafta	aethersafta/src/audio/graph.rs:172	dsp::StereoPanner::new(pan)	dhvani_pan_new(pan)	0 for a NaN pan
+aethersafta	aethersafta/src/audio/graph.rs:177	dsp::ParametricEq (new / field)	dhvani_eq_new(bands, sample_rate, channels)	integer rate and channels; bands is a vec of dhvani_eq_band_config_new handles
+aethersafta	aethersafta/src/audio/graph.rs:181	dsp::GraphicEq (new / field)	dhvani_geq_new(sample_rate, channels)	
+aethersafta	aethersafta/src/audio/graph.rs:189	dsp::Compressor (new / field)	dhvani_comp_new(params, sample_rate)	.ok() -> 0 on refused parameters
+aethersafta	aethersafta/src/audio/graph.rs:193	dsp::DeEsser / DeEsserParams	dhvani_deesser_new(params, sample_rate, channels) + dhvani_deesserparams_default()	.ok() -> 0
+aethersafta	aethersafta/src/audio/graph.rs:197	dsp::DelayLine (new / field)	dhvani_delay_new(delay_ms, max_delay_ms, feedback, mix, sample_rate, channels)	
+aethersafta	aethersafta/src/audio/graph.rs:201	dsp::Reverb / ReverbParams	dhvani_reverb_new(params, sample_rate) + dhvani_reverbparams_default()	.ok() -> 0
+aethersafta	aethersafta/src/audio/graph.rs:206	StereoPanner::set_pan	dhvani_pan_set_pan(self, pan)	
+aethersafta	aethersafta/src/audio/graph.rs:210	impl AudioNode	dhvani_graph_node_new(process_fp, state, ninputs, noutputs, finished, bypassed, supports_byp, latency, name)	trait impl -> fn(state, inputs, output) with fncall3; name / ports / finished / bypass / latency are arguments of node_new, live answers through dhvani_graph_node_set_latency_query / _set_finished_query
+aethersafta	aethersafta/src/audio/graph.rs:215	AudioNode::num_inputs	dhvani_graph_node_new(process_fp, state, ninputs, noutputs, finished, bypassed, supports_byp, latency, name)	an argument of node_new, informational
+aethersafta	aethersafta/src/audio/graph.rs:226	*output = input.clone()	dhvani_simd_add_buffers(dst, src)	no public buffer copy-into: add the input to the cleared output, 0 bytes; dhvani_buffer_clone allocates a buffer per block, for good
+aethersafta	aethersafta/src/audio/graph.rs:230	eq.process(&mut buf)	dhvani_eq_process(self, buf)	in place
+aethersafta	aethersafta/src/audio/graph.rs:232	geq.process(&mut buf)	dhvani_geq_process(self, buf)	in place
+aethersafta	aethersafta/src/audio/graph.rs:237	dsp::noise_gate	dhvani_dsp_noise_gate(buf, threshold)	in place
+aethersafta	aethersafta/src/audio/graph.rs:242	comp.process(&mut buf)	dhvani_comp_process(self, buf)	in place
+aethersafta	aethersafta/src/audio/graph.rs:245	deesser.process(&mut buf)	dhvani_deesser_process(self, buf)	in place
+aethersafta	aethersafta/src/audio/graph.rs:250	delay.process(&mut buf)	dhvani_delay_process(self, buf)	in place
+aethersafta	aethersafta/src/audio/graph.rs:253	reverb.process(&mut buf)	dhvani_reverb_process(self, buf)	in place
+aethersafta	aethersafta/src/audio/graph.rs:257	StereoPanner::process	dhvani_pan_process(self, buf)	in place
+aethersafta	aethersafta/src/audio/graph.rs:260	AudioBuffer::samples_mut	dhvani_buffer_samples(self)	the same live vec
+aethersafta	aethersafta/src/audio/graph.rs:261	dsp::sanitize_sample	sanitize_sample(s) (abaco bundle)	a re-export: called on abaco directly
+aethersafta	aethersafta/src/audio/graph.rs:265	AudioBuffer::channels	dhvani_buffer_channels(self)	
+aethersafta	aethersafta/src/audio/graph.rs:266	AudioBuffer::samples	dhvani_buffer_samples(self)	
+aethersafta	aethersafta/src/audio/graph.rs:267	AudioBuffer::frames	dhvani_buffer_frames(self)	
+aethersafta	aethersafta/src/audio/graph.rs:281	PeakMeter::store	dhvani_meter_peak_store(self, left, right)	
+aethersafta	aethersafta/src/audio/graph.rs:284	PeakMeter::store	dhvani_meter_peak_store(self, left, right)	
+aethersafta	aethersafta/src/audio/graph.rs:292	EnvelopeLimiter::new(LimiterParams::default(), rate)	dhvani_lim_new(params, sample_rate) + dhvani_limparams_default()	.ok() -> 0
+aethersafta	aethersafta/src/audio/graph.rs:293	LevelMeter::new(ch, rate as f32)	dhvani_meter_level_new(channels, sample_rate)	the rate is an INTEGER here: pass config.sample_rate, not its float
+aethersafta	aethersafta/src/audio/graph.rs:300	EnvelopeLimiter::new(LimiterParams::default(), rate)	dhvani_lim_new(params, sample_rate) + dhvani_limparams_default()	.ok() -> 0
+aethersafta	aethersafta/src/audio/graph.rs:301	EnvelopeLimiter::new(LimiterParams::default(), rate)	dhvani_lim_new(params, sample_rate) + dhvani_limparams_default()	.ok() -> 0
+aethersafta	aethersafta/src/audio/graph.rs:311	LevelMeter::new(ch, rate as f32)	dhvani_meter_level_new(channels, sample_rate)	the rate is an INTEGER here: pass config.sample_rate, not its float
+aethersafta	aethersafta/src/audio/graph.rs:319	LevelMeter::peak_db	dhvani_meter_level_peak_db(self, channel)	
+aethersafta	aethersafta/src/audio/graph.rs:323	LevelMeter::rms_db	dhvani_meter_level_rms_db(self, channel)	
+aethersafta	aethersafta/src/audio/graph.rs:327	LevelMeter::lufs	dhvani_meter_level_lufs(self)	
+aethersafta	aethersafta/src/audio/graph.rs:331	impl AudioNode	dhvani_graph_node_new(process_fp, state, ninputs, noutputs, finished, bypassed, supports_byp, latency, name)	trait impl -> fn(state, inputs, output) with fncall3; name / ports / finished / bypass / latency are arguments of node_new, live answers through dhvani_graph_node_set_latency_query / _set_finished_query
+aethersafta	aethersafta/src/audio/graph.rs:336	AudioNode::num_inputs	dhvani_graph_node_new(process_fp, state, ninputs, noutputs, finished, bypassed, supports_byp, latency, name)	an argument of node_new, informational
+aethersafta	aethersafta/src/audio/graph.rs:347	*output = input.clone()	dhvani_simd_add_buffers(dst, src)	no public buffer copy-into: add the input to the cleared output, 0 bytes; dhvani_buffer_clone allocates a buffer per block, for good
+aethersafta	aethersafta/src/audio/graph.rs:349	limiter.process(&mut buf)	dhvani_lim_process(self, buf)	in place
+aethersafta	aethersafta/src/audio/graph.rs:351	LevelMeter::process	dhvani_meter_level_process(self, buf)	
+aethersafta	aethersafta/src/audio/graph.rs:352	AudioBuffer::samples_mut	dhvani_buffer_samples(self)	the same live vec
+aethersafta	aethersafta/src/audio/graph.rs:353	dsp::sanitize_sample	sanitize_sample(s) (abaco bundle)	a re-export: called on abaco directly
+aethersafta	aethersafta/src/audio/graph.rs:368	Arc<PeakMeter>	dhvani_meter_peak_new()	the handle is shared as is; no Arc, one thread
+aethersafta	aethersafta/src/audio/graph.rs:382	type GraphProcessor	dhvani_graph_proc_new(channels, sample_rate, buffer_frames)	
+aethersafta	aethersafta/src/audio/graph.rs:385	Arc<PeakMeter>	dhvani_meter_peak_new()	the handle is shared as is; no Arc, one thread
+aethersafta	aethersafta/src/audio/graph.rs:392	NodeId::next	dhvani_node_id_next()	a plain i64
+aethersafta	aethersafta/src/audio/graph.rs:393	NodeId::next	dhvani_node_id_next()	a plain i64
+aethersafta	aethersafta/src/audio/graph.rs:395	GraphProcessor::new	dhvani_graph_proc_new(channels, sample_rate, buffer_frames)	
+aethersafta	aethersafta/src/audio/graph.rs:412	NodeId::next	dhvani_node_id_next()	a plain i64
+aethersafta	aethersafta/src/audio/graph.rs:413	NodeId::next	dhvani_node_id_next()	a plain i64
+aethersafta	aethersafta/src/audio/graph.rs:414	NodeId::next	dhvani_node_id_next()	a plain i64
+aethersafta	aethersafta/src/audio/graph.rs:416	Arc<PeakMeter>	dhvani_meter_peak_new()	the handle is shared as is; no Arc, one thread
+aethersafta	aethersafta/src/audio/graph.rs:464	Graph::new	dhvani_graph_new()	
+aethersafta	aethersafta/src/audio/graph.rs:465	Graph::add_node(id, Box<node>)	dhvani_graph_add_node(self, id, node)	the node object is shared with the plan, not moved
+aethersafta	aethersafta/src/audio/graph.rs:466	Graph::add_node(id, Box<node>)	dhvani_graph_add_node(self, id, node)	the node object is shared with the plan, not moved
+aethersafta	aethersafta/src/audio/graph.rs:467	Graph::connect	dhvani_graph_connect(self, from, to)	
+aethersafta	aethersafta/src/audio/graph.rs:470	Graph::add_node(id, Box<node>)	dhvani_graph_add_node(self, id, node)	the node object is shared with the plan, not moved
+aethersafta	aethersafta/src/audio/graph.rs:477	Graph::add_node(id, Box<node>)	dhvani_graph_add_node(self, id, node)	the node object is shared with the plan, not moved
+aethersafta	aethersafta/src/audio/graph.rs:478	Graph::add_node(id, Box<node>)	dhvani_graph_add_node(self, id, node)	the node object is shared with the plan, not moved
+aethersafta	aethersafta/src/audio/graph.rs:483	Graph::connect	dhvani_graph_connect(self, from, to)	
+aethersafta	aethersafta/src/audio/graph.rs:484	Graph::connect	dhvani_graph_connect(self, from, to)	
+aethersafta	aethersafta/src/audio/graph.rs:485	Graph::connect	dhvani_graph_connect(self, from, to)	
+aethersafta	aethersafta/src/audio/graph.rs:489	Graph::compile(self) -> Result	dhvani_graph_compile(self)	0 on error; the graph stays usable. Rebuilt for every gain or pan change: nodes, edges and plan are allocated each time, for good; change the node's state instead
+aethersafta	aethersafta/src/audio/graph.rs:491	GraphProcessor::swap_handle	dhvani_graph_proc_swap_handle(self)	one thread (ADR 003)
+aethersafta	aethersafta/src/audio/graph.rs:492	GraphSwapHandle::swap(plan)	dhvani_swap_handle_swap(self, plan)	returns an error code for a 0 plan
+aethersafta	aethersafta/src/audio/graph.rs:507	GraphProcessor::process().cloned()	dhvani_graph_proc_process(self)	returns the live output, valid to the next cycle; the clone (dhvani_buffer_clone) is an allocation per block, for good
+aethersafta	aethersafta/src/audio/graph.rs:516	PeakMeter::load -> [f32; 2]	dhvani_meter_peak_left(self) + dhvani_meter_peak_right(self)	dhvani_meter_peak_load allocates a vec per call
+aethersafta	aethersafta/src/audio/graph.rs:589	AudioBuffer::channels	dhvani_buffer_channels(self)	
+aethersafta	aethersafta/src/audio/graph.rs:590	AudioBuffer::sample_rate	dhvani_buffer_sample_rate(self)	
+aethersafta	aethersafta/src/audio/graph.rs:591	AudioBuffer::frames	dhvani_buffer_frames(self)	
+aethersafta	aethersafta/src/audio/graph.rs:617	AudioBuffer::samples	dhvani_buffer_samples(self)	
+aethersafta	aethersafta/src/audio/graph.rs:618	AudioBuffer::samples	dhvani_buffer_samples(self)	
+aethersafta	aethersafta/src/audio/graph.rs:667	AudioBuffer::samples	dhvani_buffer_samples(self)	
+aethersafta	aethersafta/src/audio/graph.rs:735	AudioBuffer::silence(ch, frames, rate)	dhvani_buffer_silence(channels, frames, sample_rate)	
+aethersafta	aethersafta/src/audio/graph.rs:743	AudioBuffer::samples	dhvani_buffer_samples(self)	
+aethersafta	aethersafta/src/audio/graph.rs:749	AudioBuffer::from_interleaved(..)	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error; keeps the vec
+aethersafta	aethersafta/src/audio/graph.rs:755	AudioBuffer::samples	dhvani_buffer_samples(self)	
+aethersafta	aethersafta/src/audio/graph.rs:764	AudioBuffer::from_interleaved(..)	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error; keeps the vec
+aethersafta	aethersafta/src/audio/graph.rs:769	AudioBuffer::peak	dhvani_buffer_peak(self)	
+aethersafta	aethersafta/src/audio/graph.rs:774	AudioBuffer::samples	dhvani_buffer_samples(self)	
+aethersafta	aethersafta/src/audio/graph.rs:780	AudioBuffer::from_interleaved(..)	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error; keeps the vec
+aethersafta	aethersafta/src/audio/graph.rs:783	AudioBuffer::samples	dhvani_buffer_samples(self)	
+aethersafta	aethersafta/src/audio/graph.rs:791	AudioBuffer::from_interleaved(..)	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error; keeps the vec
+aethersafta	aethersafta/src/audio/graph.rs:794	AudioBuffer::samples	dhvani_buffer_samples(self)	
+aethersafta	aethersafta/src/audio/graph.rs:803	AudioBuffer::from_interleaved(..)	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error; keeps the vec
+aethersafta	aethersafta/src/audio/graph.rs:806	AudioBuffer::samples	dhvani_buffer_samples(self)	
+aethersafta	aethersafta/src/audio/graph.rs:813	Arc<PeakMeter>	dhvani_meter_peak_new()	the handle is shared as is; no Arc, one thread
+aethersafta	aethersafta/src/audio/graph.rs:814	AudioBuffer::from_interleaved(..)	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error; keeps the vec
+aethersafta	aethersafta/src/audio/graph.rs:818	AudioBuffer::peak	dhvani_buffer_peak(self)	
+aethersafta	aethersafta/src/audio/graph.rs:823	Arc<PeakMeter>	dhvani_meter_peak_new()	the handle is shared as is; no Arc, one thread
+aethersafta	aethersafta/src/audio/graph.rs:824	StereoPanner::set_pan	dhvani_pan_set_pan(self, pan)	
+aethersafta	aethersafta/src/audio/graph.rs:825	AudioBuffer::from_interleaved(..)	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error; keeps the vec
+aethersafta	aethersafta/src/audio/graph.rs:828	AudioBuffer::peak	dhvani_buffer_peak(self)	
+aethersafta	aethersafta/src/audio/graph.rs:833	Arc<PeakMeter>	dhvani_meter_peak_new()	the handle is shared as is; no Arc, one thread
+aethersafta	aethersafta/src/audio/graph.rs:834	dsp::ParametricEq (new / field)	dhvani_eq_new(bands, sample_rate, channels)	integer rate and channels; bands is a vec of dhvani_eq_band_config_new handles
+aethersafta	aethersafta/src/audio/graph.rs:835	EqBandConfig::new(type, f, g, q, on)	dhvani_eq_band_config_new(band_type, freq_hz, gain_db, q, enabled)	same argument order
+aethersafta	aethersafta/src/audio/graph.rs:836	BandType::{HighPass, Peaking}	DH_BAND_HIGHPASS + DH_BAND_PEAKING	integer codes
+aethersafta	aethersafta/src/audio/graph.rs:845	AudioBuffer::from_interleaved(..)	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error; keeps the vec
+aethersafta	aethersafta/src/audio/graph.rs:848	AudioBuffer::peak	dhvani_buffer_peak(self)	
+aethersafta	aethersafta/src/audio/graph.rs:853	Arc<PeakMeter>	dhvani_meter_peak_new()	the handle is shared as is; no Arc, one thread
+aethersafta	aethersafta/src/audio/graph.rs:855	dsp::Compressor (new / field)	dhvani_comp_new(params, sample_rate)	.ok() -> 0 on refused parameters
+aethersafta	aethersafta/src/audio/graph.rs:856	dsp::CompressorParams (new / default / type)	dhvani_compparams_default()	
+aethersafta	aethersafta/src/audio/graph.rs:857	CompressorParams::with_threshold	DhCompressorParams_set_threshold_db(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/src/audio/graph.rs:858	CompressorParams::with_ratio	DhCompressorParams_set_ratio(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/src/audio/graph.rs:859	CompressorParams::with_attack	DhCompressorParams_set_attack_ms(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/src/audio/graph.rs:860	CompressorParams::with_release	DhCompressorParams_set_release_ms(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/src/audio/graph.rs:861	CompressorParams::with_makeup_gain	DhCompressorParams_set_makeup_gain_db(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/src/audio/graph.rs:862	CompressorParams::with_knee	DhCompressorParams_set_knee_db(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/src/audio/graph.rs:863	CompressorParams / ReverbParams::with_mix	DhCompressorParams_set_mix(self, v) + DhReverbParams_set_mix(self, v)	no builder chain
+aethersafta	aethersafta/src/audio/graph.rs:868	AudioBuffer::from_interleaved(..)	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error; keeps the vec
+aethersafta	aethersafta/src/audio/graph.rs:871	AudioBuffer::peak	dhvani_buffer_peak(self)	
+aethersafta	aethersafta/src/audio/graph.rs:877	AudioBuffer::from_interleaved(..)	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error; keeps the vec
+aethersafta	aethersafta/src/audio/graph.rs:880	AudioBuffer::samples	dhvani_buffer_samples(self)	
+aethersafta	aethersafta/src/audio/graph.rs:888	AudioBuffer::from_interleaved(..)	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error; keeps the vec
+aethersafta	aethersafta/src/audio/graph.rs:889	AudioBuffer::from_interleaved(..)	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error; keeps the vec
+aethersafta	aethersafta/src/audio/graph.rs:892	AudioBuffer::peak	dhvani_buffer_peak(self)	
+aethersafta	aethersafta/src/audio/graph.rs:898	AudioBuffer::from_interleaved(..)	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error; keeps the vec
+aethersafta	aethersafta/src/audio/graph.rs:901	AudioBuffer::peak	dhvani_buffer_peak(self)	
+aethersafta	aethersafta/src/audio/graph.rs:911	AudioBuffer::from_interleaved(..)	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error; keeps the vec
+aethersafta	aethersafta/src/audio/graph.rs:915	AudioBuffer::peak	dhvani_buffer_peak(self)	
+aethersafta	aethersafta/src/audio/graph.rs:925	AudioBuffer::from_interleaved(..)	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error; keeps the vec
+aethersafta	aethersafta/src/audio/graph.rs:928	AudioBuffer::peak	dhvani_buffer_peak(self)	
+aethersafta	aethersafta/src/audio/graph.rs:935	AudioBuffer::from_interleaved(..)	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error; keeps the vec
+aethersafta	aethersafta/src/audio/graph.rs:954	Arc<PeakMeter>	dhvani_meter_peak_new()	the handle is shared as is; no Arc, one thread
+aethersafta	aethersafta/src/audio/graph.rs:966	AudioNode::num_inputs	dhvani_graph_node_new(process_fp, state, ninputs, noutputs, finished, bypassed, supports_byp, latency, name)	an argument of node_new, informational
+aethersafta	aethersafta/src/audio/graph.rs:970	AudioNode::num_inputs	dhvani_graph_node_new(process_fp, state, ninputs, noutputs, finished, bypassed, supports_byp, latency, name)	an argument of node_new, informational
+aethersafta	aethersafta/src/audio/graph.rs:974	AudioNode::num_inputs	dhvani_graph_node_new(process_fp, state, ninputs, noutputs, finished, bypassed, supports_byp, latency, name)	an argument of node_new, informational
+aethersafta	aethersafta/src/audio/graph.rs:977	Arc<PeakMeter>	dhvani_meter_peak_new()	the handle is shared as is; no Arc, one thread
+aethersafta	aethersafta/src/audio/graph.rs:978	AudioNode::num_inputs	dhvani_graph_node_new(process_fp, state, ninputs, noutputs, finished, bypassed, supports_byp, latency, name)	an argument of node_new, informational
+aethersafta	aethersafta/src/audio/graph.rs:982	AudioNode::num_inputs	dhvani_graph_node_new(process_fp, state, ninputs, noutputs, finished, bypassed, supports_byp, latency, name)	an argument of node_new, informational
+aethersafta	aethersafta/src/audio/mixer.rs:8	BufferPool::new(n, ch, frames, rate)	dhvani_pool_new(capacity, channels, frames, sample_rate)	
+aethersafta	aethersafta/src/audio/mixer.rs:8	use / type of dhvani	- (one flat namespace; types are i64 handles)	link lib/abaco.cyr, then dist/dhvani.cyr
+aethersafta	aethersafta/src/audio/mixer.rs:9	use / type of dhvani	- (one flat namespace; types are i64 handles)	link lib/abaco.cyr, then dist/dhvani.cyr
+aethersafta	aethersafta/src/audio/mixer.rs:10	use / type of dhvani	- (one flat namespace; types are i64 handles)	link lib/abaco.cyr, then dist/dhvani.cyr
+aethersafta	aethersafta/src/audio/mixer.rs:18	dsp::StereoPanner::new(pan)	dhvani_pan_new(pan)	0 for a NaN pan
+aethersafta	aethersafta/src/audio/mixer.rs:19	GainSmoother::from_params(default)	dhvani_gs_from_params(params) + dhvani_gsparams_default()	
+aethersafta	aethersafta/src/audio/mixer.rs:20	dsp::Compressor (new / field)	dhvani_comp_new(params, sample_rate)	.ok() -> 0 on refused parameters
+aethersafta	aethersafta/src/audio/mixer.rs:21	dsp::ParametricEq (new / field)	dhvani_eq_new(bands, sample_rate, channels)	integer rate and channels; bands is a vec of dhvani_eq_band_config_new handles
+aethersafta	aethersafta/src/audio/mixer.rs:22	dsp::GraphicEq (new / field)	dhvani_geq_new(sample_rate, channels)	
+aethersafta	aethersafta/src/audio/mixer.rs:23	dsp::DeEsser / DeEsserParams	dhvani_deesser_new(params, sample_rate, channels) + dhvani_deesserparams_default()	.ok() -> 0
+aethersafta	aethersafta/src/audio/mixer.rs:24	dsp::Reverb / ReverbParams	dhvani_reverb_new(params, sample_rate) + dhvani_reverbparams_default()	.ok() -> 0
+aethersafta	aethersafta/src/audio/mixer.rs:25	dsp::DelayLine (new / field)	dhvani_delay_new(delay_ms, max_delay_ms, feedback, mix, sample_rate, channels)	
+aethersafta	aethersafta/src/audio/mixer.rs:27	LevelMeter::new(ch, rate as f32)	dhvani_meter_level_new(channels, sample_rate)	the rate is an INTEGER here: pass config.sample_rate, not its float
+aethersafta	aethersafta/src/audio/mixer.rs:38	EnvelopeLimiter::new(LimiterParams::default(), rate)	dhvani_lim_new(params, sample_rate) + dhvani_limparams_default()	.ok() -> 0
+aethersafta	aethersafta/src/audio/mixer.rs:39	LevelMeter::new(ch, rate as f32)	dhvani_meter_level_new(channels, sample_rate)	the rate is an INTEGER here: pass config.sample_rate, not its float
+aethersafta	aethersafta/src/audio/mixer.rs:40	BufferPool::new(n, ch, frames, rate)	dhvani_pool_new(capacity, channels, frames, sample_rate)	
+aethersafta	aethersafta/src/audio/mixer.rs:50	EnvelopeLimiter::new(LimiterParams::default(), rate)	dhvani_lim_new(params, sample_rate) + dhvani_limparams_default()	.ok() -> 0
+aethersafta	aethersafta/src/audio/mixer.rs:55	BufferPool::new(n, ch, frames, rate)	dhvani_pool_new(capacity, channels, frames, sample_rate)	
+aethersafta	aethersafta/src/audio/mixer.rs:63	LevelMeter::new(ch, rate as f32)	dhvani_meter_level_new(channels, sample_rate)	the rate is an INTEGER here: pass config.sample_rate, not its float
+aethersafta	aethersafta/src/audio/mixer.rs:76	GainSmoother::from_params(default)	dhvani_gs_from_params(params) + dhvani_gsparams_default()	
+aethersafta	aethersafta/src/audio/mixer.rs:78	GainSmoother::reset(value)	dhvani_gs_reset(self, value)	
+aethersafta	aethersafta/src/audio/mixer.rs:78	dsp::db_to_amplitude	db_to_amplitude(db) (abaco bundle)	a re-export
+aethersafta	aethersafta/src/audio/mixer.rs:81	dsp::StereoPanner::new(pan)	dhvani_pan_new(pan)	0 for a NaN pan
+aethersafta	aethersafta/src/audio/mixer.rs:90	LevelMeter::new(ch, rate as f32)	dhvani_meter_level_new(channels, sample_rate)	the rate is an INTEGER here: pass config.sample_rate, not its float
+aethersafta	aethersafta/src/audio/mixer.rs:123	StereoPanner::set_pan	dhvani_pan_set_pan(self, pan)	
+aethersafta	aethersafta/src/audio/mixer.rs:136	dsp::CompressorParams (new / default / type)	dhvani_compparams_default()	
+aethersafta	aethersafta/src/audio/mixer.rs:139	dsp::Compressor (new / field)	dhvani_comp_new(params, sample_rate)	.ok() -> 0 on refused parameters
+aethersafta	aethersafta/src/audio/mixer.rs:147	EqBandConfig::new(type, f, g, q, on)	dhvani_eq_band_config_new(band_type, freq_hz, gain_db, q, enabled)	same argument order
+aethersafta	aethersafta/src/audio/mixer.rs:149	dsp::ParametricEq (new / field)	dhvani_eq_new(bands, sample_rate, channels)	integer rate and channels; bands is a vec of dhvani_eq_band_config_new handles
+aethersafta	aethersafta/src/audio/mixer.rs:164	dsp::GraphicEqSettings (type / flat())	dhvani_geq_settings_flat()	
+aethersafta	aethersafta/src/audio/mixer.rs:167	dsp::GraphicEq (new / field)	dhvani_geq_new(sample_rate, channels)	
+aethersafta	aethersafta/src/audio/mixer.rs:168	GraphicEq::set_settings	dhvani_geq_set_settings(self, settings)	copies
+aethersafta	aethersafta/src/audio/mixer.rs:177	dsp::DeEsser / DeEsserParams	dhvani_deesser_new(params, sample_rate, channels) + dhvani_deesserparams_default()	.ok() -> 0
+aethersafta	aethersafta/src/audio/mixer.rs:180	dsp::DeEsser / DeEsserParams	dhvani_deesser_new(params, sample_rate, channels) + dhvani_deesserparams_default()	.ok() -> 0
+aethersafta	aethersafta/src/audio/mixer.rs:188	dsp::Reverb / ReverbParams	dhvani_reverb_new(params, sample_rate) + dhvani_reverbparams_default()	.ok() -> 0
+aethersafta	aethersafta/src/audio/mixer.rs:190	dsp::Reverb / ReverbParams	dhvani_reverb_new(params, sample_rate) + dhvani_reverbparams_default()	.ok() -> 0
+aethersafta	aethersafta/src/audio/mixer.rs:222	dsp::DelayLine (new / field)	dhvani_delay_new(delay_ms, max_delay_ms, feedback, mix, sample_rate, channels)	
+aethersafta	aethersafta/src/audio/mixer.rs:288	LevelMeter::peak_db	dhvani_meter_level_peak_db(self, channel)	
+aethersafta	aethersafta/src/audio/mixer.rs:296	LevelMeter::rms_db	dhvani_meter_level_rms_db(self, channel)	
+aethersafta	aethersafta/src/audio/mixer.rs:302	LevelMeter::peak_db	dhvani_meter_level_peak_db(self, channel)	
+aethersafta	aethersafta/src/audio/mixer.rs:308	LevelMeter::rms_db	dhvani_meter_level_rms_db(self, channel)	
+aethersafta	aethersafta/src/audio/mixer.rs:314	LevelMeter::lufs	dhvani_meter_level_lufs(self)	
+aethersafta	aethersafta/src/audio/mixer.rs:324	BufferPool::acquire	dhvani_pool_acquire(self)	
+aethersafta	aethersafta/src/audio/mixer.rs:329	BufferPool::release	dhvani_pool_release(self, buf)	as in the oracle, a released buffer of another size comes back at that size
+aethersafta	aethersafta/src/audio/mixer.rs:335	BufferPool::available	dhvani_pool_available(self)	
+aethersafta	aethersafta/src/audio/mixer.rs:368	dsp::db_to_amplitude	db_to_amplitude(db) (abaco bundle)	a re-export
+aethersafta	aethersafta/src/audio/mixer.rs:369	GainSmoother::smooth	dhvani_gs_smooth(self, target)	
+aethersafta	aethersafta/src/audio/mixer.rs:371	AudioBuffer::apply_gain	dhvani_buffer_apply_gain(self, gain)	in place
+aethersafta	aethersafta/src/audio/mixer.rs:376	eq.process(&mut buf)	dhvani_eq_process(self, buf)	in place
+aethersafta	aethersafta/src/audio/mixer.rs:378	geq.process(&mut buf)	dhvani_geq_process(self, buf)	in place
+aethersafta	aethersafta/src/audio/mixer.rs:383	dsp::noise_gate	dhvani_dsp_noise_gate(buf, threshold)	in place
+aethersafta	aethersafta/src/audio/mixer.rs:388	comp.process(&mut buf)	dhvani_comp_process(self, buf)	in place
+aethersafta	aethersafta/src/audio/mixer.rs:391	deesser.process(&mut buf)	dhvani_deesser_process(self, buf)	in place
+aethersafta	aethersafta/src/audio/mixer.rs:396	delay.process(&mut buf)	dhvani_delay_process(self, buf)	in place
+aethersafta	aethersafta/src/audio/mixer.rs:399	reverb.process(&mut buf)	dhvani_reverb_process(self, buf)	in place
+aethersafta	aethersafta/src/audio/mixer.rs:403	StereoPanner::process	dhvani_pan_process(self, buf)	in place
+aethersafta	aethersafta/src/audio/mixer.rs:406	AudioBuffer::samples_mut	dhvani_buffer_samples(self)	the same live vec
+aethersafta	aethersafta/src/audio/mixer.rs:407	dsp::sanitize_sample	sanitize_sample(s) (abaco bundle)	a re-export: called on abaco directly
+aethersafta	aethersafta/src/audio/mixer.rs:410	LevelMeter::process	dhvani_meter_level_process(self, buf)	
+aethersafta	aethersafta/src/audio/mixer.rs:422	buffer::mix(&[&buf]) -> Result	dhvani_buffer_mix(buffers)	a new buffer per call, for good; no form that mixes into a caller's buffer. Per block: dhvani_simd_add_buffers per source
+aethersafta	aethersafta/src/audio/mixer.rs:426	BufferPool::release	dhvani_pool_release(self, buf)	as in the oracle, a released buffer of another size comes back at that size
+aethersafta	aethersafta/src/audio/mixer.rs:430	dsp::db_to_amplitude	db_to_amplitude(db) (abaco bundle)	a re-export
+aethersafta	aethersafta/src/audio/mixer.rs:432	AudioBuffer::apply_gain	dhvani_buffer_apply_gain(self, gain)	in place
+aethersafta	aethersafta/src/audio/mixer.rs:437	limiter.process(&mut buf)	dhvani_lim_process(self, buf)	in place
+aethersafta	aethersafta/src/audio/mixer.rs:441	LevelMeter::process	dhvani_meter_level_process(self, buf)	
+aethersafta	aethersafta/src/audio/mixer.rs:452	AudioBuffer::from_interleaved(..)	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error; keeps the vec
+aethersafta	aethersafta/src/audio/mixer.rs:488	AudioBuffer::channels	dhvani_buffer_channels(self)	
+aethersafta	aethersafta/src/audio/mixer.rs:489	AudioBuffer::frames	dhvani_buffer_frames(self)	
+aethersafta	aethersafta/src/audio/mixer.rs:510	AudioBuffer::peak	dhvani_buffer_peak(self)	
+aethersafta	aethersafta/src/audio/mixer.rs:545	AudioBuffer::peak	dhvani_buffer_peak(self)	
+aethersafta	aethersafta/src/audio/mixer.rs:560	AudioBuffer::peak	dhvani_buffer_peak(self)	
+aethersafta	aethersafta/src/audio/mixer.rs:590	EqBandConfig::new(type, f, g, q, on)	dhvani_eq_band_config_new(band_type, freq_hz, gain_db, q, enabled)	same argument order
+aethersafta	aethersafta/src/audio/mixer.rs:591	BandType::{HighPass, Peaking}	DH_BAND_HIGHPASS + DH_BAND_PEAKING	integer codes
+aethersafta	aethersafta/src/audio/mixer.rs:616	dsp::CompressorParams (new / default / type)	dhvani_compparams_default()	
+aethersafta	aethersafta/src/audio/mixer.rs:617	CompressorParams::with_threshold	DhCompressorParams_set_threshold_db(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/src/audio/mixer.rs:618	CompressorParams::with_ratio	DhCompressorParams_set_ratio(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/src/audio/mixer.rs:619	CompressorParams::with_attack	DhCompressorParams_set_attack_ms(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/src/audio/mixer.rs:620	CompressorParams::with_release	DhCompressorParams_set_release_ms(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/src/audio/mixer.rs:621	CompressorParams::with_makeup_gain	DhCompressorParams_set_makeup_gain_db(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/src/audio/mixer.rs:622	CompressorParams::with_knee	DhCompressorParams_set_knee_db(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/src/audio/mixer.rs:623	CompressorParams / ReverbParams::with_mix	DhCompressorParams_set_mix(self, v) + DhReverbParams_set_mix(self, v)	no builder chain
+aethersafta	aethersafta/src/audio/mixer.rs:701	AudioBuffer::peak	dhvani_buffer_peak(self)	
+aethersafta	aethersafta/src/audio/mixer.rs:723	AudioBuffer::samples_mut	dhvani_buffer_samples(self)	the same live vec
+aethersafta	aethersafta/src/audio/mixer.rs:731	AudioBuffer::samples	dhvani_buffer_samples(self)	
+aethersafta	aethersafta/src/audio/mixer.rs:791	dsp::CompressorParams (new / default / type)	dhvani_compparams_default()	
+aethersafta	aethersafta/src/audio/mixer.rs:792	CompressorParams::with_threshold	DhCompressorParams_set_threshold_db(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/src/audio/mixer.rs:793	CompressorParams::with_ratio	DhCompressorParams_set_ratio(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/src/audio/mixer.rs:794	CompressorParams::with_attack	DhCompressorParams_set_attack_ms(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/src/audio/mixer.rs:795	CompressorParams::with_release	DhCompressorParams_set_release_ms(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/src/audio/mixer.rs:796	CompressorParams::with_makeup_gain	DhCompressorParams_set_makeup_gain_db(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/src/audio/mixer.rs:797	CompressorParams::with_knee	DhCompressorParams_set_knee_db(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/src/audio/mixer.rs:798	CompressorParams / ReverbParams::with_mix	DhCompressorParams_set_mix(self, v) + DhReverbParams_set_mix(self, v)	no builder chain
+aethersafta	aethersafta/src/audio/mixer.rs:805	EqBandConfig::new(type, f, g, q, on)	dhvani_eq_band_config_new(band_type, freq_hz, gain_db, q, enabled)	same argument order
+aethersafta	aethersafta/src/audio/mixer.rs:806	BandType::{HighPass, Peaking}	DH_BAND_HIGHPASS + DH_BAND_PEAKING	integer codes
+aethersafta	aethersafta/src/audio/mixer.rs:836	AudioBuffer::channels	dhvani_buffer_channels(self)	
+aethersafta	aethersafta/src/audio/mixer.rs:847	AudioBuffer::channels	dhvani_buffer_channels(self)	
+aethersafta	aethersafta/src/audio/mixer.rs:867	AudioBuffer::peak	dhvani_buffer_peak(self)	
+aethersafta	aethersafta/src/audio/mixer.rs:869	AudioBuffer::peak	dhvani_buffer_peak(self)	
+aethersafta	aethersafta/src/audio/mixer.rs:881	dsp::DeEsser / DeEsserParams	dhvani_deesser_new(params, sample_rate, channels) + dhvani_deesserparams_default()	.ok() -> 0
+aethersafta	aethersafta/src/audio/mixer.rs:882	DeEsserParams field write	DhDeEsserParams_set_freq_hz(self, v) + DhDeEsserParams_set_threshold_db(self, v) + DhDeEsserParams_set_reduction_db(self, v) + DhDeEsserParams_set_q(self, v)	field write -> derived setter
+aethersafta	aethersafta/src/audio/mixer.rs:883	DeEsserParams field write	DhDeEsserParams_set_freq_hz(self, v) + DhDeEsserParams_set_threshold_db(self, v) + DhDeEsserParams_set_reduction_db(self, v) + DhDeEsserParams_set_q(self, v)	field write -> derived setter
+aethersafta	aethersafta/src/audio/mixer.rs:884	DeEsserParams field write	DhDeEsserParams_set_freq_hz(self, v) + DhDeEsserParams_set_threshold_db(self, v) + DhDeEsserParams_set_reduction_db(self, v) + DhDeEsserParams_set_q(self, v)	field write -> derived setter
+aethersafta	aethersafta/src/audio/mixer.rs:885	DeEsserParams field write	DhDeEsserParams_set_freq_hz(self, v) + DhDeEsserParams_set_threshold_db(self, v) + DhDeEsserParams_set_reduction_db(self, v) + DhDeEsserParams_set_q(self, v)	field write -> derived setter
+aethersafta	aethersafta/src/audio/mixer.rs:902	dsp::GraphicEqSettings (type / flat())	dhvani_geq_settings_flat()	
+aethersafta	aethersafta/src/audio/mixer.rs:903	GraphicEqSettings.enabled / .bands[i] / set_band	dhvani_geq_settings_set_band(self, band, gain_db) + DhGraphicEqSettings_set_enabled(self, v)	field write -> derived setter: there is no dhvani_geq_settings_set_enabled
+aethersafta	aethersafta/src/audio/mixer.rs:904	GraphicEqSettings.enabled / .bands[i] / set_band	dhvani_geq_settings_set_band(self, band, gain_db) + DhGraphicEqSettings_set_enabled(self, v)	field write -> derived setter: there is no dhvani_geq_settings_set_enabled
+aethersafta	aethersafta/src/audio/mixer.rs:923	dsp::Reverb / ReverbParams	dhvani_reverb_new(params, sample_rate) + dhvani_reverbparams_default()	.ok() -> 0
+aethersafta	aethersafta/src/audio/mixer.rs:924	ReverbParams::with_room_size	DhReverbParams_set_room_size(self, v)	no builder chain, or dhvani_reverbparams_new(room_size, damping, mix)
+aethersafta	aethersafta/src/audio/mixer.rs:925	ReverbParams::with_damping	DhReverbParams_set_damping(self, v)	no builder chain, or dhvani_reverbparams_new(room_size, damping, mix)
+aethersafta	aethersafta/src/audio/mixer.rs:926	CompressorParams / ReverbParams::with_mix	DhCompressorParams_set_mix(self, v) + DhReverbParams_set_mix(self, v)	no builder chain
+aethersafta	aethersafta/src/audio/mixer.rs:975	EqBandConfig::new(type, f, g, q, on)	dhvani_eq_band_config_new(band_type, freq_hz, gain_db, q, enabled)	same argument order
+aethersafta	aethersafta/src/audio/mixer.rs:976	BandType::{HighPass, Peaking}	DH_BAND_HIGHPASS + DH_BAND_PEAKING	integer codes
+aethersafta	aethersafta/src/audio/mixer.rs:985	dsp::CompressorParams (new / default / type)	dhvani_compparams_default()	
+aethersafta	aethersafta/src/audio/mixer.rs:986	CompressorParams::with_threshold	DhCompressorParams_set_threshold_db(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/src/audio/mixer.rs:987	CompressorParams::with_ratio	DhCompressorParams_set_ratio(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/src/audio/mixer.rs:988	CompressorParams::with_attack	DhCompressorParams_set_attack_ms(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/src/audio/mixer.rs:989	CompressorParams::with_release	DhCompressorParams_set_release_ms(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/src/audio/mixer.rs:990	CompressorParams::with_makeup_gain	DhCompressorParams_set_makeup_gain_db(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/src/audio/mixer.rs:991	CompressorParams::with_knee	DhCompressorParams_set_knee_db(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/src/audio/mixer.rs:992	CompressorParams / ReverbParams::with_mix	DhCompressorParams_set_mix(self, v) + DhReverbParams_set_mix(self, v)	no builder chain
+aethersafta	aethersafta/src/audio/mixer.rs:995	dsp::DeEsser / DeEsserParams	dhvani_deesser_new(params, sample_rate, channels) + dhvani_deesserparams_default()	.ok() -> 0
+aethersafta	aethersafta/src/audio/mixer.rs:996	DeEsserParams field write	DhDeEsserParams_set_freq_hz(self, v) + DhDeEsserParams_set_threshold_db(self, v) + DhDeEsserParams_set_reduction_db(self, v) + DhDeEsserParams_set_q(self, v)	field write -> derived setter
+aethersafta	aethersafta/src/audio/mixer.rs:997	DeEsserParams field write	DhDeEsserParams_set_freq_hz(self, v) + DhDeEsserParams_set_threshold_db(self, v) + DhDeEsserParams_set_reduction_db(self, v) + DhDeEsserParams_set_q(self, v)	field write -> derived setter
+aethersafta	aethersafta/src/audio/mixer.rs:998	DeEsserParams field write	DhDeEsserParams_set_freq_hz(self, v) + DhDeEsserParams_set_threshold_db(self, v) + DhDeEsserParams_set_reduction_db(self, v) + DhDeEsserParams_set_q(self, v)	field write -> derived setter
+aethersafta	aethersafta/src/audio/mixer.rs:999	DeEsserParams field write	DhDeEsserParams_set_freq_hz(self, v) + DhDeEsserParams_set_threshold_db(self, v) + DhDeEsserParams_set_reduction_db(self, v) + DhDeEsserParams_set_q(self, v)	field write -> derived setter
+aethersafta	aethersafta/src/audio/mixer.rs:1005	dsp::Reverb / ReverbParams	dhvani_reverb_new(params, sample_rate) + dhvani_reverbparams_default()	.ok() -> 0
+aethersafta	aethersafta/src/audio/mixer.rs:1006	ReverbParams::with_room_size	DhReverbParams_set_room_size(self, v)	no builder chain, or dhvani_reverbparams_new(room_size, damping, mix)
+aethersafta	aethersafta/src/audio/mixer.rs:1007	ReverbParams::with_damping	DhReverbParams_set_damping(self, v)	no builder chain, or dhvani_reverbparams_new(room_size, damping, mix)
+aethersafta	aethersafta/src/audio/mixer.rs:1008	CompressorParams / ReverbParams::with_mix	DhCompressorParams_set_mix(self, v) + DhReverbParams_set_mix(self, v)	no builder chain
+aethersafta	aethersafta/src/audio/mixer.rs:1019	AudioBuffer::samples	dhvani_buffer_samples(self)	
+aethersafta	aethersafta/src/audio/mixer.rs:1035	AudioBuffer::samples_mut	dhvani_buffer_samples(self)	the same live vec
+aethersafta	aethersafta/src/audio/mixer.rs:1042	AudioBuffer::samples	dhvani_buffer_samples(self)	
+aethersafta	aethersafta/src/audio/mixer.rs:1059	EqBandConfig::new(type, f, g, q, on)	dhvani_eq_band_config_new(band_type, freq_hz, gain_db, q, enabled)	same argument order
+aethersafta	aethersafta/src/audio/mixer.rs:1060	BandType::{HighPass, Peaking}	DH_BAND_HIGHPASS + DH_BAND_PEAKING	integer codes
+aethersafta	aethersafta/src/audio/mixer.rs:1068	dsp::GraphicEqSettings (type / flat())	dhvani_geq_settings_flat()	
+aethersafta	aethersafta/src/audio/mixer.rs:1069	GraphicEqSettings.enabled / .bands[i] / set_band	dhvani_geq_settings_set_band(self, band, gain_db) + DhGraphicEqSettings_set_enabled(self, v)	field write -> derived setter: there is no dhvani_geq_settings_set_enabled
+aethersafta	aethersafta/src/audio/mixer.rs:1070	GraphicEqSettings.enabled / .bands[i] / set_band	dhvani_geq_settings_set_band(self, band, gain_db) + DhGraphicEqSettings_set_enabled(self, v)	field write -> derived setter: there is no dhvani_geq_settings_set_enabled
+aethersafta	aethersafta/src/audio/mixer.rs:1097	dsp::Reverb / ReverbParams	dhvani_reverb_new(params, sample_rate) + dhvani_reverbparams_default()	.ok() -> 0
+aethersafta	aethersafta/src/audio/mixer.rs:1098	ReverbParams::with_room_size	DhReverbParams_set_room_size(self, v)	no builder chain, or dhvani_reverbparams_new(room_size, damping, mix)
+aethersafta	aethersafta/src/audio/mixer.rs:1099	ReverbParams::with_damping	DhReverbParams_set_damping(self, v)	no builder chain, or dhvani_reverbparams_new(room_size, damping, mix)
+aethersafta	aethersafta/src/audio/mixer.rs:1100	CompressorParams / ReverbParams::with_mix	DhCompressorParams_set_mix(self, v) + DhReverbParams_set_mix(self, v)	no builder chain
+aethersafta	aethersafta/src/audio/mixer.rs:1114	dsp::Reverb / ReverbParams	dhvani_reverb_new(params, sample_rate) + dhvani_reverbparams_default()	.ok() -> 0
+aethersafta	aethersafta/src/audio/mixer.rs:1115	ReverbParams::with_room_size	DhReverbParams_set_room_size(self, v)	no builder chain, or dhvani_reverbparams_new(room_size, damping, mix)
+aethersafta	aethersafta/src/audio/mixer.rs:1116	ReverbParams::with_damping	DhReverbParams_set_damping(self, v)	no builder chain, or dhvani_reverbparams_new(room_size, damping, mix)
+aethersafta	aethersafta/src/audio/mixer.rs:1117	CompressorParams / ReverbParams::with_mix	DhCompressorParams_set_mix(self, v) + DhReverbParams_set_mix(self, v)	no builder chain
+aethersafta	aethersafta/src/audio/mixer.rs:1122	AudioBuffer::samples	dhvani_buffer_samples(self)	
+aethersafta	aethersafta/src/audio/mixer.rs:1136	dsp::CompressorParams (new / default / type)	dhvani_compparams_default()	
+aethersafta	aethersafta/src/audio/mixer.rs:1137	CompressorParams::with_threshold	DhCompressorParams_set_threshold_db(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/src/audio/mixer.rs:1138	CompressorParams::with_ratio	DhCompressorParams_set_ratio(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/src/audio/mixer.rs:1139	CompressorParams::with_attack	DhCompressorParams_set_attack_ms(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/src/audio/mixer.rs:1140	CompressorParams::with_release	DhCompressorParams_set_release_ms(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/src/audio/mixer.rs:1141	CompressorParams::with_makeup_gain	DhCompressorParams_set_makeup_gain_db(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/src/audio/mixer.rs:1142	CompressorParams::with_knee	DhCompressorParams_set_knee_db(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/src/audio/mixer.rs:1143	CompressorParams / ReverbParams::with_mix	DhCompressorParams_set_mix(self, v) + DhReverbParams_set_mix(self, v)	no builder chain
+aethersafta	aethersafta/src/audio/mixer.rs:1152	AudioBuffer::peak	dhvani_buffer_peak(self)	
+aethersafta	aethersafta/src/audio/mixer.rs:1177	AudioBuffer::peak	dhvani_buffer_peak(self)	
+aethersafta	aethersafta/src/audio/mixer.rs:1194	AudioBuffer::peak	dhvani_buffer_peak(self)	
+aethersafta	aethersafta/src/audio/mixer.rs:1208	EqBandConfig::new(type, f, g, q, on)	dhvani_eq_band_config_new(band_type, freq_hz, gain_db, q, enabled)	same argument order
+aethersafta	aethersafta/src/audio/mixer.rs:1209	BandType::{HighPass, Peaking}	DH_BAND_HIGHPASS + DH_BAND_PEAKING	integer codes
+aethersafta	aethersafta/src/audio/mixer.rs:1217	dsp::GraphicEqSettings (type / flat())	dhvani_geq_settings_flat()	
+aethersafta	aethersafta/src/audio/mixer.rs:1218	GraphicEqSettings.enabled / .bands[i] / set_band	dhvani_geq_settings_set_band(self, band, gain_db) + DhGraphicEqSettings_set_enabled(self, v)	field write -> derived setter: there is no dhvani_geq_settings_set_enabled
+aethersafta	aethersafta/src/audio/mixer.rs:1223	dsp::CompressorParams (new / default / type)	dhvani_compparams_default()	
+aethersafta	aethersafta/src/audio/mixer.rs:1224	CompressorParams::with_threshold	DhCompressorParams_set_threshold_db(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/src/audio/mixer.rs:1225	CompressorParams::with_ratio	DhCompressorParams_set_ratio(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/src/audio/mixer.rs:1226	CompressorParams::with_attack	DhCompressorParams_set_attack_ms(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/src/audio/mixer.rs:1227	CompressorParams::with_release	DhCompressorParams_set_release_ms(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/src/audio/mixer.rs:1228	CompressorParams::with_makeup_gain	DhCompressorParams_set_makeup_gain_db(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/src/audio/mixer.rs:1229	CompressorParams::with_knee	DhCompressorParams_set_knee_db(self, v)	no builder chain: a derived setter per field, or the 7 arguments of dhvani_compparams_new
+aethersafta	aethersafta/src/audio/mixer.rs:1230	CompressorParams / ReverbParams::with_mix	DhCompressorParams_set_mix(self, v) + DhReverbParams_set_mix(self, v)	no builder chain
+aethersafta	aethersafta/src/audio/mixer.rs:1233	dsp::DeEsser / DeEsserParams	dhvani_deesser_new(params, sample_rate, channels) + dhvani_deesserparams_default()	.ok() -> 0
+aethersafta	aethersafta/src/audio/mixer.rs:1234	DeEsserParams field write	DhDeEsserParams_set_freq_hz(self, v) + DhDeEsserParams_set_threshold_db(self, v) + DhDeEsserParams_set_reduction_db(self, v) + DhDeEsserParams_set_q(self, v)	field write -> derived setter
+aethersafta	aethersafta/src/audio/mixer.rs:1235	DeEsserParams field write	DhDeEsserParams_set_freq_hz(self, v) + DhDeEsserParams_set_threshold_db(self, v) + DhDeEsserParams_set_reduction_db(self, v) + DhDeEsserParams_set_q(self, v)	field write -> derived setter
+aethersafta	aethersafta/src/audio/mixer.rs:1236	DeEsserParams field write	DhDeEsserParams_set_freq_hz(self, v) + DhDeEsserParams_set_threshold_db(self, v) + DhDeEsserParams_set_reduction_db(self, v) + DhDeEsserParams_set_q(self, v)	field write -> derived setter
+aethersafta	aethersafta/src/audio/mixer.rs:1237	DeEsserParams field write	DhDeEsserParams_set_freq_hz(self, v) + DhDeEsserParams_set_threshold_db(self, v) + DhDeEsserParams_set_reduction_db(self, v) + DhDeEsserParams_set_q(self, v)	field write -> derived setter
+aethersafta	aethersafta/src/audio/mixer.rs:1243	dsp::Reverb / ReverbParams	dhvani_reverb_new(params, sample_rate) + dhvani_reverbparams_default()	.ok() -> 0
+aethersafta	aethersafta/src/audio/mixer.rs:1244	ReverbParams::with_room_size	DhReverbParams_set_room_size(self, v)	no builder chain, or dhvani_reverbparams_new(room_size, damping, mix)
+aethersafta	aethersafta/src/audio/mixer.rs:1245	ReverbParams::with_damping	DhReverbParams_set_damping(self, v)	no builder chain, or dhvani_reverbparams_new(room_size, damping, mix)
+aethersafta	aethersafta/src/audio/mixer.rs:1246	CompressorParams / ReverbParams::with_mix	DhCompressorParams_set_mix(self, v) + DhReverbParams_set_mix(self, v)	no builder chain
+aethersafta	aethersafta/src/main.rs:163	capture::enumerate_devices() -> Result<Vec<AudioDevice>>	- dhvani_devices_list() [src/device.cyr, NOT in dist/dhvani.cyr]	link src/device.cyr with the yukti and vani bundles. Returns yukti descriptors, not DhAudioDevice
+aethersafta	aethersafta/src/main.rs:170	DeviceType::{Source, Sink}	- dhvani_device_is_capture(d) / dhvani_device_is_playback(d) [src/device.cyr]	DH_DEVICE_SOURCE / _SINK exist but are not what the descriptor carries
+aethersafta	aethersafta/src/main.rs:171	DeviceType::{Source, Sink}	- dhvani_device_is_capture(d) / dhvani_device_is_playback(d) [src/device.cyr]	DH_DEVICE_SOURCE / _SINK exist but are not what the descriptor carries
+aethersafta	aethersafta/src/main.rs:176	AudioDevice.name, .id, .channels, .sample_rate	MISSING (.id, .channels, .sample_rate)	a descriptor has dhvani_device_name / _card / _index / _direction only; vani negotiates channels and rate at open
+aethersafta	aethersafta/src/tests/mod.rs:526	AudioBuffer::from_interleaved(..)	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error; keeps the vec
+aethersafta	aethersafta/src/tests/mod.rs:532	AudioBuffer::from_interleaved(..)	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error; keeps the vec
+kiran	kiran/src/audio.rs:28	pub use of a sibling module	- (sibling bundle, not dhvani)	kiran takes naad, shravan, garjan, ghurni and goonj directly; dhvani's wrappers are not used
+kiran	kiran/src/audio.rs:30	pub use of a sibling module	- (sibling bundle, not dhvani)	kiran takes naad, shravan, garjan, ghurni and goonj directly; dhvani's wrappers are not used
+kiran	kiran/src/audio.rs:32	pub use of a sibling module	- (sibling bundle, not dhvani)	kiran takes naad, shravan, garjan, ghurni and goonj directly; dhvani's wrappers are not used
+kiran	kiran/src/audio.rs:34	pub use of a sibling module	- (sibling bundle, not dhvani)	kiran takes naad, shravan, garjan, ghurni and goonj directly; dhvani's wrappers are not used
+kiran	kiran/src/audio.rs:36	pub use of a sibling module	- (sibling bundle, not dhvani)	kiran takes naad, shravan, garjan, ghurni and goonj directly; dhvani's wrappers are not used
+kiran	kiran/src/audio.rs:38	pub use of a sibling module	- (sibling bundle, not dhvani)	kiran takes naad, shravan, garjan, ghurni and goonj directly; dhvani's wrappers are not used
+kiran	kiran/src/audio.rs:40	pub use of a sibling module	- (sibling bundle, not dhvani)	kiran takes naad, shravan, garjan, ghurni and goonj directly; dhvani's wrappers are not used
+kiran	kiran/src/audio.rs:42	pub use of a sibling module	- (sibling bundle, not dhvani)	kiran takes naad, shravan, garjan, ghurni and goonj directly; dhvani's wrappers are not used
+kiran	kiran/src/audio.rs:44	pub use of a sibling module	- (sibling bundle, not dhvani)	kiran takes naad, shravan, garjan, ghurni and goonj directly; dhvani's wrappers are not used
+kiran	kiran/src/audio.rs:46	pub use of a sibling module	- (sibling bundle, not dhvani)	kiran takes naad, shravan, garjan, ghurni and goonj directly; dhvani's wrappers are not used
+kiran	kiran/src/audio.rs:48	pub use of a sibling module	- (sibling bundle, not dhvani)	kiran takes naad, shravan, garjan, ghurni and goonj directly; dhvani's wrappers are not used
+kiran	kiran/src/audio.rs:50	pub use of a sibling module	- (sibling bundle, not dhvani)	kiran takes naad, shravan, garjan, ghurni and goonj directly; dhvani's wrappers are not used
+kiran	kiran/src/audio.rs:57	pub use of a sibling module	- (sibling bundle, not dhvani)	kiran takes naad, shravan, garjan, ghurni and goonj directly; dhvani's wrappers are not used
+kiran	kiran/src/audio.rs:59	pub use of a sibling module	- (sibling bundle, not dhvani)	kiran takes naad, shravan, garjan, ghurni and goonj directly; dhvani's wrappers are not used
+kiran	kiran/src/audio.rs:66	pub use of a sibling module	- (sibling bundle, not dhvani)	kiran takes naad, shravan, garjan, ghurni and goonj directly; dhvani's wrappers are not used
+kiran	kiran/src/audio.rs:68	pub use of a sibling module	- (sibling bundle, not dhvani)	kiran takes naad, shravan, garjan, ghurni and goonj directly; dhvani's wrappers are not used
+kiran	kiran/src/audio.rs:70	pub use of a sibling module	- (sibling bundle, not dhvani)	kiran takes naad, shravan, garjan, ghurni and goonj directly; dhvani's wrappers are not used
+kiran	kiran/src/audio.rs:72	pub use of a sibling module	- (sibling bundle, not dhvani)	kiran takes naad, shravan, garjan, ghurni and goonj directly; dhvani's wrappers are not used
+kiran	kiran/src/audio.rs:74	pub use of a sibling module	- (sibling bundle, not dhvani)	kiran takes naad, shravan, garjan, ghurni and goonj directly; dhvani's wrappers are not used
+kiran	kiran/src/audio.rs:76	pub use of a sibling module	- (sibling bundle, not dhvani)	kiran takes naad, shravan, garjan, ghurni and goonj directly; dhvani's wrappers are not used
+kiran	kiran/src/audio.rs:83	pub use of a sibling module	- (sibling bundle, not dhvani)	kiran takes naad, shravan, garjan, ghurni and goonj directly; dhvani's wrappers are not used
+kiran	kiran/src/audio.rs:85	pub use of a sibling module	- (sibling bundle, not dhvani)	kiran takes naad, shravan, garjan, ghurni and goonj directly; dhvani's wrappers are not used
+kiran	kiran/src/audio.rs:87	pub use of a sibling module	- (sibling bundle, not dhvani)	kiran takes naad, shravan, garjan, ghurni and goonj directly; dhvani's wrappers are not used
+kiran	kiran/src/audio.rs:89	pub use of a sibling module	- (sibling bundle, not dhvani)	kiran takes naad, shravan, garjan, ghurni and goonj directly; dhvani's wrappers are not used
+kiran	kiran/src/audio.rs:91	pub use of a sibling module	- (sibling bundle, not dhvani)	kiran takes naad, shravan, garjan, ghurni and goonj directly; dhvani's wrappers are not used
+kiran	kiran/src/audio.rs:93	pub use of a sibling module	- (sibling bundle, not dhvani)	kiran takes naad, shravan, garjan, ghurni and goonj directly; dhvani's wrappers are not used
+kiran	kiran/src/audio.rs:358	type graph::Graph (field, graph(), graph_mut())	dhvani_graph_add_node(self, id, node) + dhvani_graph_connect(self, from, to) + dhvani_graph_compile(self)	an i64 handle; no caller of graph() or graph_mut() in kiran
+kiran	kiran/src/audio.rs:360	AudioClock::new(rate)	dhvani_clock_new(sample_rate)	integer rate; not checked
+kiran	kiran/src/audio.rs:374	type graph::Graph (field, graph(), graph_mut())	dhvani_graph_add_node(self, id, node) + dhvani_graph_connect(self, from, to) + dhvani_graph_compile(self)	an i64 handle; no caller of graph() or graph_mut() in kiran
+kiran	kiran/src/audio.rs:374	Graph::new()	dhvani_graph_new()	
+kiran	kiran/src/audio.rs:376	AudioClock::new(rate)	dhvani_clock_new(sample_rate)	integer rate; not checked
+kiran	kiran/src/audio.rs:377	AudioClock::start	dhvani_clock_start(self)	
+kiran	kiran/src/audio.rs:408	AudioClock::position_secs	dhvani_clock_position_secs(self)	
+kiran	kiran/src/audio.rs:412	type graph::Graph (field, graph(), graph_mut())	dhvani_graph_add_node(self, id, node) + dhvani_graph_connect(self, from, to) + dhvani_graph_compile(self)	an i64 handle; no caller of graph() or graph_mut() in kiran
+kiran	kiran/src/audio.rs:417	type graph::Graph (field, graph(), graph_mut())	dhvani_graph_add_node(self, id, node) + dhvani_graph_connect(self, from, to) + dhvani_graph_compile(self)	an i64 handle; no caller of graph() or graph_mut() in kiran
+kiran	kiran/src/audio.rs:423	AudioClock::advance(frames: u64)	dhvani_clock_advance(self, frames)	integer frames
+shruti	shruti/crates/shruti-ai/src/agent_api.rs:572	analyze_dynamics (through shruti_dsp)	dhvani_analyze_dynamics(buf)	
+shruti	shruti/crates/shruti-ai/src/agent_api.rs:575	DynamicsAnalysis.channel_count (through shruti_dsp)	dhvani_dynamics_channel_count(self)	field -> accessor; the Vec<f32> went to serde_json as an array, so the port writes the loop
+shruti	shruti/crates/shruti-ai/src/agent_api.rs:576	DynamicsAnalysis.frame_count (through shruti_dsp)	dhvani_dynamics_frame_count(self)	field -> accessor; the Vec<f32> went to serde_json as an array, so the port writes the loop
+shruti	shruti/crates/shruti-ai/src/agent_api.rs:577	DynamicsAnalysis.peak_db (through shruti_dsp)	dhvani_dynamics_peak_db(self)	field -> accessor; the Vec<f32> went to serde_json as an array, so the port writes the loop
+shruti	shruti/crates/shruti-ai/src/agent_api.rs:578	DynamicsAnalysis.rms_db (through shruti_dsp)	dhvani_dynamics_rms_db(self)	field -> accessor; the Vec<f32> went to serde_json as an array, so the port writes the loop
+shruti	shruti/crates/shruti-ai/src/agent_api.rs:579	DynamicsAnalysis.true_peak_db (through shruti_dsp)	dhvani_dynamics_true_peak_db(self)	field -> accessor; the Vec<f32> went to serde_json as an array, so the port writes the loop
+shruti	shruti/crates/shruti-ai/src/agent_api.rs:580	DynamicsAnalysis.crest_factor_db (through shruti_dsp)	dhvani_dynamics_crest_factor_db(self)	field -> accessor; the Vec<f32> went to serde_json as an array, so the port writes the loop
+shruti	shruti/crates/shruti-ai/src/agent_api.rs:581	DynamicsAnalysis.lufs (through shruti_dsp)	dhvani_dynamics_lufs(self)	field -> accessor; the Vec<f32> went to serde_json as an array, so the port writes the loop
+shruti	shruti/crates/shruti-ai/src/agent_api.rs:582	DynamicsAnalysis.dynamic_range_db (through shruti_dsp)	dhvani_dynamics_dynamic_range_db(self)	field -> accessor; the Vec<f32> went to serde_json as an array, so the port writes the loop
+shruti	shruti/crates/shruti-ai/src/agent_api.rs:616	analyze_dynamics (through shruti_dsp)	dhvani_analyze_dynamics(buf)	
+shruti	shruti/crates/shruti-ai/src/agent_api.rs:620	DynamicsAnalysis.peak_db (through shruti_dsp)	dhvani_dynamics_peak_db(self)	field -> accessor; the Vec<f32> went to serde_json as an array, so the port writes the loop
+shruti	shruti/crates/shruti-ai/src/agent_api.rs:621	DynamicsAnalysis.peak_db (through shruti_dsp)	dhvani_dynamics_peak_db(self)	field -> accessor; the Vec<f32> went to serde_json as an array, so the port writes the loop
+shruti	shruti/crates/shruti-ai/src/agent_api.rs:623	DynamicsAnalysis.rms_db (through shruti_dsp)	dhvani_dynamics_rms_db(self)	field -> accessor; the Vec<f32> went to serde_json as an array, so the port writes the loop
+shruti	shruti/crates/shruti-dsp/src/analysis/chromagram.rs:3	re-export Chromagram	dhvani_chromagram_chroma(self) + dhvani_chromagram_dominant_class(self) + dhvani_chromagram_dominant_name(self)	
+shruti	shruti/crates/shruti-dsp/src/analysis/chromagram.rs:11	AudioBuffer::from_interleaved(v, ch, sr) -> Result	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error. shruti copies in (to_vec) and copies back; the port can wrap its own f64 vec and process in place, since from_interleaved keeps the caller's vec
+shruti	shruti/crates/shruti-dsp/src/analysis/chromagram.rs:17	analysis::chromagram	dhvani_chroma_chromagram(buf, window_size)	renamed; 0 on error
+shruti	shruti/crates/shruti-dsp/src/analysis/chromagram.rs:29	Chromagram.chroma	dhvani_chromagram_chroma(self)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/analysis/chromagram.rs:44	Chromagram::dominant_name	dhvani_chromagram_dominant_name(self)	
+shruti	shruti/crates/shruti-dsp/src/analysis/dynamics.rs:3	re-export DynamicsAnalysis	dhvani_dynamics_peak(self) + dhvani_dynamics_peak_db(self) + dhvani_dynamics_rms_db(self) + dhvani_dynamics_lufs(self)	fields -> accessors; per-channel vecs
+shruti	shruti/crates/shruti-dsp/src/analysis/dynamics.rs:12	AudioBuffer::from_interleaved(v, ch, sr) -> Result	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error. shruti copies in (to_vec) and copies back; the port can wrap its own f64 vec and process in place, since from_interleaved keeps the caller's vec
+shruti	shruti/crates/shruti-dsp/src/analysis/dynamics.rs:17	analysis::analyze_dynamics	dhvani_analyze_dynamics(buf)	
+shruti	shruti/crates/shruti-dsp/src/analysis/dynamics.rs:21	DynamicsAnalysis { .. } built by hand (fallback for a bad buffer)	MISSING (no public constructor)	the nearest is dhvani_analyze_dynamics(dhvani_buffer_silence(ch, 0, sr)): the same values, but dynamic_range_db is NaN where shruti writes 0.0 (probe par1)
+shruti	shruti/crates/shruti-dsp/src/analysis/dynamics.rs:46	DynamicsAnalysis.channel_count	dhvani_dynamics_channel_count(self)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/analysis/dynamics.rs:47	DynamicsAnalysis.frame_count	dhvani_dynamics_frame_count(self)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/analysis/dynamics.rs:48	DynamicsAnalysis.peak	dhvani_dynamics_peak(self)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/analysis/dynamics.rs:51	DynamicsAnalysis.rms	dhvani_dynamics_rms(self)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/analysis/dynamics.rs:65	DynamicsAnalysis.peak	dhvani_dynamics_peak(self)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/analysis/dynamics.rs:67	DynamicsAnalysis.rms	dhvani_dynamics_rms(self)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/analysis/dynamics.rs:69	DynamicsAnalysis.rms	dhvani_dynamics_rms(self)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/analysis/dynamics.rs:72	DynamicsAnalysis.crest_factor_db	dhvani_dynamics_crest_factor_db(self)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/analysis/dynamics.rs:74	DynamicsAnalysis.crest_factor_db	dhvani_dynamics_crest_factor_db(self)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/analysis/dynamics.rs:87	DynamicsAnalysis.crest_factor_db	dhvani_dynamics_crest_factor_db(self)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/analysis/dynamics.rs:89	DynamicsAnalysis.crest_factor_db	dhvani_dynamics_crest_factor_db(self)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/analysis/dynamics.rs:107	DynamicsAnalysis.peak	dhvani_dynamics_peak(self)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/analysis/dynamics.rs:107	DynamicsAnalysis.true_peak	dhvani_dynamics_true_peak(self)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/analysis/dynamics.rs:119	DynamicsAnalysis.dynamic_range_db	dhvani_dynamics_dynamic_range_db(self)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/analysis/dynamics.rs:126	DynamicsAnalysis.frame_count	dhvani_dynamics_frame_count(self)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/analysis/dynamics.rs:127	DynamicsAnalysis.channel_count	dhvani_dynamics_channel_count(self)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/analysis/dynamics.rs:128	DynamicsAnalysis.peak	dhvani_dynamics_peak(self)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/analysis/dynamics.rs:129	DynamicsAnalysis.rms	dhvani_dynamics_rms(self)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/analysis/dynamics.rs:137	DynamicsAnalysis.peak	dhvani_dynamics_peak(self)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/analysis/dynamics.rs:138	DynamicsAnalysis.rms	dhvani_dynamics_rms(self)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/analysis/dynamics.rs:139	DynamicsAnalysis.true_peak	dhvani_dynamics_true_peak(self)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/analysis/dynamics.rs:150	DynamicsAnalysis.peak	dhvani_dynamics_peak(self)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/analysis/dynamics.rs:151	DynamicsAnalysis.peak	dhvani_dynamics_peak(self)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/analysis/dynamics.rs:164	DynamicsAnalysis.lufs	dhvani_dynamics_lufs(self)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/analysis/dynamics.rs:165	DynamicsAnalysis.lufs	dhvani_dynamics_lufs(self)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/analysis/loudness.rs:3	re-export R128Loudness	dhvani_r128_integrated_lufs(self) + dhvani_r128_range_lu(self) + dhvani_r128_short_term_lufs(self) + dhvani_r128_momentary_lufs(self)	fields -> accessors
+shruti	shruti/crates/shruti-dsp/src/analysis/loudness.rs:11	AudioBuffer::from_interleaved(v, ch, sr) -> Result	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error. shruti copies in (to_vec) and copies back; the port can wrap its own f64 vec and process in place, since from_interleaved keeps the caller's vec
+shruti	shruti/crates/shruti-dsp/src/analysis/loudness.rs:17	analysis::measure_r128	dhvani_loudness_measure_r128(buf)	0 on error
+shruti	shruti/crates/shruti-dsp/src/analysis/loudness.rs:28	R128Loudness.integrated_lufs	dhvani_r128_integrated_lufs(self)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/analysis/loudness.rs:40	R128Loudness.integrated_lufs	dhvani_r128_integrated_lufs(self)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/analysis/loudness.rs:41	R128Loudness.integrated_lufs	dhvani_r128_integrated_lufs(self)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/analysis/loudness.rs:42	R128Loudness.range_lu	dhvani_r128_range_lu(self)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/analysis/onset.rs:3	re-export OnsetResult	dhvani_onset_positions(self) + dhvani_onset_strengths(self) + dhvani_onset_count(self)	fields -> accessors
+shruti	shruti/crates/shruti-dsp/src/analysis/onset.rs:19	AudioBuffer::from_interleaved(v, ch, sr) -> Result	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error. shruti copies in (to_vec) and copies back; the port can wrap its own f64 vec and process in place, since from_interleaved keeps the caller's vec
+shruti	shruti/crates/shruti-dsp/src/analysis/onset.rs:25	analysis::detect_onsets	dhvani_detect_onsets(buf, window_size, hop_size, threshold)	0 on error: 0.21.3 returned a value, 1.1.0 a Result
+shruti	shruti/crates/shruti-dsp/src/analysis/onset.rs:41	OnsetResult.positions	dhvani_onset_positions(self)	field -> accessor, a vec of i64
+shruti	shruti/crates/shruti-dsp/src/analysis/onset.rs:58	OnsetResult.positions	dhvani_onset_positions(self)	field -> accessor, a vec of i64
+shruti	shruti/crates/shruti-dsp/src/analysis/silence.rs:7	AudioBuffer::from_interleaved(v, ch, sr) -> Result	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error. shruti copies in (to_vec) and copies back; the port can wrap its own f64 vec and process in place, since from_interleaved keeps the caller's vec
+shruti	shruti/crates/shruti-dsp/src/analysis/silence.rs:13	analysis::is_silent	dhvani_analysis_is_silent(buf, threshold_db)	1 / 0
+shruti	shruti/crates/shruti-dsp/src/analysis/silence.rs:20	AudioBuffer::from_interleaved(v, ch, sr) -> Result	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error. shruti copies in (to_vec) and copies back; the port can wrap its own f64 vec and process in place, since from_interleaved keeps the caller's vec
+shruti	shruti/crates/shruti-dsp/src/analysis/silence.rs:26	analysis::suggest_gain	dhvani_analysis_suggest_gain(buf, target_rms)	
+shruti	shruti/crates/shruti-dsp/src/analysis/spectral.rs:50	AudioBuffer::from_interleaved(v, ch, sr) -> Result	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error. shruti copies in (to_vec) and copies back; the port can wrap its own f64 vec and process in place, since from_interleaved keeps the caller's vec
+shruti	shruti/crates/shruti-dsp/src/analysis/spectral.rs:51	analysis::spectrum_fft	dhvani_fft_spectrum(buf, window_size)	renamed; 0 on error
+shruti	shruti/crates/shruti-dsp/src/analysis/spectral.rs:53	Spectrum::spectral_centroid	dhvani_spectrum_spectral_centroid(self)	
+shruti	shruti/crates/shruti-dsp/src/analysis/spectral.rs:54	Spectrum::spectral_rolloff(t)	dhvani_spectrum_spectral_rolloff(self, threshold)	
+shruti	shruti/crates/shruti-dsp/src/analysis/spectral.rs:57	Spectrum.magnitude_db	DhSpectrum_magnitude_db(self)	field -> derived accessor only: dhvani_spectrum_* has no such function
+shruti	shruti/crates/shruti-dsp/src/analysis/spectral.rs:58	Spectrum.freq_resolution	dhvani_spectrum_freq_resolution(self)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/analysis/spectral.rs:59	Spectrum.sample_rate	DhSpectrum_sample_rate(self)	field -> derived accessor only: dhvani_spectrum_* has no such function
+shruti	shruti/crates/shruti-dsp/src/analysis/spectral.rs:60	Spectrum.fft_size	DhSpectrum_fft_size(self)	field -> derived accessor only: dhvani_spectrum_* has no such function
+shruti	shruti/crates/shruti-dsp/src/analysis/spectral.rs:61	Spectrum.peak_frequency	DhSpectrum_peak_frequency(self)	field -> derived accessor only: dhvani_spectrum_* has no such function; dhvani_spectrum_dominant_frequency gives the same
+shruti	shruti/crates/shruti-dsp/src/analysis/spectral.rs:62	Spectrum.peak_magnitude_db	DhSpectrum_peak_magnitude_db(self)	field -> derived accessor only: dhvani_spectrum_* has no such function
+shruti	shruti/crates/shruti-dsp/src/analysis/stft.rs:3	re-export Spectrogram	dhvani_spectrogram_num_frames(self) + dhvani_spectrogram_num_bins(self) + dhvani_spectrogram_frame(self, frame)	frames[t][bin] -> vec_get(dhvani_spectrogram_frame(sg, t), bin)
+shruti	shruti/crates/shruti-dsp/src/analysis/stft.rs:17	AudioBuffer::from_interleaved(v, ch, sr) -> Result	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error. shruti copies in (to_vec) and copies back; the port can wrap its own f64 vec and process in place, since from_interleaved keeps the caller's vec
+shruti	shruti/crates/shruti-dsp/src/analysis/stft.rs:23	analysis::compute_stft	dhvani_stft(buf, window_size, hop_size)	renamed (no compute_ form); 0 on error. Allocates per frame: dhvani_stftproc_* reuses the window
+shruti	shruti/crates/shruti-dsp/src/analysis/stft.rs:34	Spectrogram::num_frames	dhvani_spectrogram_num_frames(self)	
+shruti	shruti/crates/shruti-dsp/src/analysis/stft.rs:35	Spectrogram.num_bins	dhvani_spectrogram_num_bins(self)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/analysis/stft.rs:44	Spectrogram.num_bins	dhvani_spectrogram_num_bins(self)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/analysis/stft.rs:46	Spectrogram::num_frames	dhvani_spectrogram_num_frames(self)	
+shruti	shruti/crates/shruti-dsp/src/buffer.rs:123	ResampleQuality	DH_RESAMPLE_DRAFT + DH_RESAMPLE_GOOD + DH_RESAMPLE_BEST	integer codes
+shruti	shruti/crates/shruti-dsp/src/buffer.rs:126	re-export f32_to_i16, i16_to_f32	dhvani_simd_f32_to_i16(src, dst) + dhvani_simd_i16_to_f32(src, dst)	returned a new Vec; here (src, dst) into a vec the caller sized: a shorter dst converts less, silently
+shruti	shruti/crates/shruti-dsp/src/buffer.rs:129	type AudioBuffer	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	an i64 handle; a &[&AudioBuffer] is a vec of handles
+shruti	shruti/crates/shruti-dsp/src/buffer.rs:130	AudioBuffer::from_interleaved(v, ch, sr) -> Result	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error. shruti copies in (to_vec) and copies back; the port can wrap its own f64 vec and process in place, since from_interleaved keeps the caller's vec
+shruti	shruti/crates/shruti-dsp/src/buffer.rs:139	type AudioBuffer	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	an i64 handle; a &[&AudioBuffer] is a vec of handles
+shruti	shruti/crates/shruti-dsp/src/buffer.rs:140	AudioBuffer.samples (pub field in 0.21.3)	dhvani_buffer_samples(self)	field -> accessor; the live vec, readable and writable
+shruti	shruti/crates/shruti-dsp/src/buffer.rs:140	AudioBuffer.channels (pub field in 0.21.3)	dhvani_buffer_channels(self)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/buffer.rs:153	buffer::resample_linear	dhvani_buffer_resample_linear(buf, target_rate)	a new buffer per call
+shruti	shruti/crates/shruti-dsp/src/buffer.rs:169	buffer::resample::resample_sinc	dhvani_resample_sinc(buf, target_rate, quality)	a new buffer; one frame shorter than the oracle at 44.1 -> 48 kHz (exact lengths, ADR 005)
+shruti	shruti/crates/shruti-dsp/src/buffer.rs:177	buffer::convert::mono_to_stereo	dhvani_convert_mono_to_stereo(buf)	a new buffer; 0 for a non-mono one
+shruti	shruti/crates/shruti-dsp/src/buffer.rs:184	type AudioBuffer	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	an i64 handle; a &[&AudioBuffer] is a vec of handles
+shruti	shruti/crates/shruti-dsp/src/buffer.rs:188	type AudioBuffer	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	an i64 handle; a &[&AudioBuffer] is a vec of handles
+shruti	shruti/crates/shruti-dsp/src/buffer.rs:189	buffer::mix(&[&buf])	dhvani_buffer_mix(buffers)	a vec of handles; a new buffer per call. Per block: dhvani_simd_add_buffers(dst, src) into a cleared buffer
+shruti	shruti/crates/shruti-dsp/src/buffer.rs:429	ResampleQuality	DH_RESAMPLE_DRAFT + DH_RESAMPLE_GOOD + DH_RESAMPLE_BEST	integer codes
+shruti	shruti/crates/shruti-dsp/src/buffer.rs:436	i16_to_f32 / f32_to_i16	dhvani_simd_i16_to_f32(src, dst) + dhvani_simd_f32_to_i16(src, dst)	(src, dst)
+shruti	shruti/crates/shruti-dsp/src/buffer.rs:437	i16_to_f32 / f32_to_i16	dhvani_simd_i16_to_f32(src, dst) + dhvani_simd_f32_to_i16(src, dst)	(src, dst)
+shruti	shruti/crates/shruti-dsp/src/clock.rs:3	re-export AudioClock	dhvani_clock_new(sample_rate)	
+shruti	shruti/crates/shruti-dsp/src/clock.rs:11	AudioClock: AudioClock::new(	dhvani_clock_new(sample_rate)	sample rate is an integer here: shruti holds an f32 rate and casts `as u32`; an f64 rate needs f64_to()
+shruti	shruti/crates/shruti-dsp/src/clock.rs:12	AudioClock: clock.sample_rate	dhvani_clock_sample_rate(self)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/clock.rs:13	AudioClock: clock.position_samples	dhvani_clock_position_samples(self)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/clock.rs:14	AudioClock: clock.running	dhvani_clock_is_running(self)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/clock.rs:19	AudioClock: AudioClock::with_tempo	dhvani_clock_with_tempo(sample_rate, bpm)	bpm is f64
+shruti	shruti/crates/shruti-dsp/src/clock.rs:20	AudioClock: clock.tempo_bpm	dhvani_clock_tempo_bpm(self)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/clock.rs:25	AudioClock: AudioClock::new(	dhvani_clock_new(sample_rate)	sample rate is an integer here: shruti holds an f32 rate and casts `as u32`; an f64 rate needs f64_to()
+shruti	shruti/crates/shruti-dsp/src/clock.rs:26	AudioClock: clock.start	dhvani_clock_start(self)	
+shruti	shruti/crates/shruti-dsp/src/clock.rs:27	AudioClock: clock.advance	dhvani_clock_advance(self, frames)	integer frames
+shruti	shruti/crates/shruti-dsp/src/clock.rs:28	AudioClock: clock.position_secs	dhvani_clock_position_secs(self)	
+shruti	shruti/crates/shruti-dsp/src/clock.rs:33	AudioClock: AudioClock::new(	dhvani_clock_new(sample_rate)	sample rate is an integer here: shruti holds an f32 rate and casts `as u32`; an f64 rate needs f64_to()
+shruti	shruti/crates/shruti-dsp/src/clock.rs:34	AudioClock: clock.seek_secs	dhvani_clock_seek_secs(self, secs)	
+shruti	shruti/crates/shruti-dsp/src/clock.rs:35	AudioClock: clock.position_secs	dhvani_clock_position_secs(self)	
+shruti	shruti/crates/shruti-dsp/src/clock.rs:40	AudioClock: AudioClock::new(	dhvani_clock_new(sample_rate)	sample rate is an integer here: shruti holds an f32 rate and casts `as u32`; an f64 rate needs f64_to()
+shruti	shruti/crates/shruti-dsp/src/clock.rs:41	AudioClock: clock.seek_secs	dhvani_clock_seek_secs(self, secs)	
+shruti	shruti/crates/shruti-dsp/src/clock.rs:42	AudioClock: clock.pts_us	dhvani_clock_pts_us(self)	
+shruti	shruti/crates/shruti-dsp/src/clock.rs:48	AudioClock: AudioClock::with_tempo	dhvani_clock_with_tempo(sample_rate, bpm)	bpm is f64
+shruti	shruti/crates/shruti-dsp/src/clock.rs:49	AudioClock: clock.start	dhvani_clock_start(self)	
+shruti	shruti/crates/shruti-dsp/src/clock.rs:51	AudioClock: clock.advance	dhvani_clock_advance(self, frames)	integer frames
+shruti	shruti/crates/shruti-dsp/src/clock.rs:52	AudioClock: clock.position_beats	dhvani_clock_position_beats(self)	Option -> NaN for no tempo
+shruti	shruti/crates/shruti-dsp/src/effects/biquad.rs:5	re-export BiquadCoeffs, FilterType	dhvani_biquad_design(filter_type, gain_db, freq_hz, q, sample_rate)	BiquadCoeffs -> DhBiquadCoeffs_b0 .. a2 on the handle; FilterType -> DH_BQ_* codes; the gain_db payload of Peaking / LowShelf / HighShelf is its own argument
+shruti	shruti/crates/shruti-dsp/src/effects/biquad.rs:15	BiquadFilter::new(type, f, q, rate, ch)	dhvani_biquad_new(filter_type, gain_db, freq_hz, q, sample_rate, channels)	sample rate is an integer here: shruti holds an f32 rate and casts `as u32`; an f64 rate needs f64_to(). An f64 rate is accepted without an error and the filter does nothing (probe par1). rebuild(): use dhvani_biquad_set_sample_rate
+shruti	shruti/crates/shruti-dsp/src/effects/biquad.rs:32	BiquadFilter::new(type, f, q, rate, ch)	dhvani_biquad_new(filter_type, gain_db, freq_hz, q, sample_rate, channels)	sample rate is an integer here: shruti holds an f32 rate and casts `as u32`; an f64 rate needs f64_to(). An f64 rate is accepted without an error and the filter does nothing (probe par1). rebuild(): use dhvani_biquad_set_sample_rate
+shruti	shruti/crates/shruti-dsp/src/effects/biquad.rs:51	BiquadFilter::set_params(type, f, q)	dhvani_biquad_set_params(self, filter_type, gain_db, freq_hz, q)	gain_db is a 3rd argument
+shruti	shruti/crates/shruti-dsp/src/effects/biquad.rs:55	AudioBuffer::from_interleaved(v, ch, sr) -> Result	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error. shruti copies in (to_vec) and copies back; the port can wrap its own f64 vec and process in place, since from_interleaved keeps the caller's vec
+shruti	shruti/crates/shruti-dsp/src/effects/biquad.rs:60	BiquadFilter::process	dhvani_biquad_process(self, buf)	in place
+shruti	shruti/crates/shruti-dsp/src/effects/biquad.rs:61	AudioBuffer.samples (pub field in 0.21.3)	dhvani_buffer_samples(self)	field -> accessor; the live vec, readable and writable
+shruti	shruti/crates/shruti-dsp/src/effects/biquad.rs:66	BiquadFilter::process_sample	dhvani_biquad_process_sample(self, sample, channel)	
+shruti	shruti/crates/shruti-dsp/src/effects/biquad.rs:70	BiquadFilter::reset	dhvani_biquad_reset(self)	
+shruti	shruti/crates/shruti-dsp/src/effects/biquad.rs:74	BiquadFilter::new(type, f, q, rate, ch)	dhvani_biquad_new(filter_type, gain_db, freq_hz, q, sample_rate, channels)	sample rate is an integer here: shruti holds an f32 rate and casts `as u32`; an f64 rate needs f64_to(). An f64 rate is accepted without an error and the filter does nothing (probe par1). rebuild(): use dhvani_biquad_set_sample_rate
+shruti	shruti/crates/shruti-dsp/src/effects/compressor.rs:25	Compressor::new(params, rate)	dhvani_comp_new(params, sample_rate)	rust 0.21.3 returned the value, 1.1.0 a Result; here a handle, 0 on refused parameters; sample rate is an integer here: shruti holds an f32 rate and casts `as u32`; an f64 rate needs f64_to(). sync_inner: rebuilt inside process(): each rebuild is a permanent allocation here, and it also resets the state. Keep one object and call the setter (dhvani_comp_set_params)
+shruti	shruti/crates/shruti-dsp/src/effects/compressor.rs:38	Compressor::new(params, rate)	dhvani_comp_new(params, sample_rate)	rust 0.21.3 returned the value, 1.1.0 a Result; here a handle, 0 on refused parameters; sample rate is an integer here: shruti holds an f32 rate and casts `as u32`; an f64 rate needs f64_to(). sync_inner: rebuilt inside process(): each rebuild is a permanent allocation here, and it also resets the state. Keep one object and call the setter (dhvani_comp_set_params)
+shruti	shruti/crates/shruti-dsp/src/effects/compressor.rs:39	CompressorParams::default()	dhvani_compparams_default()	
+shruti	shruti/crates/shruti-dsp/src/effects/compressor.rs:55	AudioBuffer::from_interleaved(v, ch, sr) -> Result	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error. shruti copies in (to_vec) and copies back; the port can wrap its own f64 vec and process in place, since from_interleaved keeps the caller's vec
+shruti	shruti/crates/shruti-dsp/src/effects/compressor.rs:60	Compressor::process(&mut buf)	dhvani_comp_process(self, buf)	in place
+shruti	shruti/crates/shruti-dsp/src/effects/compressor.rs:61	AudioBuffer.samples (pub field in 0.21.3)	dhvani_buffer_samples(self)	field -> accessor; the live vec, readable and writable
+shruti	shruti/crates/shruti-dsp/src/effects/compressor.rs:66	CompressorParams { .. } (6 fields)	dhvani_compparams_new(threshold_db, ratio, attack_ms, release_ms, makeup_gain_db, knee_db, mix)	7 arguments: mix is new since 0.21.3, pass 1.0. Allocates: build once, then DhCompressorParams_set_*
+shruti	shruti/crates/shruti-dsp/src/effects/compressor.rs:74	Compressor::new(params, rate)	dhvani_comp_new(params, sample_rate)	rust 0.21.3 returned the value, 1.1.0 a Result; here a handle, 0 on refused parameters; sample rate is an integer here: shruti holds an f32 rate and casts `as u32`; an f64 rate needs f64_to(). sync_inner: rebuilt inside process(): each rebuild is a permanent allocation here, and it also resets the state. Keep one object and call the setter (dhvani_comp_set_params)
+shruti	shruti/crates/shruti-dsp/src/effects/compressor.rs:80	dsp::db_to_amplitude	db_to_amplitude(db) (abaco bundle)	a re-export: called on abaco directly, f64
+shruti	shruti/crates/shruti-dsp/src/effects/deesser.rs:22	DeEsser::new(params, rate, ch)	dhvani_deesser_new(params, sample_rate, channels)	rust 0.21.3 returned the value, 1.1.0 a Result; here a handle, 0 on refused parameters; sample rate is an integer here: shruti holds an f32 rate and casts `as u32`; an f64 rate needs f64_to(). An f64 rate is accepted without an error and the filter does nothing (probe par1). sync_inner: rebuilt inside process(): each rebuild is a permanent allocation here, and it also resets the state. Keep one object and call the setter (dhvani_deesser_set_params)
+shruti	shruti/crates/shruti-dsp/src/effects/deesser.rs:31	DeEsserParams { .. }	dhvani_deesserparams_new(freq_hz, threshold_db, reduction_db, q)	positional
+shruti	shruti/crates/shruti-dsp/src/effects/deesser.rs:44	DeEsser::new(params, rate, ch)	dhvani_deesser_new(params, sample_rate, channels)	rust 0.21.3 returned the value, 1.1.0 a Result; here a handle, 0 on refused parameters; sample rate is an integer here: shruti holds an f32 rate and casts `as u32`; an f64 rate needs f64_to(). An f64 rate is accepted without an error and the filter does nothing (probe par1). sync_inner: rebuilt inside process(): each rebuild is a permanent allocation here, and it also resets the state. Keep one object and call the setter (dhvani_deesser_set_params)
+shruti	shruti/crates/shruti-dsp/src/effects/deesser.rs:57	AudioBuffer::from_interleaved(v, ch, sr) -> Result	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error. shruti copies in (to_vec) and copies back; the port can wrap its own f64 vec and process in place, since from_interleaved keeps the caller's vec
+shruti	shruti/crates/shruti-dsp/src/effects/deesser.rs:62	DeEsser::process	dhvani_deesser_process(self, buf)	in place
+shruti	shruti/crates/shruti-dsp/src/effects/deesser.rs:63	AudioBuffer.samples (pub field in 0.21.3)	dhvani_buffer_samples(self)	field -> accessor; the live vec, readable and writable
+shruti	shruti/crates/shruti-dsp/src/effects/deesser.rs:68	DeEsser::reset	dhvani_deesser_reset(self)	
+shruti	shruti/crates/shruti-dsp/src/effects/deesser.rs:72	DeEsserParams { .. }	dhvani_deesserparams_new(freq_hz, threshold_db, reduction_db, q)	positional
+shruti	shruti/crates/shruti-dsp/src/effects/deesser.rs:79	DeEsser::new(params, rate, ch)	dhvani_deesser_new(params, sample_rate, channels)	rust 0.21.3 returned the value, 1.1.0 a Result; here a handle, 0 on refused parameters; sample rate is an integer here: shruti holds an f32 rate and casts `as u32`; an f64 rate needs f64_to(). An f64 rate is accepted without an error and the filter does nothing (probe par1). sync_inner: rebuilt inside process(): each rebuild is a permanent allocation here, and it also resets the state. Keep one object and call the setter (dhvani_deesser_set_params)
+shruti	shruti/crates/shruti-dsp/src/effects/delay.rs:18	DelayLine::new(ms, max_ms, fb, mix, rate, ch)	dhvani_delay_new(delay_ms, max_delay_ms, feedback, mix, sample_rate, channels)	sample rate is an integer here: shruti holds an f32 rate and casts `as u32`; an f64 rate needs f64_to(). rebuild(): rebuilt inside process(): each rebuild is a permanent allocation here, and it also resets the state. Keep one object and call the setter: dhvani_delay_set_delay_ms for the time
+shruti	shruti/crates/shruti-dsp/src/effects/delay.rs:30	DelayLine::new(ms, max_ms, fb, mix, rate, ch)	dhvani_delay_new(delay_ms, max_delay_ms, feedback, mix, sample_rate, channels)	sample rate is an integer here: shruti holds an f32 rate and casts `as u32`; an f64 rate needs f64_to(). rebuild(): rebuilt inside process(): each rebuild is a permanent allocation here, and it also resets the state. Keep one object and call the setter: dhvani_delay_set_delay_ms for the time
+shruti	shruti/crates/shruti-dsp/src/effects/delay.rs:49	AudioBuffer::from_interleaved(v, ch, sr) -> Result	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error. shruti copies in (to_vec) and copies back; the port can wrap its own f64 vec and process in place, since from_interleaved keeps the caller's vec
+shruti	shruti/crates/shruti-dsp/src/effects/delay.rs:54	DelayLine::process	dhvani_delay_process(self, buf)	in place
+shruti	shruti/crates/shruti-dsp/src/effects/delay.rs:55	AudioBuffer.samples (pub field in 0.21.3)	dhvani_buffer_samples(self)	field -> accessor; the live vec, readable and writable
+shruti	shruti/crates/shruti-dsp/src/effects/delay.rs:61	DelayLine::reset	dhvani_delay_reset(self)	
+shruti	shruti/crates/shruti-dsp/src/effects/delay.rs:67	DelayLine::new(ms, max_ms, fb, mix, rate, ch)	dhvani_delay_new(delay_ms, max_delay_ms, feedback, mix, sample_rate, channels)	sample rate is an integer here: shruti holds an f32 rate and casts `as u32`; an f64 rate needs f64_to(). rebuild(): rebuilt inside process(): each rebuild is a permanent allocation here, and it also resets the state. Keep one object and call the setter: dhvani_delay_set_delay_ms for the time
+shruti	shruti/crates/shruti-dsp/src/effects/delay.rs:70	live feedback / mix (by rebuilding the line)	MISSING (no dhvani_delay_set_feedback / _set_mix)	only the derived DhDelayLine_set_feedback / _set_mix, which clamp nothing and take a NaN. The oracle has no such setter either, so its consumers rebuild
+shruti	shruti/crates/shruti-dsp/src/effects/delay.rs:71	live feedback / mix (by rebuilding the line)	MISSING (no dhvani_delay_set_feedback / _set_mix)	only the derived DhDelayLine_set_feedback / _set_mix, which clamp nothing and take a NaN. The oracle has no such setter either, so its consumers rebuild
+shruti	shruti/crates/shruti-dsp/src/effects/envelope.rs:3	re-export AdsrParams, EnvelopeState	dhvani_adsr_new(attack, decay, sustain, release) + dhvani_env_state(self)	state is DH_ENV_IDLE .. _RELEASE
+shruti	shruti/crates/shruti-dsp/src/effects/envelope.rs:11	Envelope::new(params, rate)	dhvani_env_new(params, sample_rate)	sample rate is an integer here: shruti holds an f32 rate and casts `as u32`; an f64 rate needs f64_to(). set_sample_rate rebuilds with default params: use dhvani_env_set_sample_rate
+shruti	shruti/crates/shruti-dsp/src/effects/envelope.rs:18	Envelope::new(params, rate)	dhvani_env_new(params, sample_rate)	sample rate is an integer here: shruti holds an f32 rate and casts `as u32`; an f64 rate needs f64_to(). set_sample_rate rebuilds with default params: use dhvani_env_set_sample_rate
+shruti	shruti/crates/shruti-dsp/src/effects/envelope.rs:24	AdsrParams { .. } / default()	dhvani_adsr_new(attack, decay, sustain, release) + dhvani_adsr_default()	positional
+shruti	shruti/crates/shruti-dsp/src/effects/envelope.rs:29	Envelope::trigger	dhvani_env_trigger(self)	
+shruti	shruti/crates/shruti-dsp/src/effects/envelope.rs:34	Envelope::release	dhvani_env_release(self)	
+shruti	shruti/crates/shruti-dsp/src/effects/envelope.rs:39	Envelope::tick	dhvani_env_tick(self)	
+shruti	shruti/crates/shruti-dsp/src/effects/envelope.rs:44	Envelope::level	dhvani_env_level(self)	
+shruti	shruti/crates/shruti-dsp/src/effects/envelope.rs:49	Envelope::state	dhvani_env_state(self)	integer code
+shruti	shruti/crates/shruti-dsp/src/effects/envelope.rs:54	Envelope::is_finished	dhvani_env_is_finished(self)	1 / 0
+shruti	shruti/crates/shruti-dsp/src/effects/envelope.rs:58	Envelope::reset	dhvani_env_reset(self)	
+shruti	shruti/crates/shruti-dsp/src/effects/envelope.rs:62	Envelope::set_params	dhvani_env_set_params(self, params)	0.21.3 took any value; here a refused one returns an error code and keeps the old
+shruti	shruti/crates/shruti-dsp/src/effects/envelope.rs:67	Envelope::new(params, rate)	dhvani_env_new(params, sample_rate)	sample rate is an integer here: shruti holds an f32 rate and casts `as u32`; an f64 rate needs f64_to(). set_sample_rate rebuilds with default params: use dhvani_env_set_sample_rate
+shruti	shruti/crates/shruti-dsp/src/effects/envelope.rs:67	AdsrParams { .. } / default()	dhvani_adsr_new(attack, decay, sustain, release) + dhvani_adsr_default()	positional
+shruti	shruti/crates/shruti-dsp/src/effects/envelope.rs:85	AdsrParams { .. } / default()	dhvani_adsr_new(attack, decay, sustain, release) + dhvani_adsr_default()	positional
+shruti	shruti/crates/shruti-dsp/src/effects/envelope.rs:110	AdsrParams { .. } / default()	dhvani_adsr_new(attack, decay, sustain, release) + dhvani_adsr_default()	positional
+shruti	shruti/crates/shruti-dsp/src/effects/envelope.rs:138	AdsrParams { .. } / default()	dhvani_adsr_new(attack, decay, sustain, release) + dhvani_adsr_default()	positional
+shruti	shruti/crates/shruti-dsp/src/effects/eq.rs:36	EqBandConfig { .. }	dhvani_eq_band_config_new(band_type, freq_hz, gain_db, q, enabled)	positional
+shruti	shruti/crates/shruti-dsp/src/effects/eq.rs:38	BandType::{LowShelf, HighShelf, Peaking, LowPass, HighPass}	DH_BAND_LOWSHELF + DH_BAND_HIGHSHELF + DH_BAND_PEAKING + DH_BAND_LOWPASS + DH_BAND_HIGHPASS	integer codes
+shruti	shruti/crates/shruti-dsp/src/effects/eq.rs:39	BandType::{LowShelf, HighShelf, Peaking, LowPass, HighPass}	DH_BAND_LOWSHELF + DH_BAND_HIGHSHELF + DH_BAND_PEAKING + DH_BAND_LOWPASS + DH_BAND_HIGHPASS	integer codes
+shruti	shruti/crates/shruti-dsp/src/effects/eq.rs:40	BandType::{LowShelf, HighShelf, Peaking, LowPass, HighPass}	DH_BAND_LOWSHELF + DH_BAND_HIGHSHELF + DH_BAND_PEAKING + DH_BAND_LOWPASS + DH_BAND_HIGHPASS	integer codes
+shruti	shruti/crates/shruti-dsp/src/effects/eq.rs:41	BandType::{LowShelf, HighShelf, Peaking, LowPass, HighPass}	DH_BAND_LOWSHELF + DH_BAND_HIGHSHELF + DH_BAND_PEAKING + DH_BAND_LOWPASS + DH_BAND_HIGHPASS	integer codes
+shruti	shruti/crates/shruti-dsp/src/effects/eq.rs:42	BandType::{LowShelf, HighShelf, Peaking, LowPass, HighPass}	DH_BAND_LOWSHELF + DH_BAND_HIGHSHELF + DH_BAND_PEAKING + DH_BAND_LOWPASS + DH_BAND_HIGHPASS	integer codes
+shruti	shruti/crates/shruti-dsp/src/effects/eq.rs:44	EqBandConfig { .. }	dhvani_eq_band_config_new(band_type, freq_hz, gain_db, q, enabled)	positional
+shruti	shruti/crates/shruti-dsp/src/effects/eq.rs:60	ParametricEq::new(bands, rate, ch)	dhvani_eq_new(bands, sample_rate, channels)	sample rate is an integer here: shruti holds an f32 rate and casts `as u32`; an f64 rate needs f64_to(). An f64 rate is accepted without an error and the filter does nothing (probe par1). set_band rebuilds the whole EQ: use dhvani_eq_set_band (0 bytes)
+shruti	shruti/crates/shruti-dsp/src/effects/eq.rs:65	Vec<EqBandConfig>	dhvani_eq_band_config_new(band_type, freq_hz, gain_db, q, enabled)	a vec of handles; the EQ copies each
+shruti	shruti/crates/shruti-dsp/src/effects/eq.rs:68	ParametricEq::new(bands, rate, ch)	dhvani_eq_new(bands, sample_rate, channels)	sample rate is an integer here: shruti holds an f32 rate and casts `as u32`; an f64 rate needs f64_to(). An f64 rate is accepted without an error and the filter does nothing (probe par1). set_band rebuilds the whole EQ: use dhvani_eq_set_band (0 bytes)
+shruti	shruti/crates/shruti-dsp/src/effects/eq.rs:105	AudioBuffer::from_interleaved(v, ch, sr) -> Result	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error. shruti copies in (to_vec) and copies back; the port can wrap its own f64 vec and process in place, since from_interleaved keeps the caller's vec
+shruti	shruti/crates/shruti-dsp/src/effects/eq.rs:110	ParametricEq::process	dhvani_eq_process(self, buf)	in place
+shruti	shruti/crates/shruti-dsp/src/effects/eq.rs:111	AudioBuffer.samples (pub field in 0.21.3)	dhvani_buffer_samples(self)	field -> accessor; the live vec, readable and writable
+shruti	shruti/crates/shruti-dsp/src/effects/eq.rs:117	ParametricEq::reset	dhvani_eq_reset(self)	
+shruti	shruti/crates/shruti-dsp/src/effects/eq.rs:121	Vec<EqBandConfig>	dhvani_eq_band_config_new(band_type, freq_hz, gain_db, q, enabled)	a vec of handles; the EQ copies each
+shruti	shruti/crates/shruti-dsp/src/effects/eq.rs:123	ParametricEq::new(bands, rate, ch)	dhvani_eq_new(bands, sample_rate, channels)	sample rate is an integer here: shruti holds an f32 rate and casts `as u32`; an f64 rate needs f64_to(). An f64 rate is accepted without an error and the filter does nothing (probe par1). set_band rebuilds the whole EQ: use dhvani_eq_set_band (0 bytes)
+shruti	shruti/crates/shruti-dsp/src/effects/functions.rs:7	AudioBuffer::from_interleaved(v, ch, sr) -> Result	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error. shruti copies in (to_vec) and copies back; the port can wrap its own f64 vec and process in place, since from_interleaved keeps the caller's vec
+shruti	shruti/crates/shruti-dsp/src/effects/functions.rs:12	dsp::noise_gate(&mut buf, t)	dhvani_dsp_noise_gate(buf, threshold)	in place
+shruti	shruti/crates/shruti-dsp/src/effects/functions.rs:13	AudioBuffer.samples (pub field in 0.21.3)	dhvani_buffer_samples(self)	field -> accessor; the live vec, readable and writable
+shruti	shruti/crates/shruti-dsp/src/effects/functions.rs:19	AudioBuffer::from_interleaved(v, ch, sr) -> Result	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error. shruti copies in (to_vec) and copies back; the port can wrap its own f64 vec and process in place, since from_interleaved keeps the caller's vec
+shruti	shruti/crates/shruti-dsp/src/effects/functions.rs:24	dsp::hard_limiter(&mut buf, c)	dhvani_dsp_hard_limiter(buf, ceiling)	in place
+shruti	shruti/crates/shruti-dsp/src/effects/functions.rs:25	AudioBuffer.samples (pub field in 0.21.3)	dhvani_buffer_samples(self)	field -> accessor; the live vec, readable and writable
+shruti	shruti/crates/shruti-dsp/src/effects/functions.rs:31	AudioBuffer::from_interleaved(v, ch, sr) -> Result	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error. shruti copies in (to_vec) and copies back; the port can wrap its own f64 vec and process in place, since from_interleaved keeps the caller's vec
+shruti	shruti/crates/shruti-dsp/src/effects/functions.rs:36	dsp::normalize(&mut buf, peak)	dhvani_dsp_normalize(buf, target_peak)	in place
+shruti	shruti/crates/shruti-dsp/src/effects/functions.rs:37	AudioBuffer.samples (pub field in 0.21.3)	dhvani_buffer_samples(self)	field -> accessor; the live vec, readable and writable
+shruti	shruti/crates/shruti-dsp/src/effects/functions.rs:43	dsp::amplitude_to_db	amplitude_to_db(amp) (abaco bundle)	a re-export: called on abaco directly, f64
+shruti	shruti/crates/shruti-dsp/src/effects/functions.rs:48	dsp::db_to_amplitude	db_to_amplitude(db) (abaco bundle)	a re-export: called on abaco directly, f64
+shruti	shruti/crates/shruti-dsp/src/effects/gain_smoother.rs:5	re-export GainSmootherParams	dhvani_gsparams_new(attack, release)	fields through dhvani_gsparams_attack / _release
+shruti	shruti/crates/shruti-dsp/src/effects/gain_smoother.rs:12	GainSmoother::new(attack, release)	dhvani_gs_new(attack, release)	0 for a NaN
+shruti	shruti/crates/shruti-dsp/src/effects/gain_smoother.rs:18	GainSmoother::new(attack, release)	dhvani_gs_new(attack, release)	0 for a NaN
+shruti	shruti/crates/shruti-dsp/src/effects/gain_smoother.rs:29	GainSmoother::smooth	dhvani_gs_smooth(self, target)	
+shruti	shruti/crates/shruti-dsp/src/effects/gain_smoother.rs:34	GainSmoother::current	dhvani_gs_current(self)	
+shruti	shruti/crates/shruti-dsp/src/effects/gain_smoother.rs:39	GainSmoother::reset(value)	dhvani_gs_reset(self, value)	
+shruti	shruti/crates/shruti-dsp/src/effects/gain_smoother.rs:43	GainSmoother::set_params	dhvani_gs_set_params(self, params)	copies the params object
+shruti	shruti/crates/shruti-dsp/src/effects/gain_smoother.rs:47	GainSmoother::params -> &Params	dhvani_gs_params(self)	the live object: a write through it takes effect
+shruti	shruti/crates/shruti-dsp/src/effects/graphic_eq.rs:5	re-export GraphicEqSettings, ISO_BANDS	dhvani_geq_iso_band(i) + dhvani_geq_settings_default()	ISO_BANDS -> one band per index; settings.bands / .enabled -> dhvani_geq_settings_band(s, i) / _enabled(s)
+shruti	shruti/crates/shruti-dsp/src/effects/graphic_eq.rs:11	GraphicEq::new(rate, ch)	dhvani_geq_new(sample_rate, channels)	sample rate is an integer here: shruti holds an f32 rate and casts `as u32`; an f64 rate needs f64_to(). An f64 rate is accepted without an error and the filter does nothing (probe par1)
+shruti	shruti/crates/shruti-dsp/src/effects/graphic_eq.rs:28	GraphicEq::new(rate, ch)	dhvani_geq_new(sample_rate, channels)	sample rate is an integer here: shruti holds an f32 rate and casts `as u32`; an f64 rate needs f64_to(). An f64 rate is accepted without an error and the filter does nothing (probe par1)
+shruti	shruti/crates/shruti-dsp/src/effects/graphic_eq.rs:34	GraphicEq::settings().clone()	dhvani_geq_settings(self)	no public settings clone. Not needed: dhvani_geq_process follows the buffer's rate, so set_sample_rate has nothing to do
+shruti	shruti/crates/shruti-dsp/src/effects/graphic_eq.rs:35	GraphicEq::new(rate, ch)	dhvani_geq_new(sample_rate, channels)	sample rate is an integer here: shruti holds an f32 rate and casts `as u32`; an f64 rate needs f64_to(). An f64 rate is accepted without an error and the filter does nothing (probe par1)
+shruti	shruti/crates/shruti-dsp/src/effects/graphic_eq.rs:36	GraphicEq::set_settings	dhvani_geq_set_settings(self, settings)	copies the settings object
+shruti	shruti/crates/shruti-dsp/src/effects/graphic_eq.rs:40	AudioBuffer::from_interleaved(v, ch, sr) -> Result	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error. shruti copies in (to_vec) and copies back; the port can wrap its own f64 vec and process in place, since from_interleaved keeps the caller's vec
+shruti	shruti/crates/shruti-dsp/src/effects/graphic_eq.rs:45	GraphicEq::process	dhvani_geq_process(self, buf)	in place
+shruti	shruti/crates/shruti-dsp/src/effects/graphic_eq.rs:46	AudioBuffer.samples (pub field in 0.21.3)	dhvani_buffer_samples(self)	field -> accessor; the live vec, readable and writable
+shruti	shruti/crates/shruti-dsp/src/effects/graphic_eq.rs:51	GraphicEq::load_preset	dhvani_geq_load_preset(self, name)	name is a C string
+shruti	shruti/crates/shruti-dsp/src/effects/graphic_eq.rs:55	GraphicEq::set_band	dhvani_geq_set_band(self, band, gain_db)	a NaN gain is refused
+shruti	shruti/crates/shruti-dsp/src/effects/graphic_eq.rs:59	GraphicEq::set_settings	dhvani_geq_set_settings(self, settings)	copies the settings object
+shruti	shruti/crates/shruti-dsp/src/effects/graphic_eq.rs:63	GraphicEq::settings() -> &Settings	dhvani_geq_settings(self)	the live object: edits apply at the next process (ADR 005)
+shruti	shruti/crates/shruti-dsp/src/effects/graphic_eq.rs:67	GraphicEq::set_enabled	dhvani_geq_set_enabled(self, enabled)	0 / 1
+shruti	shruti/crates/shruti-dsp/src/effects/graphic_eq.rs:71	GraphicEq::reset	dhvani_geq_reset(self)	
+shruti	shruti/crates/shruti-dsp/src/effects/lfo.rs:5	re-export LfoShape	DH_LFO_SINE + DH_LFO_TRIANGLE + DH_LFO_SQUARE + DH_LFO_SAWUP + DH_LFO_SAWDOWN + DH_LFO_SAMPLE_AND_HOLD	integer codes
+shruti	shruti/crates/shruti-dsp/src/effects/lfo.rs:11	Lfo::new(shape, rate, depth, sr)	dhvani_lfo_new(shape, rate, depth, sample_rate)	sample rate is an integer here: shruti holds an f32 rate and casts `as u32`; an f64 rate needs f64_to(). set_sample_rate rebuilds: use dhvani_lfo_set_sample_rate, which keeps the phase
+shruti	shruti/crates/shruti-dsp/src/effects/lfo.rs:18	Lfo::new(shape, rate, depth, sr)	dhvani_lfo_new(shape, rate, depth, sample_rate)	sample rate is an integer here: shruti holds an f32 rate and casts `as u32`; an f64 rate needs f64_to(). set_sample_rate rebuilds: use dhvani_lfo_set_sample_rate, which keeps the phase
+shruti	shruti/crates/shruti-dsp/src/effects/lfo.rs:34	Lfo::tick	dhvani_lfo_tick(self)	one f64 sample
+shruti	shruti/crates/shruti-dsp/src/effects/lfo.rs:38	Lfo::set_rate	dhvani_lfo_set_rate(self, rate)	
+shruti	shruti/crates/shruti-dsp/src/effects/lfo.rs:42	Lfo::set_depth	dhvani_lfo_set_depth(self, depth)	refuses a NaN
+shruti	shruti/crates/shruti-dsp/src/effects/lfo.rs:46	Lfo::set_shape	dhvani_lfo_set_shape(self, shape)	
+shruti	shruti/crates/shruti-dsp/src/effects/lfo.rs:50	Lfo::rate	dhvani_lfo_rate(self)	
+shruti	shruti/crates/shruti-dsp/src/effects/lfo.rs:54	Lfo::depth	dhvani_lfo_depth(self)	
+shruti	shruti/crates/shruti-dsp/src/effects/lfo.rs:58	Lfo::shape	dhvani_lfo_shape(self)	integer code
+shruti	shruti/crates/shruti-dsp/src/effects/lfo.rs:62	Lfo::reset	dhvani_lfo_reset(self)	
+shruti	shruti/crates/shruti-dsp/src/effects/lfo.rs:67	Lfo::shape	dhvani_lfo_shape(self)	integer code
+shruti	shruti/crates/shruti-dsp/src/effects/lfo.rs:68	Lfo::rate	dhvani_lfo_rate(self)	
+shruti	shruti/crates/shruti-dsp/src/effects/lfo.rs:69	Lfo::depth	dhvani_lfo_depth(self)	
+shruti	shruti/crates/shruti-dsp/src/effects/lfo.rs:70	Lfo::new(shape, rate, depth, sr)	dhvani_lfo_new(shape, rate, depth, sample_rate)	sample rate is an integer here: shruti holds an f32 rate and casts `as u32`; an f64 rate needs f64_to(). set_sample_rate rebuilds: use dhvani_lfo_set_sample_rate, which keeps the phase
+shruti	shruti/crates/shruti-dsp/src/effects/limiter.rs:14	EnvelopeLimiter::new(params, rate)	dhvani_lim_new(params, sample_rate)	rust 0.21.3 returned the value, 1.1.0 a Result; here a handle, 0 on refused parameters; sample rate is an integer here: shruti holds an f32 rate and casts `as u32`; an f64 rate needs f64_to(). rebuild(): rebuilt inside process(): each rebuild is a permanent allocation here, and it also resets the state. Keep one object and call the setter (dhvani_lim_set_params)
+shruti	shruti/crates/shruti-dsp/src/effects/limiter.rs:19	LimiterParams { .. } (3 fields)	dhvani_limparams_new(ceiling_db, release_ms, knee_db, mix)	4 arguments: mix is new since 0.21.3, pass 1.0
+shruti	shruti/crates/shruti-dsp/src/effects/limiter.rs:28	EnvelopeLimiter::new(params, rate)	dhvani_lim_new(params, sample_rate)	rust 0.21.3 returned the value, 1.1.0 a Result; here a handle, 0 on refused parameters; sample rate is an integer here: shruti holds an f32 rate and casts `as u32`; an f64 rate needs f64_to(). rebuild(): rebuilt inside process(): each rebuild is a permanent allocation here, and it also resets the state. Keep one object and call the setter (dhvani_lim_set_params)
+shruti	shruti/crates/shruti-dsp/src/effects/limiter.rs:40	AudioBuffer::from_interleaved(v, ch, sr) -> Result	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error. shruti copies in (to_vec) and copies back; the port can wrap its own f64 vec and process in place, since from_interleaved keeps the caller's vec
+shruti	shruti/crates/shruti-dsp/src/effects/limiter.rs:45	EnvelopeLimiter::process	dhvani_lim_process(self, buf)	in place
+shruti	shruti/crates/shruti-dsp/src/effects/limiter.rs:46	AudioBuffer.samples (pub field in 0.21.3)	dhvani_buffer_samples(self)	field -> accessor; the live vec, readable and writable
+shruti	shruti/crates/shruti-dsp/src/effects/limiter.rs:52	EnvelopeLimiter::reset	dhvani_lim_reset(self)	
+shruti	shruti/crates/shruti-dsp/src/effects/limiter.rs:56	LimiterParams { .. } (3 fields)	dhvani_limparams_new(ceiling_db, release_ms, knee_db, mix)	4 arguments: mix is new since 0.21.3, pass 1.0
+shruti	shruti/crates/shruti-dsp/src/effects/limiter.rs:61	EnvelopeLimiter::new(params, rate)	dhvani_lim_new(params, sample_rate)	rust 0.21.3 returned the value, 1.1.0 a Result; here a handle, 0 on refused parameters; sample rate is an integer here: shruti holds an f32 rate and casts `as u32`; an f64 rate needs f64_to(). rebuild(): rebuilt inside process(): each rebuild is a permanent allocation here, and it also resets the state. Keep one object and call the setter (dhvani_lim_set_params)
+shruti	shruti/crates/shruti-dsp/src/effects/modulated_delay.rs:9	re-export ModulatedDelayParams	dhvani_moddelayparams_new(base_delay_ms, depth_ms, rate_hz, feedback, mix)	fields through DhModulatedDelayParams_* / _set_*
+shruti	shruti/crates/shruti-dsp/src/effects/modulated_delay.rs:17	ModulatedDelay::new(params, rate, ch)	dhvani_moddelay_new(params, sample_rate, channels)	0 for a NaN feedback or mix. sample rate is an integer here: shruti holds an f32 rate and casts `as u32`; an f64 rate needs f64_to(). rebuild(): dhvani_moddelay_set_params grows the ring in place
+shruti	shruti/crates/shruti-dsp/src/effects/modulated_delay.rs:23	ModulatedDelay::new(params, rate, ch)	dhvani_moddelay_new(params, sample_rate, channels)	0 for a NaN feedback or mix. sample rate is an integer here: shruti holds an f32 rate and casts `as u32`; an f64 rate needs f64_to(). rebuild(): dhvani_moddelay_set_params grows the ring in place
+shruti	shruti/crates/shruti-dsp/src/effects/modulated_delay.rs:37	ModulatedDelayParams { .. }	dhvani_moddelayparams_new(base_delay_ms, depth_ms, rate_hz, feedback, mix)	positional
+shruti	shruti/crates/shruti-dsp/src/effects/modulated_delay.rs:60	AudioBuffer::from_interleaved(v, ch, sr) -> Result	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error. shruti copies in (to_vec) and copies back; the port can wrap its own f64 vec and process in place, since from_interleaved keeps the caller's vec
+shruti	shruti/crates/shruti-dsp/src/effects/modulated_delay.rs:65	ModulatedDelay::process	dhvani_moddelay_process(self, buf)	in place
+shruti	shruti/crates/shruti-dsp/src/effects/modulated_delay.rs:66	AudioBuffer.samples (pub field in 0.21.3)	dhvani_buffer_samples(self)	field -> accessor; the live vec, readable and writable
+shruti	shruti/crates/shruti-dsp/src/effects/modulated_delay.rs:71	ModulatedDelay::reset	dhvani_moddelay_reset(self)	
+shruti	shruti/crates/shruti-dsp/src/effects/modulated_delay.rs:75	ModulatedDelay::new(params, rate, ch)	dhvani_moddelay_new(params, sample_rate, channels)	0 for a NaN feedback or mix. sample rate is an integer here: shruti holds an f32 rate and casts `as u32`; an f64 rate needs f64_to(). rebuild(): dhvani_moddelay_set_params grows the ring in place
+shruti	shruti/crates/shruti-dsp/src/effects/oscillator.rs:3	re-export Waveform	DH_WAVE_SINE + DH_WAVE_SAW + DH_WAVE_SQUARE + DH_WAVE_TRIANGLE + DH_WAVE_NOISE	integer codes
+shruti	shruti/crates/shruti-dsp/src/effects/oscillator.rs:9	Oscillator::new(wf, rate)	dhvani_osc_new(waveform, sample_rate)	sample rate is an integer here: shruti holds an f32 rate and casts `as u32`; an f64 rate needs f64_to(). An f64 rate is accepted and the oscillator stays silent (probe par1)
+shruti	shruti/crates/shruti-dsp/src/effects/oscillator.rs:16	Oscillator::new(wf, rate)	dhvani_osc_new(waveform, sample_rate)	sample rate is an integer here: shruti holds an f32 rate and casts `as u32`; an f64 rate needs f64_to(). An f64 rate is accepted and the oscillator stays silent (probe par1)
+shruti	shruti/crates/shruti-dsp/src/effects/oscillator.rs:22	Oscillator::sample	dhvani_osc_sample(self, freq)	f64 frequency as before
+shruti	shruti/crates/shruti-dsp/src/effects/oscillator.rs:26	Oscillator::set_waveform	dhvani_osc_set_waveform(self, wf)	
+shruti	shruti/crates/shruti-dsp/src/effects/oscillator.rs:30	Oscillator::waveform	dhvani_osc_waveform(self)	
+shruti	shruti/crates/shruti-dsp/src/effects/oscillator.rs:34	Oscillator::phase	dhvani_osc_phase(self)	
+shruti	shruti/crates/shruti-dsp/src/effects/oscillator.rs:39	Oscillator::set_sample_rate	dhvani_osc_set_sample_rate(self, sample_rate)	sample rate is an integer here: shruti holds an f32 rate and casts `as u32`; an f64 rate needs f64_to()
+shruti	shruti/crates/shruti-dsp/src/effects/oscillator.rs:43	Oscillator::reset	dhvani_osc_reset(self)	
+shruti	shruti/crates/shruti-dsp/src/effects/reverb.rs:16	Reverb::new(params, rate)	dhvani_reverb_new(params, sample_rate)	rust 0.21.3 returned the value, 1.1.0 a Result; here a handle, 0 on refused parameters; sample rate is an integer here: shruti holds an f32 rate and casts `as u32`; an f64 rate needs f64_to(). rebuild(): dhvani_reverb_set_sample_rate (it allocates new lines)
+shruti	shruti/crates/shruti-dsp/src/effects/reverb.rs:21	ReverbParams { .. }	dhvani_reverbparams_new(room_size, damping, mix)	positional; allocates: build once, then DhReverbParams_set_*
+shruti	shruti/crates/shruti-dsp/src/effects/reverb.rs:31	Reverb::new(params, rate)	dhvani_reverb_new(params, sample_rate)	rust 0.21.3 returned the value, 1.1.0 a Result; here a handle, 0 on refused parameters; sample rate is an integer here: shruti holds an f32 rate and casts `as u32`; an f64 rate needs f64_to(). rebuild(): dhvani_reverb_set_sample_rate (it allocates new lines)
+shruti	shruti/crates/shruti-dsp/src/effects/reverb.rs:43	AudioBuffer::from_interleaved(v, ch, sr) -> Result	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error. shruti copies in (to_vec) and copies back; the port can wrap its own f64 vec and process in place, since from_interleaved keeps the caller's vec
+shruti	shruti/crates/shruti-dsp/src/effects/reverb.rs:48	Reverb::process	dhvani_reverb_process(self, buf)	in place
+shruti	shruti/crates/shruti-dsp/src/effects/reverb.rs:49	AudioBuffer.samples (pub field in 0.21.3)	dhvani_buffer_samples(self)	field -> accessor; the live vec, readable and writable
+shruti	shruti/crates/shruti-dsp/src/effects/reverb.rs:55	Reverb::reset	dhvani_reverb_reset(self)	
+shruti	shruti/crates/shruti-dsp/src/effects/reverb.rs:64	ReverbParams { .. }	dhvani_reverbparams_new(room_size, damping, mix)	positional; allocates: build once, then DhReverbParams_set_*
+shruti	shruti/crates/shruti-dsp/src/effects/reverb.rs:69	Reverb::set_params	dhvani_reverb_set_params(self, params)	0 bytes per call; returns an error code
+shruti	shruti/crates/shruti-dsp/src/effects/reverb.rs:73	ReverbParams { .. }	dhvani_reverbparams_new(room_size, damping, mix)	positional; allocates: build once, then DhReverbParams_set_*
+shruti	shruti/crates/shruti-dsp/src/effects/reverb.rs:78	Reverb::new(params, rate)	dhvani_reverb_new(params, sample_rate)	rust 0.21.3 returned the value, 1.1.0 a Result; here a handle, 0 on refused parameters; sample rate is an integer here: shruti holds an f32 rate and casts `as u32`; an f64 rate needs f64_to(). rebuild(): dhvani_reverb_set_sample_rate (it allocates new lines)
+shruti	shruti/crates/shruti-dsp/src/graph.rs:3	re-export AudioNode, Connection, ExecutionPlan, Graph, GraphProcessor, GraphSwapHandle, NodeId	dhvani_graph_node_new(process_fp, state, ninputs, noutputs, finished, bypassed, supports_byp, latency, name)	no user outside shruti-dsp's tests (shruti-engine has a graph of its own)
+shruti	shruti/crates/shruti-dsp/src/graph.rs:14	impl AudioNode	dhvani_graph_node_new(process_fp, state, ninputs, noutputs, finished, bypassed, supports_byp, latency, name)	trait impl -> fn(state, inputs, output) with fncall3; name / ports / finished / bypass / latency are arguments of node_new, live answers through dhvani_graph_node_set_latency_query / _set_finished_query
+shruti	shruti/crates/shruti-dsp/src/graph.rs:29	NodeId::next	dhvani_node_id_next()	a plain i64
+shruti	shruti/crates/shruti-dsp/src/graph.rs:30	NodeId::next	dhvani_node_id_next()	a plain i64
+shruti	shruti/crates/shruti-dsp/src/graph.rs:36	Graph::new	dhvani_graph_new()	
+shruti	shruti/crates/shruti-dsp/src/graph.rs:37	NodeId::next	dhvani_node_id_next()	a plain i64
+shruti	shruti/crates/shruti-dsp/src/graph.rs:38	Graph::add_node(id, Box<node>)	dhvani_graph_add_node(self, id, node)	the node object is shared with the plan, not moved
+shruti	shruti/crates/shruti-dsp/src/graph.rs:39	Graph::node_count	dhvani_graph_node_count(self)	
+shruti	shruti/crates/shruti-dsp/src/graph.rs:41	Graph::compile(self) -> Result	dhvani_graph_compile(self)	0 on error; the graph stays usable
+shruti	shruti/crates/shruti-dsp/src/graph.rs:42	ExecutionPlan::order	dhvani_plan_order(plan)	a vec of ids
+shruti	shruti/crates/shruti-dsp/src/graph.rs:47	Graph::new	dhvani_graph_new()	
+shruti	shruti/crates/shruti-dsp/src/graph.rs:48	NodeId::next	dhvani_node_id_next()	a plain i64
+shruti	shruti/crates/shruti-dsp/src/graph.rs:49	NodeId::next	dhvani_node_id_next()	a plain i64
+shruti	shruti/crates/shruti-dsp/src/graph.rs:50	Graph::add_node(id, Box<node>)	dhvani_graph_add_node(self, id, node)	the node object is shared with the plan, not moved
+shruti	shruti/crates/shruti-dsp/src/graph.rs:51	Graph::add_node(id, Box<node>)	dhvani_graph_add_node(self, id, node)	the node object is shared with the plan, not moved
+shruti	shruti/crates/shruti-dsp/src/graph.rs:52	Graph::connect	dhvani_graph_connect(self, from, to)	
+shruti	shruti/crates/shruti-dsp/src/graph.rs:53	Graph::connection_count	dhvani_graph_connection_count(self)	
+shruti	shruti/crates/shruti-dsp/src/graph.rs:55	Graph::compile(self) -> Result	dhvani_graph_compile(self)	0 on error; the graph stays usable
+shruti	shruti/crates/shruti-dsp/src/graph.rs:56	ExecutionPlan::order	dhvani_plan_order(plan)	a vec of ids
+shruti	shruti/crates/shruti-dsp/src/graph.rs:58	ExecutionPlan::order	dhvani_plan_order(plan)	a vec of ids
+shruti	shruti/crates/shruti-dsp/src/graph.rs:66	GraphProcessor::new	dhvani_graph_proc_new(channels, sample_rate, buffer_frames)	
+shruti	shruti/crates/shruti-dsp/src/graph.rs:67	GraphProcessor::swap_handle	dhvani_graph_proc_swap_handle(self)	one thread (ADR 003)
+shruti	shruti/crates/shruti-dsp/src/meter.rs:4	re-export LevelMeter, MeterBank, PeakMeter, SharedMeterBank, shared_meter_bank	dhvani_meter_level_new(channels, sample_rate) + dhvani_meter_bank_new(capacity) + dhvani_meter_peak_new() + dhvani_meter_shared_bank(capacity)	SharedMeterBank was Arc over atomics; here plain fields for one thread. A UI thread reading while the audio thread stores is not covered (meter.cyr header)
+shruti	shruti/crates/shruti-dsp/src/meter.rs:28	LevelMeter::new(ch: usize, rate: f32)	dhvani_meter_level_new(channels, sample_rate)	the rate is an INTEGER here; shruti passes f32. An f64 rate gives handle 0 (probe par1)
+shruti	shruti/crates/shruti-dsp/src/meter.rs:34	AudioBuffer::from_interleaved(v, ch, sr) -> Result	dhvani_buffer_from_interleaved(samples, channels, sample_rate)	0 on error. shruti copies in (to_vec) and copies back; the port can wrap its own f64 vec and process in place, since from_interleaved keeps the caller's vec
+shruti	shruti/crates/shruti-dsp/src/meter.rs:39	LevelMeter::process	dhvani_meter_level_process(self, buf)	
+shruti	shruti/crates/shruti-dsp/src/meter.rs:41	LevelMeter.peak (pub field)	dhvani_meter_level_peak(self)	field -> accessor, the live vec; dhvani_meter_level_rms runs from the last reset
+shruti	shruti/crates/shruti-dsp/src/meter.rs:42	LevelMeter.peak (pub field)	dhvani_meter_level_peak(self)	field -> accessor, the live vec; dhvani_meter_level_rms runs from the last reset
+shruti	shruti/crates/shruti-dsp/src/meter.rs:43	LevelMeter.rms (pub field)	dhvani_meter_level_rms(self)	field -> accessor, the live vec; dhvani_meter_level_rms runs from the last reset
+shruti	shruti/crates/shruti-dsp/src/meter.rs:44	LevelMeter.lufs (pub field)	dhvani_meter_level_lufs(self)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/meter.rs:50	LevelMeter::peak_db	dhvani_meter_level_peak_db(self, channel)	
+shruti	shruti/crates/shruti-dsp/src/meter.rs:55	LevelMeter::rms_db	dhvani_meter_level_rms_db(self, channel)	
+shruti	shruti/crates/shruti-dsp/src/meter.rs:60	LevelMeter::peak_hold_db	dhvani_meter_level_peak_hold_db(self, channel)	
+shruti	shruti/crates/shruti-dsp/src/meter.rs:65	LevelMeter::peak_hold	dhvani_meter_level_peak_hold(self)	
+shruti	shruti/crates/shruti-dsp/src/meter.rs:70	LevelMeter::reset	dhvani_meter_level_reset(self)	
+shruti	shruti/crates/shruti-dsp/src/midi.rs:3	re-export Voice, VoiceManager, VoiceState, VoiceStealMode	dhvani_voice_manager_new(max_voices, steal_mode)	no user outside shruti-dsp's tests
+shruti	shruti/crates/shruti-dsp/src/midi.rs:4	re-export ControlChange, FramePos, MidiClip, MidiEvent, NoteEvent	dhvani_midi_clip_new(name, timeline_pos, duration)	no user outside shruti-dsp's tests
+shruti	shruti/crates/shruti-dsp/src/midi.rs:12	midi: NoteEvent {	dhvani_note_event_new(position, duration, note, velocity, channel)	positional: position, duration, note, velocity, channel
+shruti	shruti/crates/shruti-dsp/src/midi.rs:19	midi: note.note	dhvani_note_event_note(e)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/midi.rs:20	midi: note.velocity	dhvani_note_event_velocity(e)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/midi.rs:25	midi: MidiClip::new	dhvani_midi_clip_new(name, timeline_pos, duration)	
+shruti	shruti/crates/shruti-dsp/src/midi.rs:26	midi: clip.add_note	dhvani_midi_clip_add_note(self, position, duration, note, velocity, channel)	
+shruti	shruti/crates/shruti-dsp/src/midi.rs:27	midi: clip.add_note	dhvani_midi_clip_add_note(self, position, duration, note, velocity, channel)	
+shruti	shruti/crates/shruti-dsp/src/midi.rs:28	midi: clip.event_count	dhvani_midi_clip_event_count(c)	also counts bend / pressure / program messages (2.9.0)
+shruti	shruti/crates/shruti-dsp/src/midi.rs:33	midi: VoiceManager::new	dhvani_voice_manager_new(max_voices, steal_mode)	
+shruti	shruti/crates/shruti-dsp/src/midi.rs:34	midi: vm.note_on	dhvani_voice_manager_note_on(self, note, velocity, channel)	Option -> -1
+shruti	shruti/crates/shruti-dsp/src/midi.rs:36	midi: vm.active_count	dhvani_voice_manager_active_count(self)	
+shruti	shruti/crates/shruti-dsp/src/midi.rs:41	midi: VoiceManager::new	dhvani_voice_manager_new(max_voices, steal_mode)	
+shruti	shruti/crates/shruti-dsp/src/midi.rs:42	midi: vm.note_on	dhvani_voice_manager_note_on(self, note, velocity, channel)	Option -> -1
+shruti	shruti/crates/shruti-dsp/src/midi.rs:43	midi: vm.note_off	dhvani_voice_manager_note_off(self, note, channel)	
+shruti	shruti/crates/shruti-dsp/src/midi.rs:45	midi: vm.voice(	dhvani_voice_manager_voice(self, index)	Option -> 0
+shruti	shruti/crates/shruti-dsp/src/midi.rs:46	midi: voice.state	dhvani_voice_state(v)	field -> accessor
+shruti	shruti/crates/shruti-dsp/src/midi.rs:51	midi: VoiceManager::new	dhvani_voice_manager_new(max_voices, steal_mode)	
+shruti	shruti/crates/shruti-dsp/src/midi.rs:52	midi: vm.note_on	dhvani_voice_manager_note_on(self, note, velocity, channel)	Option -> -1
+shruti	shruti/crates/shruti-dsp/src/midi.rs:53	midi: vm.voice(	dhvani_voice_manager_voice(self, index)	Option -> 0
+shruti	shruti/crates/shruti-dsp/src/midi.rs:54	midi: voice.frequency	dhvani_voice_frequency(v)	

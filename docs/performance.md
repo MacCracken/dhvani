@@ -44,7 +44,8 @@ comparison lives in [`benchmarks-rust-v-cyrius.md`](benchmarks-rust-v-cyrius.md)
 | `dhvani_analysis_spectrum_dft()` | O(n^2) | Testing, small windows |
 | `dhvani_fft_spectrum()` | O(n log n) | Production, all sizes |
 
-Always prefer `dhvani_fft_spectrum()` for production code.
+Always prefer `dhvani_fft_spectrum()` for production code. Both take the mean of the channels
+of a buffer with more than one (2.11.5), so a stereo mix can go in as it is.
 
 ## Memory optimization
 

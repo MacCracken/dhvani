@@ -1,0 +1,44 @@
+include "lib/abaco.cyr"
+include "dist/dhvani.cyr"
+include "probes/cu.cyr"
+alloc_init();
+s_("--- peak hold against the block's own peak: constant 0.5, 48 kHz, 512-frame blocks"); nl();
+fn cbuf(frames, v) { var b = dhvani_buffer_silence(1, frames, 48000); var i = 0; while (i < frames) { vec_set(dhvani_buffer_samples(b), i, v); i = i + 1; } return b; }
+fn holds(bl, n) {
+    var m = dhvani_meter_level_new(1, 48000); var b = cbuf(bl, 0.5); var i = 0;
+    s_("block "); fmt_int(bl); s_(":");
+    while (i < n) { dhvani_meter_level_process(m, b); s_(" "); fv(vec_get(dhvani_meter_level_peak(m), 0)); s_("/"); fv(vec_get(dhvani_meter_level_peak_hold(m), 0)); i = i + 1; }
+    s_("  (peak/hold)"); nl(); return 0;
+}
+holds(512, 6); holds(4800, 4);
+var m1 = dhvani_meter_level_new(1, 48000);
+dhvani_meter_level_process(m1, cbuf(4800, 1.0)); dhvani_meter_level_process(m1, cbuf(4800, 0.95));
+s_("block of 1.0 then of 0.95 (4800 frames): peak "); fv(dhvani_meter_level_peak_db(m1, 0)); s_(" dB, peak hold "); fv(dhvani_meter_level_peak_hold_db(m1, 0)); s_(" dB"); nl();
+s_("--- the normaliser on 5 s at -40 dBFS + 5 s at -10 dBFS (997 Hz stereo), target -14"); nl();
+fn two(bad) {
+    var b = sinebuf(2, 48000, 480000, 997.0, 0.01); var h = sinebuf(2, 48000, 240000, 997.0, dbl(f64_neg(10.0)));
+    var i = 0; while (i < 480000) { vec_set(dhvani_buffer_samples(b), 480000 + i, vec_get(dhvani_buffer_samples(h), i)); i = i + 1; }
+    if (bad == 1) { vec_set(dhvani_buffer_samples(b), 480000, DH_NAN); }
+    return b;
+}
+var t0 = two(0); var g0 = dhvani_ops_normalize_to_lufs(t0, f64_neg(14.0));
+s_("clean:   gain "); fv(g0); s_(" dB, peak after "); fv(dhvani_buffer_peak(t0)); nl();
+var t1 = two(1); var g1 = dhvani_ops_normalize_to_lufs(t1, f64_neg(14.0));
+s_("one NaN: gain "); fv(g1); s_(" dB, peak after "); fv(dhvani_buffer_peak(t1)); nl();
+s_("--- K-weighting gain of the port, 48 kHz (BS.1770 table filter: 997 +0.691, 1500 +2.036, 2000 +3.071, 10000 +4.042)"); nl();
+fn kg(f) {
+    var b = sinebuf(1, 48000, 48000, f, 0.5); var k = dhvani_loudness_apply_k_weighting(b); var i = 24000; var a = 0; var c = 0;
+    while (i < 48000) { var x = vec_get(k, i); var y = vec_get(dhvani_buffer_samples(b), i); a = f64_add(a, f64_mul(x, x)); c = f64_add(c, f64_mul(y, y)); i = i + 1; }
+    return f64_mul(10.0, dh_log10(f64_div(a, c)));
+}
+pf("997  ", kg(997.0)); pf("1500 ", kg(1500.0)); pf("2000 ", kg(2000.0)); pf("10000", kg(10000.0));
+s_("--- 5.0 surround weights, BS.1770: 3341 case 6, L R C Ls Rs at -28 -28 -24 -30 -30 dBFS (I -23.0)"); nl();
+var sr5 = dhvani_buffer_silence(5, 240000, 48000); var i5 = 0; var d5 = dh_vec_data(dhvani_buffer_samples(sr5));
+while (i5 < 240000) {
+    var x5 = f64_sin(f64_div(f64_mul(f64_mul(F64_TAU, 1000.0), f64_from(i5)), 48000.0));
+    var q = d5 + i5 * 40;
+    store64(q, f64_mul(x5, 0.0398107)); store64(q + 8, f64_mul(x5, 0.0398107)); store64(q + 16, f64_mul(x5, 0.0630957));
+    store64(q + 24, f64_mul(x5, 0.0316228)); store64(q + 32, f64_mul(x5, 0.0316228)); i5 = i5 + 1;
+}
+pf("I", dhvani_r128_integrated_lufs(dhvani_loudness_measure_r128(sr5)));
+syscall(SYS_EXIT, 0);

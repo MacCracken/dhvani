@@ -1,0 +1,53 @@
+include "lib/abaco.cyr"
+include "dist/dhvani.cyr"
+include "probes/cu.cyr"
+alloc_init();
+fn sh(m, name) {
+    s_(name); s_(" peak "); fv(vec_get(dhvani_meter_level_peak(m), 0));
+    s_(" rms "); fv(vec_get(dhvani_meter_level_rms(m), 0));
+    s_(" lufs "); fv(dhvani_meter_level_lufs(m));
+    s_(" hold "); fv(vec_get(dhvani_meter_level_peak_hold(m), 0)); nl();
+    return 0;
+}
+fn cm_run(v, name) {
+    s_("--- first sample "); s_(name); nl();
+    var m = dhvani_meter_level_new(1, 48000);
+    var b = sinebuf(1, 48000, 48000, 997.0, 0.1);
+    if (v != 0) { vec_set(dhvani_buffer_samples(b), 0, v); }
+    dhvani_meter_level_process(m, b);
+    sh(m, "after 1 s ");
+    var g = sinebuf(1, 48000, 48000, 997.0, 0.1);
+    var i = 0;
+    while (i < 60) { dhvani_meter_level_process(m, g); i = i + 1; }
+    sh(m, "after 61 s");
+    return 0;
+}
+cm_run(0, "0 (clean)");
+cm_run(DH_NAN, "NaN");
+cm_run(DH_POS_INF, "Inf");
+cm_run(E160, "1e160");
+cm_run(E300, "1e300");
+s_("--- allocation in process()"); nl();
+var m2 = dhvani_meter_level_new(1, 48000);
+var bb = sinebuf(1, 48000, 19200, 997.0, 0.1);
+var n = 0; var prev = alloc_used();
+while (n < 1600) {
+    dhvani_meter_level_process(m2, bb);
+    var now = alloc_used();
+    if (now != prev) { s_("block "); fmt_int(n + 1); s_(" allocated "); fmt_int(now - prev); nl(); prev = now; }
+    n = n + 1;
+}
+s_("--- constructors"); nl();
+pi("level_new(1, 1)", dhvani_meter_level_new(1, 1) != 0);
+pi("level_new(1, 3)", dhvani_meter_level_new(1, 3) != 0);
+pi("level_new(1, 768000)", dhvani_meter_level_new(1, 768000) != 0);
+pi("level_new(1, 768001)", dhvani_meter_level_new(1, 768001) != 0);
+pi("level_new(2^40, 48000)", dhvani_meter_level_new(1 << 40, 48000) != 0);
+pi("bank_new(-3) capacity", dhvani_meter_bank_capacity(dhvani_meter_bank_new(0 - 3)));
+var mz = dhvani_meter_level_new(2, 48000);
+dhvani_meter_level_process(mz, dhvani_buffer_silence(2, 0, 48000)); sh(mz, "zero frames");
+dhvani_meter_level_process(mz, dhvani_buffer_silence(0, 10, 48000)); sh(mz, "zero channels");
+var neg = dhvani_buffer_silence(2, 4, 48000); DhAudioBuffer_set_frames(neg, 0 - 4);
+dhvani_meter_level_process(mz, neg); sh(mz, "negative frames");
+DhAudioBuffer_set_frames(neg, 1 << 40); dhvani_meter_level_process(mz, neg); sh(mz, "frames 2^40");
+syscall(SYS_EXIT, 0);

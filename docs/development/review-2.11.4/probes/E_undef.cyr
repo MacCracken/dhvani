@@ -1,0 +1,68 @@
+fn never(x) {
+    if (x == 0) { return amplitude_to_db(x); }
+    if (x == 1) { return angular_frequency(x, x); }
+    if (x == 2) { return constant_power_pan(x, x, x); }
+    if (x == 3) { return db_gain_factor(x); }
+    if (x == 4) { return db_to_amplitude(x); }
+    if (x == 5) { return f64_round_half_away(x); }
+    if (x == 6) { return poly_blep(x, x); }
+    if (x == 7) { return time_constant(x, x); }
+    if (x == 8) { return impact_synthesize(x, x); }
+    if (x == 9) { return ghurni_engine_synthesize(x, x, x, x); }
+    if (x == 10) { return BFormatIr_sample_rate(x); }
+    if (x == 11) { return BFormatIr_w(x); }
+    if (x == 12) { return BFormatIr_y(x); }
+    if (x == 13) { return ImpulseResponse_sample_rate(x); }
+    if (x == 14) { return ImpulseResponse_samples(x); }
+    if (x == 15) { return acoustic_material_carpet(); }
+    if (x == 16) { return acoustic_material_concrete(); }
+    if (x == 17) { return acoustic_material_glass(); }
+    if (x == 18) { return acoustic_material_wood(); }
+    if (x == 19) { return acoustic_room_shoebox(x, x, x, x); }
+    if (x == 20) { return dhvani_ir_ir(x); }
+    if (x == 21) { return fdn_process_sample(x, x); }
+    if (x == 22) { return generate_dhvani_ir(x, x, x, x); }
+    if (x == 23) { return multiband_ir_to_broadband(x); }
+    if (x == 24) { return write_wav_mono(x, x); }
+    if (x == 25) { return hvec3_new(x, x, x); }
+    if (x == 26) { return n_engine_next_sample(x); }
+    if (x == 27) { return crvoice_vocalize(x, x, x, x); }
+    if (x == 28) { return crvoice_vocalize_with_intent(x, x, x, x, x); }
+    if (x == 29) { return shabda_convert(x, x, x); }
+    if (x == 30) { return shabda_is_err(x); }
+    if (x == 31) { return shabda_speak(x, x, x, x, x); }
+    if (x == 32) { return svara_glottal_next_sample(x); }
+    if (x == 33) { return svara_is_err(x); }
+    if (x == 34) { return svara_phoneme_synthesize(x, x, x, x); }
+    if (x == 35) { return svara_sequence_render(x, x, x); }
+    if (x == 36) { return svara_tract_process_sample(x, x); }
+    if (x == 37) { return vani_alsa_for(x, x); }
+    if (x == 38) { return vani_close(x); }
+    if (x == 39) { return vani_configure(x, x); }
+    if (x == 40) { return vani_format_alsa(x); }
+    if (x == 41) { return vani_format_bit_depth(x); }
+    if (x == 42) { return vani_format_channels(x); }
+    if (x == 43) { return vani_format_get(x); }
+    if (x == 44) { return vani_format_new(x, x, x, x); }
+    if (x == 45) { return vani_open_capture(x, x); }
+    if (x == 46) { return vani_open_playback(x, x); }
+    if (x == 47) { return vani_play(x, x, x); }
+    if (x == 48) { return vani_play_from_ring(x, x); }
+    if (x == 49) { return vani_prepare(x); }
+    if (x == 50) { return vani_record(x, x, x); }
+    if (x == 51) { return vani_record_to_ring(x, x, x); }
+    if (x == 52) { return vani_ring_free(x); }
+    if (x == 53) { return vani_ring_new(x); }
+    if (x == 54) { return vani_ring_read(x, x, x); }
+    if (x == 55) { return vani_ring_used(x); }
+    if (x == 56) { return vani_ring_write(x, x, x); }
+    if (x == 57) { return vani_start(x); }
+    if (x == 58) { return yukti_audio_card(x); }
+    if (x == 59) { return yukti_audio_device(x); }
+    if (x == 60) { return yukti_audio_devices(); }
+    if (x == 61) { return yukti_audio_direction(x); }
+    if (x == 62) { return yukti_audio_name(x); }
+    return 0;
+}
+var q = never(100000);
+syscall(60, 0);

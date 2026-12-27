@@ -205,7 +205,8 @@ if (dhvani_is_finite(einteg) == 0) { esil_ok = 1; }
 assert_eq(esil_ok, 1, "silence LUFS < -60 or -inf");
 
 # ---- ebu_r128_sine_in_expected_range ----
-# 997Hz 0dBFS stereo sine, 5s @48000; -6 < LUFS < -1.
+# 997Hz 0dBFS stereo sine, 5s @48000. rust-old's bounds were -6 < LUFS < -1, around its own
+# answer of -3.96 - 3.01. BS.1770 has one such channel at -3.01, so the two sum to 0.0 (2.11.5).
 test_group("ebu_r128_sine_in_expected_range");
 var xsr = 48000;
 var xframes = xsr * 5;
@@ -221,8 +222,7 @@ while (xi < xn) {
 var xbuf = dhvani_buffer_from_interleaved(xsamps, 2, xsr);
 var xr128 = dhvani_loudness_measure_r128(xbuf);
 var xinteg = dhvani_r128_integrated_lufs(xr128);
-assert(f64_gt(xinteg, f64_neg(6.0)), "997Hz sine LUFS > -6");
-assert(f64_lt(xinteg, f64_neg(1.0)), "997Hz sine LUFS < -1");
+assert(f64_lt(f64_abs(xinteg), 0.1), "997Hz 0 dBFS stereo sine: 0.0 LUFS");
 
 # ---- ebu_r128_k_weighting_attenuates_lows ----
 # 50Hz vs 1000Hz mono sine (amp 0.5), 3s @48000; low LUFS < mid LUFS.

@@ -1,0 +1,60 @@
+include "lib/abaco.cyr"
+include "dist/dhvani.cyr"
+alloc_init();
+fn s(t) { print(t, strlen(t)); return 0; }
+fn pf(t, x) { s(t); fmt_float(x, 4); return 0; }
+fn pi(t, x) { s(t); fmt_int(x); s("\n"); return 0; }
+fn src_node(state, ins, out) { return 0; }
+fn plan_of(n) {
+    var g = dhvani_graph_new(); var i = 1;
+    while (i <= n) { dhvani_graph_add_node(g, i, dhvani_graph_node_new(&src_node, 0, 1, 1, 0, 0, 1, 0, "n")); if (i > 1) { dhvani_graph_connect(g, i - 1, i); } i = i + 1; }
+    return dhvani_graph_compile(g);
+}
+# BS.1770-4 K-weighting stage as biquad coefficients at any rate (De Man's bilinear form)
+fn kstage(v, ch, b0, b1, b2, a1, a2) {
+    var n = vec_len(v) / ch; var c = 0;
+    while (c < ch) {
+        var z1 = 0; var z2 = 0; var i = 0;
+        while (i < n) {
+            var x = vec_get(v, i * ch + c); var y = f64_add(f64_mul(b0, x), z1);
+            z1 = f64_add(f64_sub(f64_mul(b1, x), f64_mul(a1, y)), z2); z2 = f64_sub(f64_mul(b2, x), f64_mul(a2, y));
+            vec_set(v, i * ch + c, y); i = i + 1;
+        }
+        c = c + 1;
+    }
+    return 0;
+}
+# loudness of a steady signal with the three repairs: published coefficients, channel SUM, one offset
+fn fixed(b) {
+    var ch = dhvani_buffer_channels(b); var v = dhvani_buffer_samples(dhvani_buffer_clone(b));
+    var K = f64_tan(f64_div(f64_mul(F64_PI, 1681.974450955533), 48000.0)); var Q = 0.7071752369554196;
+    var Vh = f64_pow(10.0, f64_div(3.999843853973347, 20.0)); var Vb = f64_pow(Vh, 0.4996667741545416);
+    var a0 = f64_add(f64_add(1.0, f64_div(K, Q)), f64_mul(K, K));
+    var KK = f64_mul(K, K); var KQ = f64_div(K, Q);
+    kstage(v, ch, f64_div(f64_add(f64_add(Vh, f64_mul(Vb, KQ)), KK), a0), f64_div(f64_mul(2.0, f64_sub(KK, Vh)), a0),
+        f64_div(f64_add(f64_sub(Vh, f64_mul(Vb, KQ)), KK), a0), f64_div(f64_mul(2.0, f64_sub(KK, 1.0)), a0), f64_div(f64_add(f64_sub(1.0, KQ), KK), a0));
+    K = f64_tan(f64_div(f64_mul(F64_PI, 38.13547087602444), 48000.0)); Q = 0.5003270373238773; KK = f64_mul(K, K); KQ = f64_div(K, Q);
+    a0 = f64_add(f64_add(1.0, KQ), KK);
+    kstage(v, ch, 1.0, f64_neg(2.0), 1.0, f64_div(f64_mul(2.0, f64_sub(KK, 1.0)), a0), f64_div(f64_add(f64_sub(1.0, KQ), KK), a0));
+    var fr = vec_len(v) / ch; var sum = 0; var i = 48000 * ch;       # skip the filter's first second
+    while (i < fr * ch) { sum = f64_add(sum, f64_mul(vec_get(v, i), vec_get(v, i))); i = i + 1; }
+    return f64_add(f64_neg(0.691), f64_mul(10.0, f64_div(f64_ln(f64_div(sum, f64_from(fr - 48000))), F64_LN10)));
+}
+fn tone(ch, freq, db) {
+    var b = dhvani_buffer_silence(ch, 240000, 48000); var v = dhvani_buffer_samples(b); var a = f64_pow(10.0, f64_div(db, 20.0)); var i = 0;
+    while (i < 240000) { var x = f64_mul(a, f64_sin(f64_div(f64_mul(f64_mul(F64_TAU, freq), f64_from(i)), 48000.0))); var c = 0; while (c < ch) { vec_set(v, i * ch + c, x); c = c + 1; } i = i + 1; }
+    return b;
+}
+fn main() {
+    var p = dhvani_graph_proc_new(2, 48000, 64); var h = dhvani_graph_proc_swap_handle(p);
+    var big = plan_of(33); var small = plan_of(2);
+    dhvani_swap_handle_swap(h, big); dhvani_graph_proc_process(p); dhvani_graph_proc_process(p);
+    var u = alloc_used(); dhvani_swap_handle_swap(h, small); dhvani_graph_proc_process(p); pi("first swap 33 -> 2 nodes, bytes: ", alloc_used() - u);
+    u = alloc_used(); dhvani_swap_handle_swap(h, big); dhvani_graph_proc_process(p); dhvani_swap_handle_swap(h, small); dhvani_graph_proc_process(p); pi("the same two swaps again, bytes: ", alloc_used() - u);
+    var b = tone(2, 1000.0, f64_neg(23.0)); pf("stereo 1 kHz -23 dBFS (want -23.0): now ", dhvani_r128_integrated_lufs(dhvani_loudness_measure_r128(b))); pf("  repaired ", fixed(b)); s("\n");
+    b = tone(1, 997.0, 0); pf("mono 997 Hz 0 dBFS (want -3.01):     now ", dhvani_r128_integrated_lufs(dhvani_loudness_measure_r128(b))); pf("  repaired ", fixed(b)); s("\n");
+    b = tone(2, 1000.0, f64_neg(30.0)); dhvani_ops_normalize_to_lufs(b, f64_neg(14.0)); pf("normalize_to_lufs(-14) comes out at (BS.1770) ", fixed(b)); s("\n");
+    return 0;
+}
+main();
+syscall(SYS_EXIT, 0);

@@ -1,0 +1,179 @@
+include "probes/E_common.cyr"
+alloc_init();
+var SR = 48000;
+var seed = 5;
+fn rnd(n) { seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF; return (seed >> 8) % n; }
+fn src_p(st, ins, out) {
+    var o = dhvani_buffer_samples(out); var n = vec_len(o); var v = load64(st); var p = load64(st + 8); var i = 0;
+    while (i < n) { if (p + i < vec_len(v)) { vec_set(o, i, vec_get(v, p + i)); } i = i + 1; }
+    store64(st + 8, p + n);
+    return 0;
+}
+fn src(v) { var s = alloc(16); store64(s, v); store64(s + 8, 0); return dhvani_graph_node_new(&src_p, s, 0, 1, 0, 0, 0, 0, "src"); }
+fn tone(n, upto) { var v = dh_vec_zeros(n); var i = 0; while (i < upto) { vec_set(v, i, f64_mul(0.8, f64_sin(f64_mul(0.13, f64_from(i))))); i = i + 1; } return v; }
+var PLAN = 0;
+fn chain(node, v, ch, bf) {
+    var g = dhvani_graph_new();
+    dhvani_graph_add_node(g, 1, src(v)); dhvani_graph_add_node(g, 2, node); dhvani_graph_connect(g, 1, 2);
+    PLAN = dhvani_graph_compile(g);
+    var p = dhvani_graph_proc_new(ch, SR, bf);
+    dhvani_swap_handle_swap(dhvani_graph_proc_swap_handle(p), PLAN);
+    return p;
+}
+fn first_bytes(name, node) {
+    var p = chain(node, tone(512, 512), 2, 128);
+    var a = alloc_used(); dhvani_graph_proc_process(p); var b = alloc_used(); dhvani_graph_proc_process(p);
+    ps("  "); ps(name); ps(": first cycle "); fmt_int(b - a); ps(" bytes, second "); fmt_int(alloc_used() - b); ps("\n");
+    return 0;
+}
+fn mbx() { var x = vec_new(); vec_push(x, 300.0); vec_push(x, 3000.0); return x; }
+fn nonzero(b) { var v = dhvani_buffer_samples(b); var i = 0; var n = 0; while (i < vec_len(v)) { if (f64_gt(f64_abs(vec_get(v, i)), 0) == 1) { n = n + 1; } i = i + 1; } return n; }
+
+ps("first cycles (the graph's own buffers are in the first)\n");
+first_bytes("saturator", dhvani_saturator_graph_node(dhvani_saturator_new(1.0)));
+first_bytes("compressor", dhvani_comp_graph_node(dhvani_comp_new(dhvani_compparams_default(), SR)));
+first_bytes("limiter", dhvani_lim_graph_node(dhvani_lim_new(dhvani_limparams_default(), SR)));
+first_bytes("convolution", dhvani_conv_graph_node(dhvani_conv_new(tone(3000, 3000), 0.5, SR), 2));
+first_bytes("denoiser", dhvani_denoiser_graph_node(dhvani_denoiser_new(2, SR, 1024)));
+first_bytes("oversampler", dhvani_oversampler_graph_node(dhvani_oversampler_new(4, 2, 32, DH_RESAMPLE_GOOD), 0, 0));
+first_bytes("pitch", dhvani_stretcher_graph_node(dhvani_stretcher_new(2, SR, 1024, 32)));
+first_bytes("multiband", dhvani_mbcomp_graph_node(dhvani_mbcomp_new_linear_phase(mbx(), SR, 2, 511)));
+# a reverb whose IR comes after the node
+var cv = dhvani_conv_new(vec_new(), 0.5, SR);
+var cvn = dhvani_conv_graph_node(cv, 2);
+pi("  convolution, empty IR: latency", dhvani_graph_node_latency(cvn));
+dhvani_conv_set_ir(cv, tone(3000, 3000));
+pi("  the IR loaded: latency", dhvani_graph_node_latency(cvn));
+first_bytes("convolution, IR loaded after the node", cvn);
+dhvani_conv_set_ir(cv, tone(9000, 9000));
+first_bytes("convolution, a longer IR", cvn);
+
+ps("bypass flag values\n");
+var bn = dhvani_saturator_graph_node(dhvani_saturator_new(1.0));
+pi("  set_bypass(2) returns", dhvani_graph_node_set_bypass(bn, 2));
+pi("  is_bypassed", dhvani_graph_node_is_bypassed(bn));
+var bp = chain(bn, tone(512, 512), 1, 64);
+var bo = dhvani_graph_proc_process(bp);
+pi("  the node ran (output differs from input)", vec_get(dhvani_buffer_samples(bo), 5) != vec_get(tone(512, 512), 5));
+pi("  plan_is_bypassed", dhvani_plan_is_bypassed(PLAN, 2));
+
+ps("pitch node: stretch 1 -> 1.25 -> 1\n");
+fn stretch_back(useb) {
+    var st = dhvani_stretcher_new(1, SR, 1024, 64);
+    dhvani_stretcher_set_pitch(st, 0.75);
+    # a tone to block 60, silence after
+    var p = chain(dhvani_stretcher_graph_node(st), tone(200 * 64, 60 * 64), 1, 64);
+    var c = 0; var nz = 0; var pk = 0; var lastc = 0;
+    while (c < 200) {
+        if (c == 40) { if (useb == 1) { dhvani_plan_set_bypass(PLAN, 2, 1); } else { dhvani_stretcher_set_stretch(st, 1.25); } }
+        if (c == 120) { if (useb == 1) { dhvani_plan_set_bypass(PLAN, 2, 0); } else { dhvani_stretcher_set_stretch(st, 1.0); } }
+        var o = dhvani_graph_proc_process(p);
+        if (c >= 60 && c < 120) { if (nonzero(o) != 0) { ps("  not a pass-through\n"); } }
+        if (c >= 120) {
+            var z = nonzero(o);
+            if (z > 0) { nz = nz + z; lastc = c; }
+            pk = f64_max(pk, dhvani_buffer_peak(o));
+        }
+        c = c + 1;
+    }
+    pi("  input silent for 60 blocks before the return: non-zero frames after it", nz);
+    pf("  their peak", pk);
+    pi("  the last at block (the return is 120)", lastc);
+    pi("  the node's latency now", dhvani_graph_node_latency(dh_plan_node(PLAN, 2)));
+    return 0;
+}
+stretch_back(0);
+ps(" the same with the graph's bypass instead\n");
+stretch_back(1);
+
+ps("finish(), then the graph's bypass on and off\n");
+var fs = dhvani_stretcher_new(1, SR, 1024, 64);
+dhvani_stretcher_set_pitch(fs, 0.75);
+var fp = chain(dhvani_stretcher_graph_node(fs), tone(400 * 64, 400 * 64), 1, 64);
+var c = 0;
+while (c < 30) { dhvani_graph_proc_process(fp); c = c + 1; }
+dhvani_stretcher_finish(fs);
+c = 0;
+while (c < 40) { dhvani_graph_proc_process(fp); c = c + 1; }
+pi("  drained: finished", dhvani_graph_proc_is_finished(fp));
+dhvani_plan_set_bypass(PLAN, 2, 1);
+dhvani_plan_set_bypass(PLAN, 2, 0);
+pi("  after bypass 1 -> 0: finished", dhvani_graph_proc_is_finished(fp));
+
+ps("yukti's names\n");
+var t1 = "card: 0\nid: ALC257 Analog\nname: \n";
+var nm = _audio_pcm_name_from_text(t1, strlen(t1));
+ps("  a blank name: line, id: ALC257 -> "); if (nm != 0) { print(str_data(nm), str_len(nm)); } else { ps("0"); } ps("\n");
+var t2 = "card: 0\nid: ALC257 Analog\n";
+nm = _audio_pcm_name_from_text(t2, strlen(t2));
+ps("  no name: line, id: ALC257 -> "); if (nm != 0) { print(str_data(nm), str_len(nm)); } else { ps("0"); } ps("\n");
+pi("  parser: pcmC200D150p", _audio_parse_pcm_name("pcmC200D150p"));
+
+ps("meanings\n");
+pf("  f64_round_half_away(2.5)", f64_round_half_away(2.5));
+pf("  time_constant(10 ms, 48000)", time_constant(10.0, 48000.0));
+pf("  amplitude_to_db(0.5)", amplitude_to_db(0.5));
+pf("  db_to_amplitude(-6)", db_to_amplitude(f64_neg(6.0)));
+pf("  db_gain_factor(12)", db_gain_factor(12.0));
+pf("  angular_frequency(1000, 48000)", angular_frequency(1000.0, 48000.0));
+pi("  yukti directions = vani's", (YUKTI_AUDIO_PLAYBACK == VANI_PLAYBACK) * 10 + (YUKTI_AUDIO_CAPTURE == VANI_CAPTURE));
+
+ps("bridges against the sibling called directly (1 = same bits)\n");
+fn samev(b, v) {
+    if (b <= 0) { return 0 - 1; }
+    var x = dhvani_buffer_samples(b);
+    if (vec_len(x) != vec_len(v)) { return 0 - 2; }
+    var i = 0; var any = 0;
+    while (i < vec_len(v)) { if (vec_get(x, i) != vec_get(v, i)) { return 0; } if (vec_get(v, i) != 0) { any = 1; } i = i + 1; }
+    if (any == 0) { return 0 - 3; }
+    return 1;
+}
+var vm = svara_voice_new_male();
+pi("  phoneme", samev(dhvani_vsynth_render_phoneme(SVARA_PH_VOWEL_A, vm, 44100, 0.1), svara_phoneme_synthesize(SVARA_PH_VOWEL_A, vm, 44100.0, 0.1)));
+var sq = svara_sequence_new();
+svara_sequence_push(sq, svara_phoneme_event_new(SVARA_PH_VOWEL_A, 0.1, SVARA_STRESS_PRIMARY));
+svara_sequence_push(sq, svara_phoneme_event_new(SVARA_PH_NASAL_N, 0.1, SVARA_STRESS_UNSTRESSED));
+pi("  sequence", samev(dhvani_vsynth_render_sequence(sq, vm, 44100), svara_sequence_render(sq, vm, 44100.0)));
+var g1 = svara_voice_create_glottal_source(vm, 44100.0); var t11 = svara_tract_new(44100.0);
+var g22 = svara_voice_create_glottal_source(vm, 44100.0); var t22 = svara_tract_new(44100.0);
+var vt = dh_vec_zeros(500); var i = 0; while (i < 500) { vec_set(vt, i, svara_tract_process_sample(t22, svara_glottal_next_sample(g22))); i = i + 1; }
+pi("  vocal tract", samev(dhvani_vsynth_render_vocal_tract(g1, t11, 500, 44100), vt));
+var w1 = crvoice_new(PRANI_SP_WOLF);
+pi("  creature", samev(dhvani_creature_render_vocalization(w1, PRANI_VOC_HOWL, 44100, 0.2), crvoice_vocalize(w1, PRANI_VOC_HOWL, 44100.0, 0.2)));
+pi("  creature, intent", samev(dhvani_creature_render_vocalization_with_intent(w1, PRANI_VOC_HOWL, PRANI_INTENT_THREAT, 44100, 0.2), crvoice_vocalize_with_intent(w1, PRANI_VOC_HOWL, PRANI_INTENT_THREAT, 44100.0, 0.2)));
+pi("  rain", samev(dhvani_env_render_environment(&rain_synthesize, rain_new(RAIN_INTENSITY_HEAVY, 44100.0), 44100, 0.1), rain_synthesize(rain_new(RAIN_INTENSITY_HEAVY, 44100.0), 0.1)));
+pi("  impact", samev(dhvani_env_render_impact(impact_new(MATERIAL_WOOD, 44100.0), IMPACT_STRIKE, 44100), impact_synthesize(impact_new(MATERIAL_WOOD, 44100.0), IMPACT_STRIKE)));
+pi("  engine", samev(dhvani_mech_render_engine(ghurni_engine_new(GH_ENGINE_GASOLINE, 4, 44100.0), 3000.0, 0.5, 44100, 0.1), ghurni_engine_synthesize(ghurni_engine_new(GH_ENGINE_GASOLINE, 4, 44100.0), 3000.0, 0.5, 0.1)));
+var o1 = osc_new(0, 440.0, 44100.0); var o2 = osc_new(0, 440.0, 44100.0);
+var ov = dh_vec_zeros(300); i = 0; while (i < 300) { vec_set(ov, i, osc_next_sample(o2)); i = i + 1; }
+pi("  naad oscillator", samev(dhvani_synth_render_to_buffer(&osc_next_sample, o1, 1, 300, 44100), ov));
+var eng = shabda_g2p_new(0); var sl[8];
+var se = shabda_speak(eng, "hello world", vm, 22050.0, &sl);
+pi("  speak", samev(dhvani_g2p_speak(eng, "hello world", vm, 22050), load64(&sl)));
+
+ps("record\n");
+var rm = dhvani_record_new(0 - 4);
+var all = vec_new(); var k = 0; var most = 0; var chunks = 0;
+while (k < 400) {
+    var n = rnd(1200); var v = dh_vec_zeros(n); i = 0;
+    while (i < n) { vec_set(v, i, k * 100000 + i); vec_push(all, k * 100000 + i); i = i + 1; }
+    var a0 = alloc_used(); dhvani_record_push_samples(rm, v); var a1 = alloc_used() - a0;
+    if (a1 > most) { most = a1; } if (a1 > 0) { chunks = chunks + 1; }
+    k = k + 1;
+}
+var fl = dhvani_record_finish(rm);
+var okr = vec_len(fl) == vec_len(all); i = 0;
+while (i < vec_len(all)) { if (vec_get(fl, i) != vec_get(all, i)) { okr = 0; } i = i + 1; }
+pi("  samples", vec_len(all)); pi("  flattened equal", okr); pi("  most bytes in one push", most); pi("  pushes that allocated", chunks);
+DH_MAX_ACCUMULATOR_SAMPLES = 1000;
+var r2 = dhvani_record_new(1);
+dhvani_record_push_samples(r2, dh_vec_zeros(900)); dhvani_record_push_samples(r2, dh_vec_zeros(200)); dhvani_record_push_samples(r2, dh_vec_zeros(100));
+pi("  cap 1000: 900 + 200 (dropped) + 100 ->", dhvani_record_len(r2));
+var lr = dhvani_record_loop_new(1, DH_RECORDING_MODE_OVERDUB);
+dhvani_record_loop_push_samples(lr, dh_vec_zeros(900)); dhvani_record_loop_push_marker(lr); dhvani_record_loop_push_samples(lr, dh_vec_zeros(900));
+pi("  loop takes", dhvani_record_loop_take_count(lr)); pi("  take 1", dhvani_record_loop_take_len(lr, 1)); pi("  take 9", dhvani_record_loop_take_len(lr, 9)); pi("  take -1", dhvani_record_loop_take_len(lr, 0 - 1));
+ps("capture config\n");
+pi("  default", dhvani_capture_config_validate(dhvani_capture_config_default()));
+pi("  rate 768001", dhvani_capture_config_validate(dhvani_capture_config_new(768001, 2, 64, 0)));
+pi("  device -2", dhvani_capture_output_config_validate(dhvani_capture_output_config_new(48000, 2, 64, 0 - 2)));
+syscall(SYS_EXIT, 0);

@@ -38,9 +38,9 @@ Consumer code changes shape, not just names:
 
 ```cyr
 # Cyrius port
-var ch = dhvani_buffer_channels(buf)
-var sr = dhvani_buffer_sample_rate(buf)
-var spec = dhvani_fft_spectrum(buf, 4096)   # sentinel return on error, no Result
+var ch = dhvani_buffer_channels(buf);
+var sr = dhvani_buffer_sample_rate(buf);
+var spec = dhvani_fft_spectrum(buf, 4096);   # sentinel return on error, no Result
 ```
 
 ### Device I/O: PipeWire → vani (ALSA)

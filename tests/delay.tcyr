@@ -657,5 +657,78 @@ assert_eq(sw83_one_one(sw83_md(), s83_fp, s83_fb, &sw83_md_state, s83_h), 1,
 assert_eq(sw83_bytes(sw83_md(), s83_fp, s83_fb, sw83_tone(256, 2, 440.0, 0.5)), 0,
   "mod delay: 20 bypass round trips: 0 bytes");
 
+# ---- under_one_sample_2_11_5 ----
+# A delay of 0 samples is the input itself. rust-old, and dhvani through 2.11.4, read the slot
+# about to be overwritten, which holds the oldest sample: a delay of the whole ring.
+test_group("under_one_sample_2_11_5");
+# where an impulse at frame 10 comes out of a fixed delay of `ms` (ring 100 ms, 48 kHz, all wet)
+fn u1_out_at(ms) {
+    var d = dhvani_delay_new(ms, 100.0, 0, 1.0, 48000, 1);
+    var b = dhvani_buffer_silence(1, 6000, 48000);
+    vec_set(dhvani_buffer_samples(b), 10, 1.0);
+    dhvani_delay_process(d, b);
+    var at = 0 - 1;
+    var i = 0;
+    while (i < 6000) { if (vec_get(dhvani_buffer_samples(b), i) == 1.0) { at = i; } i = i + 1; }
+    return at;
+}
+assert_eq(u1_out_at(0), 10, "0 ms: where it went in (2.11.4: 4810)");
+assert_eq(u1_out_at(0.0104), 10, "half a sample: 0 samples, as latency_frames says");
+assert_eq(u1_out_at(f64_neg(3.0)), 10, "a negative time is 0 samples");
+assert_eq(u1_out_at(DH_NAN), 10, "so is a NaN");
+assert_eq(u1_out_at(0.0209), 11, "one sample: one sample later");
+assert_eq(u1_out_at(100.0), 4810, "the whole ring: still 4800 later");
+var u1_d = dhvani_delay_new(0, 100.0, 0.5, 0.25, 48000, 1);
+var u1_bad = 0;
+var u1_i = 0;
+while (u1_i < 5000) {
+    var u1_x = f64_div(f64_from(u1_i % 7), 8.0);
+    if (dhvani_delay_process_sample(u1_d, u1_x, 0) != u1_x) { u1_bad = u1_bad + 1; }
+    DhDelayLine_set_write_pos(u1_d, (DhDelayLine_write_pos(u1_d) + 1) % 4800);
+    u1_i = u1_i + 1;
+}
+assert_eq(u1_bad, 0, "process_sample at 0 samples: the input, whatever the feedback");
+# read_interpolated has no current input to read: under a sample it is the newest one stored
+var u1_r = dhvani_delay_new(5.0, 5.0, 0, 1.0, 1000, 1);
+u1_i = 1;
+while (u1_i <= 7) {
+    dhvani_delay_process_sample(u1_r, f64_from(u1_i), 0);
+    DhDelayLine_set_write_pos(u1_r, (DhDelayLine_write_pos(u1_r) + 1) % 5);
+    u1_i = u1_i + 1;
+}
+assert_eq(dhvani_delay_read_interpolated(u1_r, 0, 0), 7.0, "read at 0: the newest sample (2.11.4: the oldest, 3)");
+assert_eq(dhvani_delay_read_interpolated(u1_r, 0, 0.5), 7.0, "at 0.5: the same");
+assert_eq(dhvani_delay_read_interpolated(u1_r, 0, 1.0), 7.0, "at 1: the same");
+assert_eq(dhvani_delay_read_interpolated(u1_r, 0, 1.5), 6.5, "at 1.5: between it and the one before");
+assert_eq(dhvani_delay_read_interpolated(u1_r, 0, 4.0), 4.0, "at the deepest");
+# the flanger of rust-old's own example sweeps 0 .. 2 ms: on a ramp the output is the input
+# less the delay, so the delay it reads can be seen
+fn u1_sweep(base, depth, ch) {
+    var m = dhvani_moddelay_new(dhvani_moddelayparams_new(base, depth, 1.0, 0, 1.0), 48000, ch);
+    var b = dhvani_buffer_silence(ch, 96000, 48000);
+    var v = dhvani_buffer_samples(b);
+    var i = 0;
+    while (i < 96000 * ch) { vec_set(v, i, f64_from(i / ch)); i = i + 1; }
+    dhvani_moddelay_process(m, b);
+    var worst = 0;
+    i = 1000;
+    while (i < 96000) {
+        # the LFO's own delay at this frame, held at 0 or more
+        var ph = f64_mul(f64_mul(2.0, F64_PI), dh_fmod1(f64_div(f64_from(i), 48000.0)));
+        var want = f64_max(f64_mul(f64_add(base, f64_mul(depth, f64_sin(ph))), 48.0), 0);
+        var c = 0;
+        while (c < ch) {
+            worst = f64_max(worst, f64_abs(f64_sub(f64_sub(f64_from(i), vec_get(v, i * ch + c)), want)));
+            c = c + 1;
+        }
+        i = i + 1;
+    }
+    return worst;
+}
+assert(f64_lt(u1_sweep(1.0, 1.0, 1), 0.000001) == 1,
+  "flanger, 1 ms +- 1 ms: the LFO's delay at every frame (2.11.4: off by up to 144 samples)");
+assert(f64_lt(u1_sweep(1.0, 3.0, 2), 0.000001) == 1, "1 ms +- 3 ms, held at 0, on both channels");
+assert(f64_lt(u1_sweep(7.0, 3.0, 1), 0.000001) == 1, "a chorus that never gets there");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

@@ -365,18 +365,22 @@ fn dh_fft_real_inv(re, im, n) {
 }
 
 # spectrum_fft(buf, window_size) -- Hann-windowed radix-2 FFT magnitude
-# spectrum; window_size rounded DOWN to a power of two (>=2). 0 on error:
-# empty buffer, zero channels, or window_size > DH_MAX_FFT.
+# spectrum of the first window_size frames; window_size rounded DOWN to a power of two
+# (>=2). More than one channel is averaged to one first (2.11.5, dh_analysis_mono), so
+# chroma and key detection hear every channel too. 0 on error: empty buffer, zero
+# channels, window_size > DH_MAX_FFT, or a refused allocation.
 #must_use
 fn dhvani_fft_spectrum(buf, window_size) {
-    var samples = DhAudioBuffer_samples(buf);
-    var slen = vec_len(samples);
-    if (slen == 0) { return 0; }
+    if (vec_len(DhAudioBuffer_samples(buf)) == 0) { return 0; }
     if (DhAudioBuffer_channels(buf) == 0) { return 0; }
     if (window_size > DH_MAX_FFT) { return 0; }
     var ws = window_size;
     if (dh_is_pow2(ws) == 0) { ws = dh_next_pow2(ws) >> 1; }
     if (ws < 2) { ws = 2; }
+    var samples = dh_analysis_mono(buf, ws);
+    if (samples == 0) { return 0; }
+    var slen = vec_len(samples);
+    if (slen == 0) { return 0; }
     var n = ws;
     if (slen < ws) { n = slen; }
     var num_bins = ws / 2;

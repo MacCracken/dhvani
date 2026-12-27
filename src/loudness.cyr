@@ -1,8 +1,15 @@
 # loudness.cyr -- EBU R128 loudness: K-weighting + gated LUFS.
 # Ports rust-old/src/analysis/loudness.rs. L2: deps error + simd + buffer +
-# biquad + abaco. K-weighting = HighShelf(1681Hz,+4dB,Q0.707) cascaded with
+# biquad + abaco. K-weighting = HighShelf(1500Hz,+4dB,Q0.707) cascaded with
 # HighPass(38Hz,Q0.5), built via dhvani_biquad_new. measure_r128 -> a
-# R128Loudness handle, or 0 (null) on error (empty buffer / zero channels).
+# R128Loudness handle, or 0 (null) on error (empty buffer / zero channels / a refused
+# allocation).
+#
+# 2.11.5 (ADR 005): rust-old read 3.95 LU low in stereo and 0.95 in mono, by three errors.
+# The shelf sat at 1681 Hz, which is the pole frequency of BS.1770's own shelf form; the
+# cookbook form biquad.cyr designs takes the half-gain frequency, 1500 Hz for the same
+# curve (within 0.043 dB of BS.1770's filters, 25 Hz to 20 kHz at 48 kHz). The channels'
+# powers were averaged where BS.1770 sums them. And the -0.691 offset was applied twice.
 #
 # FLOAT NOTES: negative float constants (-70, -10, -0.691) go through f64_neg.
 # The Rust f32::NEG_INFINITY sentinel maps to DH_NEG_INF (error.cyr).
@@ -43,19 +50,52 @@ fn dhvani_r128_new(integrated_lufs, range_lu, short_term_lufs, momentary_lufs) {
     return self;
 }
 
-# Apply K-weighting filter -- returns a new `vec` of filtered samples.
-# Stage 1: HighShelf at 1681 Hz, +4 dB, Q=0.707. Stage 2: HighPass at 38 Hz,
+# Exponent field of 2^480. A sample at or past it, NaN and the infinities included, has no
+# loudness to measure: its square, summed over a block, would pass the f64 range.
+var DH_LOUDNESS_BAD_EXP = 0x5DF;
+
+# Read every sample of `v` that is not finite, or is 2^480 (3.1e144) or more, as 0. The
+# filters below run the whole file as one block, so one NaN would hold their state, and
+# every sample after it, at NaN (2.11.5, ADR 005).
+fn dh_loudness_scrub(v) {
+    var p = dh_vec_data(v);
+    var end = p + vec_len(v) * 8;
+    while (p < end) {
+        if (((load64(p) >> 52) & 0x7FF) >= DH_LOUDNESS_BAD_EXP) { store64(p, 0); }
+        p = p + 8;
+    }
+    return 0;
+}
+
+# The weight BS.1770 gives channel c of ch in the loudness sum: 1.41 for the surrounds and 0
+# for the LFE of 5.0 (L R C Ls Rs) and 5.1 (L R C LFE Ls Rs, the order downmix_5_1_to_stereo
+# takes). Any other count has no layout to go by, and weighs every channel 1.
+#must_use
+fn dh_loudness_weight(c, ch) {
+    if (ch == 6) {
+        if (c == 3) { return 0; }
+        if (c > 3) { return 1.41; }
+    }
+    if (ch == 5) { if (c > 2) { return 1.41; } }
+    return 1.0;
+}
+
+# Apply K-weighting filter -- returns a new `vec` of filtered samples, or 0 for a refused
+# allocation. Stage 1: HighShelf at 1500 Hz, +4 dB, Q=0.707. Stage 2: HighPass at 38 Hz,
 # Q=0.5. The oracle applies both per-sample (shelf then HP) with per-channel
 # state; a cascade of two LTI biquads is order-invariant across the pass, so we
 # process the whole buffer through the shelf then through the HP (identical
-# output). Works on a cloned buffer so the input is untouched.
+# output). Works on a cloned buffer so the input is untouched. A sample that is not
+# finite, or is 2^480 or more, is read as 0.
 #must_use
 fn dhvani_loudness_apply_k_weighting(buf) {
     var sr = DhAudioBuffer_sample_rate(buf);
     var ch = DhAudioBuffer_channels(buf);
     var work = dhvani_buffer_clone(buf);
-    # Stage 1: High shelf at ~1681 Hz, +4 dB (pre-emphasis for head acoustics)
-    var shelf = dhvani_biquad_new(DH_BQ_HIGHSHELF, 4.0, 1681.0, 0.707, sr, ch);
+    if (work == 0) { return 0; }
+    dh_loudness_scrub(DhAudioBuffer_samples(work));
+    # Stage 1: High shelf, +4 dB, half of it at 1500 Hz (pre-emphasis for head acoustics)
+    var shelf = dhvani_biquad_new(DH_BQ_HIGHSHELF, 4.0, 1500.0, 0.707, sr, ch);
     dhvani_biquad_process(shelf, work);
     # Stage 2: High pass at ~38 Hz (remove DC and sub-bass)
     var hp = dhvani_biquad_new(DH_BQ_HIGHPASS, 0, 38.0, 0.5, sr, ch);
@@ -63,8 +103,9 @@ fn dhvani_loudness_apply_k_weighting(buf) {
     return DhAudioBuffer_samples(work);
 }
 
-# Average block LUFS values in the linear power domain per EBU R128.
-# mean_power = mean(10^(lufs/10)); -inf if empty or non-positive power.
+# Average block LUFS values in the linear power domain per EBU R128:
+# 10 log10(mean(10^(lufs/10))); -inf if empty or non-positive power. The blocks carry
+# BS.1770's -0.691 offset already (2.11.5: it was subtracted here a second time).
 #must_use
 fn dhvani_loudness_lufs_from_blocks(blocks) {
     var n = vec_len(blocks);
@@ -78,7 +119,7 @@ fn dhvani_loudness_lufs_from_blocks(blocks) {
     }
     var mean_power = f64_div(sum, f64_from(n));
     if (f64_gt(mean_power, 0) == 1) {
-        return f64_add(f64_neg(0.691), f64_mul(10.0, dh_log10(mean_power)));
+        return f64_mul(10.0, dh_log10(mean_power));
     }
     return DH_NEG_INF;
 }
@@ -119,8 +160,10 @@ fn dhvani_loudness_compute_lra(blocks) {
 }
 
 # Measure EBU R128 integrated loudness. Returns an R128Loudness handle, or 0
-# (null) on error (empty buffer / zero or negative channels). A frames field past the
-# storage is clamped to it (ADR 005).
+# (null) on error (empty buffer / zero or negative channels / a refused allocation). A
+# frames field past the storage is clamped to it (ADR 005). A block's power is the sum of
+# its channels' mean squares by BS.1770's weights (dh_loudness_weight): 5 and 6 channels are
+# read as 5.0 and 5.1, and any other count sums every channel at 1.
 #must_use
 fn dhvani_loudness_measure_r128(buf) {
     var samples = DhAudioBuffer_samples(buf);
@@ -132,8 +175,10 @@ fn dhvani_loudness_measure_r128(buf) {
 
     # Step 1: Apply K-weighting filter
     var filtered = dhvani_loudness_apply_k_weighting(buf);
+    if (filtered == 0) { return 0; }
 
-    # Step 2: mean square per 400ms block (75% overlap = 100ms hop)
+    # Step 2: weighted sum of the channels' mean squares per 400ms block (75% overlap =
+    # 100ms hop)
     var block_samples = f64_to(f64_mul(f64_from(sr), 0.4));
     var hop_samples = f64_to(f64_mul(f64_from(sr), 0.1));
     if (block_samples < 1) { block_samples = 1; }
@@ -141,22 +186,24 @@ fn dhvani_loudness_measure_r128(buf) {
 
     var block_loudness = vec_new();
     var frames = dh_imin(DhAudioBuffer_frames(buf), vec_len(filtered) / ch);
+    var fd = dh_vec_data(filtered);
     var pos = 0;
     while ((pos + block_samples) <= frames) {
         var mean_sq = 0;
-        var count = 0;
-        var frame = pos;
-        while (frame < (pos + block_samples)) {
-            var c = 0;
-            while (c < ch) {
-                var sv = vec_get(filtered, frame * ch + c);
-                mean_sq = f64_add(mean_sq, f64_mul(sv, sv));
-                count = count + 1;
-                c = c + 1;
+        var c = 0;
+        while (c < ch) {
+            var sum_sq = 0;
+            var p = fd + (pos * ch + c) * 8;
+            var pend = p + block_samples * ch * 8;
+            while (p < pend) {
+                var sv = load64(p);
+                sum_sq = f64_add(sum_sq, f64_mul(sv, sv));
+                p = p + ch * 8;
             }
-            frame = frame + 1;
+            mean_sq = f64_add(mean_sq, f64_mul(sum_sq, dh_loudness_weight(c, ch)));
+            c = c + 1;
         }
-        if (count > 0) { mean_sq = f64_div(mean_sq, f64_from(count)); }
+        mean_sq = f64_div(mean_sq, f64_from(block_samples));
         var lufs = DH_NEG_INF;
         if (f64_gt(mean_sq, 0) == 1) {
             lufs = f64_add(f64_neg(0.691), f64_mul(10.0, dh_log10(mean_sq)));

@@ -1,0 +1,232 @@
+include "probes/E_common.cyr"
+alloc_init();
+var DUR = vec_new();
+vec_push(DUR, 0); vec_push(DUR, f64_neg(1.0)); vec_push(DUR, DH_NAN); vec_push(DUR, DH_POS_INF); vec_push(DUR, DH_NEG_INF);
+vec_push(DUR, 0x7FE0000000000000); vec_push(DUR, 1); vec_push(DUR, f64_div(1.0, 1000000.0)); vec_push(DUR, 1000000.0); vec_push(DUR, 0.01); vec_push(DUR, 0x8000000000000000);
+var RATE = vec_new();
+vec_push(RATE, 0); vec_push(RATE, 0 - 1); vec_push(RATE, 1); vec_push(RATE, 2); vec_push(RATE, 7); vec_push(RATE, 100); vec_push(RATE, 1000); vec_push(RATE, 8000);
+vec_push(RATE, 48000); vec_push(RATE, 768000); vec_push(RATE, 768001); vec_push(RATE, 0x10000000000); vec_push(RATE, 0x7FFFFFFFFFFFFFFF); vec_push(RATE, 0x8000000000000000);
+var made = 0; var refused = 0; var badv = 0;
+fn note(b) {
+    if (b == 0) { refused = refused + 1; return 0; }
+    if (b < 0) { ps("  NEGATIVE HANDLE\n"); return 0; }
+    made = made + 1;
+    if (n_bad(b) > 0) { badv = badv + 1; }
+    return 0;
+}
+fn sum() { ps("  made "); fmt_int(made); ps(" refused "); fmt_int(refused); ps(" with NaN/Inf samples "); fmt_int(badv); ps("\n"); return 0; }
+fn b_phon() {
+    var v = svara_voice_new_male();
+    var i = 0;
+    while (i < vec_len(DUR)) { var j = 0; while (j < vec_len(RATE)) {
+        note(dhvani_vsynth_render_phoneme(SVARA_PH_VOWEL_A, v, vec_get(RATE, j), vec_get(DUR, i)));
+        j = j + 1; } i = i + 1; }
+    note(dhvani_vsynth_render_phoneme(0 - 1, v, 48000, 0.01));
+    note(dhvani_vsynth_render_phoneme(100000, v, 48000, 0.01));
+    return sum();
+}
+fn b_seq() {
+    var v = svara_voice_new_male();
+    var j = 0;
+    while (j < vec_len(RATE)) {
+        var s = svara_sequence_new();
+        note(dhvani_vsynth_render_sequence(s, v, vec_get(RATE, j)));
+        svara_sequence_push(s, svara_phoneme_event_new(SVARA_PH_VOWEL_A, 0.05, SVARA_STRESS_PRIMARY));
+        svara_sequence_push(s, svara_phoneme_event_new(SVARA_PH_NASAL_N, 0.05, SVARA_STRESS_UNSTRESSED));
+        note(dhvani_vsynth_render_sequence(s, v, vec_get(RATE, j)));
+        j = j + 1;
+    }
+    return sum();
+}
+fn b_tract() {
+    var v = svara_voice_new_male();
+    var g = svara_voice_create_glottal_source(v, 48000.0);
+    var t = svara_tract_new(48000.0);
+    var j = 0;
+    while (j < vec_len(RATE)) { note(dhvani_vsynth_render_vocal_tract(g, t, 100, vec_get(RATE, j))); j = j + 1; }
+    note(dhvani_vsynth_render_vocal_tract(g, t, 0 - 5, 48000));
+    note(dhvani_vsynth_render_vocal_tract(g, t, 0x4000000000000000, 48000));
+    note(dhvani_vsynth_render_vocal_tract(0 - 3, t, 10, 48000));
+    note(dhvani_vsynth_render_vocal_tract(g, 0 - 3, 10, 48000));
+    return sum();
+}
+fn b_creature() {
+    var v = crvoice_new(PRANI_SP_WOLF);
+    var i = 0;
+    while (i < vec_len(DUR)) { var j = 0; while (j < vec_len(RATE)) {
+        if (i != 8) { note(dhvani_creature_render_vocalization(v, PRANI_VOC_HOWL, vec_get(RATE, j), vec_get(DUR, i))); }
+        j = j + 1; } i = i + 1; }
+    note(dhvani_creature_render_vocalization(v, 99, 48000, 0.01));
+    note(dhvani_creature_render_vocalization(v, 0 - 1, 48000, 0.01));
+    note(dhvani_creature_render_vocalization(0, PRANI_VOC_HOWL, 48000, 0.01));
+    note(dhvani_creature_render_vocalization(0 - 4, PRANI_VOC_HOWL, 48000, 0.01));
+    note(dhvani_creature_render_vocalization_with_intent(v, PRANI_VOC_HOWL, 99, 48000, 0.01));
+    note(dhvani_creature_render_vocalization_with_intent(v, PRANI_VOC_HOWL, 0 - 1, 48000, 0.01));
+    return sum();
+}
+fn b_env() {
+    var r = rain_new(RAIN_INTENSITY_HEAVY, 48000.0);
+    var im = impact_new(MATERIAL_WOOD, 48000.0);
+    var i = 0;
+    while (i < vec_len(DUR)) { var j = 0; while (j < vec_len(RATE)) {
+        if (i != 8) { note(dhvani_env_render_environment(&rain_synthesize, r, vec_get(RATE, j), vec_get(DUR, i))); }
+        j = j + 1; } i = i + 1; }
+    note(dhvani_env_render_environment(&rain_synthesize, r, 48000, 1000000.0));
+    var j2 = 0;
+    while (j2 < vec_len(RATE)) { note(dhvani_env_render_impact(im, IMPACT_STRIKE, vec_get(RATE, j2))); note(dhvani_env_render_block(&rain_process_block, r, 64, vec_get(RATE, j2))); j2 = j2 + 1; }
+    note(dhvani_env_render_impact(im, 0 - 1, 48000));
+    note(dhvani_env_render_block(&rain_process_block, r, 0, 48000));
+    note(dhvani_env_render_block(&rain_process_block, r, 0 - 9, 48000));
+    note(dhvani_env_render_block(&rain_process_block, r, 0x2000000000000001, 48000));
+    return sum();
+}
+fn b_mech() {
+    var e = ghurni_engine_new(GH_ENGINE_GASOLINE, 4, 48000.0);
+    var m = ghurni_motor_new(GH_MOTOR_BRUSHLESS, 6, 48000.0);
+    var i = 0;
+    while (i < vec_len(DUR)) {
+        if (i != 8) { note(dhvani_mech_render_engine(e, 3000.0, 0.5, 48000, vec_get(DUR, i))); }
+        note(dhvani_mech_render_engine(e, vec_get(DUR, i), 0.5, 48000, 0.01));
+        note(dhvani_mech_render_engine(e, 3000.0, vec_get(DUR, i), 48000, 0.01));
+        note(dhvani_mech_render_at_rpm(&ghurni_motor_process_block, &ghurni_motor_set_rpm, m, vec_get(DUR, i), 256, 48000));
+        note(dhvani_mech_render_engine(e, 3000.0, 0.5, 48000, 0.01));
+        note(dhvani_mech_render(&ghurni_motor_process_block, m, 256, 48000));
+        i = i + 1;
+    }
+    var j = 0;
+    while (j < vec_len(RATE)) { note(dhvani_mech_render_engine(e, 3000.0, 0.5, vec_get(RATE, j), 0.01)); note(dhvani_mech_render(&ghurni_motor_process_block, m, 64, vec_get(RATE, j))); j = j + 1; }
+    return sum();
+}
+fn b_irgen() {
+    var room = dhvani_acoustics_preset_studio();
+    var c = ir_config_new(48000, 1, 50, 5, 0.1, 42);
+    var i = 0;
+    while (i < vec_len(DUR)) {
+        var x = vec_get(DUR, i);
+        var r = dhvani_acoustics_generate_ir(x, 1.0, 1.0, 2.0, 1.0, 2.0, room, c);
+        if (r > 0) {
+            made = made + 1;
+            var s = ImpulseResponse_samples(dhvani_ir_ir(r)); var k = 0; var nb = 0;
+            while (k < vec_len(s)) { if (dhvani_is_finite(vec_get(s, k)) == 0) { nb = nb + 1; } k = k + 1; }
+            if (nb > 0) { badv = badv + 1; }
+        } else { refused = refused + 1; }
+        i = i + 1;
+    }
+    return sum();
+}
+fn b_irmix() {
+    var ir = impulse_response_new(dh_vec_zeros(100), 48000, 0.5);
+    pi("  convolution_from_ir(mix NaN)", dhvani_acoustics_convolution_from_ir(ir, DH_NAN));
+    pi("  convolution_from_ir(mix 5) ok", dhvani_acoustics_convolution_from_ir(ir, 5.0) > 0);
+    pi("  export_ir_wav ok", dhvani_acoustics_export_ir_wav(ir) > 0);
+    pi("  export_ir_wav(rate -1)", dhvani_acoustics_export_ir_wav(impulse_response_new(dh_vec_zeros(10), 0 - 1, 0.5)));
+    var b = new_bformat_ir(64, 48000);
+    pi("  decode_bformat ok", dhvani_acoustics_decode_bformat_stereo(b) > 0);
+    BFormatIr_set_y(b, dh_vec_zeros(3));
+    pi("  decode_bformat(short y)", dhvani_acoustics_decode_bformat_stereo(b));
+    return 0;
+}
+# FDN: one bad sample, then the output for as long as it stays bad
+fn fdn_nan(bad) {
+    var f = fdn_new(fdn_config_for_room(10.0, 8.0, 3.0, 1.2, 48000));
+    var b = dhvani_buffer_silence(2, 512, 48000);
+    var c = 0; var nbad = 0; var lastbad = 0 - 1; var dryok = 0;
+    while (c < 400) {
+        var v = dhvani_buffer_samples(b);
+        var i = 0;
+        while (i < 1024) { vec_set(v, i, f64_mul(0.5, f64_sin(f64_mul(0.05, f64_from(c * 512 + i / 2))))); i = i + 1; }
+        if (c == 2) { vec_set(v, 100, bad); }
+        dhvani_acoustics_process_fdn(f, b, 0.3);
+        var nb = n_bad(b);
+        if (nb > 0) { nbad = nbad + nb; lastbad = c; }
+        c = c + 1;
+    }
+    pi("  bad samples in in 409600:", nbad);
+    pi("  last block with one (one bad sample went in at block 2 of 400):", lastbad);
+    return 0;
+}
+fn b_fdn_nan() { return fdn_nan(DH_NAN); }
+fn b_fdn_inf() { return fdn_nan(DH_POS_INF); }
+fn b_fdn_big() { return fdn_nan(0x7FEFFFFFFFFFFFFF); }
+fn b_fdn_mix() {
+    var f = fdn_new(fdn_config_for_room(10.0, 8.0, 3.0, 1.2, 48000));
+    var b = dhvani_buffer_silence(2, 512, 48000);
+    pi("  process_fdn(mix NaN) ->", dhvani_acoustics_process_fdn(f, b, DH_NAN));
+    pi("  non-finite samples out of a silent buffer:", n_bad(b));
+    return 0;
+}
+fn b_reverb_ref() {
+    # the same bad sample through dhvani's own reverb: ADR 005's rule
+    var r = dhvani_reverb_new(dhvani_reverbparams_default(), 48000);
+    pi("  reverb handle ok", r > 0);
+    return 0;
+}
+trial("render_phoneme", &b_phon, 20);
+trial("render_sequence", &b_seq, 20);
+trial("render_vocal_tract", &b_tract, 20);
+trial("creature", &b_creature, 20);
+trial("environment", &b_env, 20);
+trial("mechanical", &b_mech, 20);
+trial("generate_ir", &b_irgen, 30);
+trial("acoustics misc", &b_irmix, 20);
+trial("fdn NaN", &b_fdn_nan, 20);
+trial("fdn Inf", &b_fdn_inf, 20);
+trial("fdn 1.8e308", &b_fdn_big, 20);
+trial("fdn mix NaN", &b_fdn_mix, 20);
+
+# text
+var seed = 7;
+fn rnd(n) { seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF; return (seed >> 8) % n; }
+var alphabet = "aeiouthsnr   0123456789$%.,:;-!?'\"()&@#/\\*+=<>[]{}|~`^_EDRGMZ";
+fn gen(buf, mode) {
+    var n = 1 + rnd(30);
+    var i = 0;
+    while (i < n) {
+        var c = 0;
+        if (mode == 0) { c = 1 + rnd(255); }
+        elif (mode == 1) { c = load8(alphabet + rnd(strlen(alphabet))); }
+        else { c = 48 + rnd(10); if (rnd(6) == 0) { c = load8("$.,:-%/ " + rnd(8)); } }
+        store8(buf + i, c);
+        i = i + 1;
+    }
+    store8(buf + n, 0);
+    return n;
+}
+var gmode = 0; var gseed = 0; var glang = 0;
+var tb = alloc(64);
+fn b_text() {
+    var e = shabda_g2p_new(glang);
+    if (e <= 0) { ps("  no engine\n"); return 0; }
+    seed = gseed;
+    var i = 0; var ok = 0; var emp = 0;
+    while (i < 400) {
+        gen(tb, gmode);
+        var r = dhvani_g2p_text_to_phonemes(e, tb);
+        if (r != 0) { ok = ok + 1; if (vec_len(r) == 0) { emp = emp + 1; } }
+        i = i + 1;
+    }
+    ps("  lang "); fmt_int(glang); ps(" mode "); fmt_int(gmode); ps(": converted "); fmt_int(ok); ps(" of 400, empty vecs "); fmt_int(emp); ps("\n");
+    return 0;
+}
+glang = 0;
+while (glang < 6) {
+    gmode = 0;
+    while (gmode < 3) { gseed = 1000 + glang * 10 + gmode; trial("text", &b_text, 25); gmode = gmode + 1; }
+    glang = glang + 1;
+}
+fn b_empty() {
+    var e = shabda_g2p_new(0);
+    var v = svara_voice_new_male();
+    pi("  phonemes('') ->", dhvani_g2p_text_to_phonemes(e, ""));
+    var p = dhvani_g2p_text_to_phonemes(e, "-");
+    pi("  phonemes('-') handle ok", p > 0);
+    if (p > 0) { pi("  its length", vec_len(p)); }
+    var s = dhvani_g2p_speak(e, "-", v, 48000);
+    pi("  speak('-') handle ok", s > 0);
+    if (s > 0) { pi("  its frames", dhvani_buffer_frames(s)); }
+    var j = 0;
+    while (j < vec_len(RATE)) { note(dhvani_g2p_speak(e, "hi", v, vec_get(RATE, j))); j = j + 1; }
+    return sum();
+}
+trial("g2p edge", &b_empty, 25);
+syscall(SYS_EXIT, 0);

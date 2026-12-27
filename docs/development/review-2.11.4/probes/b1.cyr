@@ -1,0 +1,364 @@
+include "lib/abaco.cyr"
+include "dist/dhvani.cyr"
+alloc_init();
+fn pf(name, x) { print(name, strlen(name)); print(" ", 1); fmt_float(x, 9); print("\n", 1); return 0; }
+fn pi(name, x) { print(name, strlen(name)); print(" ", 1); fmt_int(x); print("\n", 1); return 0; }
+fn hd(name) { print("== ", 3); print(name, strlen(name)); print("\n", 1); return 0; }
+fn fin(x) { return dhvani_is_finite(x); }
+var N1 = 0xBFF0000000000000;
+
+fn t_lfo() {
+    hd("lfo_new NaN depth");
+    var l = dhvani_lfo_new(DH_LFO_SINE, 5.0, DH_NAN, 48000);
+    pi("handle nonzero", l != 0);
+    var i = 0; var bad = 0;
+    while (i < 1000) { if (fin(dhvani_lfo_tick(l)) == 0) { bad = bad + 1; } i = i + 1; }
+    pi("non-finite ticks of 1000", bad);
+    pi("set_depth(NaN) rc", dhvani_lfo_set_depth(l, DH_NAN));
+    return 0;
+}
+fn t_gs() {
+    hd("gs params NaN");
+    var g = dhvani_gs_from_params(dhvani_gsparams_new(DH_NAN, 0.05));
+    pi("from_params handle nonzero", g != 0);
+    pi("smooth(0.5) finite", fin(dhvani_gs_smooth(g, 0.5)));
+    dhvani_gs_set_params(g, dhvani_gsparams_new(0.3, 0.05));
+    var i = 0; var bad = 0;
+    while (i < 1000) { if (fin(dhvani_gs_smooth(g, 0.5)) == 0) { bad = bad + 1; } i = i + 1; }
+    pi("after good set_params: non-finite of 1000", bad);
+    var h = dhvani_gs_new(0.3, 0.05);
+    pi("set_params(NaN release) rc", dhvani_gs_set_params(h, dhvani_gsparams_new(0.3, DH_NAN)));
+    dhvani_gs_smooth(h, 2.0);
+    pi("current finite after smooth(2.0)", fin(dhvani_gs_current(h)));
+    dhvani_gs_set_params(h, dhvani_gsparams_new(0.3, 0.05));
+    dhvani_gs_smooth(h, 2.0);
+    pi("current finite after good params + smooth(2.0)", fin(dhvani_gs_current(h)));
+    hd("gs finite huge");
+    var k = dhvani_gs_new(0.3, 0.05);
+    dhvani_gs_smooth(k, f64_neg(0x7FEE42D130773B76));
+    pi("after -1.7e308 finite", fin(dhvani_gs_current(k)));
+    dhvani_gs_smooth(k, 0x7FEE42D130773B76);
+    pi("after +1.7e308 finite", fin(dhvani_gs_current(k)));
+    i = 0; bad = 0;
+    while (i < 1000) { if (fin(dhvani_gs_smooth(k, 1.0)) == 0) { bad = bad + 1; } i = i + 1; }
+    pi("then smooth(1.0): non-finite of 1000", bad);
+    var m = dhvani_gs_from_params(dhvani_gsparams_new(3.0, 3.0));
+    i = 0; bad = 0;
+    while (i < 3000) { if (fin(dhvani_gs_smooth(m, 0.5)) == 0) { bad = bad + 1; } i = i + 1; }
+    pi("alpha 3.0, target 0.5: non-finite of 3000", bad);
+    return 0;
+}
+fn t_env() {
+    hd("env_new NaN sustain");
+    var e = dhvani_env_new(dhvani_adsr_new(0, 0, DH_NAN, 0.1), 1000);
+    pi("handle nonzero", e != 0);
+    dhvani_env_trigger(e);
+    var i = 0; var bad = 0;
+    while (i < 100) { if (fin(dhvani_env_tick(e)) == 0) { bad = bad + 1; } i = i + 1; }
+    pi("non-finite ticks of 100", bad);
+    dhvani_env_release(e);
+    i = 0; bad = 0;
+    while (i < 100) { if (fin(dhvani_env_tick(e)) == 0) { bad = bad + 1; } i = i + 1; }
+    pi("release: non-finite ticks of 100", bad);
+    var v = dhvani_env_new(dhvani_adsr_new(0, 0, 5.0, 0.1), 1000);
+    dhvani_env_trigger(v); i = 0;
+    while (i < 10) { dhvani_env_tick(v); i = i + 1; }
+    pf("env_new sustain 5.0: level", dhvani_env_level(v));
+    pi("env_set_params(sustain NaN) rc", dhvani_env_set_params(v, dhvani_adsr_new(0, 0, DH_NAN, 0.1)));
+    return 0;
+}
+fn tone(ch, n, f, a, sr) {
+    var b = dhvani_buffer_silence(ch, n, sr);
+    var s = dhvani_buffer_samples(b);
+    var i = 0;
+    while (i < n) {
+        var x = f64_mul(a, f64_sin(f64_div(f64_mul(f64_mul(F64_TAU, f), f64_from(i)), f64_from(sr))));
+        var c = 0;
+        while (c < ch) { vec_set(s, i * ch + c, x); c = c + 1; }
+        i = i + 1;
+    }
+    return b;
+}
+fn pk(b) { return dhvani_buffer_peak(b); }
+fn t_geq() {
+    hd("geq_set_band NaN");
+    var g = dhvani_geq_new(48000, 1);
+    dhvani_geq_load_preset(g, "rock");
+    dhvani_geq_process(g, tone(1, 480, 100.0, 0.5, 48000));
+    var filt = vec_get(DhParametricEq_filts(DhGraphicEq_inner(g)), 0);
+    var st = vec_get(DhBiquadFilter_states(filt), 0);
+    pi("band 0 z1 nonzero before", f64_eq(DhBiquadState_z1(st), 0) == 0);
+    pi("dhvani_geq_set_band(0, NaN) rc", dhvani_geq_set_band(g, 0, DH_NAN));
+    pi("band 0 z1 nonzero after", f64_eq(DhBiquadState_z1(st), 0) == 0);
+    pf("band 0 gain kept", dhvani_geq_settings_band(dhvani_geq_settings(g), 0));
+    pi("dhvani_geq_settings_set_band(0, NaN) rc", dhvani_geq_settings_set_band(dhvani_geq_settings(g), 0, DH_NAN));
+    return 0;
+}
+fn t_ds() {
+    hd("deesser NaN threshold");
+    var p = dhvani_deesserparams_new(6000.0, DH_NAN, 6.0, 2.0);
+    pi("validate rc", dhvani_deesserparams_validate(p));
+    var d = dhvani_deesser_new(p, 48000, 1);
+    pi("new handle nonzero", d != 0);
+    var b = tone(1, 4800, 6000.0, 0.9, 48000);
+    dhvani_deesser_process(d, b);
+    pf("peak out, NaN threshold (in 0.9)", pk(b));
+    var d2 = dhvani_deesser_new(dhvani_deesserparams_default(), 48000, 1);
+    pi("set_params(NaN threshold) rc", dhvani_deesser_set_params(d2, p));
+    var d3 = dhvani_deesser_new(dhvani_deesserparams_default(), 48000, 1);
+    var b3 = tone(1, 4800, 6000.0, 0.9, 48000);
+    dhvani_deesser_process(d3, b3);
+    dhvani_deesser_process(d3, b3 );
+    pf("rms default threshold", dhvani_buffer_rms(b3));
+    pf("rms NaN threshold", dhvani_buffer_rms(b));
+    var d4 = dhvani_deesser_new(dhvani_deesserparams_new(6000.0, f64_neg(20.0), DH_POS_INF, 2.0), 48000, 1);
+    var b4 = tone(1, 4800, 6000.0, 0.9, 48000);
+    dhvani_deesser_process(d4, b4);
+    pf("reduction +Inf: peak", pk(b4));
+    pi("comp validate NaN threshold rc", dhvani_compparams_validate(dhvani_compparams_new(DH_NAN, 4.0, 1.0, 1.0, 0, 0, 1.0)));
+    return 0;
+}
+fn cntbad(b) {
+    var s = dhvani_buffer_samples(b); var i = 0; var bad = 0;
+    while (i < vec_len(s)) { if (fin(vec_get(s, i)) == 0) { bad = bad + 1; } i = i + 1; }
+    return bad;
+}
+fn t_svfgain() {
+    hd("svf finite huge gain");
+    var md = 5;
+    while (md < 8) {
+        var j = 0;
+        while (j < 4) {
+            var g = 6000.0;
+            if (j == 1) { g = 6200.0; }
+            if (j == 2) { g = 7000.0; }
+            if (j == 3) { g = 12000.0; }
+            var f = dhvani_svf_new(md, 1000.0, 1.0, g, 48000, 1);
+            var b = dhvani_buffer_silence(1, 100, 48000);
+            dhvani_svf_process(f, b);
+            print("mode ", 5); fmt_int(md); print(" gain ", 6); fmt_float(g, 0);
+            print(" thru ", 6); fmt_int(DhSvfFilter_thru(f));
+            print(" silence in -> non-finite of 100: ", 34); fmt_int(cntbad(b));
+            var b2 = tone(1, 100, 1000.0, 0.5, 48000);
+            dhvani_svf_process(f, b2);
+            print("  tone in -> ", 13); fmt_int(cntbad(b2)); print("\n", 1);
+            j = j + 1;
+        }
+        md = md + 1;
+    }
+    # biquad same
+    var t = 5;
+    while (t < 8) {
+        var bf = dhvani_biquad_new(t, 7000.0, 1000.0, 1.0, 48000, 1);
+        var bb = tone(1, 100, 1000.0, 0.5, 48000);
+        dhvani_biquad_process(bf, bb);
+        pi("biquad gain 7000 non-finite of 100", cntbad(bb));
+        t = t + 1;
+    }
+    return 0;
+}
+fn t_thru() {
+    hd("svf thru freezes state");
+    var f = dhvani_svf_new(DH_SVF_BANDPASS, 1000.0, 20.0, 0, 48000, 1);
+    var q = dhvani_biquad_new(DH_BQ_BANDPASS, 0, 1000.0, 20.0, 48000, 1);
+    dhvani_svf_process(f, tone(1, 48000, 1000.0, 0.8, 48000));
+    dhvani_biquad_process(q, tone(1, 48000, 1000.0, 0.8, 48000));
+    dhvani_svf_set_frequency(f, DH_NAN);
+    dhvani_biquad_set_params(q, DH_BQ_BANDPASS, 0, DH_NAN, 20.0);
+    var s1 = dhvani_buffer_silence(1, 96000, 48000);
+    dhvani_svf_process(f, s1);
+    dhvani_biquad_process(q, s1);
+    dhvani_svf_set_frequency(f, 1000.0);
+    dhvani_biquad_set_params(q, DH_BQ_BANDPASS, 0, 1000.0, 20.0);
+    var s2 = dhvani_buffer_silence(1, 4800, 48000);
+    var s3 = dhvani_buffer_silence(1, 4800, 48000);
+    dhvani_svf_process(f, s2);
+    dhvani_biquad_process(q, s3);
+    pf("svf: peak out of silence, 2 s after the tone", pk(s2));
+    pf("biquad: same", pk(s3));
+    return 0;
+}
+fn t_ratio() {
+    hd("comp ratio 1 freezes the envelope");
+    var p4 = dhvani_compparams_new(f64_neg(40.0), 8.0, 1.0, 100.0, 0, 0, 1.0);
+    var p1 = dhvani_compparams_new(f64_neg(40.0), 1.0, 1.0, 100.0, 0, 0, 1.0);
+    var c = dhvani_comp_new(p4, 48000);
+    var r = dhvani_comp_new(p4, 48000);
+    dhvani_comp_process(c, tone(1, 48000, 1000.0, 1.0, 48000));
+    dhvani_comp_process(r, tone(1, 48000, 1000.0, 1.0, 48000));
+    pf("envelope after tone", dhvani_comp_envelope_db(c));
+    dhvani_comp_set_params(c, p1);
+    dhvani_comp_process(c, dhvani_buffer_silence(1, 480000, 48000));
+    dhvani_comp_process(r, dhvani_buffer_silence(1, 480000, 48000));
+    pf("ratio 1, after 10 s silence: envelope", dhvani_comp_envelope_db(c));
+    pf("ratio 1: gain_reduction_db meter", dhvani_comp_gain_reduction_db(c));
+    pf("ratio 8 throughout: envelope", dhvani_comp_envelope_db(r));
+    dhvani_comp_set_params(c, p4);
+    var qa = tone(1, 4800, 1000.0, 0.005, 48000);
+    var qb = tone(1, 4800, 1000.0, 0.005, 48000);
+    var qc = tone(1, 4800, 1000.0, 0.005, 48000);
+    dhvani_comp_process(c, qa);
+    dhvani_comp_process(r, qb);
+    pf("quiet tone in: rms", dhvani_buffer_rms(qc));
+    pf("quiet tone after ratio 1 -> 8: rms", dhvani_buffer_rms(qa));
+    pf("quiet tone, ratio 8 throughout: rms", dhvani_buffer_rms(qb));
+    return 0;
+}
+fn t_ps() {
+    hd("process_sample latches");
+    var f = dhvani_svf_new(DH_SVF_LOWPASS, 1000.0, 0.7, 0, 48000, 1);
+    var q = dhvani_biquad_new(DH_BQ_LOWPASS, 0, 1000.0, 0.7, 48000, 1);
+    dhvani_svf_process_sample(f, DH_NAN, 0);
+    dhvani_biquad_process_sample(q, DH_NAN, 0);
+    var i = 0; var b1 = 0; var b2 = 0;
+    while (i < 48000) {
+        if (fin(dhvani_svf_process_sample(f, 0.1, 0)) == 0) { b1 = b1 + 1; }
+        if (fin(dhvani_biquad_process_sample(q, 0.1, 0)) == 0) { b2 = b2 + 1; }
+        i = i + 1;
+    }
+    pi("svf: one NaN, then 48000 x 0.1: non-finite", b1);
+    pi("biquad: one NaN, then 48000 x 0.1: non-finite", b2);
+    dhvani_svf_reset(f); dhvani_biquad_reset(q);
+    dhvani_svf_process_sample(f, 0x7FEE42D130773B76, 0); dhvani_svf_process_sample(f, f64_neg(0x7FEE42D130773B76), 0); dhvani_svf_process_sample(f, 0x7FEE42D130773B76, 0);
+    dhvani_biquad_process_sample(q, 0x7FEE42D130773B76, 0); dhvani_biquad_process_sample(q, 0x7FEE42D130773B76, 0); 
+    i = 0; b1 = 0; b2 = 0;
+    while (i < 48000) {
+        if (fin(dhvani_svf_process_sample(f, 0.1, 0)) == 0) { b1 = b1 + 1; }
+        if (fin(dhvani_biquad_process_sample(q, 0.1, 0)) == 0) { b2 = b2 + 1; }
+        i = i + 1;
+    }
+    pi("svf: +-1.7e308 burst: non-finite", b1);
+    pi("biquad: 1.7e308 x2: non-finite", b2);
+    return 0;
+}
+fn t_osc() {
+    hd("osc triangle negative freq");
+    var j = 0;
+    while (j < 2) {
+        var o = dhvani_osc_new(DH_WAVE_TRIANGLE, 48000);
+        var fr = 440.0;
+        if (j == 1) { fr = f64_neg(440.0); }
+        var i = 0; var pin = 0; var mn = 9.0; var mx = f64_neg(9.0); var maxint = 0;
+        while (i < 480000) {
+            var x = dhvani_osc_sample(o, fr);
+            if (i >= 48000) {
+                if (f64_ge(f64_abs(x), 1.0) == 1) { pin = pin + 1; }
+                if (f64_lt(x, mn) == 1) { mn = x; }
+                if (f64_gt(x, mx) == 1) { mx = x; }
+            }
+            maxint = f64_max(maxint, f64_abs(DhOscillator_tri_integrator(o)));
+            i = i + 1;
+        }
+        pf("freq", fr);
+        pi("samples at exactly +-1 of 432000", pin);
+        pf("min", mn); pf("max", mx);
+        pf("log10 |integrator| max", f64_div(f64_ln(maxint), f64_ln(10.0)));
+        j = j + 1;
+    }
+    hd("osc triangle after one huge freq");
+    var o2 = dhvani_osc_new(DH_WAVE_TRIANGLE, 48000);
+    dhvani_osc_sample(o2, 0x54B249AD2594C37D);
+    var k = 0; var pinned = 0;
+    while (k < 480000) { if (f64_ge(f64_abs(dhvani_osc_sample(o2, 440.0)), 1.0) == 1) { pinned = pinned + 1; } k = k + 1; }
+    pi("440 Hz after one 1e100 Hz sample: samples stuck at +-1 of 480000", pinned);
+    var o3 = dhvani_osc_new(DH_WAVE_TRIANGLE, 48000);
+    k = 0; while (k < 100) { dhvani_osc_sample(o3, 200000.0); k = k + 1; }
+    k = 0; pinned = 0;
+    while (k < 480000) { if (f64_ge(f64_abs(dhvani_osc_sample(o3, 440.0)), 1.0) == 1) { pinned = pinned + 1; } k = k + 1; }
+    pi("440 Hz after 100 samples at 200 kHz: samples stuck of 480000", pinned);
+    hd("osc / lfo grid");
+    var w = 0; var bad = 0; var out = 0;
+    while (w < 5) {
+        var fi = 0;
+        while (fi < 14) {
+            var fq = 0;
+            if (fi == 0) { fq = DH_NAN; } if (fi == 1) { fq = DH_POS_INF; } if (fi == 2) { fq = DH_NEG_INF; }
+            if (fi == 3) { fq = 0x7E37E43C8800759C; } if (fi == 4) { fq = f64_neg(0x7E37E43C8800759C); } if (fi == 5) { fq = 24000.0; }
+            if (fi == 6) { fq = 48000.0; } if (fi == 7) { fq = 47999.0; } if (fi == 8) { fq = 81600.0; }
+            if (fi == 9) { fq = f64_neg(47999.0); } if (fi == 10) { fq = 0x0000000000000001; } if (fi == 11) { fq = f64_neg(0x3BC79CA10C924223); }
+            if (fi == 12) { fq = 30000.0; } if (fi == 13) { fq = 0; }
+            var og = dhvani_osc_new(w, 48000);
+            var lg = dhvani_lfo_new(w, fq, 1.0, 48000);
+            var n = 0;
+            while (n < 2000) {
+                var y = dhvani_osc_sample(og, fq);
+                if (fin(y) == 0) { bad = bad + 1; }
+                if (f64_gt(f64_abs(y), 1.0000001) == 1) { out = out + 1; }
+                if (f64_ge(dhvani_osc_phase(og), 1.0) == 1) { out = out + 1; }
+                if (f64_lt(dhvani_osc_phase(og), 0) == 1) { out = out + 1; }
+                var z = dhvani_lfo_tick(lg);
+                if (fin(z) == 0) { bad = bad + 1; }
+                if (f64_gt(f64_abs(z), 1.0000001) == 1) { out = out + 1; }
+                n = n + 1;
+            }
+            fi = fi + 1;
+        }
+        w = w + 1;
+    }
+    pi("non-finite", bad); pi("outside -1..1 or phase outside 0..1", out);
+    return 0;
+}
+fn t_dsp() {
+    hd("dsp facade");
+    var b = dhvani_buffer_silence(1, 4, 48000);
+    var s = dhvani_buffer_samples(b);
+    vec_set(s, 1, 0x000012688B70E62B);
+    dhvani_dsp_normalize(b, 1.0);
+    pi("normalize, peak 1e-310: non-finite of 4", cntbad(b));
+    var b2 = dhvani_buffer_silence(1, 4, 48000);
+    s = dhvani_buffer_samples(b2);
+    vec_set(s, 0, 0.5); vec_set(s, 1, DH_POS_INF); vec_set(s, 2, 0.25);
+    dhvani_dsp_normalize(b2, 1.0);
+    pf("normalize with one +Inf: sample 0 (was 0.5)", vec_get(s, 0));
+    pi("normalize with one +Inf: non-finite of 4", cntbad(b2));
+    var b3 = tone(1, 64, 1000.0, 0.5, 48000);
+    dhvani_dsp_hard_limiter(b3, DH_NAN);
+    pi("hard_limiter(NaN): non-finite of 64", cntbad(b3));
+    var b4 = tone(1, 64, 1000.0, 0.5, 48000);
+    dhvani_dsp_noise_gate(b4, DH_NAN);
+    pi("noise_gate(NaN): non-finite of 64", cntbad(b4));
+    return 0;
+}
+fn t_eqmix() {
+    hd("eq mix: passthrough channels");
+    var bands = vec_new();
+    vec_push(bands, dhvani_eq_band_config_new(DH_BAND_PEAKING, 1000.0, 6.0, 1.0, 1));
+    var e = dhvani_eq_new(bands, 48000, 1);
+    dhvani_eq_set_mix(e, 0.3);
+    var b = tone(2, 480, 777.0, 0.7, 48000);
+    var r = tone(2, 480, 777.0, 0.7, 48000);
+    dhvani_eq_process(e, b);
+    var i = 0; var d = 0;
+    while (i < 480) { if (vec_get(dhvani_buffer_samples(b), i * 2 + 1) != vec_get(dhvani_buffer_samples(r), i * 2 + 1)) { d = d + 1; } i = i + 1; }
+    pi("channel 1 (no filter state) samples changed of 480", d);
+    var q = dhvani_biquad_new(DH_BQ_PEAKING, 6.0, 1000.0, 1.0, 48000, 1);
+    dhvani_biquad_set_mix(q, 0.3);
+    var b2 = tone(2, 480, 777.0, 0.7, 48000);
+    dhvani_biquad_process(q, b2);
+    i = 0; d = 0;
+    while (i < 480) { if (vec_get(dhvani_buffer_samples(b2), i * 2 + 1) != vec_get(dhvani_buffer_samples(r), i * 2 + 1)) { d = d + 1; } i = i + 1; }
+    pi("biquad same: changed", d);
+    hd("eq set_params allocation");
+    var a0 = alloc_used();
+    var k = 0;
+    while (k < 100) { dhvani_eq_set_params(e, bands); k = k + 1; }
+    pi("eq_set_params: bytes per call (1 band, mono)", (alloc_used() - a0) / 100);
+    a0 = alloc_used(); k = 0;
+    while (k < 100) { dhvani_eq_set_band(e, 0, vec_get(bands, 0)); k = k + 1; }
+    pi("eq_set_band: bytes per call", (alloc_used() - a0) / 100);
+    return 0;
+}
+fn t_auto() {
+    hd("automation aliases the caller's breakpoint");
+    var ln = dhvani_auto_new(0);
+    var bp = dhvani_breakpoint_new(0, 0, DH_CURVE_LINEAR, 0);
+    dhvani_auto_add(ln, bp);
+    DhBreakpoint_set_frame(bp, 100); DhBreakpoint_set_value(bp, 1.0);
+    dhvani_auto_add(ln, bp);
+    pi("len", dhvani_auto_len(ln));
+    pi("frame of breakpoint 0 (added at 0)", DhBreakpoint_frame(vec_get(dhvani_auto_breakpoints(ln), 0)));
+    pf("value_at(50) (want 0.5)", dhvani_auto_value_at(ln, 50));
+    return 0;
+}
+t_lfo(); t_gs(); t_env(); t_geq(); t_ds(); t_svfgain(); t_thru(); t_ratio(); t_ps(); t_dsp(); t_eqmix(); t_auto(); t_osc();
+syscall(SYS_EXIT, 0);

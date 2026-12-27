@@ -44,9 +44,10 @@ no libasound, no FFI). Enumeration is via yukti (`src/device.cyr`).
 
 ### DSP output contains NaN or Infinity
 - Check input samples for NaN/Inf before processing
-- Ensure compressor ratio > 1.0
-- Check that sample rates are non-zero
-- The `dhvani_dsp_hard_limiter()` function clamps output — use as a safety net
+- Check every handle: a constructor given a bad parameter or sample rate returns 0
+- As a safety net, end with the envelope limiter (`dhvani_lim_process()`), which writes 0 for
+  any sample that is not finite. `dhvani_dsp_hard_limiter()` clamps an Inf, but passes a NaN
+  through
 
 ### FFT returns all zeros
 - Input may be silence — check the buffer peak is nonzero

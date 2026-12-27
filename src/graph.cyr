@@ -692,7 +692,9 @@ fn dhvani_plan_total_latency(plan) {
 # indexed by DENSE SLOT (0 = None); buf_pool = spare output buffers. Every
 # buffer this processor makes is channels x buffer_frames, so a plan swap parks
 # the outgoing plan's buffers in buf_pool and the new plan's slots draw from it:
-# a swap allocates nothing once the processor has held that many buffers.
+# a swap allocates nothing once the processor has held that many buffers, but for the
+# pool's own vec: the first swap away from a larger plan can grow it once, by an amount
+# that follows the plan's size (512 bytes from 33 nodes).
 #derive(accessors)
 struct DhGraphProc {
     current_plan;
@@ -778,7 +780,8 @@ fn dh_graph_proc_take_buffer(self) {
 }
 
 # Process one buffer cycle. Returns the last node's output buffer ptr, or 0 if
-# no plan is active.
+# no plan is active, or if a node's output buffer cannot be made (2.11.5: a refused
+# allocation; the cycle stops at that node).
 fn dhvani_graph_proc_process(self) {
     if (self == 0) { return 0; }
     # pick up a pending plan (take() the cell)
@@ -831,7 +834,10 @@ fn dhvani_graph_proc_process(self) {
 
         # take (or create) this slot's output buffer, then zero it
         var output = vec_get(outputs, p);
-        if (output == 0) { output = dh_graph_proc_take_buffer(self); }
+        if (output == 0) {
+            output = dh_graph_proc_take_buffer(self);
+            if (output == 0) { return 0; }
+        }
         var osamp = dhvani_buffer_samples(output);
         var zn = vec_len(osamp);
         var od = dh_vec_data(osamp);

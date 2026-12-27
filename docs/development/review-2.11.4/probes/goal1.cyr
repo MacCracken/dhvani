@@ -1,0 +1,44 @@
+include "lib/abaco.cyr"
+include "dist/dhvani.cyr"
+alloc_init();
+fn s(t) { print(t, strlen(t)); return 0; }
+fn pf(t, x) { s(t); s(" "); fmt_float(x, 4); s("\n"); return 0; }
+fn tone(ch, frames, freq, amp, phase, sr) {
+    var b = dhvani_buffer_silence(ch, frames, sr); var v = dhvani_buffer_samples(b); var i = 0;
+    while (i < frames) {
+        var x = f64_mul(amp, f64_sin(f64_add(phase, f64_div(f64_mul(f64_mul(F64_TAU, freq), f64_from(i)), f64_from(sr)))));
+        var c = 0; while (c < ch) { vec_set(v, i * ch + c, x); c = c + 1; }
+        i = i + 1;
+    }
+    return b;
+}
+fn main() {
+    # 1. live meter LUFS against the R128 measurement, by frequency (stereo, 0.1 amp, 5 s)
+    var fr: i64[5]; fr[0] = 50.0; fr[1] = 100.0; fr[2] = 997.0; fr[3] = 4000.0; fr[4] = 10000.0;
+    var k = 0;
+    while (k < 5) {
+        var b = tone(2, 240000, fr[k], 0.1, 0, 48000);
+        var m = dhvani_meter_level_new(2, 48000); dhvani_meter_level_process(m, b);
+        var r = dhvani_loudness_measure_r128(b);
+        pf("freq", fr[k]); pf("  level meter lufs", dhvani_meter_level_lufs(m)); pf("  measure_r128 integrated", dhvani_r128_integrated_lufs(r));
+        k = k + 1;
+    }
+    # 2. limiter ceiling against the true peak: fs/4 sine at 45 degrees, +6 dB in, ceiling -1 dB
+    var t = tone(1, 48000, 12000.0, 2.0, 0.7853981633974483, 48000);
+    var lim = dhvani_lim_new(dhvani_limparams_new(f64_neg(1.0), 50.0, 0, 1.0), 48000);
+    dhvani_lim_process(lim, t);
+    var d = dhvani_analyze_dynamics(t);
+    pf("limiter: sample peak dB", dhvani_dynamics_max_peak_db(d)); pf("limiter: dynamics true peak dB", dhvani_dynamics_max_true_peak_db(d));
+    var up = dhvani_resample_multistage(t, 384000, DH_RESAMPLE_BEST);
+    if (up != 0) { pf("limiter: peak after 8x resampling dB", dhvani_meter_linear_to_db(dhvani_buffer_peak(up))); }
+    # 3. f64 -> f32 is a copy
+    var a = vec_new(); vec_push(a, 0.1); var o = vec_new(); vec_push(o, 0); dhvani_convert_f64_to_f32(a, o);
+    s("f64_to_f32(0.1) = "); fmt_hex0x(vec_get(o, 0)); s("  (binary32 0.1 is 0x3dcccccd)\n");
+    # 4. noise gate: a -40 dBFS threshold on a full-scale 100 Hz sine zeroes samples near each crossing
+    var g = tone(1, 48000, 100.0, 1.0, 0, 48000); dhvani_dsp_noise_gate(g, 0.01);
+    var z = 0; var i = 0; while (i < 48000) { if (vec_get(dhvani_buffer_samples(g), i) == 0) { z = z + 1; } i = i + 1; }
+    s("noise_gate zeroed samples of a full-scale sine: "); fmt_int(z); s(" of 48000\n");
+    return 0;
+}
+main();
+syscall(SYS_EXIT, 0);

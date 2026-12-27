@@ -1,0 +1,53 @@
+include "lib/abaco.cyr"
+include "lib/args.cyr"
+include "dist/dhvani.cyr"
+alloc_init();
+args_init();
+fn pf(name, x) { print(name, strlen(name)); print(" ", 1); fmt_float(x, 9); print("\n", 1); return 0; }
+fn pi(name, x) { print(name, strlen(name)); print(" ", 1); fmt_int(x); print("\n", 1); return 0; }
+fn hd(name) { print("== ", 3); print(name, strlen(name)); print("\n", 1); return 0; }
+fn ps(s) { print(s, strlen(s)); return 0; }
+fn tn(i, f) { return f64_sin(f64_div(f64_mul(f64_mul(F64_TAU, f), f64_from(i)), 48000.0)); }
+fn nr(kind, st) {
+    var N = 48000;
+    var b = dhvani_buffer_silence(1, N, 48000); var s = dhvani_buffer_samples(b);
+    var i = 0; var sd = 777;
+    while (i < N) {
+        sd = (sd * 1103515245 + 12345) & 0x7FFFFFFF;
+        var x = f64_mul(0.05, f64_sub(f64_div(f64_from(sd), 1073741824.0), 1.0));
+        if (kind == 1) { x = f64_add(x, f64_mul(0.5, tn(i, 440.0))); }
+        if (kind == 2) { x = f64_mul(0.5, tn(i, 440.0)); }
+        vec_set(s, i, x); i = i + 1;
+    }
+    var pin = dhvani_buffer_peak(b); var rin = dhvani_buffer_rms(b);
+    dhvani_noise_reduce(b, st);
+    var n = 0; var first = 0 - 1; var last = 0 - 1; i = 0;
+    while (i < N) { if (f64_gt(f64_abs(vec_get(s, i)), f64_mul(pin, 2.0)) == 1) { n = n + 1; if (first < 0) { first = i; } last = i; } i = i + 1; }
+    if (kind == 0) { ps("noise 0.05"); } if (kind == 1) { ps("0.5 tone + noise"); } if (kind == 2) { ps("0.5 tone"); }
+    ps(", strength "); fmt_float(st, 1); ps(": peak in "); fmt_float(pin, 4); ps(" out "); fmt_float(dhvani_buffer_peak(b), 4);
+    ps(", rms in "); fmt_float(rin, 5); ps(" out "); fmt_float(dhvani_buffer_rms(b), 5);
+    ps(", samples over 2x the input peak: "); fmt_int(n); ps(" ("); fmt_int(first); ps(" .. "); fmt_int(last); ps(")\n");
+    if (kind == 0) { if (st == 0.5) { ps("  samples 0..7:"); i = 0; while (i < 8) { ps(" "); fmt_float(vec_get(s, i), 3); i = i + 1; } ps("\n"); } }
+    return 0;
+}
+fn main() {
+    var mode = argv(1);
+    var big = 1 << 40;
+    if (streq(mode, "nr") == 1) {
+        hd("noise_reduce on valid input");
+        var k = 0;
+        while (k < 3) { nr(k, 0.3); nr(k, 0.5); nr(k, 0.7); nr(k, 1.0); k = k + 1; }
+        return 0;
+    }
+    ps(mode); ps(" with 2^40 channels\n"); var h = 0;
+    if (streq(mode, "svf") == 1) { h = dhvani_svf_new(0, 1000.0, 0.7, 0, 48000, big); }
+    if (streq(mode, "delay") == 1) { h = dhvani_delay_new(10.0, 20.0, 0.2, 0.5, 48000, big); }
+    if (streq(mode, "moddelay") == 1) { h = dhvani_moddelay_new(dhvani_moddelayparams_default(), 48000, big); }
+    if (streq(mode, "deesser") == 1) { h = dhvani_deesser_new(dhvani_deesserparams_default(), 48000, big); }
+    if (streq(mode, "geq") == 1) { h = dhvani_geq_new(48000, big); }
+    if (streq(mode, "denoiser") == 1) { h = dhvani_denoiser_new(big, 48000, 1024); }
+    pi("returned", h);
+    return 0;
+}
+main();
+syscall(SYS_EXIT, 0);

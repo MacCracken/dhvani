@@ -23,7 +23,8 @@
 # render_to_buffer: call sample_fp(state) once per frame, duplicate the mono
 # sample across `channels`, and assemble an interleaved AudioBuffer. Falls back
 # to silence if construction fails (matches the Rust unwrap_or_else). 0 for a null
-# sample_fp, a negative (error-code) state, or a refused allocation.
+# sample_fp, a negative (error-code) state, or a refused allocation, more
+# samples than a vec holds included.
 #must_use
 fn dhvani_synth_render_to_buffer(sample_fp, state, channels, frames, sample_rate) {
     if (sample_fp == 0) { return 0; }
@@ -31,7 +32,12 @@ fn dhvani_synth_render_to_buffer(sample_fp, state, channels, frames, sample_rate
     var nf = frames;
     if (nf < 0) { nf = 0; }
     var n = 0;
-    if (channels > 0) { n = nf * channels; }
+    if (channels > 0) {
+        # refused by division: a product that wrapped small passed the length check below,
+        # and the loop then wrote every frame past the vec (2.11.5)
+        if (nf > VEC_CAP_MAX / channels) { return 0; }
+        n = nf * channels;
+    }
     var samples = dh_vec_zeros(n);
     if (vec_len(samples) != n) { return 0; }
     var d = dh_vec_data(samples);

@@ -132,6 +132,30 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.11.5 — the review's first repairs (A/B in instructions, no new rows)
+
+2.11.4 against 2.11.5 on cyrius 6.7.24, all 106 rows, by the CPU's own counters in user space for
+the benchmark's process alone (Ryzen 7 5800H, load average 20 to 40 on 16 threads).
+**Instructions are compared, not cycles:** they repeat exactly from run to run, where a row's best
+cycle count moved by 21 % between rounds in the middle row on that machine. The 2.11.4 side is
+the baseline in [`docs/development/review-2.11.4/benchmarks.md`](docs/development/review-2.11.4/benchmarks.md),
+which has both for every row.
+
+100 rows are unchanged. The six that moved each run code this release changed:
+
+| row | 2.11.4 | 2.11.5 | |
+|-----|------:|------:|------:|
+| `r128 stereo_1s` | 43.24 M | 32.33 M | −25 % |
+| `noise_red st 4096` | 39.51 M | 56.24 M | +42 % |
+| `delay stereo 512` | 156.1 k | 160.2 k | +2.6 % |
+| `moddelay stereo 512` | 384.6 k | 390.7 k | +1.6 % |
+| `clock follow F8 + bpm` | 325 | 330 | +1.5 % |
+| `clock follow ump + bpm` | 470 | 475 | +1.1 % |
+
+- **`r128`** walks the filtered samples' storage where it read each through `vec_get`.
+- **`noise_red`** transforms two more frames per channel, the ones past the buffer's ends. That is a
+  fixed cost per call, so 4,096 frames (3 whole frames) show it at its largest.
+
 ## 2.11.4 — cyrius 6.7.18 → 6.7.24 and the current dependency set (A/B, no new rows)
 
 2.11.3 on its own pin against 2.11.4, the same rows on both sides. The machine (Ryzen 7

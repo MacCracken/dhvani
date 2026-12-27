@@ -1,0 +1,1269 @@
+module	function	bounds, NaN, wraps	bad sample kept	allocation	abort, wild access, hang	packed SIMD	how checked
+acoustics	dhvani_acoustics_generate_ir	ok	n/a	n/a	ok	n/a	probe E_bridges, E_last
+acoustics	dhvani_acoustics_convolution_from_ir	ok	n/a	n/a	ok	n/a	probe E_bridges, E_hostile (from_dhvani_ir read)
+acoustics	dhvani_acoustics_convolution_from_dhvani_ir	ok	n/a	n/a	ok	n/a	probe E_bridges, E_hostile (from_dhvani_ir read)
+acoustics	dhvani_acoustics_convolution_from_multiband	ok	n/a	n/a	ok	n/a	probe E_bridges, E_hostile (from_dhvani_ir read)
+acoustics	dhvani_acoustics_convolve_multiband	E-3	n/a	n/a (offline)	E-3	n/a	probe E_hostile
+acoustics	dhvani_acoustics_process_fdn	E-10	E-1	ok	E-7, E-15	n/a	probe E_bridges, E_hostile, E_last
+acoustics	dhvani_acoustics_decode_bformat_stereo	ok	n/a	n/a	ok	n/a	probe E_bridges
+acoustics	dhvani_acoustics_export_ir_wav	ok	n/a	n/a	ok	n/a	probe E_bridges
+acoustics	dhvani_acoustics_preset_studio	n/a	n/a	n/a	ok	n/a	read against rust-old; probe E_more (volumes)
+acoustics	dhvani_acoustics_preset_rehearsal_room	n/a	n/a	n/a	ok	n/a	read against rust-old; probe E_more (volumes)
+acoustics	dhvani_acoustics_preset_concert_hall	n/a	n/a	n/a	ok	n/a	read against rust-old; probe E_more (volumes)
+acoustics	dhvani_acoustics_preset_bathroom	n/a	n/a	n/a	ok	n/a	read against rust-old; probe E_more (volumes)
+acoustics	dhvani_acoustics_preset_cathedral	n/a	n/a	n/a	ok	n/a	read against rust-old; probe E_more (volumes)
+acoustics	dhvani_acoustics_preset_outdoor	n/a	n/a	n/a	ok	n/a	read against rust-old; probe E_more (volumes)
+ambisonics	dhvani_ambi_channels	ok	n/a	ok	ok	n/a	read
+ambisonics	dhvani_ambi_order	ok	n/a	ok	ok	n/a	read
+ambisonics	dhvani_ambi_acn	ok	n/a	ok	ok	n/a	read
+ambisonics	dhvani_ambi_acn_order	ok	n/a	ok	ok	n/a	read
+ambisonics	dhvani_ambi_sn3d_to_n3d	n/a	n/a (stateless)	ok (0 bytes)	ok	n/a	read, probe
+ambisonics	dhvani_ambi_n3d_to_sn3d	n/a	n/a (stateless)	ok (0 bytes)	ok	n/a	read
+ambisonics	dhvani_ambi_fuma_to_ambix	n/a	n/a (stateless)	ok (0 bytes)	ok	n/a	read, probe
+ambisonics	dhvani_ambi_ambix_to_fuma	n/a	n/a (stateless)	ok (0 bytes)	ok	n/a	read
+ambisonics	dhvani_ambi_sh	ok	n/a	ok	ok	n/a	read, probe
+ambisonics	dhvani_ambi_sh_xyz	ok	n/a	ok	ok	n/a	read
+ambisonics	dhvani_ambi_enc_new	ok	n/a	n/a (constructor)	ok	n/a	read, probe
+ambisonics	dhvani_ambi_enc_set_dir	ok	n/a	ok (0 bytes)	ok	n/a	read, probe
+ambisonics	dhvani_ambi_enc_set_xyz	ok	n/a	ok (0 bytes)	ok	n/a	read, probe
+ambisonics	dhvani_ambi_enc_reset	n/a	n/a	ok (0 bytes)	ok	n/a	read
+ambisonics	dhvani_ambi_enc_process	n/a	ok (no signal state)	ok (0 bytes)	ok	n/a	read, probe
+ambisonics	dhvani_ambi_enc_mix	n/a	ok (no signal state)	ok (0 bytes)	ok	n/a	read
+ambisonics	dhvani_ambi_rot_new	ok	n/a	n/a (constructor)	ok	n/a	read, probe
+ambisonics	dhvani_ambi_rot_set_matrix	n/a	n/a	ok (0 bytes)	ok	n/a	read
+ambisonics	dhvani_ambi_rot_set_ypr	ok	n/a	ok (0 bytes)	ok	n/a	read, probe
+ambisonics	dhvani_ambi_rot_set_head	ok	n/a	ok (0 bytes)	ok	n/a	read, probe
+ambisonics	dhvani_ambi_rot_reset	n/a	n/a	ok (0 bytes)	ok	n/a	read
+ambisonics	dhvani_ambi_rot_process	n/a	ok (no signal state)	ok (0 bytes)	ok	n/a	read, probe
+ambisonics	dhvani_ambi_weight	ok	n/a	ok	ok	n/a	read
+ambisonics	dhvani_ambi_dec_new	ok	n/a	n/a (constructor)	ok	n/a	read
+ambisonics	dhvani_ambi_dec_gain	ok	n/a	ok	ok	n/a	read
+ambisonics	dhvani_ambi_dec_process	n/a	ok (no signal state)	ok (0 bytes)	ok	n/a	read
+analysis	dhvani_spectrum_from_magnitudes	ok	n/a	n/a	ok	n/a	read
+analysis	dhvani_spectrum_magnitudes	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+analysis	dhvani_spectrum_freq_resolution	ok	n/a	n/a	ok	n/a	probe cs
+analysis	dhvani_spectrum_bin_count	ok	n/a	n/a	ok	n/a	probe cs
+analysis	dhvani_spectrum_bin_frequency	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+analysis	dhvani_spectrum_magnitude	ok	n/a	n/a	ok	n/a	probe cs
+analysis	dhvani_spectrum_dominant_frequency	ok	n/a	n/a	ok	n/a	probe cs
+analysis	dhvani_spectrum_spectral_centroid	ok	n/a	n/a	ok	n/a	probe cs
+analysis	dhvani_spectrum_spectral_rolloff	ok	n/a	n/a	ok	n/a	probe cs
+analysis	dhvani_analysis_spectrum_dft	C-14	C-10 (stateless)	n/a	C-14; wrong for 2+ channels: C-2	n/a	probe cs
+analysis	dhvani_analysis_normalize	n/a	n/a	n/a	ok for valid num_bins (internal helper)	n/a	read
+analysis	dhvani_analysis_loudness_lufs	ok	n/a	n/a	ok	n/a	probe cs
+analysis	dhvani_analysis_is_silent	ok	n/a	n/a	ok	n/a	probe cs
+analysis	dhvani_analysis_suggest_gain	C-12	n/a	n/a	ok	n/a	probe cs
+automation	dhvani_breakpoint_new	ok	n/a	n/a (constructor)	ok	n/a	read, probe
+automation	dhvani_auto_interpolate	ok	n/a	ok	ok	n/a	read
+automation	dhvani_auto_new	ok	n/a	n/a (constructor)	ok	n/a	read, probe
+automation	dhvani_auto_add	n/a	n/a	ok (documented allocation)	ok	n/a	B-dsp-19 | read, probe
+automation	dhvani_auto_remove_at	ok	n/a	ok (0 bytes)	ok	n/a	read
+automation	dhvani_auto_clear	n/a	n/a	ok (0 bytes)	ok	n/a	read
+automation	dhvani_auto_len	n/a	n/a	ok	ok	n/a	read, probe
+automation	dhvani_auto_is_empty	n/a	n/a	ok	ok	n/a	read
+automation	dhvani_auto_breakpoints	n/a	n/a	ok	ok	n/a	read, probe
+automation	dhvani_auto_value_at	ok	n/a	ok	ok	n/a	B-dsp-23 | read, probe
+automation	dhvani_auto_render	ok	ok	ok (0 bytes)	ok	n/a	B-dsp-23 | read, probe
+automation	dhvani_auto_render_fast	ok	ok	ok (0 bytes)	ok	n/a	B-dsp-23 | read, probe
+beat	dhvani_beat_bpm	n/a	n/a	ok	ok; value: C-6	n/a	probe cb
+beat	dhvani_beat_confidence	n/a	n/a	ok	ok; value: C-7	n/a	probe cb
+beat	dhvani_beat_positions	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+beat	dhvani_beat_count	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+beat	dhvani_beat_position	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+beat	dhvani_beat_make_result	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+beat	dhvani_beat_zero_result	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+beat	dhvani_beat_onset_strength_envelope	ok	ok	n/a	ok	n/a	probe cb
+beat	dhvani_beat_autocorrelation	n/a	n/a	n/a	documented internal (ADR 005, 2.7.2)	n/a	read
+beat	dhvani_beat_find_peak	n/a	n/a	n/a	documented internal (ADR 005, 2.7.2)	n/a	read
+beat	dhvani_beat_extract_beats	n/a	n/a	n/a	documented internal (ADR 005, 2.7.2)	n/a	read
+beat	dhvani_detect_tempo	C-6	n/a	n/a	ok; C-6, C-7	n/a	probe cb
+biquad	dhvani_biquad_design_into	B-dsp-17	n/a	ok (0 bytes)	ok	n/a	read
+biquad	dhvani_biquad_design	B-dsp-17	n/a	n/a (constructor)	ok	n/a	read
+biquad	dhvani_biquad_coeffs_unity	n/a	n/a	n/a (constructor)	ok	n/a	read
+biquad	dhvani_biquad_state_process	ok	B-dsp-08	ok (0 bytes)	ok	n/a	read
+biquad	dhvani_biquad_new	B-dsp-17	n/a	n/a (constructor)	B-dsp-05	n/a	read, probe
+biquad	dhvani_biquad_process	n/a	B-dsp-13	ok (0 bytes)	ok	ok (simd.cyr kernel)	read, probe
+biquad	dhvani_biquad_process_sample	ok	B-dsp-08	ok (0 bytes)	ok	n/a	read, probe
+biquad	dhvani_biquad_reset	n/a	n/a	ok (0 bytes)	ok	n/a	read, probe
+biquad	dhvani_biquad_set_params	B-dsp-17	n/a	ok (0 bytes)	ok	n/a	read, probe
+biquad	dhvani_biquad_set_sample_rate	ok	n/a	ok (0 bytes)	ok	n/a	read, probe
+biquad	dhvani_biquad_set_bypass	n/a	n/a	ok (0 bytes)	ok	n/a	read, probe
+biquad	dhvani_biquad_set_mix	ok	n/a	ok (0 bytes)	ok	n/a	read, probe
+biquad	dhvani_biquad_filter_type	n/a	n/a	ok	ok	n/a	read
+biquad	dhvani_biquad_freq_hz	n/a	n/a	ok	ok	n/a	read
+biquad	dhvani_biquad_q	n/a	n/a	ok	ok	n/a	read
+biquad	dhvani_biquad_mix	n/a	ok	ok (0 bytes)	ok	n/a	read
+biquad	dhvani_biquad_is_bypassed	n/a	n/a	ok	ok	n/a	read
+buffer	dhvani_format_bytes_per_sample	n/a	n/a	n/a	ok	n/a	read
+buffer	dhvani_format_name	n/a	n/a	n/a	ok	n/a	read
+buffer	dhvani_buffer_from_interleaved	ok	n/a	n/a	ok	n/a	probe:a_corr,a_more
+buffer	dhvani_buffer_silence	A-14	n/a	n/a	A-8	n/a	probe:a_abort,a_corr,a_more,a_oom,a_soft1
+buffer	dhvani_buffer_samples	n/a	n/a	n/a	ok	n/a	probe:a_abort,a_corr,a_more,a_oom,a_soft1
+buffer	dhvani_buffer_channels	n/a	n/a	n/a	ok	n/a	probe:a_oom
+buffer	dhvani_buffer_sample_rate	n/a	n/a	n/a	ok	n/a	read
+buffer	dhvani_buffer_frames	n/a	n/a	n/a	ok	n/a	probe:a_abort,a_corr,a_more,a_oom,a_soft1
+buffer	dhvani_buffer_total_samples	n/a	n/a	n/a	ok	n/a	probe:a_abort,a_corr,a_oom,a_soft1
+buffer	dhvani_buffer_duration_secs	n/a	n/a	n/a	ok	n/a	probe:a_soft1
+buffer	dhvani_buffer_peak	n/a	n/a	n/a	ok	n/a	probe:a_soft1
+buffer	dhvani_buffer_rms	n/a	n/a	n/a	ok	ok	read
+buffer	dhvani_buffer_apply_gain	n/a	n/a	ok	ok	ok	read
+buffer	dhvani_buffer_clamp	n/a	n/a	ok	ok	n/a	read
+buffer	dhvani_buffer_clone	n/a	n/a	n/a	A-8	n/a	probe:a_abort,a_more,a_oom
+buffer	dhvani_buffer_mix	A-8	n/a	n/a	A-8	ok	probe:a_abort,a_oom,a_soft1
+buffer	dhvani_buffer_resample_linear	A-8,A-13	n/a	n/a	A-1	n/a	probe:a_abort,a_more,a_oom,a_soft1
+buffer	dhvani_pool_new	A-14	n/a	n/a	ok	n/a	probe:a_soft1
+buffer	dhvani_pool_acquire	n/a	n/a	ok	ok	n/a	probe:a_soft1
+buffer	dhvani_pool_release	n/a	n/a	ok	ok	n/a	probe:a_soft1
+buffer	dhvani_pool_available	n/a	n/a	ok	ok	n/a	probe:a_soft1
+capture	dhvani_capture_device_type_name	n/a	n/a	n/a	ok	n/a	read
+capture	dhvani_capture_device_new	n/a	n/a	n/a	ok	n/a	read
+capture	dhvani_capture_device_id	n/a	n/a	n/a	ok	n/a	read
+capture	dhvani_capture_device_name	n/a	n/a	n/a	ok	n/a	read
+capture	dhvani_capture_device_type	n/a	n/a	n/a	ok	n/a	read
+capture	dhvani_capture_device_channels	n/a	n/a	n/a	ok	n/a	read
+capture	dhvani_capture_device_sample_rate	n/a	n/a	n/a	ok	n/a	read
+capture	dhvani_capture_config_new	n/a	n/a	n/a	ok	n/a	read
+capture	dhvani_capture_config_default	n/a	n/a	n/a	ok	n/a	read
+capture	dhvani_capture_config_sample_rate	n/a	n/a	n/a	ok	n/a	read
+capture	dhvani_capture_config_channels	n/a	n/a	n/a	ok	n/a	read
+capture	dhvani_capture_config_buffer_frames	n/a	n/a	n/a	ok	n/a	read
+capture	dhvani_capture_config_device_id	n/a	n/a	n/a	ok	n/a	read
+capture	dhvani_capture_config_has_device	n/a	n/a	n/a	ok	n/a	read
+capture	dhvani_capture_output_config_new	n/a	n/a	n/a	ok	n/a	read
+capture	dhvani_capture_output_config_default	n/a	n/a	n/a	ok	n/a	read
+capture	dhvani_capture_output_config_sample_rate	n/a	n/a	n/a	ok	n/a	read
+capture	dhvani_capture_output_config_channels	n/a	n/a	n/a	ok	n/a	read
+capture	dhvani_capture_output_config_buffer_frames	n/a	n/a	n/a	ok	n/a	read
+capture	dhvani_capture_output_config_device_id	n/a	n/a	n/a	ok	n/a	read
+capture	dhvani_capture_output_config_has_device	n/a	n/a	n/a	ok	n/a	read
+capture	dhvani_capture_config_validate	ok	n/a	ok	ok	n/a	read; probe E_graph2
+capture	dhvani_capture_output_config_validate	ok	n/a	ok	ok	n/a	read; probe E_graph2
+capture	dhvani_capture_event_device_added	n/a	n/a	n/a	ok	n/a	read
+capture	dhvani_capture_event_device_removed	n/a	n/a	n/a	ok	n/a	read
+capture	dhvani_capture_event_overflow	n/a	n/a	n/a	ok	n/a	read
+capture	dhvani_capture_event_underrun	n/a	n/a	n/a	ok	n/a	read
+capture	dhvani_capture_event_kind	n/a	n/a	n/a	ok	n/a	read
+capture	dhvani_capture_event_device	n/a	n/a	n/a	ok	n/a	read
+capture	dhvani_capture_event_id	n/a	n/a	n/a	ok	n/a	read
+chroma	dhvani_chroma_pitch_class_name	ok	n/a	n/a	ok	n/a	probe cs
+chroma	dhvani_chromagram_from_array	ok	n/a	n/a	ok	n/a	probe cs
+chroma	dhvani_chromagram_chroma	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+chroma	dhvani_chromagram_dominant_class	ok	n/a	n/a	ok	n/a	probe cs
+chroma	dhvani_chromagram_dominant_name	ok	n/a	n/a	ok	n/a	probe cs
+chroma	dhvani_chroma_chromagram	ok	C-10 (stateless)	n/a	ok; wrong for 2+ channels: C-2	n/a	probe cs
+clock	dhvani_clock_new	ok	n/a	ok	ok	n/a	probe:a_soft1
+clock	dhvani_clock_with_tempo	A-12	n/a	ok	ok	n/a	probe:a_soft1
+clock	dhvani_clock_position_secs	n/a	n/a	ok	ok	n/a	read
+clock	dhvani_clock_position_ms	n/a	n/a	ok	ok	n/a	read
+clock	dhvani_clock_position_beats	n/a	n/a	ok	ok	n/a	probe:a_soft1
+clock	dhvani_clock_advance	A-12	n/a	ok	ok	n/a	probe:a_soft1
+clock	dhvani_clock_start	n/a	n/a	ok	ok	n/a	probe:a_soft1
+clock	dhvani_clock_stop	n/a	n/a	ok	ok	n/a	read
+clock	dhvani_clock_reset	n/a	n/a	ok	ok	n/a	read
+clock	dhvani_clock_seek_secs	A-12	n/a	ok	ok	n/a	probe:a_soft1
+clock	dhvani_clock_samples_per_beat	n/a	n/a	ok	ok	n/a	probe:a_soft1
+clock	dhvani_clock_pts_us	n/a	n/a	ok	ok	n/a	probe:a_soft1
+clock	dhvani_clock_position_samples	n/a	n/a	ok	ok	n/a	probe:a_soft1
+clock	dhvani_clock_sample_rate	n/a	n/a	ok	ok	n/a	read
+clock	dhvani_clock_tempo_bpm	n/a	n/a	ok	ok	n/a	probe:a_soft1
+clock	dhvani_clock_is_running	n/a	n/a	ok	ok	n/a	read
+clock	dhvani_clock_set_tempo	ok	n/a	ok	ok	n/a	probe:a_soft1
+compressor	dhvani_compparams_new	ok	n/a	n/a (constructor)	ok	n/a	read, probe
+compressor	dhvani_compparams_default	n/a	n/a	n/a (constructor)	ok	n/a	read, probe
+compressor	dhvani_compparams_validate	ok	n/a	ok	ok	n/a	read, probe
+compressor	dhvani_comp_new	ok	n/a	n/a (constructor)	ok	n/a	read, probe
+compressor	dhvani_comp_compute_gain	ok	n/a	ok	ok	n/a	read
+compressor	dhvani_comp_process	n/a	B-dsp-12	ok (0 bytes)	ok	n/a	read, probe
+compressor	dhvani_comp_process_keyed	n/a	B-dsp-12	ok (0 bytes)	ok	n/a	read, probe
+compressor	dhvani_comp_gain_reduction_db	n/a	n/a	ok	ok	n/a	B-dsp-12 | read, probe
+compressor	dhvani_comp_envelope_db	n/a	n/a	ok	ok	n/a	read, probe
+compressor	dhvani_comp_set_bypass	n/a	n/a	ok (0 bytes)	ok	n/a	read, probe
+compressor	dhvani_comp_is_bypassed	n/a	n/a	ok	ok	n/a	read
+compressor	dhvani_comp_set_sample_rate	ok	n/a	ok (0 bytes)	ok	n/a	read, probe
+compressor	dhvani_comp_reset	n/a	n/a	ok (0 bytes)	ok	n/a	read
+compressor	dhvani_comp_set_params	ok	B-dsp-12	ok (0 bytes)	ok	n/a	read, probe
+convert	dhvani_convert_i32_to_f32	n/a	n/a	ok	ok	n/a	read
+convert	dhvani_convert_f32_to_i32	n/a	n/a	ok	ok	n/a	read
+convert	dhvani_convert_i8_to_f32	n/a	n/a	ok	ok	n/a	read
+convert	dhvani_convert_f32_to_i8	n/a	n/a	ok	ok	n/a	read
+convert	dhvani_convert_f64_to_f32	n/a	n/a	ok	ok	n/a	read
+convert	dhvani_convert_f32_to_f64	n/a	n/a	ok	ok	n/a	read
+convert	dhvani_convert_i24_packed_to_f32	ok	n/a	n/a	ok	n/a	probe:a_soft1
+convert	dhvani_convert_f32_to_i24_packed	A-2	n/a	n/a	A-2	n/a	probe:a_more
+convert	dhvani_convert_interleaved_to_planar	ok	n/a	n/a	A-4	n/a	probe:a_abort,a_corr
+convert	dhvani_convert_planar_to_interleaved	A-2 (read)	n/a	n/a	A-2 (read)	n/a	probe:a_corr
+convert	dhvani_convert_mono_to_stereo	A-2	n/a	n/a	A-2	n/a	probe:a_more
+convert	dhvani_convert_stereo_to_mono	ok	n/a	n/a	A-1	n/a	probe:a_oom
+convert	dhvani_convert_downmix_5_1_to_stereo	n/a	n/a	n/a	ok	n/a	read
+convolution	dhvani_cbuf_new	ok	n/a	n/a (constructor)	ok	n/a	read, probe
+convolution	dhvani_cbuf_clear	ok	n/a	ok (0 bytes)	class note (private in rust-old)	n/a	read, probe
+convolution	dhvani_conv_partition_ir	ok	n/a	n/a (constructor)	class note (private in rust-old)	n/a	read, probe
+convolution	dhvani_conv_with_block_size	ok	B-dsp-09	n/a (constructor)	ok	n/a	read
+convolution	dhvani_conv_new	ok	B-dsp-09	n/a (constructor)	ok	n/a	read, probe
+convolution	dhvani_conv_set_mix	ok	n/a	ok (0 bytes)	ok	n/a	read
+convolution	dhvani_conv_mix	n/a	ok	ok (0 bytes)	ok	n/a	read
+convolution	dhvani_conv_set_ir	n/a	B-dsp-09	ok (documented allocation)	ok	n/a	read
+convolution	dhvani_conv_reset	n/a	n/a	ok (0 bytes)	ok	n/a	read
+convolution	dhvani_conv_ensure_channels	ok	n/a	ok (0 bytes)	B-dsp-03	n/a	read
+convolution	dhvani_conv_process_block	n/a	ok	ok (0 bytes)	n/a (ADR 005: not an entry point)	n/a	read
+convolution	dhvani_conv_latency_frames	n/a	n/a	ok	ok	n/a	read
+convolution	dhvani_conv_process	n/a	B-dsp-09	B-dsp-03	B-dsp-03	n/a	B-dsp-20 | read, probe
+convolution	dhvani_conv_render	n/a	B-dsp-09	ok (documented allocation)	ok	n/a	read, probe
+creature	dhvani_creature_render_vocalization	E-9	n/a	n/a (returns a new buffer)	ok	n/a	probe E_bridges, E_graph2, E_last
+creature	dhvani_creature_render_vocalization_with_intent	E-9	n/a	n/a (returns a new buffer)	ok	n/a	probe E_bridges, E_graph2, E_last
+deesser	dhvani_deesserparams_new	ok	n/a	n/a (constructor)	ok	n/a	read, probe
+deesser	dhvani_deesserparams_default	n/a	n/a	n/a (constructor)	ok	n/a	read, probe
+deesser	dhvani_deesserparams_validate	B-dsp-15 B-dsp-17	n/a	ok	ok	n/a	read, probe
+deesser	dhvani_deesser_new	B-dsp-15	n/a	n/a (constructor)	B-dsp-05	n/a	read, probe
+deesser	dhvani_deesser_set_bypass	n/a	n/a	ok (0 bytes)	ok	n/a	read, probe
+deesser	dhvani_deesser_is_bypassed	n/a	n/a	ok	ok	n/a	read
+deesser	dhvani_deesser_process	n/a	ok	ok (0 bytes)	ok	n/a	read, probe
+deesser	dhvani_deesser_set_sample_rate	ok	n/a	ok (0 bytes)	ok	n/a	read, probe
+deesser	dhvani_deesser_reset	n/a	n/a	ok (0 bytes)	ok	n/a	read
+deesser	dhvani_deesser_set_params	B-dsp-15	n/a	ok (0 bytes)	ok	n/a	read, probe
+deesser	dhvani_deesser_detector	n/a	n/a	ok	ok	n/a	read
+delay	dhvani_delay_new	ok	n/a	n/a (constructor)	B-dsp-05	n/a	B-dsp-02 | read, probe
+delay	dhvani_delay_process_sample	ok	ok	ok (0 bytes)	ok	n/a	B-dsp-02 | read
+delay	dhvani_delay_read_interpolated	ok	ok	ok (0 bytes)	ok	n/a	B-dsp-02 | read
+delay	dhvani_delay_process	n/a	B-dsp-13	ok (0 bytes)	ok	n/a	B-dsp-02 | read, probe
+delay	dhvani_delay_set_bypass	n/a	n/a	ok (0 bytes)	ok	n/a	read, probe
+delay	dhvani_delay_is_bypassed	n/a	n/a	ok	ok	n/a	read
+delay	dhvani_delay_latency_frames	n/a	n/a	ok	ok	n/a	B-dsp-02 | read, probe
+delay	dhvani_delay_set_delay_ms	ok	n/a	ok (0 bytes)	ok	n/a	B-dsp-02 | read, probe
+delay	dhvani_delay_reset	n/a	n/a	ok (0 bytes)	ok	n/a	read
+delay	dhvani_moddelayparams_new	ok	n/a	n/a (constructor)	ok	n/a	read, probe
+delay	dhvani_moddelayparams_default	n/a	n/a	n/a (constructor)	ok	n/a	read, probe
+delay	dhvani_moddelayparams_validate	ok	n/a	ok	ok	n/a	read
+delay	dhvani_moddelay_new	ok	n/a	n/a (constructor)	B-dsp-05	n/a	read, probe
+delay	dhvani_moddelay_process	n/a	B-dsp-13	ok (0 bytes)	ok	n/a	B-dsp-02 | read, probe
+delay	dhvani_moddelay_latency_frames	n/a	n/a	ok	ok	n/a	read
+delay	dhvani_moddelay_lfo_phase	n/a	n/a	ok	ok	n/a	B-dsp-25 | read, probe
+delay	dhvani_moddelay_set_bypass	n/a	n/a	ok (0 bytes)	ok	n/a	read, probe
+delay	dhvani_moddelay_is_bypassed	n/a	n/a	ok	ok	n/a	read
+delay	dhvani_moddelay_set_params	B-dsp-25	n/a	B-dsp-25	ok	n/a	read, probe
+delay	dhvani_moddelay_set_sample_rate	ok	n/a	ok (documented allocation)	ok	n/a	read
+delay	dhvani_moddelay_reset	n/a	n/a	ok (0 bytes)	ok	n/a	read
+denoise	dhvani_denoiser_new	ok	n/a	n/a (constructor)	ok	n/a	read, probe
+denoise	dhvani_denoiser_process	n/a	B-dsp-10	ok (0 bytes)	ok	n/a	read, probe
+denoise	dhvani_denoiser_set_reduction_db	ok	n/a	ok (0 bytes)	ok	n/a	read, probe
+denoise	dhvani_denoiser_reduction_db	n/a	n/a	ok	ok	n/a	read
+denoise	dhvani_denoiser_latency_frames	n/a	n/a	ok	ok	n/a	read
+denoise	dhvani_denoiser_num_bins	n/a	n/a	ok	ok	n/a	read
+denoise	dhvani_denoiser_noise_db	ok	B-dsp-10	ok	ok	n/a	read
+denoise	dhvani_denoiser_gain_db	ok	n/a	ok	ok	n/a	read
+denoise	dhvani_denoiser_reset	n/a	n/a	ok (0 bytes)	ok	n/a	read, probe
+denoise	dhvani_denoiser_set_bypass	n/a	n/a	ok (0 bytes)	ok	n/a	read, probe
+denoise	dhvani_denoiser_is_bypassed	n/a	n/a	ok	ok	n/a	read
+denoise	dhvani_denoiser_channels	n/a	n/a	ok	ok	n/a	read
+denoise	dhvani_denoiser_window_size	n/a	n/a	ok	ok	n/a	read
+device	dhvani_devices_list	n/a	n/a	n/a (control)	ok	n/a	read against yukti
+device	dhvani_device_card	n/a	n/a	n/a (control)	ok	n/a	read against yukti
+device	dhvani_device_index	n/a	n/a	n/a (control)	ok	n/a	read against yukti
+device	dhvani_device_direction	n/a	n/a	n/a (control)	ok	n/a	read against yukti
+device	dhvani_device_name	n/a	n/a	n/a	ok; comment E-11	n/a	probe E_graph2
+device	dhvani_device_is_playback	n/a	n/a	n/a (control)	ok	n/a	read against yukti
+device	dhvani_device_is_capture	n/a	n/a	n/a (control)	ok	n/a	read against yukti
+device	dhvani_device_candidates	n/a	n/a	n/a (control)	ok	n/a	read against yukti
+device	dhvani_playback_open_default_fmt	ok	n/a	n/a (control)	ok	n/a	read (not run: no device opened)
+device	dhvani_playback_open_default	ok	n/a	n/a (control)	ok	n/a	read (not run: no device opened)
+device	dhvani_capture_open_default_fmt	ok	n/a	n/a (control)	ok	n/a	read (not run: no device opened)
+device	dhvani_capture_open_default	ok	n/a	n/a (control)	ok	n/a	read (not run: no device opened)
+dither	dhvani_dither_tpdf	A-10	ok	ok	ok	n/a	probe:a_soft1
+dither	dhvani_dither_noise_shaped	A-10	A-7	ok	ok	n/a	probe:a_soft1
+dop	dhvani_dop_new	ok	n/a	n/a	ok	n/a	probe:a_corr,a_oom,a_soft1
+dop	dhvani_dop_frames_for	ok	n/a	n/a	ok	n/a	read
+dop	dhvani_dop_pack	ok	n/a	ok	ok	n/a	probe:a_corr,a_soft1
+dop	dhvani_dop_idle	ok	n/a	ok	ok	n/a	probe:a_corr
+dop	dhvani_dop_pending	n/a	n/a	n/a	ok	n/a	read
+dop	dhvani_dop_reset	n/a	n/a	n/a	ok	n/a	read
+dop	dhvani_dop_pcm_channels	ok	n/a	n/a	ok	n/a	read
+dop	dhvani_dop_pcm_rate	ok	n/a	n/a	ok	n/a	read
+dop	dhvani_dop_detect	ok	n/a	ok	ok	n/a	read
+dop	dhvani_dop_unpack	ok	n/a	ok	ok	n/a	probe:a_soft1
+dsp	dhvani_dsp_noise_gate	ok	n/a (stateless)	ok (0 bytes)	ok	ok (simd.cyr kernel)	read, probe
+dsp	dhvani_dsp_hard_limiter	ok	n/a (stateless)	ok (0 bytes)	ok	ok (simd.cyr kernel)	read, probe
+dsp	dhvani_dsp_normalize	ok	n/a (stateless)	ok (0 bytes)	ok	ok (simd.cyr kernel)	B-dsp-24 | read, probe
+dsp	dhvani_dsp_soft_knee_gain	ok	n/a (stateless)	ok (0 bytes)	ok	n/a	read
+dynamics	dhvani_dynamics_peak	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+dynamics	dhvani_dynamics_peak_db	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+dynamics	dhvani_dynamics_true_peak	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+dynamics	dhvani_dynamics_true_peak_db	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+dynamics	dhvani_dynamics_rms	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+dynamics	dhvani_dynamics_rms_db	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+dynamics	dhvani_dynamics_crest_factor_db	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+dynamics	dhvani_dynamics_lufs	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+dynamics	dhvani_dynamics_dynamic_range_db	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+dynamics	dhvani_dynamics_frame_count	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+dynamics	dhvani_dynamics_channel_count	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+dynamics	dhvani_dynamics_max_peak	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+dynamics	dhvani_dynamics_max_peak_db	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+dynamics	dhvani_dynamics_max_true_peak	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+dynamics	dhvani_dynamics_max_true_peak_db	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+dynamics	dhvani_dynamics_mean_rms	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+dynamics	dhvani_dynamics_mean_crest_factor_db	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+dynamics	dhvani_analyze_dynamics	ok	C-11 (stateless)	n/a	C-5; values: C-11	n/a	probe cd
+envelope	dhvani_adsr_new	ok	n/a	n/a (constructor)	ok	n/a	read, probe
+envelope	dhvani_adsr_default	n/a	n/a	n/a (constructor)	ok	n/a	read
+envelope	dhvani_adsr_validate	ok	n/a	ok	ok	n/a	read
+envelope	dhvani_env_new	B-dsp-06	n/a	n/a (constructor)	ok	n/a	read, probe
+envelope	dhvani_env_trigger	n/a	n/a	ok (0 bytes)	ok	n/a	read, probe
+envelope	dhvani_env_release	n/a	n/a	ok (0 bytes)	ok	n/a	read, probe
+envelope	dhvani_env_tick	n/a	ok	ok (0 bytes)	ok	n/a	read, probe
+envelope	dhvani_env_level	n/a	n/a	ok	ok	n/a	read, probe
+envelope	dhvani_env_state	n/a	n/a	ok	ok	n/a	read
+envelope	dhvani_env_is_finished	n/a	n/a	ok	ok	n/a	read
+envelope	dhvani_env_set_sample_rate	ok	n/a	ok (0 bytes)	ok	n/a	read
+envelope	dhvani_env_reset	n/a	n/a	ok (0 bytes)	ok	n/a	read
+envelope	dhvani_env_set_params	ok	n/a	ok (0 bytes)	ok	n/a	read, probe
+environment	dhvani_env_render_environment	E-9	n/a	n/a (returns a new buffer)	ok	n/a	probe E_bridges, E_graph2, E_last
+environment	dhvani_env_render_impact	E-9	n/a	n/a (returns a new buffer)	ok	n/a	probe E_bridges, E_graph2, E_last
+environment	dhvani_env_render_block	ok	n/a	n/a	ok	n/a	probe E_bridges
+environment	dhvani_env_render_block_into	ok	n/a	ok	ok	n/a	read
+eq	dhvani_eq_band_to_filter_type	ok	n/a	ok	ok	n/a	read
+eq	dhvani_eq_band_config_new	ok	n/a	n/a (constructor)	ok	n/a	read, probe
+eq	dhvani_eq_band_config_band_type	n/a	n/a	ok	ok	n/a	read
+eq	dhvani_eq_band_config_freq_hz	n/a	n/a	ok	ok	n/a	read
+eq	dhvani_eq_band_config_gain_db	n/a	n/a	ok	ok	n/a	read
+eq	dhvani_eq_band_config_q	n/a	n/a	ok	ok	n/a	read
+eq	dhvani_eq_band_config_enabled	n/a	n/a	ok	ok	n/a	read
+eq	dhvani_eq_build_filter	ok	n/a	n/a (constructor)	B-dsp-05	n/a	read
+eq	dhvani_eq_new	ok	n/a	n/a (constructor)	B-dsp-05	n/a	read, probe
+eq	dhvani_eq_set_bypass	n/a	n/a	ok (0 bytes)	ok	n/a	read
+eq	dhvani_eq_is_bypassed	n/a	n/a	ok	ok	n/a	read
+eq	dhvani_eq_process	n/a	B-dsp-13	ok (0 bytes)	ok	n/a	B-dsp-21 | read, probe
+eq	dhvani_eq_set_band	B-dsp-17	n/a	ok (0 bytes)	ok	n/a	read, probe
+eq	dhvani_eq_add_band	n/a	n/a	ok (documented allocation)	B-dsp-05	n/a	read
+eq	dhvani_eq_remove_band	ok	n/a	ok (0 bytes)	ok	n/a	read
+eq	dhvani_eq_band_count	n/a	n/a	ok	ok	n/a	read
+eq	dhvani_eq_band	ok	n/a	ok	ok	n/a	read
+eq	dhvani_eq_set_params	n/a	n/a	B-dsp-16	ok	n/a	read, probe
+eq	dhvani_eq_set_mix	ok	n/a	ok (0 bytes)	ok	n/a	read, probe
+eq	dhvani_eq_mix	n/a	ok	ok (0 bytes)	ok	n/a	read
+eq	dhvani_eq_set_sample_rate	ok	n/a	ok (0 bytes)	ok	n/a	read
+eq	dhvani_eq_reset	n/a	n/a	ok (0 bytes)	ok	n/a	read
+error	dhvani_is_err	n/a	n/a	n/a	ok	n/a	read
+error	dhvani_err_name	n/a	n/a	n/a	ok	n/a	read
+error	dhvani_is_finite	n/a	n/a	n/a	ok	n/a	probe:a_more,a_soft1
+error	dhvani_tan	n/a	n/a	n/a	ok	n/a	read
+fft	dhvani_fft_in_place	ok	n/a	ok	ok	n/a	read
+fft	dhvani_fft_in_place_scalar	ok	n/a	ok	ok	n/a	read
+fft	dhvani_fft_spectrum	ok	C-10 (stateless)	n/a	ok; wrong for 2+ channels: C-2	n/a	probe cs
+g2p	dhvani_g2p_text_to_phonemes	ok	n/a	n/a	ok; comment E-13	n/a	probe E_bridges (7,200 random texts, 6 languages), E_last
+g2p	dhvani_g2p_speak	E-9	n/a	n/a (returns a new buffer)	ok	n/a	probe E_bridges, E_graph2, E_last
+g711	dhvani_g711_alaw_encode	n/a	n/a	n/a	ok	n/a	probe:a_corr
+g711	dhvani_g711_alaw_decode	n/a	n/a	n/a	ok	n/a	probe:a_corr
+g711	dhvani_g711_ulaw_encode	n/a	n/a	n/a	ok	n/a	probe:a_corr
+g711	dhvani_g711_ulaw_decode	n/a	n/a	n/a	ok	n/a	probe:a_corr
+g711	dhvani_convert_i16_to_alaw	n/a	n/a	ok	ok	n/a	probe:a_corr
+g711	dhvani_convert_alaw_to_i16	n/a	n/a	ok	ok	n/a	probe:a_corr
+g711	dhvani_convert_i16_to_ulaw	n/a	n/a	ok	ok	n/a	probe:a_corr
+g711	dhvani_convert_ulaw_to_i16	n/a	n/a	ok	ok	n/a	probe:a_corr
+g711	dhvani_convert_f32_to_alaw	n/a	n/a	ok	ok	n/a	probe:a_corr
+g711	dhvani_convert_alaw_to_f32	n/a	n/a	ok	ok	n/a	read
+g711	dhvani_convert_f32_to_ulaw	n/a	n/a	ok	ok	n/a	probe:a_corr
+g711	dhvani_convert_ulaw_to_f32	n/a	n/a	ok	ok	n/a	read
+g711	dhvani_g711_ulaw_to_alaw	n/a	n/a	n/a	ok	n/a	read
+g711	dhvani_g711_alaw_to_ulaw	n/a	n/a	n/a	ok	n/a	read
+g711	dhvani_g711_ulaw_suppress_zero	n/a	n/a	n/a	ok	n/a	read
+g711	dhvani_convert_ulaw_to_alaw	n/a	n/a	ok	ok	n/a	read
+g711	dhvani_convert_alaw_to_ulaw	n/a	n/a	ok	ok	n/a	read
+g711	dhvani_convert_ulaw_suppress_zero	n/a	n/a	ok	ok	n/a	read
+g711	dhvani_g711_plc_new	ok	ok	n/a	ok	n/a	probe:a_corr,a_oom
+g711	dhvani_g711_plc_reset	n/a	ok	n/a	ok	n/a	read
+g711	dhvani_g711_plc_pitch	n/a	ok	n/a	ok	n/a	read
+g711	dhvani_g711_plc_concealed	n/a	ok	ok	ok	n/a	read
+g711	dhvani_g711_plc_receive	n/a	ok	ok	ok	n/a	probe:a_corr
+g711	dhvani_g711_plc_conceal	n/a	ok	ok	ok	n/a	probe:a_corr
+gain_smoother	dhvani_gsparams_new	ok	n/a	n/a (constructor)	ok	n/a	read, probe
+gain_smoother	dhvani_gsparams_default	n/a	n/a	n/a (constructor)	ok	n/a	read
+gain_smoother	dhvani_gsparams_attack	n/a	n/a	ok	ok	n/a	read
+gain_smoother	dhvani_gsparams_release	n/a	n/a	ok (0 bytes)	ok	n/a	read
+gain_smoother	dhvani_gsparams_validate	ok	n/a	ok	ok	n/a	read
+gain_smoother	dhvani_gs_new	ok	n/a	n/a (constructor)	ok	n/a	read, probe
+gain_smoother	dhvani_gs_from_params	B-dsp-06	n/a	n/a (constructor)	ok	n/a	read, probe
+gain_smoother	dhvani_gs_smooth	ok	B-dsp-07 B-dsp-06	ok (0 bytes)	ok	n/a	read, probe
+gain_smoother	dhvani_gs_current	n/a	n/a	ok	ok	n/a	read, probe
+gain_smoother	dhvani_gs_reset	ok	n/a	ok (0 bytes)	ok	n/a	read
+gain_smoother	dhvani_gs_set_params	B-dsp-06	n/a	ok (0 bytes)	ok	n/a	read, probe
+gain_smoother	dhvani_gs_params	B-dsp-06	n/a	ok	ok	n/a	read, probe
+graph	dhvani_node_id_next	n/a	n/a	n/a	ok	n/a	read
+graph	dhvani_graph_node_new	n/a	n/a	n/a	ok	n/a	read
+graph	dhvani_graph_node_set_latency_query	ok	n/a	ok	ok	n/a	read; probe E_nodes
+graph	dhvani_graph_node_set_finished_query	ok	n/a	ok	ok	n/a	read; probe E_nodes
+graph	dhvani_graph_node_set_reset	ok	n/a	ok	ok	n/a	read; probe E_nodes
+graph	dhvani_graph_node_name	n/a	n/a	n/a	ok	n/a	read
+graph	dhvani_graph_node_num_inputs	n/a	n/a	n/a	ok	n/a	read
+graph	dhvani_graph_node_num_outputs	n/a	n/a	n/a	ok	n/a	read
+graph	dhvani_graph_node_is_finished	ok	n/a	ok	ok	n/a	read; probe E_nodes
+graph	dhvani_graph_node_is_bypassed	E-12	n/a	ok	ok	n/a	probe E_graph2
+graph	dhvani_graph_node_latency	ok	n/a	ok	ok	n/a	read; probe E_nodes
+graph	dhvani_graph_node_process	ok	n/a	ok	ok	n/a	read; probe E_nodes
+graph	dhvani_graph_node_set_bypass	ok	ok	ok	ok	n/a	probe E_nodes, E_graph2
+graph	dhvani_connection_from	n/a	n/a	n/a	ok	n/a	read
+graph	dhvani_connection_to	n/a	n/a	n/a	ok	n/a	read
+graph	dhvani_graph_new	n/a	n/a	n/a	ok	n/a	read
+graph	dhvani_graph_add_node	n/a	n/a	n/a	ok	n/a	read
+graph	dhvani_graph_connect	n/a	n/a	n/a	ok	n/a	read
+graph	dhvani_graph_node_count	n/a	n/a	n/a	ok	n/a	read
+graph	dhvani_graph_connection_count	n/a	n/a	n/a	ok	n/a	read
+graph	dhvani_graph_compile	ok	n/a	n/a (control)	ok	n/a	read against rust-old; probe E_nodes
+graph	dhvani_plan_order	ok	n/a	n/a (control)	ok	n/a	read against rust-old; probe E_nodes
+graph	dhvani_plan_levels	ok	n/a	n/a (control)	ok	n/a	read against rust-old; probe E_nodes
+graph	dhvani_plan_is_finished	ok	n/a	ok	ok	n/a	read against rust-old; probe E_nodes (total latency)
+graph	dhvani_plan_set_bypass	ok	ok	ok	ok	n/a	probe E_nodes, E_graph2
+graph	dhvani_plan_is_bypassed	E-12	n/a	ok	ok	n/a	probe E_graph2
+graph	dhvani_plan_latency_frames	ok	n/a	ok	ok	n/a	read against rust-old; probe E_nodes (total latency)
+graph	dhvani_plan_compensation_delay	ok	n/a	ok	ok	n/a	read against rust-old; probe E_nodes (total latency)
+graph	dhvani_plan_is_stale	ok	n/a	ok	ok	n/a	read against rust-old; probe E_nodes (total latency)
+graph	dhvani_plan_total_latency	ok	n/a	ok	ok	n/a	read against rust-old; probe E_nodes (total latency)
+graph	dhvani_graph_proc_new	E-4	n/a	n/a	E-4	n/a	probe E_hostile
+graph	dhvani_graph_proc_swap_handle	ok	n/a	ok	ok	n/a	read; probe E_nodes
+graph	dhvani_swap_handle_swap	ok	n/a	ok	ok	n/a	read; probe E_nodes
+graph	dhvani_swap_handle_clone	ok	n/a	ok	ok	n/a	read; probe E_nodes
+graph	dhvani_graph_proc_process	n/a	ok	ok (first cycle and plan swaps only)	E-4 (from proc_new)	n/a	probe E_nodes, E_hostile
+graph	dhvani_graph_proc_is_finished	ok	n/a	ok	ok	n/a	read; probe E_nodes
+graph_nodes	dhvani_comp_graph_node	ok	ok	ok	ok	n/a	probe E_nodes, E_graph2
+graph_nodes	dhvani_comp_graph_node_keyed	ok	ok	ok	ok	n/a	probe E_nodes, E_graph2
+graph_nodes	dhvani_lim_graph_node	ok	ok	ok	ok	n/a	probe E_nodes, E_graph2
+graph_nodes	dhvani_saturator_graph_node	ok	ok	ok	ok	n/a	probe E_nodes, E_graph2
+graph_nodes	dhvani_conv_graph_node	ok	ok	ok	ok	n/a	probe E_nodes, E_graph2
+graph_nodes	dhvani_denoiser_graph_node	ok	ok	ok	ok	n/a	probe E_nodes, E_graph2
+graph_nodes	dhvani_oversampler_graph_node	ok	ok	ok	ok	n/a	probe E_nodes, E_graph2
+graph_nodes	dhvani_oversampler_graph_node_set_stage_reset	ok	ok	ok	ok	n/a	probe E_nodes, E_graph2
+graph_nodes	dhvani_stretcher_graph_node	ok	E-5	ok	ok	n/a	probe E_nodes, E_graph2
+graphic_eq	dhvani_geq_iso_band	ok	n/a	ok	ok	n/a	read
+graphic_eq	dhvani_geq_band_name	ok	n/a	ok	ok	n/a	read
+graphic_eq	dhvani_geq_settings_default	n/a	n/a	n/a (constructor)	ok	n/a	read
+graphic_eq	dhvani_geq_settings_flat	n/a	n/a	n/a (constructor)	ok	n/a	read
+graphic_eq	dhvani_geq_settings_is_flat	n/a	n/a	n/a (constructor)	ok	n/a	read
+graphic_eq	dhvani_geq_settings_set_band	ok	n/a	ok (0 bytes)	ok	n/a	read, probe
+graphic_eq	dhvani_geq_settings_preset	n/a	n/a	n/a (constructor)	ok	n/a	read, probe
+graphic_eq	dhvani_geq_preset_count	n/a	n/a	ok	ok	n/a	read
+graphic_eq	dhvani_geq_preset_name	ok	n/a	ok	ok	n/a	read
+graphic_eq	dhvani_geq_settings_bands	n/a	n/a	ok	ok	n/a	read
+graphic_eq	dhvani_geq_settings_band	ok	n/a	ok	ok	n/a	read, probe
+graphic_eq	dhvani_geq_settings_enabled	n/a	n/a	ok	ok	n/a	read
+graphic_eq	dhvani_geq_build_eq	ok	n/a	n/a (constructor)	B-dsp-05	n/a	read
+graphic_eq	dhvani_geq_new	ok	n/a	n/a (constructor)	B-dsp-05	n/a	read, probe
+graphic_eq	dhvani_geq_rebuild	n/a	n/a	ok (0 bytes)	ok	n/a	read
+graphic_eq	dhvani_geq_process	n/a	B-dsp-13	ok (0 bytes)	ok	n/a	read, probe
+graphic_eq	dhvani_geq_load_preset	n/a	n/a	n/a (constructor)	ok	n/a	read, probe
+graphic_eq	dhvani_geq_set_band	B-dsp-18	n/a	ok (0 bytes)	ok	n/a	read, probe
+graphic_eq	dhvani_geq_set_settings	ok	n/a	ok (0 bytes)	ok	n/a	read, probe
+graphic_eq	dhvani_geq_settings	n/a	n/a	ok	ok	n/a	read, probe
+graphic_eq	dhvani_geq_set_enabled	n/a	n/a	ok (0 bytes)	ok	n/a	read, probe
+graphic_eq	dhvani_geq_reset	n/a	n/a	ok (0 bytes)	ok	n/a	read
+key	dhvani_key_pitch_name	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+key	dhvani_key_major_profile	ok	n/a	n/a	ok	n/a	probe cs
+key	dhvani_key_minor_profile	ok	n/a	n/a	ok	n/a	probe cs
+key	dhvani_key_result_key	ok	n/a	n/a	ok	n/a	probe cs
+key	dhvani_key_result_root	ok	n/a	n/a	ok	n/a	probe cs
+key	dhvani_key_result_is_major	ok	n/a	n/a	ok	n/a	probe cs
+key	dhvani_key_result_confidence	ok	n/a	n/a	ok	n/a	probe cs
+key	dhvani_key_result_correlations	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+key	dhvani_key_name	ok	n/a	n/a	ok	n/a	probe cs
+key	dhvani_key_pearson_correlation	n/a	n/a	n/a	documented internal (ADR 005, 2.7.2)	n/a	read
+key	dhvani_key_sort_desc	ok	n/a	n/a	ok	n/a	read
+key	dhvani_key_detect_from_chroma	ok	n/a	n/a	ok	n/a	probe cs
+key	dhvani_key_detect	ok	C-10 (stateless)	n/a	ok; wrong for 2+ channels: C-2	n/a	probe cs
+lfo	dhvani_lfo_new	B-dsp-06	n/a	n/a (constructor)	ok	n/a	read, probe
+lfo	dhvani_lfo_validate	ok	n/a	ok	ok	n/a	read
+lfo	dhvani_lfo_tick	n/a	ok	ok (0 bytes)	ok	n/a	read, probe
+lfo	dhvani_lfo_set_sample_rate	ok	n/a	ok (0 bytes)	ok	n/a	read
+lfo	dhvani_lfo_reset	n/a	n/a	ok (0 bytes)	ok	n/a	read
+lfo	dhvani_lfo_set_rate	ok	n/a	ok (0 bytes)	ok	n/a	read, probe
+lfo	dhvani_lfo_set_depth	ok	n/a	ok (0 bytes)	ok	n/a	read, probe
+lfo	dhvani_lfo_set_shape	ok	n/a	ok (0 bytes)	ok	n/a	read
+lfo	dhvani_lfo_rate	n/a	n/a	ok	ok	n/a	read, probe
+lfo	dhvani_lfo_depth	n/a	n/a	ok	ok	n/a	read
+lfo	dhvani_lfo_shape	n/a	n/a	ok	ok	n/a	read
+lfo	dhvani_lfo_phase	n/a	n/a	ok	ok	n/a	read
+limiter	dhvani_limparams_new	ok	n/a	n/a (constructor)	ok	n/a	read
+limiter	dhvani_limparams_default	n/a	n/a	n/a (constructor)	ok	n/a	read, probe
+limiter	dhvani_limparams_validate	ok	n/a	ok	ok	n/a	read
+limiter	dhvani_lim_new	ok	n/a	n/a (constructor)	ok	n/a	read, probe
+limiter	dhvani_lim_compute_gain	ok	n/a	ok	ok	n/a	read
+limiter	dhvani_lim_process	n/a	ok	ok (0 bytes)	ok	n/a	read, probe
+limiter	dhvani_lim_gain_reduction_db	n/a	n/a	ok	ok	n/a	read
+limiter	dhvani_lim_envelope_db	n/a	n/a	ok	ok	n/a	read
+limiter	dhvani_lim_set_bypass	n/a	n/a	ok (0 bytes)	ok	n/a	read, probe
+limiter	dhvani_lim_is_bypassed	n/a	n/a	ok	ok	n/a	read
+limiter	dhvani_lim_set_sample_rate	ok	n/a	ok (0 bytes)	ok	n/a	read, probe
+limiter	dhvani_lim_reset	n/a	n/a	ok (0 bytes)	ok	n/a	read
+limiter	dhvani_lim_set_params	ok	n/a	ok (0 bytes)	ok	n/a	read, probe
+loudness	dhvani_r128_integrated_lufs	n/a	n/a	ok	ok	n/a	probe cl
+loudness	dhvani_r128_range_lu	n/a	n/a	ok	ok	n/a	probe cl
+loudness	dhvani_r128_short_term_lufs	n/a	n/a	ok	ok	n/a	probe cl
+loudness	dhvani_r128_momentary_lufs	n/a	n/a	ok	ok	n/a	probe cl
+loudness	dhvani_r128_new	n/a	n/a	n/a	ok	n/a	read
+loudness	dhvani_loudness_apply_k_weighting	ok	C-4	n/a	C-5; curve: C-1	n/a	probes cl, cx
+loudness	dhvani_loudness_lufs_from_blocks	ok	n/a	n/a	ok; offset: C-1	n/a	probe cl
+loudness	dhvani_loudness_sort_asc	ok	n/a	n/a	ok (a NaN compares equal, scans stay in range)	n/a	probe cl + read of vec_sort_by
+loudness	dhvani_loudness_compute_lra	ok	n/a	n/a	ok (NaN blocks too); values: C-13	n/a	probe cl
+loudness	dhvani_loudness_measure_r128	ok	C-4	n/a	C-5; values: C-1, C-13	n/a	probes cl, cx, cd
+mechanical	dhvani_mech_render	ok	n/a	n/a	ok	n/a	probe E_bridges
+mechanical	dhvani_mech_render_at_rpm	ok	n/a	n/a	ok	n/a	probe E_bridges
+mechanical	dhvani_mech_render_into	ok	n/a	ok	ok	n/a	read
+mechanical	dhvani_mech_render_engine	E-9	n/a	n/a (returns a new buffer)	ok	n/a	probe E_bridges, E_graph2, E_last
+meter	dhvani_meter_log10	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+meter	dhvani_meter_linear_to_db	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+meter	dhvani_meter_peak_new	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+meter	dhvani_meter_peak_store	ok (a NaN lasts until the next store, as the oracle)	n/a	ok	ok	n/a	read
+meter	dhvani_meter_peak_load	n/a	n/a	allocates per call, documented	ok	n/a	read
+meter	dhvani_meter_peak_left	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+meter	dhvani_meter_peak_right	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+meter	dhvani_meter_peak_load_into	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+meter	dhvani_meter_bank_new	ok	n/a	n/a	C-5	n/a	probe cd (mode 3)
+meter	dhvani_meter_bank_len	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+meter	dhvani_meter_bank_is_empty	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+meter	dhvani_meter_bank_capacity	n/a	n/a	ok	ok	n/a	probe cm
+meter	dhvani_meter_bank_store	ok (a NaN lasts until the next store, as the oracle)	n/a	ok	ok	n/a	read
+meter	dhvani_meter_bank_load	n/a	n/a	allocates per call, documented	ok	n/a	read
+meter	dhvani_meter_bank_left	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+meter	dhvani_meter_bank_right	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+meter	dhvani_meter_bank_load_into	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+meter	dhvani_meter_bank_read_all	n/a	n/a	allocates per call, documented	ok	n/a	read
+meter	dhvani_meter_bank_read_all_into	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+meter	dhvani_meter_bank_set_active	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+meter	dhvani_meter_shared_bank	ok	n/a	n/a	C-5	n/a	probe cd (mode 3)
+meter	dhvani_meter_level_new	ok	n/a	n/a	ok	n/a	probe cm
+meter	dhvani_meter_level_process	ok	C-3	C-8	ok; hold: C-9	n/a	probes cm, cx
+meter	dhvani_meter_level_compute_lufs	ok	C-3	ok	ok	n/a	probe cm
+meter	dhvani_meter_level_peak	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+meter	dhvani_meter_level_rms	ok	C-3	ok	ok	n/a	probe cm
+meter	dhvani_meter_level_lufs	ok	C-3	ok	ok	n/a	probe cm
+meter	dhvani_meter_level_peak_db	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+meter	dhvani_meter_level_rms_db	ok	C-3	ok	ok	n/a	probe cm
+meter	dhvani_meter_level_peak_hold_db	ok	ok	ok	ok; value: C-9	n/a	probes cm, cx
+meter	dhvani_meter_level_peak_hold	ok	ok	ok	ok; value: C-9	n/a	probes cm, cx
+meter	dhvani_meter_level_channels	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+meter	dhvani_meter_level_reset	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+midi	dhvani_note_event_init	ok	n/a	ok	ok	n/a	read + probe
+midi	dhvani_note_event_new	ok	n/a	ok	ok	n/a	read + probe
+midi	dhvani_note_event_position	n/a	n/a	ok	ok	n/a	read + probe
+midi	dhvani_note_event_duration	n/a	n/a	ok	ok	n/a	read + probe
+midi	dhvani_note_event_note	n/a	n/a	ok	ok	n/a	read + probe
+midi	dhvani_note_event_velocity	n/a	n/a	ok	ok	n/a	read + probe
+midi	dhvani_note_event_channel	n/a	n/a	ok	ok	n/a	read
+midi	dhvani_cc_init	ok	n/a	ok	ok	n/a	read
+midi	dhvani_cc_new	ok	n/a	ok	ok	n/a	read
+midi	dhvani_cc_position	n/a	n/a	ok	ok	n/a	read
+midi	dhvani_cc_controller	n/a	n/a	ok	ok	n/a	read
+midi	dhvani_cc_value	n/a	n/a	ok	ok	n/a	read
+midi	dhvani_cc_channel	n/a	n/a	ok	ok	n/a	read
+midi	dhvani_midi_note_on_init	ok	n/a	ok	ok	n/a	read
+midi	dhvani_midi_note_off_init	ok	n/a	ok	ok	n/a	read
+midi	dhvani_midi_control_change_init	ok	n/a	ok	ok	n/a	read
+midi	dhvani_midi_pitch_bend_init	ok	n/a	ok	ok	n/a	read
+midi	dhvani_midi_aftertouch_init	ok	n/a	ok	ok	n/a	read
+midi	dhvani_midi_poly_aftertouch_init	ok	n/a	ok	ok	n/a	read
+midi	dhvani_midi_program_change_init	ok	n/a	ok	ok	n/a	read
+midi	dhvani_midi_note_on	ok	n/a	ok	ok	n/a	read + probe
+midi	dhvani_midi_note_off	ok	n/a	ok	ok	n/a	read
+midi	dhvani_midi_control_change	ok	n/a	ok	ok	n/a	read
+midi	dhvani_midi_pitch_bend	ok	n/a	ok	ok	n/a	read
+midi	dhvani_midi_aftertouch	ok	n/a	ok	ok	n/a	read
+midi	dhvani_midi_poly_aftertouch	ok	n/a	ok	ok	n/a	read
+midi	dhvani_midi_program_change	ok	n/a	ok	ok	n/a	read
+midi	dhvani_midi_event_kind	n/a	n/a	ok	ok	n/a	read
+midi	dhvani_midi_event_position	n/a	n/a	ok	ok	n/a	read
+midi	dhvani_midi_event_channel	n/a	n/a	ok	ok	n/a	read
+midi	dhvani_midi_event_note	n/a	n/a	ok	ok	n/a	read
+midi	dhvani_midi_event_velocity	n/a	n/a	ok	ok	n/a	read
+midi	dhvani_midi_event_controller	n/a	n/a	ok	ok	n/a	read
+midi	dhvani_midi_event_value	n/a	n/a	ok	ok	n/a	read
+midi	dhvani_midi_event_pressure	n/a	n/a	ok	ok	n/a	read
+midi	dhvani_midi_event_program	n/a	n/a	ok	ok	n/a	read
+midi	dhvani_midi_clip_new	ok	n/a	ok	ok	n/a	read + probe
+midi	dhvani_midi_clip_name	n/a	n/a	ok	ok	n/a	read
+midi	dhvani_midi_clip_notes	n/a	n/a	ok	ok	n/a	read + probe
+midi	dhvani_midi_clip_control_changes	n/a	n/a	ok	ok	n/a	read
+midi	dhvani_midi_clip_messages	n/a	n/a	ok	ok	n/a	read
+midi	dhvani_midi_clip_timeline_pos	n/a	n/a	ok	ok	n/a	read
+midi	dhvani_midi_clip_duration	n/a	n/a	ok	ok	n/a	read + probe
+midi	dhvani_midi_clip_end_pos	n/a	n/a	ok	ok	n/a	read
+midi	dhvani_midi_clip_event_count	n/a	n/a	ok	ok	n/a	read
+midi	dhvani_midi_clip_add_note	ok	n/a	ok	ok	n/a	read + probe
+midi	dhvani_midi_clip_add_cc	ok	n/a	ok	ok	n/a	read
+midi	dhvani_midi_clip_add_pitch_bend	ok	n/a	ok	ok	n/a	read
+midi	dhvani_midi_clip_add_aftertouch	ok	n/a	ok	ok	n/a	read
+midi	dhvani_midi_clip_add_poly_aftertouch	ok	n/a	ok	ok	n/a	read
+midi	dhvani_midi_clip_add_program_change	ok	n/a	ok	ok	n/a	read
+midi	dhvani_midi_clip_messages_in_range_into	ok	n/a	ok	ok	n/a	read
+midi	dhvani_midi_clip_messages_in_range	ok	n/a	ok	ok	n/a	read
+midi	dhvani_midi_clip_notes_at_into	D-midi-11	n/a	ok	ok	n/a	read
+midi	dhvani_midi_clip_notes_at	D-midi-11	n/a	ok	ok	n/a	read + probe
+midi	dhvani_midi_clip_note_ons_at_into	ok	n/a	ok	ok	n/a	read
+midi	dhvani_midi_clip_note_ons_at	ok	n/a	ok	ok	n/a	read
+midi	dhvani_midi_clip_note_offs_at_into	D-midi-11	n/a	ok	ok	n/a	read
+midi	dhvani_midi_clip_note_offs_at	D-midi-11	n/a	ok	ok	n/a	read
+midi	dhvani_midi_clip_events_in_range_into	D-midi-11	n/a	ok	ok	n/a	read
+midi	dhvani_midi_clip_events_in_range	D-midi-11	n/a	ok	ok	n/a	read + probe
+midi	dhvani_midi_clip_merge	D-midi-11	n/a	ok	ok	n/a	read + probe
+midi	dhvani_midi_clip_transpose	D-midi-7	n/a	ok	ok	n/a	read + probe
+midi	dhvani_midi_clip_quantize	ok	n/a	ok	D-midi-7	n/a	read + probe
+midi_ci	dhvani_ci_muid_valid	n/a	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_muid	n/a	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_profile_id	ok	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_profile_byte	ok	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_discovery_write	ok	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_discovery_reply_write	ok	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_endpoint_inquiry_write	ok	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_endpoint_reply_write	ok	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_invalidate_write	ok	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_ack_write	ok	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_nak_write	ok	n/a	ok	ok	n/a	read + probe
+midi_ci	dhvani_ci_profile_inquiry_write	ok	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_profile_reply_write	ok	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_set_profile_write	ok	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_profile_report_write	ok	n/a	ok	ok	n/a	read + probe
+midi_ci	dhvani_ci_details_inquiry_write	ok	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_details_reply_write	ok	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_profile_data_write	ok	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_msg_new	ok	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_read	ok	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_msg_device	n/a	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_msg_type	n/a	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_msg_version	n/a	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_msg_src	n/a	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_msg_dst	n/a	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_msg_mfr	n/a	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_msg_family	n/a	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_msg_model	n/a	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_msg_revision	n/a	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_msg_categories	n/a	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_msg_max_sysex	n/a	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_msg_path	n/a	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_msg_fblock	n/a	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_msg_status	n/a	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_msg_target_muid	n/a	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_msg_orig	n/a	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_msg_code	n/a	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_msg_cdata	n/a	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_msg_details	n/a	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_msg_profile	n/a	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_msg_channels	n/a	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_msg_target	n/a	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_msg_field	n/a	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_msg_field_len	n/a	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_msg_enabled_count	n/a	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_msg_disabled_count	n/a	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_msg_enabled	ok	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_msg_disabled	ok	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_mpe_features	n/a	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_mpe_response_write	ok	n/a	ok	ok	n/a	read
+midi_ci	dhvani_ci_mpe_respond	ok	n/a	ok	ok	n/a	read + probe
+midi_routing	dhvani_midiroute_curve_apply	D-midi-12	n/a	ok	ok	n/a	read
+midi_routing	dhvani_midiroute_new	D-midi-12	n/a	ok	ok	n/a	read + probe
+midi_routing	dhvani_midiroute_passthrough	n/a	n/a	ok	ok	n/a	read
+midi_routing	dhvani_midiroute_default	n/a	n/a	ok	ok	n/a	read
+midi_routing	dhvani_midiroute_channel_filter	n/a	n/a	ok	ok	n/a	read
+midi_routing	dhvani_midiroute_velocity_curve	n/a	n/a	ok	ok	n/a	read
+midi_routing	dhvani_midiroute_velocity_fixed	n/a	n/a	ok	ok	n/a	read + probe
+midi_routing	dhvani_midiroute_note_min	n/a	n/a	ok	ok	n/a	read
+midi_routing	dhvani_midiroute_note_max	n/a	n/a	ok	ok	n/a	read
+midi_routing	dhvani_midiroute_set_channel_filter	ok	n/a	ok	ok	n/a	read
+midi_routing	dhvani_midiroute_set_velocity_curve	D-midi-12	n/a	ok	ok	n/a	read + probe
+midi_routing	dhvani_midiroute_set_note_range	ok	n/a	ok	ok	n/a	read
+midi_routing	dhvani_midiroute_filter_event_into	D-midi-12	n/a	ok	ok	n/a	read + probe
+midi_routing	dhvani_midiroute_filter_event	D-midi-12	n/a	ok	ok	n/a	read
+midi_routing	dhvani_midiroute_cc_new	suspicion (NaN bound)	n/a	ok	ok	n/a	read + probe
+midi_routing	dhvani_midiroute_cc_number	n/a	n/a	ok	ok	n/a	read
+midi_routing	dhvani_midiroute_cc_param_index	n/a	n/a	ok	ok	n/a	read
+midi_routing	dhvani_midiroute_cc_min_value	n/a	n/a	ok	ok	n/a	read
+midi_routing	dhvani_midiroute_cc_max_value	n/a	n/a	ok	ok	n/a	read
+midi_routing	dhvani_midiroute_cc_map_value	suspicion (NaN bound)	n/a	ok	ok	n/a	read + probe
+midi_routing	dhvani_midiroute_cc_map_value_32	suspicion (NaN bound)	n/a	ok	ok	n/a	read + probe
+midi_sync	dhvani_midisync_clock_ticks_into	ok	n/a	ok	D-midi-3	n/a	read + probe
+midi_sync	dhvani_midisync_spp_from_clock	n/a	n/a	ok	D-midi-1 (output)	n/a	read + probe
+midi_sync	dhvani_midisync_spp_write	ok	n/a	ok	ok	n/a	read
+midi_sync	dhvani_midisync_spp_decode	ok	n/a	ok	ok	n/a	read
+midi_sync	dhvani_midisync_spp_to_samples	D-midi-9	n/a	ok	ok	n/a	read + probe
+midi_sync	dhvani_clockfollow_new	ok	n/a	ok	ok	n/a	read + probe
+midi_sync	dhvani_clockfollow_reset	n/a	n/a	ok	ok	n/a	read + probe
+midi_sync	dhvani_clockfollow_byte	D-midi-2, D-midi-5	ok	ok	ok	n/a	read + probe
+midi_sync	dhvani_clockfollow_bpm	D-midi-2	n/a	ok	ok	n/a	read + probe
+midi_sync	dhvani_clockfollow_position_beats	n/a	n/a	ok	ok	n/a	read
+midi_sync	dhvani_clockfollow_clocks	n/a	n/a	ok	ok	n/a	read + probe
+midi_sync	dhvani_clockfollow_is_running	n/a	n/a	ok	ok	n/a	read + probe
+midi_sync	dhvani_clockfollow_apply	D-midi-5, D-midi-8	n/a	ok	ok	n/a	read + probe
+midi_sync	dhvani_mtc_pack	ok	n/a	ok	ok	n/a	read
+midi_sync	dhvani_mtc_hours	n/a	n/a	ok	ok	n/a	read
+midi_sync	dhvani_mtc_minutes	n/a	n/a	ok	ok	n/a	read
+midi_sync	dhvani_mtc_seconds	n/a	n/a	ok	ok	n/a	read
+midi_sync	dhvani_mtc_frames	n/a	n/a	ok	ok	n/a	read
+midi_sync	dhvani_mtc_fps	n/a	n/a	ok	ok	n/a	read
+midi_sync	dhvani_mtc_frames_per_day	n/a	n/a	ok	ok	n/a	read
+midi_sync	dhvani_mtc_valid	ok	n/a	ok	ok	n/a	read
+midi_sync	dhvani_mtc_from_count	ok	n/a	ok	ok	n/a	read
+midi_sync	dhvani_mtc_to_count	ok	n/a	ok	ok	n/a	read
+midi_sync	dhvani_mtc_count_from_samples	ok	n/a	ok	ok	n/a	read
+midi_sync	dhvani_mtc_count_to_samples	ok	n/a	ok	ok	n/a	read
+midi_sync	dhvani_mtc_from_samples	ok	n/a	ok	ok	n/a	read + probe
+midi_sync	dhvani_mtc_to_samples	ok	n/a	ok	ok	n/a	read
+midi_sync	dhvani_mtc_qf_byte	ok	n/a	ok	ok	n/a	read
+midi_sync	dhvani_mtc_qf_into	ok	n/a	ok	ok	n/a	read + probe
+midi_sync	dhvani_mtc_qf_reverse_into	ok	n/a	ok	ok	n/a	read
+midi_sync	dhvani_mtc_follow_new	ok	n/a	ok	ok	n/a	read
+midi_sync	dhvani_mtc_follow_qf	ok	ok	ok	ok	n/a	read
+midi_sync	dhvani_mtc_follow_direction	n/a	n/a	ok	ok	n/a	read
+midi_sync	dhvani_mtc_follow_timecode	n/a	n/a	ok	ok	n/a	read
+midi_sync	dhvani_mtc_follow_rate	n/a	n/a	ok	ok	n/a	read
+midi_sync	dhvani_mtc_follow_is_valid	n/a	n/a	ok	ok	n/a	read
+midi_sync	dhvani_mtc_follow_position_samples	ok	n/a	ok	ok	n/a	read
+midi_sync	dhvani_mtc_full_frame_write	ok	n/a	ok	ok	n/a	read
+midi_sync	dhvani_mtc_full_frame_read	ok	n/a	ok	ok	n/a	read
+midi_sync	dhvani_mtc_full_frame_read_payload	ok	n/a	ok	ok	n/a	read
+midi_sync	dhvani_mtc_user_bits_write	ok	n/a	ok	ok	n/a	read
+midi_sync	dhvani_mtc_user_bits_read	ok	n/a	ok	ok	n/a	read
+midi_sync	dhvani_mtc_user_bits_read_payload	ok	n/a	ok	ok	n/a	read
+midi_sync	dhvani_mtc_cue_new	ok	n/a	ok	ok	n/a	read
+midi_sync	dhvani_mtc_cue_write	ok	n/a	ok	ok	n/a	read
+midi_sync	dhvani_mtc_cue_rt_write	ok	n/a	ok	ok	n/a	read
+midi_sync	dhvani_mtc_cue_read	ok	n/a	ok	ok	n/a	read
+midi_sync	dhvani_mtc_cue_read_payload	ok	n/a	ok	ok	n/a	read
+midi_sync	dhvani_mtc_cue_realtime	n/a	n/a	ok	ok	n/a	read
+midi_sync	dhvani_mtc_cue_device	n/a	n/a	ok	ok	n/a	read
+midi_sync	dhvani_mtc_cue_type	n/a	n/a	ok	ok	n/a	read
+midi_sync	dhvani_mtc_cue_event	n/a	n/a	ok	ok	n/a	read
+midi_sync	dhvani_mtc_cue_timecode	n/a	n/a	ok	ok	n/a	read
+midi_sync	dhvani_mtc_cue_rate	n/a	n/a	ok	ok	n/a	read
+midi_sync	dhvani_mtc_cue_fraction	n/a	n/a	ok	ok	n/a	read
+midi_sync	dhvani_mtc_cue_info	n/a	n/a	ok	ok	n/a	read
+midi_sync	dhvani_mtc_cue_to_samples	ok	n/a	ok	ok	n/a	read
+midi_sync	dhvani_ump_system_word	ok	n/a	ok	ok	n/a	read
+midi_sync	dhvani_ump_system_read	n/a	n/a	ok	ok	n/a	read
+midi_sync	dhvani_midisync_spp_ump	ok	n/a	ok	ok	n/a	read
+midi_sync	dhvani_mtc_qf_to_ump	ok	n/a	ok	ok	n/a	read
+midi_sync	dhvani_clockfollow_ump	D-midi-2, D-midi-5	ok	ok	ok	n/a	read
+midi_sync	dhvani_mtc_follow_ump	ok	ok	ok	ok	n/a	read
+midi_v2	dhvani_midi2_note_on_init	ok	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_note_on_new	ok	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_note_on_position	n/a	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_note_on_note	n/a	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_note_on_velocity	n/a	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_note_on_channel	n/a	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_note_on_attribute_type	n/a	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_note_on_attribute_data	n/a	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_note_off_init	ok	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_note_off_new	ok	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_note_off_position	n/a	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_note_off_note	n/a	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_note_off_velocity	n/a	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_note_off_channel	n/a	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_note_off_attribute_type	n/a	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_note_off_attribute_data	n/a	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_cc_init	ok	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_cc_new	ok	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_cc_position	n/a	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_cc_controller	n/a	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_cc_value	n/a	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_cc_channel	n/a	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_per_note_pitch_bend_init	ok	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_per_note_pitch_bend_new	ok	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_per_note_pitch_bend_position	n/a	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_per_note_pitch_bend_note	n/a	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_per_note_pitch_bend_channel	n/a	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_per_note_pitch_bend_value	n/a	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_per_note_controller_init	ok	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_per_note_controller_new	ok	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_per_note_controller_position	n/a	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_per_note_controller_note	n/a	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_per_note_controller_channel	n/a	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_per_note_controller_controller	n/a	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_per_note_controller_value	n/a	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_channel_pressure_init	ok	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_channel_pressure_new	ok	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_channel_pressure_position	n/a	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_channel_pressure_channel	n/a	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_channel_pressure_value	n/a	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_poly_pressure_init	ok	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_poly_pressure_new	ok	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_poly_pressure_position	n/a	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_poly_pressure_note	n/a	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_poly_pressure_channel	n/a	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_poly_pressure_value	n/a	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_pitch_bend_init	ok	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_pitch_bend_new	ok	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_pitch_bend_position	n/a	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_pitch_bend_channel	n/a	n/a	ok	ok	n/a	read
+midi_v2	dhvani_midi2_pitch_bend_value	n/a	n/a	ok	ok	n/a	read
+mpe	dhvani_mpe_bend_norm	n/a	n/a	ok	ok	n/a	read
+mpe	dhvani_mpe_bend_from_semitones	ok	n/a	ok	ok	n/a	read
+mpe	dhvani_mpe_rx_reset	n/a	n/a	ok	ok	n/a	read
+mpe	dhvani_mpe_rx_new	ok	n/a	ok	ok	n/a	read + probe
+mpe	dhvani_mpe_rx_set_zone	ok	n/a	ok	ok	n/a	read + probe
+mpe	dhvani_mpe_rx_short	ok	ok	ok	ok	n/a	read + probe
+mpe	dhvani_mpe_rx_event	ok	ok	ok	ok	n/a	read + probe
+mpe	dhvani_mpe_rx_zone_members	ok	n/a	ok	ok	n/a	read + probe
+mpe	dhvani_mpe_rx_zone_of	ok	n/a	ok	ok	n/a	read
+mpe	dhvani_mpe_rx_is_manager	ok	n/a	ok	ok	n/a	read
+mpe	dhvani_mpe_rx_is_member	ok	n/a	ok	ok	n/a	read
+mpe	dhvani_mpe_rx_is_mono	ok	n/a	ok	ok	n/a	read
+mpe	dhvani_mpe_rx_set_legato	ok	n/a	ok	ok	n/a	read
+mpe	dhvani_mpe_rx_legato	n/a	n/a	ok	ok	n/a	read
+mpe	dhvani_mpe_rx_profile_on	ok	n/a	ok	ok	n/a	read + probe
+mpe	dhvani_mpe_rx_profile_off	n/a	n/a	ok	ok	n/a	read + probe
+mpe	dhvani_mpe_rx_profile	n/a	n/a	ok	ok	n/a	read + probe
+mpe	dhvani_mpe_rx_set_mono	ok	n/a	ok	ok	n/a	read
+mpe	dhvani_mpe_rx_manager_of	ok	n/a	ok	ok	n/a	read
+mpe	dhvani_mpe_rx_bend_raw	ok	n/a	ok	ok	n/a	read
+mpe	dhvani_mpe_rx_bend	ok	n/a	ok	ok	n/a	read
+mpe	dhvani_mpe_rx_bend_range	ok	n/a	ok	ok	n/a	read + probe
+mpe	dhvani_mpe_rx_pressure	ok	n/a	ok	ok	n/a	read
+mpe	dhvani_mpe_rx_timbre	ok	n/a	ok	ok	n/a	read
+mpe	dhvani_mpe_rx_voice_semitones	ok	n/a	ok	ok	n/a	read
+mpe	dhvani_mpe_rx_voice_pitch	ok	n/a	ok	ok	n/a	read
+mpe	dhvani_mpe_rx_voice_frequency	ok	n/a	ok	ok	n/a	read
+mpe	dhvani_mpe_tx_reset	n/a	n/a	ok	ok	n/a	read
+mpe	dhvani_mpe_tx_new	ok	n/a	ok	ok	n/a	read
+mpe	dhvani_mpe_tx_note_on	ok	n/a	ok	ok	n/a	read
+mpe	dhvani_mpe_tx_note_off	ok	n/a	ok	ok	n/a	read
+mpe	dhvani_mpe_tx_held	ok	n/a	ok	ok	n/a	read
+mpe	dhvani_mpe_tx_zone	n/a	n/a	ok	ok	n/a	read
+mpe	dhvani_mpe_tx_members	n/a	n/a	ok	ok	n/a	read
+mpe	dhvani_mpe_tx_manager	n/a	n/a	ok	ok	n/a	read
+mpe	dhvani_mpe_tx_basic	n/a	n/a	ok	ok	n/a	read
+mpe	dhvani_mpe_mcm_write	ok	n/a	ok	ok	n/a	read
+mpe	dhvani_mpe_bend_range_write	ok	n/a	ok	ok	n/a	read
+mpe	dhvani_mpe_bend_write	ok	n/a	ok	ok	n/a	read
+mpe	dhvani_mpe_pressure_write	ok	n/a	ok	ok	n/a	read
+mpe	dhvani_mpe_timbre_write	ok	n/a	ok	ok	n/a	read
+mpe	dhvani_mpe_note_on_write	ok	n/a	ok	ok	n/a	read
+mpe	dhvani_mpe_mode_write	ok	n/a	ok	ok	n/a	read
+mpe	dhvani_mpe_note_off_write	ok	n/a	ok	ok	n/a	read
+multiband	dhvani_mbcomp_new	ok	n/a	n/a (constructor)	ok	n/a	read, probe
+multiband	dhvani_mbcomp_new_linear_phase	ok	n/a	n/a (constructor)	ok	n/a	read, probe
+multiband	dhvani_mbcomp_new_low_delay	ok	n/a	n/a (constructor)	ok	n/a	read
+multiband	dhvani_mbcomp_enable_sidechain	n/a	n/a	ok (documented allocation)	ok	n/a	read, probe
+multiband	dhvani_mbcomp_process	n/a	B-dsp-09 B-dsp-12	ok (0 bytes)	ok	n/a	read, probe
+multiband	dhvani_mbcomp_process_sidechain	n/a	B-dsp-09 B-dsp-12	ok (0 bytes)	ok	n/a	read, probe
+multiband	dhvani_mbcomp_set_crossovers	n/a	n/a	ok (0 bytes)	ok	n/a	read, probe
+multiband	dhvani_mbcomp_set_sample_rate	ok	n/a	ok (0 bytes)	ok	n/a	read, probe
+multiband	dhvani_mbcomp_set_band_params	ok	B-dsp-12	ok (0 bytes)	ok	n/a	read, probe
+multiband	dhvani_mbcomp_set_band_bypass	ok	n/a	ok (0 bytes)	ok	n/a	read, probe
+multiband	dhvani_mbcomp_set_band_solo	ok	n/a	ok (0 bytes)	ok	n/a	read, probe
+multiband	dhvani_mbcomp_set_band_mute	ok	n/a	ok (0 bytes)	ok	n/a	read, probe
+multiband	dhvani_mbcomp_band_is_solo	ok	n/a	ok	ok	n/a	read
+multiband	dhvani_mbcomp_band_is_muted	ok	n/a	ok	ok	n/a	read
+multiband	dhvani_mbcomp_band_gain_reduction_db	ok	n/a	ok	ok	n/a	B-dsp-12 | read, probe
+multiband	dhvani_mbcomp_band_is_bypassed	ok	n/a	ok	ok	n/a	read
+multiband	dhvani_mbcomp_crossover	ok	n/a	ok	ok	n/a	read
+multiband	dhvani_mbcomp_latency_frames	n/a	n/a	ok	ok	n/a	read
+multiband	dhvani_mbcomp_is_linear_phase	n/a	n/a	ok	ok	n/a	read
+multiband	dhvani_mbcomp_is_low_delay	n/a	n/a	ok	ok	n/a	read
+multiband	dhvani_mbcomp_reset	n/a	n/a	ok (0 bytes)	ok	n/a	read
+multiband	dhvani_mbcomp_num_bands	n/a	n/a	ok	ok	n/a	read
+multiband	dhvani_mbcomp_channels	n/a	n/a	ok	ok	n/a	read
+multiband	dhvani_mbcomp_sample_rate	n/a	n/a	ok	ok	n/a	read
+multiband	dhvani_mbcomp_set_bypass	n/a	n/a	ok (0 bytes)	ok	n/a	read, probe
+multiband	dhvani_mbcomp_is_bypassed	n/a	n/a	ok	ok	n/a	read
+multiband	dhvani_mbcomp_graph_node	n/a	n/a	n/a (constructor)	ok	n/a	read
+noise_reduction	dhvani_noise_reducer_new	n/a	n/a	n/a (constructor)	ok	n/a	read, probe
+noise_reduction	dhvani_noise_reducer_process_channel	ok	ok	ok (0 bytes)	ok	n/a	B-dsp-01 | read
+noise_reduction	dhvani_noise_reducer_process	ok	ok	ok (0 bytes)	B-dsp-04	n/a	B-dsp-01 | read, probe
+noise_reduction	dhvani_noise_reduce	ok	ok	ok (documented allocation)	B-dsp-04	n/a	B-dsp-01 | read, probe
+onset	dhvani_onset_positions	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+onset	dhvani_onset_strengths	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+onset	dhvani_onset_count	ok	n/a	ok	ok	n/a	probe cb
+onset	dhvani_onset_position	ok	n/a	ok	ok	n/a	probe cb
+onset	dhvani_onset_strength	ok	n/a	ok	ok	n/a	probe cb
+onset	dhvani_spectral_flux	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+onset	dhvani_spectral_flux_from_buffer	ok	ok	n/a	ok	n/a	probe cb
+onset	dhvani_onset_make_result	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+onset	dhvani_detect_onsets	ok	ok	n/a	ok	n/a	probe cb
+ops	dhvani_ops_crossfade	n/a	n/a	n/a	A-1	n/a	probe:a_abort,a_oom,a_soft1
+ops	dhvani_ops_fade_in	ok	n/a	ok	ok	n/a	probe:a_more
+ops	dhvani_ops_fade_out	ok (A-13 contract)	n/a	ok	ok	n/a	probe:a_more,a_soft1
+ops	dhvani_ops_normalize_to_lufs	A-5	n/a	n/a	ok	ok	probe:a_soft1
+oscillator	dhvani_osc_new	ok	n/a	n/a (constructor)	ok	n/a	read, probe
+oscillator	dhvani_osc_validate	ok	n/a	ok	ok	n/a	read
+oscillator	dhvani_osc_sample	ok	B-dsp-14	ok (0 bytes)	ok	n/a	B-dsp-22 | read, probe
+oscillator	dhvani_osc_set_waveform	ok	n/a	ok (0 bytes)	ok	n/a	read
+oscillator	dhvani_osc_waveform	n/a	n/a	ok	ok	n/a	read
+oscillator	dhvani_osc_reset	n/a	n/a	ok (0 bytes)	ok	n/a	read
+oscillator	dhvani_osc_phase	n/a	n/a	ok	ok	n/a	read, probe
+oscillator	dhvani_osc_set_sample_rate	ok	n/a	ok (0 bytes)	ok	n/a	read
+oversample	dhvani_saturator_new	ok	n/a	n/a	ok	n/a	probe:a_corr,a_soft1
+oversample	dhvani_saturator_drive	n/a	n/a	n/a	ok	n/a	read
+oversample	dhvani_saturator_set_drive	ok	n/a	ok	ok	n/a	probe:a_soft1
+oversample	dhvani_saturator_process	ok	ok	ok	ok	n/a	probe:a_corr,a_soft1
+oversample	dhvani_oversampler_new	ok	n/a	n/a	A-11	n/a	probe:a_abort,a_corr,a_oom
+oversample	dhvani_oversampler_new_min_phase	ok	n/a	n/a	A-11	n/a	probe:a_corr,a_oom
+oversample	dhvani_oversampler_is_min_phase	n/a	n/a	n/a	ok	n/a	read
+oversample	dhvani_oversampler_dc_delay	n/a	n/a	n/a	ok	n/a	read
+oversample	dhvani_oversampler_latency_frames	n/a	n/a	n/a	ok	n/a	read
+oversample	dhvani_oversampler_factor	n/a	n/a	n/a	ok	n/a	read
+oversample	dhvani_oversampler_max_block	n/a	n/a	n/a	ok	n/a	read
+oversample	dhvani_oversampler_reset	n/a	n/a	ok	ok	n/a	probe:a_corr
+oversample	dhvani_oversampler_up	ok	ok	ok	ok	n/a	read
+oversample	dhvani_oversampler_down	n/a	ok	ok	ok	n/a	read
+oversample	dhvani_oversampler_process	ok	ok	ok	ok	n/a	probe:a_corr
+pan	dhvani_pan_new	known NaN pan	n/a	ok	ok	n/a	probe:a_corr
+pan	dhvani_pan_set_pan	known NaN pan	n/a	ok	ok	n/a	probe:a_corr
+pan	dhvani_pan_pan	n/a	n/a	ok	ok	n/a	read
+pan	dhvani_pan_gain_l	n/a	n/a	ok	ok	n/a	read
+pan	dhvani_pan_gain_r	n/a	n/a	ok	ok	n/a	read
+pan	dhvani_pan_process	ok	n/a	ok	ok	n/a	read
+playback	dhvani_playback_to_pcm	ok	n/a	ok	ok	n/a	read; probe E_io (storage form of the same packer)
+playback	dhvani_playback_to_s16le	ok	n/a	ok	ok	n/a	read; probe E_io (storage form of the same packer)
+playback	dhvani_playback_to_pcm_into	ok	n/a	ok	ok	n/a	read; probe E_io (storage form of the same packer)
+playback	dhvani_capture_from_pcm	E-8	n/a	n/a	ok	n/a	probe E_hostile
+playback	dhvani_capture_from_s16le	E-8	n/a	n/a	ok	n/a	probe E_hostile
+playback	dhvani_capture_from_pcm_into	ok	n/a	ok	ok	n/a	read; probe E_io (storage form of the same packer)
+playback	dhvani_playback_open_fmt	ok	n/a	n/a	ok	n/a	read against vani; probe E_io with refused card numbers only (no device opened)
+playback	dhvani_playback_open	ok	n/a	n/a	ok	n/a	read against vani; probe E_io with refused card numbers only (no device opened)
+playback	dhvani_playback_write	ok	n/a	ok	E-7	n/a	probe E_io, E_hostile
+playback	dhvani_playback_close	ok	n/a	ok	ok	n/a	read; probe E_io (null)
+playback	dhvani_playback_write_dop	ok	n/a	ok	ok	n/a	read; probe E_io (short writes, an error)
+playback	dhvani_playback_idle_dop	ok	n/a	ok	ok	n/a	read; probe E_io (short writes, an error)
+playback	dhvani_capture_open_fmt	ok	n/a	n/a	ok	n/a	read against vani; probe E_io with refused card numbers only (no device opened)
+playback	dhvani_capture_open	ok	n/a	n/a	ok	n/a	read against vani; probe E_io with refused card numbers only (no device opened)
+playback	dhvani_capture_read_fmt	E-2, E-9	n/a	n/a (returns a new buffer)	E-2	n/a	probe E_io, E_hostile
+playback	dhvani_capture_read	E-2, E-9	n/a	n/a (returns a new buffer)	E-2	n/a	probe E_io, E_hostile
+playback	dhvani_capture_read_into	ok	n/a	ok	ok	n/a	probe E_io
+playback	dhvani_player_new_fmt	E-8	n/a	n/a	ok	n/a	probe E_hostile
+playback	dhvani_player_new	E-8	n/a	n/a	ok	n/a	probe E_hostile
+playback	dhvani_player_ring	n/a	n/a	ok	ok	n/a	read
+playback	dhvani_player_push_from	ok	n/a	ok	E-7	n/a	probe E_io, E_more
+playback	dhvani_player_push	ok	n/a	ok	E-7	n/a	probe E_io, E_more
+playback	dhvani_player_drain	ok	n/a	ok	ok	n/a	probe E_io (read_into read)
+playback	dhvani_recorder_new_fmt	E-8	n/a	n/a	ok	n/a	probe E_hostile
+playback	dhvani_recorder_new	E-8	n/a	n/a	ok	n/a	probe E_hostile
+playback	dhvani_recorder_ring	n/a	n/a	ok	ok	n/a	read
+playback	dhvani_recorder_fill	ok	n/a	ok	ok	n/a	probe E_io (read_into read)
+playback	dhvani_recorder_read	ok	n/a	ok	ok	n/a	probe E_io (read_into read)
+playback	dhvani_recorder_read_into	ok	n/a	ok	ok	n/a	probe E_io (read_into read)
+record	dhvani_record_new	ok	n/a	n/a	ok	n/a	read against rust-old; probe E_graph2
+record	dhvani_record_push_samples	ok	n/a	ok (one 512 KiB chunk per 65,536 samples, by design)	ok	n/a	probe E_graph2
+record	dhvani_record_len	ok	n/a	n/a	ok	n/a	read against rust-old; probe E_graph2
+record	dhvani_record_dropped_samples	ok	n/a	n/a	ok	n/a	read against rust-old; probe E_graph2
+record	dhvani_record_finish	ok	n/a	n/a	ok	n/a	read against rust-old; probe E_graph2
+record	dhvani_record_loop_new	ok	n/a	n/a	ok	n/a	read against rust-old; probe E_graph2
+record	dhvani_record_loop_mode	ok	n/a	n/a	ok	n/a	read against rust-old; probe E_graph2
+record	dhvani_record_loop_push_samples	ok	n/a	ok (one 512 KiB chunk per 65,536 samples, by design)	ok	n/a	probe E_graph2
+record	dhvani_record_loop_push_marker	ok	n/a	n/a	ok	n/a	read against rust-old; probe E_graph2
+record	dhvani_record_loop_take_count	ok	n/a	n/a	ok	n/a	read against rust-old; probe E_graph2
+record	dhvani_record_loop_take_len	ok	n/a	n/a	ok	n/a	read against rust-old; probe E_graph2
+record	dhvani_record_loop_dropped_samples	ok	n/a	n/a	ok	n/a	read against rust-old; probe E_graph2
+record	dhvani_record_loop_finish	ok	n/a	n/a	ok	n/a	read against rust-old; probe E_graph2
+resample	dhvani_resample_kernel_half_width	ok	n/a	n/a	ok	n/a	read
+resample	dhvani_resample_windowed_sinc	ok	n/a	n/a	ok	n/a	read
+resample	dhvani_resample_sinc	ok	ok	A-9	A-1	ok	probe:a_abort,a_corr,a_more,a_oom,a_soft1
+resample	dhvani_resample_sinc_scalar	ok	ok	n/a	A-1	n/a	probe:a_abort,a_corr,a_oom
+resample_hq	dhvani_resample_hq_stopband_db	ok	n/a	n/a	ok	n/a	read
+resample_hq	dhvani_resample_hq_passband	ok	n/a	n/a	ok	n/a	read
+resample_hq	dhvani_resample_hq_stages	ok	n/a	n/a	ok	n/a	read
+resample_hq	dhvani_resample_multistage	ok	n/a	n/a	ok	n/a	probe:a_abort,a_corr,a_oom,a_soft1
+resample_mp	dhvani_resample_multistage_min_phase	ok	n/a	n/a	ok	n/a	probe:a_corr,a_oom
+resample_rt	dhvani_resampler_new	ok	n/a	n/a	ok	n/a	probe:a_abort,a_corr,a_more,a_oom
+resample_rt	dhvani_resampler_new_min_phase	ok	n/a	n/a	ok	n/a	probe:a_corr,a_oom
+resample_rt	dhvani_resampler_push	ok	ok	ok	ok	n/a	probe:a_corr
+resample_rt	dhvani_resampler_pull	ok	ok	ok	ok	n/a	probe:a_corr
+resample_rt	dhvani_resampler_output_frames	ok	n/a	ok	ok	n/a	probe:a_corr
+resample_rt	dhvani_resampler_process	ok	ok	ok	ok	n/a	probe:a_corr,a_more
+resample_rt	dhvani_resampler_prime	ok	n/a	ok	ok	n/a	probe:a_corr
+resample_rt	dhvani_resampler_finish	ok	ok	ok	ok	n/a	probe:a_corr
+resample_rt	dhvani_resampler_reset	ok	n/a	ok	ok	n/a	probe:a_corr
+resample_rt	dhvani_resampler_latency_frames	ok	n/a	n/a	ok	n/a	read
+resample_rt	dhvani_resampler_delay_frames	ok	n/a	n/a	ok	n/a	probe:a_corr
+resample_rt	dhvani_resampler_src_rate	ok	n/a	n/a	ok	n/a	read
+resample_rt	dhvani_resampler_target_rate	ok	n/a	n/a	ok	n/a	read
+resample_rt	dhvani_resampler_channels	ok	n/a	n/a	ok	n/a	read
+resample_rt	dhvani_resampler_quality	ok	n/a	n/a	ok	n/a	read
+resample_rt	dhvani_resampler_max_block	ok	n/a	n/a	ok	n/a	read
+resample_rt	dhvani_resampler_stages	ok	n/a	n/a	ok	n/a	read
+resample_rt	dhvani_resampler_frames_in	ok	n/a	n/a	ok	n/a	read
+resample_rt	dhvani_resampler_frames_out	ok	n/a	n/a	ok	n/a	read
+resample_rt	dhvani_resampler_is_min_phase	ok	n/a	n/a	ok	n/a	read
+resample_rt	dhvani_resampler_dc_delay	ok	n/a	n/a	ok	n/a	read
+resample_rt	dhvani_resampler_is_finished	ok	n/a	n/a	ok	n/a	read
+reverb	dhvani_reverbparams_new	ok	n/a	n/a (constructor)	ok	n/a	read
+reverb	dhvani_reverbparams_default	n/a	n/a	n/a (constructor)	ok	n/a	read, probe
+reverb	dhvani_reverbparams_validate	ok	n/a	ok	ok	n/a	read
+reverb	dhvani_reverb_scale_delay	ok	n/a	ok	ok	n/a	read
+reverb	dhvani_comb_new	ok	n/a	n/a (constructor)	class note (private in rust-old)	n/a	read, probe
+reverb	dhvani_comb_process	ok	ok	ok (0 bytes)	class note (private in rust-old)	n/a	read, probe
+reverb	dhvani_comb_reset	n/a	n/a	ok (0 bytes)	ok	n/a	read
+reverb	dhvani_allpass_new	ok	n/a	n/a (constructor)	class note (private in rust-old)	n/a	read, probe
+reverb	dhvani_allpass_process	ok	ok	ok (0 bytes)	class note (private in rust-old)	n/a	read, probe
+reverb	dhvani_allpass_reset	n/a	n/a	ok (0 bytes)	ok	n/a	read
+reverb	dhvani_reverb_run_chain	ok	ok	ok (0 bytes)	ok	n/a	read
+reverb	dhvani_reverb_set_combs_fd	ok	n/a	ok (0 bytes)	ok	n/a	read
+reverb	dhvani_reverb_update_params	ok	n/a	ok (0 bytes)	ok	n/a	read
+reverb	dhvani_reverb_new	ok	n/a	n/a (constructor)	ok	n/a	read, probe
+reverb	dhvani_reverb_process	n/a	B-dsp-13	ok (0 bytes)	ok	n/a	read, probe
+reverb	dhvani_reverb_set_bypass	n/a	n/a	ok (0 bytes)	ok	n/a	read, probe
+reverb	dhvani_reverb_is_bypassed	n/a	n/a	ok	ok	n/a	read
+reverb	dhvani_reverb_set_params	ok	n/a	ok (0 bytes)	ok	n/a	read, probe
+reverb	dhvani_reverb_set_sample_rate	ok	n/a	ok (documented allocation)	ok	n/a	read
+reverb	dhvani_reverb_reset_combs	n/a	n/a	ok (0 bytes)	ok	n/a	read
+reverb	dhvani_reverb_reset_allpasses	n/a	n/a	ok (0 bytes)	ok	n/a	read
+reverb	dhvani_reverb_reset	n/a	n/a	ok (0 bytes)	ok	n/a	read
+routing	dhvani_routing_new	A-3	n/a	n/a	A-3	n/a	probe:a_abort,a_corr,a_more,a_oom
+routing	dhvani_routing_set_gain	A-6	n/a	ok	A-3	n/a	probe:a_abort,a_corr,a_more,a_oom,a_soft1
+routing	dhvani_routing_gain	ok	n/a	ok	A-3	n/a	probe:a_abort,a_corr,a_soft1
+routing	dhvani_routing_inputs	n/a	n/a	n/a	ok	n/a	probe:a_abort
+routing	dhvani_routing_outputs	n/a	n/a	n/a	ok	n/a	read
+routing	dhvani_routing_identity	A-3	n/a	n/a	A-3	n/a	probe:a_abort,a_oom,a_soft1
+routing	dhvani_routing_mono_to_stereo	n/a	n/a	n/a	ok	n/a	read
+routing	dhvani_routing_stereo_to_mono	n/a	n/a	n/a	ok	n/a	read
+routing	dhvani_routing_mid_side_encode	n/a	n/a	n/a	ok	n/a	read
+routing	dhvani_routing_mid_side_decode	n/a	n/a	n/a	ok	n/a	read
+routing	dhvani_routing_apply	A-2	ok	documented (rt-safety.md)	A-1,A-2,A-3	n/a	probe:a_abort,a_corr,a_more,a_oom,a_soft1
+sampler	dhvani_sampler_render_to_buffer	E-6	n/a	n/a (returns a new buffer)	E-6	n/a	probe E_hostile, E_more
+sampler	dhvani_sampler_render_into	ok	n/a	ok	ok	n/a	read
+simd	dhvani_simd_avx2_usable	n/a	n/a	ok	ok	n/a	read
+simd	dhvani_simd_add_buffers	n/a	n/a	ok	ok	ok	probe:a_corr
+simd	dhvani_simd_add_buffers_scalar	n/a	n/a	ok	ok	n/a	probe:a_corr
+simd	dhvani_simd_apply_gain	n/a	n/a	ok	ok	ok	probe:a_corr
+simd	dhvani_simd_apply_gain_scalar	n/a	n/a	ok	ok	n/a	probe:a_corr
+simd	dhvani_simd_clamp	n/a	n/a	ok	ok	n/a	probe:a_corr
+simd	dhvani_simd_clamp_scalar	n/a	n/a	ok	ok	n/a	probe:a_corr
+simd	dhvani_simd_peak_abs	n/a	n/a	ok	ok	n/a	probe:a_corr,a_soft1
+simd	dhvani_simd_peak_abs_scalar	n/a	n/a	ok	ok	n/a	probe:a_corr
+simd	dhvani_simd_sum_of_squares	n/a	n/a	ok	ok	ok	read
+simd	dhvani_simd_sum_of_squares_scalar	n/a	n/a	ok	ok	n/a	read
+simd	dhvani_simd_noise_gate	n/a	n/a	ok	ok	n/a	probe:a_corr
+simd	dhvani_simd_noise_gate_scalar	n/a	n/a	ok	ok	n/a	probe:a_corr
+simd	dhvani_simd_i16_to_f32	n/a	n/a	ok	ok	n/a	probe:a_corr
+simd	dhvani_simd_i16_to_f32_scalar	n/a	n/a	ok	ok	n/a	probe:a_corr
+simd	dhvani_simd_f32_to_i16	n/a	n/a	ok	ok	n/a	probe:a_corr
+simd	dhvani_simd_f32_to_i16_scalar	n/a	n/a	ok	ok	n/a	probe:a_corr
+simd	dhvani_simd_i24_to_f32	n/a	n/a	ok	ok	n/a	probe:a_corr
+simd	dhvani_simd_i24_to_f32_scalar	n/a	n/a	ok	ok	n/a	probe:a_corr
+simd	dhvani_simd_f32_to_i24	n/a	n/a	ok	ok	n/a	probe:a_corr
+simd	dhvani_simd_f32_to_i24_scalar	n/a	n/a	ok	ok	n/a	probe:a_corr
+simd	dhvani_simd_u8_to_f32	n/a	n/a	ok	ok	n/a	probe:a_corr
+simd	dhvani_simd_u8_to_f32_scalar	n/a	n/a	ok	ok	n/a	probe:a_corr
+simd	dhvani_simd_f32_to_u8	n/a	n/a	ok	ok	n/a	probe:a_corr
+simd	dhvani_simd_f32_to_u8_scalar	n/a	n/a	ok	ok	n/a	probe:a_corr
+simd	dhvani_simd_weighted_sum	n/a	n/a	ok	ok	ok	read
+simd	dhvani_simd_weighted_sum_scalar	n/a	n/a	ok	ok	n/a	read
+simd	dhvani_simd_biquad_stereo	ok	A-15	ok	ok	ok	probe:a_abort,a_corr,a_more
+simd	dhvani_simd_biquad_stereo_scalar	ok	A-15	ok	A-15	n/a	probe:a_abort,a_corr
+smf	dhvani_smf_check_bytes	ok	n/a	ok	ok	n/a	read + probe
+smf	dhvani_smf_parse_bytes	ok	n/a	ok	ok	n/a	read + probe
+smf	dhvani_smf_check	n/a	n/a	ok	ok	n/a	read + probe
+smf	dhvani_smf_parse	n/a	n/a	ok	ok	n/a	read + probe
+smf	dhvani_smf_check_lenient_bytes	ok	n/a	ok	ok	n/a	read
+smf	dhvani_smf_parse_lenient_bytes	ok	n/a	ok	ok	n/a	read + probe
+smf	dhvani_smf_check_lenient	n/a	n/a	ok	ok	n/a	read
+smf	dhvani_smf_parse_lenient	n/a	n/a	ok	ok	n/a	read
+smf	dhvani_smf_repairs	n/a	n/a	ok	ok	n/a	read + probe
+smf	dhvani_smf_repair_count	n/a	n/a	ok	ok	n/a	read
+smf	dhvani_smf_repair_name	n/a	n/a	ok	ok	n/a	read
+smf	dhvani_smf_error_name	n/a	n/a	ok	ok	n/a	read
+smf	dhvani_smf_format	n/a	n/a	ok	ok	n/a	read
+smf	dhvani_smf_division	n/a	n/a	ok	ok	n/a	read
+smf	dhvani_smf_ppq	n/a	n/a	ok	ok	n/a	read
+smf	dhvani_smf_smpte_fps	n/a	n/a	ok	ok	n/a	read
+smf	dhvani_smf_ticks_per_frame	n/a	n/a	ok	ok	n/a	read
+smf	dhvani_smf_num_tracks	n/a	n/a	ok	ok	n/a	read
+smf	dhvani_smf_track_len	ok	n/a	ok	ok	n/a	read
+smf	dhvani_smf_event	ok	n/a	ok	ok	n/a	read
+smf	dhvani_smf_event_tick	n/a	n/a	ok	ok	n/a	read
+smf	dhvani_smf_event_kind	n/a	n/a	ok	ok	n/a	read
+smf	dhvani_smf_event_status	n/a	n/a	ok	ok	n/a	read
+smf	dhvani_smf_event_channel	n/a	n/a	ok	ok	n/a	read
+smf	dhvani_smf_event_data1	n/a	n/a	ok	ok	n/a	read
+smf	dhvani_smf_event_data2	n/a	n/a	ok	ok	n/a	read
+smf	dhvani_smf_event_meta_type	n/a	n/a	ok	ok	n/a	read
+smf	dhvani_smf_event_payload_len	n/a	n/a	ok	ok	n/a	read
+smf	dhvani_smf_event_payload_byte	ok	n/a	ok	ok	n/a	read
+smf	dhvani_smf_new	ok	n/a	ok	ok	n/a	read + probe
+smf	dhvani_smf_new_smpte	ok	n/a	ok	ok	n/a	read
+smf	dhvani_smf_add_track	n/a	n/a	ok	ok	n/a	read + probe
+smf	dhvani_smf_add_channel	ok	n/a	ok	ok; doc D-midi-14	n/a	read + probe
+smf	dhvani_smf_add_meta	ok	n/a	ok	ok; doc D-midi-14	n/a	read + probe
+smf	dhvani_smf_add_tempo	ok	n/a	ok	ok	n/a	read
+smf	dhvani_smf_add_sysex	ok	n/a	ok	ok; doc D-midi-14	n/a	read + probe
+smf	dhvani_smf_write	n/a	n/a	ok	ok	n/a	read + probe
+smf	dhvani_smf_tempo_at	ok	n/a	ok	ok	n/a	read + probe
+smf	dhvani_smf_tick_to_seconds	ok	n/a	ok	ok	n/a	read
+smf	dhvani_smf_tick_to_frame	ok	n/a	ok	ok	n/a	read
+smf	dhvani_smf_frame_to_tick	ok	n/a	ok	ok	n/a	read
+smf	dhvani_smf_track_tempo_at	ok	n/a	ok	ok	n/a	read
+smf	dhvani_smf_track_tick_to_seconds	ok	n/a	ok	ok	n/a	read
+smf	dhvani_smf_track_tick_to_frame	ok	n/a	ok	ok	n/a	read
+smf	dhvani_smf_track_frame_to_tick	ok	n/a	ok	ok	n/a	read
+smf	dhvani_smf_to_clip	ok	n/a	ok	ok	n/a	read + probe
+smf	dhvani_smf_track_to_clip	ok	n/a	ok	ok	n/a	read + probe
+smf	dhvani_smf_from_clip	ok	n/a	ok	ok	n/a	read + probe
+stft	dhvani_spectrogram_frames	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+stft	dhvani_spectrogram_num_bins	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+stft	dhvani_spectrogram_freq_resolution	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+stft	dhvani_spectrogram_time_resolution	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+stft	dhvani_spectrogram_sample_rate	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+stft	dhvani_spectrogram_num_frames	ok	n/a	ok	ok	n/a	probe cb
+stft	dhvani_spectrogram_bin_frequency	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+stft	dhvani_spectrogram_frame_time	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+stft	dhvani_spectrogram_frame	ok	n/a	ok	ok	n/a	probe cb
+stft	dhvani_stft_hann_window	ok	n/a	n/a	ok (1 -> one NaN; callers pass >= 4)	n/a	read
+stft	dhvani_stft_run	ok	n/a	n/a	internal: trusts len(window) == window_size	n/a	read
+stft	dhvani_stft_make_spectrogram	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+stft	dhvani_stft	ok	C-10 (stateless)	n/a	ok	n/a	probe cb
+stft	dhvani_stftproc_new	ok	C-10 (stateless)	n/a	ok	n/a	probe cb
+stft	dhvani_stftproc_compute	ok	C-10 (stateless)	n/a	ok	n/a	probe cb
+stft	dhvani_stftproc_window_size	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+stretch_rt	dhvani_stretcher_new	ok	n/a	n/a	ok	n/a	probes ct, cd (mode 4)
+stretch_rt	dhvani_stretcher_push	ok	ok	ok	ok	n/a	probe ct (mode 2)
+stretch_rt	dhvani_stretcher_pull	ok	ok	ok	ok	n/a	probe ct (mode 2)
+stretch_rt	dhvani_stretcher_process	ok	ok	ok	ok	n/a	read; tests/stretch_rt.tcyr
+stretch_rt	dhvani_stretcher_prime	ok	ok	ok	ok	n/a	probe ct (mode 2)
+stretch_rt	dhvani_stretcher_finish	ok	ok	ok	ok	n/a	probe ct (mode 2)
+stretch_rt	dhvani_stretcher_reset	ok	ok	ok	ok	n/a	probe ct (mode 2)
+stretch_rt	dhvani_stretcher_set_stretch	ok	ok	ok	ok	n/a	probe ct (mode 2)
+stretch_rt	dhvani_stretcher_set_channel_lock	ok	ok	ok	ok	n/a	probe ct (mode 2)
+stretch_rt	dhvani_stretcher_channel_lock	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+stretch_rt	dhvani_stretcher_set_transients	ok	ok	ok	ok	n/a	probe ct (mode 2)
+stretch_rt	dhvani_stretcher_transients	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+stretch_rt	dhvani_stretcher_transient_count	n/a	n/a	ok	ok	n/a	probe ct (mode 1)
+stretch_rt	dhvani_stretcher_set_formants	ok	ok	ok	ok	n/a	probe ct (mode 2)
+stretch_rt	dhvani_stretcher_formants	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+stretch_rt	dhvani_stretcher_set_pitch	ok	ok	ok	ok	n/a	probe ct (mode 2)
+stretch_rt	dhvani_stretcher_set_pitch_semitones	ok	n/a	ok	ok	n/a	read
+stretch_rt	dhvani_stretcher_latency_frames	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+stretch_rt	dhvani_stretcher_output_delay	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+stretch_rt	dhvani_stretcher_stretch	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+stretch_rt	dhvani_stretcher_pitch	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+stretch_rt	dhvani_stretcher_channels	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+stretch_rt	dhvani_stretcher_window_size	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+stretch_rt	dhvani_stretcher_frames_in	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+stretch_rt	dhvani_stretcher_frames_out	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+stretch_rt	dhvani_stretcher_is_finished	n/a	n/a	ok	ok	n/a	read (accessor or plain wrapper)
+stretch_rt	dhvani_stretcher_is_drained	ok	ok	ok	ok	n/a	probe ct (mode 2)
+stretch_rt	dhvani_time_stretch_win	ok	ok	n/a	ok; level near 0.25: C-16	n/a	probes ct (modes 0, 1), cy, cd (mode 4)
+stretch_rt	dhvani_time_stretch_locked_win	ok	ok	n/a	ok	n/a	read; the same body as the *_opts calls, probed in ct
+stretch_rt	dhvani_time_stretch	ok	ok	n/a	ok; level near 0.25: C-16	n/a	probes ct (modes 0, 1), cy, cd (mode 4)
+stretch_rt	dhvani_pitch_shift_ratio_win	ok	ok	n/a	ok	n/a	read; the same body as the *_opts calls, probed in ct
+stretch_rt	dhvani_pitch_shift_ratio_locked_win	ok	ok	n/a	ok	n/a	read; the same body as the *_opts calls, probed in ct
+stretch_rt	dhvani_time_stretch_opts	ok	ok	n/a	ok; level near 0.25: C-16	n/a	probes ct (modes 0, 1), cy, cd (mode 4)
+stretch_rt	dhvani_pitch_shift_ratio_opts	ok	ok	n/a	ok; level near 0.25: C-16	n/a	probes ct (modes 0, 1), cy, cd (mode 4)
+stretch_rt	dhvani_pitch_shift_ratio	ok	ok	n/a	ok	n/a	read; the same body as the *_opts calls, probed in ct
+stretch_rt	dhvani_pitch_shift	ok	ok	n/a	ok; level near 0.25: C-16	n/a	probes ct (modes 0, 1), cy, cd (mode 4)
+svf	dhvani_svf_new	B-dsp-17 B-dsp-11 B-dsp-26	n/a	n/a (constructor)	B-dsp-05	n/a	read, probe
+svf	dhvani_svf_update_coeffs	B-dsp-11 B-dsp-26	n/a	ok (0 bytes)	ok	n/a	read
+svf	dhvani_svf_process_sample_internal	ok	B-dsp-08	ok (0 bytes)	class note (private in rust-old)	n/a	read
+svf	dhvani_svf_process	n/a	B-dsp-12 B-dsp-13	ok (0 bytes)	ok	n/a	read, probe
+svf	dhvani_svf_process_sample	B-dsp-11	B-dsp-08	ok (0 bytes)	ok	n/a	read, probe
+svf	dhvani_svf_set_params	B-dsp-11 B-dsp-17	n/a	ok (0 bytes)	ok	n/a	read, probe
+svf	dhvani_svf_set_frequency	ok	B-dsp-12	ok (0 bytes)	ok	n/a	read, probe
+svf	dhvani_svf_set_q	B-dsp-17	n/a	ok (0 bytes)	ok	n/a	read, probe
+svf	dhvani_svf_set_gain_db	B-dsp-11 B-dsp-26	n/a	ok (0 bytes)	ok	n/a	read, probe
+svf	dhvani_svf_set_sample_rate	ok	B-dsp-12	ok (0 bytes)	ok	n/a	read, probe
+svf	dhvani_svf_set_bypass	n/a	n/a	ok (0 bytes)	ok	n/a	read, probe
+svf	dhvani_svf_set_mix	ok	n/a	ok (0 bytes)	ok	n/a	read, probe
+svf	dhvani_svf_reset	n/a	n/a	ok (0 bytes)	ok	n/a	read, probe
+svf	dhvani_svf_mode	n/a	n/a	ok	ok	n/a	read
+svf	dhvani_svf_freq_hz	n/a	n/a	ok	ok	n/a	read
+svf	dhvani_svf_q	n/a	n/a	ok	ok	n/a	read
+svf	dhvani_svf_gain_db	n/a	n/a	ok	ok	n/a	read
+svf	dhvani_svf_mix	n/a	ok	ok (0 bytes)	ok	n/a	read
+svf	dhvani_svf_is_bypassed	n/a	n/a	ok	ok	n/a	read
+synthesis	dhvani_synth_render_to_buffer	E-6	n/a	n/a (returns a new buffer)	E-6	n/a	probe E_hostile, E_more
+synthesis	dhvani_synth_render_into	ok	n/a	ok	ok	n/a	probe E_more
+synthesis	dhvani_synth_render_stereo_to_buffer	ok	n/a	ok	ok	n/a	probe E_more
+synthesis	dhvani_synth_render_stereo_into	ok	n/a	ok	ok	n/a	read
+sysex	dhvani_sysex_rx_new	ok	n/a	ok	ok	n/a	read + probe
+sysex	dhvani_sysex_rx_byte	ok	ok	ok	ok	n/a	read + probe
+sysex	dhvani_sysex_rx_len	n/a	n/a	ok	ok	n/a	read
+sysex	dhvani_sysex_rx_at	ok	n/a	ok	ok	n/a	read
+sysex	dhvani_sysex_rx_data	n/a	n/a	ok	ok	n/a	read
+sysex	dhvani_sysex_rx_reset	n/a	n/a	ok	ok	n/a	read
+sysex	dhvani_sysex_write	ok	n/a	ok	ok	n/a	read
+sysex	dhvani_sysex_id_len	ok	n/a	ok	ok	n/a	read
+sysex	dhvani_sysex_id	ok	n/a	ok	ok	n/a	read
+sysex	dhvani_ump_sysex7_packets	D-midi-10	n/a	ok	ok	n/a	read + probe
+sysex	dhvani_ump_sysex8_packets	D-midi-10	n/a	ok	ok	n/a	read + probe
+sysex	dhvani_ump_sysex7_encode_into	ok	n/a	ok	D-midi-6	n/a	read + probe
+sysex	dhvani_ump_sysex8_encode_into	ok	n/a	ok	D-midi-6 (by arithmetic)	n/a	read + probe
+sysex	dhvani_ump_sysex_rx_new	ok	n/a	ok	ok	n/a	read + probe
+sysex	dhvani_ump_sysex_rx_packet	ok	D-midi-4	ok	ok	n/a	read + probe
+sysex	dhvani_ump_sysex_rx_other	ok	ok	ok	ok	n/a	read
+sysex	dhvani_ump_sysex_rx_words	ok	D-midi-4	ok	ok	n/a	read + probe
+sysex	dhvani_ump_sysex_packet_words	n/a	n/a	ok	ok	n/a	read
+sysex	dhvani_ump_sysex_msg_len	n/a	n/a	ok	ok	n/a	read + probe
+sysex	dhvani_ump_sysex_msg_at	ok	n/a	ok	ok	n/a	read + probe
+sysex	dhvani_ump_sysex_msg_data	n/a	n/a	ok	ok	n/a	read
+sysex	dhvani_ump_sysex_msg_kind	n/a	n/a	ok	ok	n/a	read
+sysex	dhvani_ump_sysex_msg_group	n/a	n/a	ok	ok	n/a	read
+sysex	dhvani_ump_sysex_msg_stream	n/a	n/a	ok	ok	n/a	read
+sysex	dhvani_ump_sysex_dropped	n/a	n/a	ok	ok	n/a	read + probe
+sysex	dhvani_ump_sysex_rx_reset	n/a	n/a	ok	ok	n/a	read
+sysex	dhvani_ump_mds_packets	D-midi-6	n/a	ok	ok	n/a	read + probe
+sysex	dhvani_ump_mds_encode_into	ok	n/a	ok	D-midi-6	n/a	read + probe
+sysex	dhvani_ump_mds_msg_mfr	n/a	n/a	ok	ok	n/a	read
+sysex	dhvani_ump_mds_msg_device	n/a	n/a	ok	ok	n/a	read
+sysex	dhvani_ump_mds_msg_sub1	n/a	n/a	ok	ok	n/a	read
+sysex	dhvani_ump_mds_msg_sub2	n/a	n/a	ok	ok	n/a	read
+sysex	dhvani_sysex_id_to_ump	n/a	n/a	ok	ok	n/a	read
+sysex	dhvani_sysex_id_from_ump	n/a	n/a	ok	ok	n/a	read
+sysex	dhvani_sysex_universal_read	ok	n/a	ok	ok	n/a	read
+sysex	dhvani_sysex_universal_group	ok	n/a	ok	ok	n/a	read
+sysex	dhvani_sysex_universal_name	ok	n/a	ok	ok	n/a	read
+sysex	dhvani_sysex_identity_new	ok	n/a	ok	ok	n/a	read
+sysex	dhvani_sysex_identity_request_write	ok	n/a	ok	ok	n/a	read
+sysex	dhvani_sysex_identity_request_read	ok	n/a	ok	ok	n/a	read
+sysex	dhvani_sysex_identity_reply_write	ok	n/a	ok	ok	n/a	read
+sysex	dhvani_sysex_identity_reply_read	ok	n/a	ok	ok	n/a	read
+sysex	dhvani_sysex_identity_device	n/a	n/a	ok	ok	n/a	read
+sysex	dhvani_sysex_identity_mfr	n/a	n/a	ok	ok	n/a	read
+sysex	dhvani_sysex_identity_family	n/a	n/a	ok	ok	n/a	read
+sysex	dhvani_sysex_identity_member	n/a	n/a	ok	ok	n/a	read
+sysex	dhvani_sysex_identity_revision	n/a	n/a	ok	ok	n/a	read
+translate	dhvani_miditx_velocity_7_to_16	n/a	n/a	ok	ok	n/a	read
+translate	dhvani_miditx_velocity_16_to_7	n/a	n/a	ok	ok	n/a	read
+translate	dhvani_miditx_cc_7_to_32	n/a	n/a	ok	ok	n/a	read
+translate	dhvani_miditx_cc_32_to_7	n/a	n/a	ok	ok	n/a	read
+translate	dhvani_miditx_pitch_bend_14_to_32	n/a	n/a	ok	ok	n/a	read
+translate	dhvani_miditx_pitch_bend_32_to_14	n/a	n/a	ok	ok	n/a	read
+translate	dhvani_miditx_note_event_to_v2_into	ok	n/a	ok	ok	n/a	read
+translate	dhvani_miditx_note_event_to_v2	n/a	n/a	ok	ok	n/a	read + probe
+translate	dhvani_miditx_note_on_v2_to_event_into	ok	n/a	ok	ok	n/a	read
+translate	dhvani_miditx_note_on_v2_to_event	ok	n/a	ok	ok	n/a	read + probe
+translate	dhvani_miditx_cc_to_v2_into	ok	n/a	ok	ok	n/a	read
+translate	dhvani_miditx_cc_to_v2	n/a	n/a	ok	ok	n/a	read
+translate	dhvani_miditx_cc_v2_to_cc_into	ok	n/a	ok	ok	n/a	read
+translate	dhvani_miditx_cc_v2_to_cc	n/a	n/a	ok	ok	n/a	read
+voice	dhvani_voice_new	ok	n/a	ok	ok	n/a	read
+voice	dhvani_voice_state	n/a	n/a	ok	ok	n/a	read + probe
+voice	dhvani_voice_note	n/a	n/a	ok	ok	n/a	read
+voice	dhvani_voice_velocity	n/a	n/a	ok	ok	n/a	read
+voice	dhvani_voice_channel	n/a	n/a	ok	ok	n/a	read + probe
+voice	dhvani_voice_envelope_level	n/a	n/a	ok	ok	n/a	read
+voice	dhvani_voice_age	n/a	n/a	ok	ok	n/a	read
+voice	dhvani_voice_pitch_bend	n/a	n/a	ok	ok	n/a	read + probe
+voice	dhvani_voice_pressure	n/a	n/a	ok	ok	n/a	read + probe
+voice	dhvani_voice_brightness	n/a	n/a	ok	ok	n/a	read + probe
+voice	dhvani_voice_is_idle	n/a	n/a	ok	ok	n/a	read
+voice	dhvani_voice_is_active	n/a	n/a	ok	ok	n/a	read
+voice	dhvani_voice_frequency	n/a	n/a	ok	ok	n/a	read
+voice	dhvani_voice_apply_per_note_cc	ok	n/a	ok	ok	n/a	read
+voice	dhvani_voice_set_envelope_level	suspicion (NaN level)	n/a	ok	ok	n/a	read + probe
+voice	dhvani_voice_set_note	ok	n/a	ok	ok	n/a	read
+voice	dhvani_voice_manager_new	D-midi-13	n/a	ok	ok	n/a	read + probe
+voice	dhvani_voice_manager_note_on	ok	n/a	ok	ok	n/a	read + probe
+voice	dhvani_voice_manager_note_off	ok	n/a	ok	ok	n/a	read
+voice	dhvani_voice_manager_free_voice	ok	n/a	ok	ok	n/a	read + probe
+voice	dhvani_voice_manager_active_count	n/a	n/a	ok	ok	n/a	read + probe
+voice	dhvani_voice_manager_tick_age	n/a	n/a	ok	ok	n/a	read
+voice	dhvani_voice_manager_reset	n/a	n/a	ok	ok	n/a	read
+voice	dhvani_voice_manager_voice	ok	n/a	ok	ok	n/a	read + probe
+voice	dhvani_voice_manager_voice_mut	ok	n/a	ok	ok	n/a	read
+voice	dhvani_voice_manager_capacity	D-midi-13	n/a	ok	ok	n/a	read + probe
+voice	dhvani_voice_manager_steal_mode	n/a	n/a	ok	ok	n/a	read
+voice_synth	dhvani_vsynth_render_sequence	E-9	n/a	n/a (returns a new buffer)	ok	n/a	probe E_bridges, E_graph2, E_last
+voice_synth	dhvani_vsynth_render_phoneme	E-9	n/a	n/a (returns a new buffer)	ok	n/a	probe E_bridges, E_graph2, E_last
+voice_synth	dhvani_vsynth_render_vocal_tract	ok	n/a	n/a	ok	n/a	probe E_bridges, E_graph2
+voice_synth	dhvani_vsynth_render_vocal_tract_into	ok	n/a	ok	ok	n/a	read
+waveform	dhvani_waveform_num_peaks	n/a	n/a	n/a	ok	n/a	probe:a_corr
+waveform	dhvani_waveform_num_channels	n/a	n/a	n/a	ok	n/a	read
+waveform	dhvani_waveform_duration_secs	n/a	n/a	n/a	ok	n/a	read
+waveform	dhvani_waveform_min	n/a	n/a	n/a	ok	n/a	probe:a_corr
+waveform	dhvani_waveform_max	n/a	n/a	n/a	ok	n/a	probe:a_corr
+waveform	dhvani_waveform_compute	ok	ok	n/a	A-4	n/a	probe:a_abort,a_corr,a_oom
+zcr	dhvani_zcr_compute	n/a	n/a	n/a	ok	n/a	probe:a_corr
+zcr	dhvani_zcr_rate_hz	n/a	n/a	n/a	ok	n/a	read
+zcr	dhvani_zcr_total_crossings	n/a	n/a	n/a	ok	n/a	probe:a_corr
+zcr	dhvani_zcr_per_channel	n/a	n/a	n/a	ok	n/a	read

@@ -114,5 +114,27 @@ while (cfi < 10) {
 }
 assert_eq(cf_ok, 1, "equal-power crossfade: every sample the formula's bits");
 
+# ---- crossfade_refused_2_11_5 ----
+# No room for the output is 0. Through 2.11.4 the faded samples went past an empty vec.
+test_group("crossfade_refused_2_11_5");
+var cr_a = dhvani_buffer_silence(2, 4000, 48000);
+var cr_al = arena_allocator(8192);
+alloc_push(cr_al);
+var cr_o = dhvani_ops_crossfade(cr_a, cr_a, DH_XFADE_EQUAL_POWER);
+alloc_pop();
+assert_eq(cr_o, 0, "8 KB for a 64 KB output: 0");
+assert_eq(dhvani_buffer_frames(dhvani_ops_crossfade(cr_a, cr_a, DH_XFADE_LINEAR)), 4000, "with room: every frame");
+# normalize_to_lufs lands on its target by BS.1770: a 1 kHz tone at -30 dBFS in both channels
+# is -30 LUFS, so -14 takes 16 dB (2.11.4: 19.95, which left the tone at -10)
+var cr_t = dhvani_buffer_silence(2, 96000, 48000);
+var cr_i = 0;
+while (cr_i < 192000) {
+    var cr_w = f64_div(f64_mul(f64_mul(2.0, F64_PI), f64_from((cr_i / 2) % 48)), 48.0);
+    vec_set(dhvani_buffer_samples(cr_t), cr_i, f64_mul(0.03162277660168379, f64_sin(cr_w)));
+    cr_i = cr_i + 1;
+}
+var cr_g = dhvani_ops_normalize_to_lufs(cr_t, f64_neg(14.0));
+assert(f64_lt(f64_abs(f64_sub(cr_g, 16.0)), 0.1) == 1, "normalize_to_lufs(-14): 16 dB");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

@@ -1,0 +1,96 @@
+include "lib/abaco.cyr"
+include "dist/dhvani.cyr"
+alloc_init();
+fn pf(name, x) { print(name, strlen(name)); print(" ", 1); fmt_float(x, 9); print("\n", 1); return 0; }
+fn pi(name, x) { print(name, strlen(name)); print(" ", 1); fmt_int(x); print("\n", 1); return 0; }
+fn hd(name) { print("== ", 3); print(name, strlen(name)); print("\n", 1); return 0; }
+fn ps(s) { print(s, strlen(s)); return 0; }
+fn fin(x) { return dhvani_is_finite(x); }
+fn tn(i, f) { return f64_sin(f64_div(f64_mul(f64_mul(F64_TAU, f), f64_from(i)), 48000.0)); }
+fn ir(n) { var v = dh_vec_zeros(n); var i = 0; while (i < n) { vec_set(v, i, f64_div(1.0, f64_from(1 + i * 3))); i = i + 1; } return v; }
+fn cbad(s) { var i = 0; var b = 0; while (i < vec_len(s)) { if (fin(vec_get(s, i)) == 0) { b = b + 1; } i = i + 1; } return b; }
+fn t_saw() {
+    hd("oscillator past the sample rate: largest |sample| of 48000");
+    var w = 1;
+    while (w < 4) {
+        var j = 0;
+        while (j < 6) {
+            var r = 0.9; if (j == 1) { r = 1.7; } if (j == 2) { r = 2.3; } if (j == 3) { r = 5.3; } if (j == 4) { r = 50.3; } if (j == 5) { r = f64_neg(0.013); }
+            var o = dhvani_osc_new(w, 48000); var i = 0; var m = 0; var pin = 0;
+            while (i < 48000) { var y = f64_abs(dhvani_osc_sample(o, f64_mul(r, 48000.0))); m = f64_max(m, y); if (f64_eq(y, 1.0) == 1) { pin = pin + 1; } i = i + 1; }
+            ps("wave "); fmt_int(w); ps(" at "); fmt_float(r, 3); ps(" x the rate: max "); fmt_float(m, 6); ps(", samples at exactly +-1: "); fmt_int(pin); ps("\n");
+            j = j + 1;
+        }
+        w = w + 1;
+    }
+    return 0;
+}
+fn t_conv() {
+    hd("conv: 4 finite samples of 1.7e308, IR 4096, against 4 Infs");
+    var j = 0;
+    while (j < 2) {
+        var a = 0x7FEE42D130773B76; if (j == 1) { a = DH_POS_INF; }
+        var c = dhvani_conv_new(ir(4096), 0.5, 48000);
+        var b = dhvani_buffer_silence(1, 16384, 48000); var s = dhvani_buffer_samples(b);
+        var i = 0; while (i < 16384) { vec_set(s, i, f64_mul(0.1, tn(i, 440.0))); i = i + 1; }
+        i = 0; while (i < 4) { vec_set(s, 600 + i, a); i = i + 1; }
+        dhvani_conv_process(c, b);
+        var last = 0 - 1; i = 0; while (i < 16384) { if (fin(vec_get(s, i)) == 0) { last = i; } i = i + 1; }
+        pi("non-finite output samples of 16384", cbad(s)); pi("  last at frame", last);
+        j = j + 1;
+    }
+    hd("mbcomp linear phase, 4095 taps, 4 samples at frame 20000");
+    j = 0;
+    while (j < 2) {
+        var amp = 0x7FEE42D130773B76; if (j == 1) { amp = DH_POS_INF; }
+        var xs = vec_new(); vec_push(xs, 200.0); vec_push(xs, 2000.0);
+        var mb = dhvani_mbcomp_new_linear_phase(xs, 48000, 1, 4095);
+        var z = dhvani_buffer_silence(1, 48000, 48000); var zs = dhvani_buffer_samples(z);
+        var k = 0; while (k < 48000) { vec_set(zs, k, f64_mul(0.1, f64_cos(f64_mul(f64_from(k), 0.0571)))); k = k + 1; }
+        k = 0; while (k < 4) { vec_set(zs, 20000 + k, amp); k = k + 1; }
+        dhvani_mbcomp_process(mb, z);
+        k = 10000; var zc = 0; while (k < 48000) { if (f64_eq(vec_get(zs, k), 0) == 1) { zc = zc + 1; } k = k + 1; }
+        pi("output samples exactly 0 in 10000..48000", zc);
+        j = j + 1;
+    }
+    return 0;
+}
+fn t_q() {
+    hd("Q = +Inf, 0.1 tone at the centre, 10 s");
+    var j = 0;
+    while (j < 4) {
+        var b = dhvani_buffer_silence(1, 480000, 48000); var i = 0;
+        while (i < 480000) { vec_set(dhvani_buffer_samples(b), i, f64_mul(0.1, tn(i, 1000.0))); i = i + 1; }
+        if (j == 0) { ps("biquad LP "); dhvani_biquad_process(dhvani_biquad_new(DH_BQ_LOWPASS, 0, 1000.0, DH_POS_INF, 48000, 1), b); }
+        if (j == 1) { ps("svf LP "); dhvani_svf_process(dhvani_svf_new(DH_SVF_LOWPASS, 1000.0, DH_POS_INF, 0, 48000, 1), b); }
+        if (j == 2) { ps("biquad LP q 20 "); dhvani_biquad_process(dhvani_biquad_new(DH_BQ_LOWPASS, 0, 1000.0, 20.0, 48000, 1), b); }
+        if (j == 3) { ps("deesserparams_validate(q +Inf) "); fmt_int(dhvani_deesserparams_validate(dhvani_deesserparams_new(6000.0, f64_neg(20.0), 6.0, DH_POS_INF))); ps(" "); }
+        pf("peak", dhvani_buffer_peak(b));
+        j = j + 1;
+    }
+    return 0;
+}
+fn t_nr() {
+    hd("noise_reducer: one NaN in 48000 samples");
+    var a = dhvani_buffer_silence(1, 48000, 48000); var c = dhvani_buffer_silence(1, 48000, 48000);
+    var i = 0; var sd = 777;
+    while (i < 48000) { sd = (sd * 1103515245 + 12345) & 0x7FFFFFFF; var x = f64_mul(0.05, f64_sub(f64_div(f64_from(sd), 1073741824.0), 1.0)); vec_set(dhvani_buffer_samples(a), i, x); vec_set(dhvani_buffer_samples(c), i, x); i = i + 1; }
+    vec_set(dhvani_buffer_samples(a), 20000, DH_NAN); vec_set(dhvani_buffer_samples(c), 20000, 0);
+    pf("rms in", dhvani_buffer_rms(c));
+    dhvani_noise_reduce(a, 1.0); dhvani_noise_reduce(c, 1.0);
+    var z = 0; i = 0; while (i < 48000) { if (f64_eq(vec_get(dhvani_buffer_samples(a), i), 0) == 1) { z = z + 1; } i = i + 1; }
+    pf("rms out with a 0 there", dhvani_buffer_rms(c)); pf("rms out with a NaN there", dhvani_buffer_rms(a)); pi("samples exactly 0", z);
+    return 0;
+}
+fn t_mk() {
+    hd("comp makeup 1e300 dB (accepted: finite)");
+    var p = dhvani_compparams_new(f64_neg(20.0), 4.0, 10.0, 100.0, 7000.0, 0, 1.0);
+    pi("validate rc", dhvani_compparams_validate(p));
+    var c = dhvani_comp_new(p, 48000); var b = dhvani_buffer_silence(1, 480, 48000); var i = 0;
+    while (i < 480) { vec_set(dhvani_buffer_samples(b), i, 0.1); i = i + 1; }
+    dhvani_comp_process(c, b); pf("0.1 in: peak out", dhvani_buffer_peak(b));
+    hd("mbcomp band ratio 1 -> 8");
+    return 0;
+}
+t_saw(); t_conv(); t_q(); t_nr(); t_mk();
+syscall(SYS_EXIT, 0);

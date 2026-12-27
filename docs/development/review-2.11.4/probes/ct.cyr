@@ -1,0 +1,165 @@
+include "lib/abaco.cyr"
+include "dist/dhvani.cyr"
+include "probes/cu.cyr"
+alloc_init();
+args_init();
+var RS = 777;
+fn rnd() { RS = RS * 6364136223846793005 + 1442695040888963407; return f64_sub(f64_div(f64_from((RS >> 33) & 0xFFFFF), 524288.0), 1.0); }
+fn ri(n) { RS = RS * 6364136223846793005 + 1442695040888963407; return ((RS >> 33) & 0x7FFFFFFF) % n; }
+fn withs(b, i, v) { vec_set(dhvani_buffer_samples(b), i, v); return b; }
+fn rms_of(b, from, to) {
+    var d = dh_vec_data(dhvani_buffer_samples(b)); var ch = dhvani_buffer_channels(b);
+    var i = from * ch; var s = 0; var n = 0;
+    while (i < to * ch) { var x = load64(d + i * 8); s = f64_add(s, f64_mul(x, x)); n = n + 1; i = i + 1; }
+    if (n == 0) { return 0; }
+    return f64_sqrt(f64_div(s, f64_from(n)));
+}
+fn badcount(b) { var v = dhvani_buffer_samples(b); var n = 0; var i = 0; while (i < vec_len(v)) { if (dhvani_is_finite(vec_get(v, i)) == 0) { n = n + 1; } i = i + 1; } return n; }
+fn same(a, b) {
+    var x = dhvani_buffer_samples(a); var y = dhvani_buffer_samples(b);
+    if (vec_len(x) != vec_len(y)) { return 0; }
+    var i = 0; while (i < vec_len(x)) { if (vec_get(x, i) != vec_get(y, i)) { return 0; } i = i + 1; }
+    return 1;
+}
+# noise bursts, gapn samples apart, each blen long with a decay
+fn bursts(sr, frames, gapn, blen) {
+    RS = 777;
+    var b = dhvani_buffer_silence(1, frames, sr); var d = dh_vec_data(dhvani_buffer_samples(b));
+    var at = gapn / 2;
+    while (at < frames) {
+        var i = 0;
+        while (i < blen && at + i < frames) {
+            store64(d + (at + i) * 8, f64_mul(rnd(), f64_mul(0.8, f64_exp(f64_neg(f64_div(f64_mul(4.0, f64_from(i)), f64_from(blen)))))));
+            i = i + 1;
+        }
+        at = at + gapn;
+    }
+    return b;
+}
+var mode = 0;
+if (argc() > 1) { mode = load8(argv(1)) - 48; }
+if (mode == 0) {
+    s_("--- lengths: frames x ratio -> frames"); nl();
+    var fl = vec_new(); vec_push(fl, 0); vec_push(fl, 1); vec_push(fl, 2); vec_push(fl, 3); vec_push(fl, 255); vec_push(fl, 5000);
+    var i = 0;
+    while (i < 6) {
+        var n = vec_get(fl, i); var b = sinebuf(2, 48000, n, 440.0, 0.5);
+        var o = 0;
+        while (o < 8) {
+            var a1 = dhvani_time_stretch_opts(b, 0.25, 256, o); var a2 = dhvani_time_stretch_opts(b, 4.0, 256, o); var a3 = dhvani_pitch_shift_ratio_opts(b, 1.5, 256, o);
+            var w1 = f64_to(f64_floor(f64_add(f64_mul(f64_from(n), 0.25), 0.5)));
+            if (a1 == 0 || a2 == 0 || a3 == 0) { s_("NULL at frames "); fmt_int(n); s_(" opts "); fmt_int(o); nl(); }
+            else {
+                if (dhvani_buffer_frames(a1) != w1 || dhvani_buffer_frames(a2) != 4 * n || dhvani_buffer_frames(a3) != n) { s_("LENGTH at frames "); fmt_int(n); nl(); }
+                if (badcount(a1) + badcount(a2) + badcount(a3) != 0) { s_("NON-FINITE at frames "); fmt_int(n); nl(); }
+            }
+            o = o + 1;
+        }
+        i = i + 1;
+    }
+    s_("lengths done"); nl();
+    s_("--- refusals"); nl();
+    var t = sinebuf(1, 48000, 3000, 440.0, 0.5);
+    pi("window 257", dhvani_time_stretch_win(t, 1.5, 257)); pi("window 128", dhvani_time_stretch_win(t, 1.5, 128));
+    pi("window 131072", dhvani_time_stretch_win(t, 1.5, 131072)); pi("window -256", dhvani_time_stretch_win(t, 1.5, 0 - 256));
+    pi("ratio NaN", dhvani_time_stretch(t, DH_NAN)); pi("ratio Inf", dhvani_time_stretch(t, DH_POS_INF)); pi("ratio 0", dhvani_time_stretch(t, 0));
+    pi("semitones NaN", dhvani_pitch_shift(t, DH_NAN)); pi("semitones 24.01", dhvani_pitch_shift(t, 24.01)); pi("semitones -24 ok", dhvani_pitch_shift(t, f64_neg(24.0)) != 0);
+    pi("opts 8", dhvani_time_stretch_opts(t, 1.5, 2048, 8)); pi("opts -1", dhvani_time_stretch_opts(t, 1.5, 2048, 0 - 1));
+    pi("new sr 0", dhvani_stretcher_new(1, 0, 2048, 512)); pi("new sr 768001", dhvani_stretcher_new(1, 768001, 2048, 512)); pi("new block 0", dhvani_stretcher_new(1, 48000, 2048, 0));
+    s_("--- a non-finite sample is a 0, bit for bit, at every option"); nl();
+    var o2 = 0;
+    while (o2 < 8) {
+        var z = dhvani_time_stretch_opts(withs(bursts(48000, 24000, 6000, 1500), 9100, 0), 1.5, 1024, o2);
+        var q = dhvani_time_stretch_opts(withs(bursts(48000, 24000, 6000, 1500), 9100, DH_NAN), 1.5, 1024, o2);
+        var y = dhvani_pitch_shift_ratio_opts(withs(bursts(48000, 24000, 6000, 1500), 9100, 0), 1.5, 1024, o2);
+        var r = dhvani_pitch_shift_ratio_opts(withs(bursts(48000, 24000, 6000, 1500), 9100, DH_NEG_INF), 1.5, 1024, o2);
+        s_("opts "); fmt_int(o2); s_(" "); fmt_int(same(z, q)); s_(" "); fmt_int(same(y, r)); nl();
+        o2 = o2 + 1;
+    }
+    s_("--- 1e300 at frame 20000 of a 0.5 tone (rms 0.3536), window 1024: rms before / after it"); nl();
+    o2 = 0;
+    while (o2 < 8) {
+        var h = dhvani_time_stretch_opts(withs(sinebuf(1, 48000, 48000, 440.0, 0.5), 20000, E300), 1.5, 1024, o2);
+        s_("stretch opts "); fmt_int(o2); s_(" bad "); fmt_int(badcount(h)); s_(" before "); fv(rms_of(h, 10000, 28000)); s_(" after "); fv(rms_of(h, 33000, 70000)); nl();
+        h = dhvani_pitch_shift_ratio_opts(withs(sinebuf(1, 48000, 48000, 440.0, 0.5), 20000, E300), 1.5, 1024, o2);
+        s_("pitch   opts "); fmt_int(o2); s_(" bad "); fmt_int(badcount(h)); s_(" before "); fv(rms_of(h, 10000, 18000)); s_(" after "); fv(rms_of(h, 23000, 46000)); nl();
+        o2 = o2 + 1;
+    }
+    var big = dhvani_time_stretch_opts(withs(sinebuf(1, 48000, 48000, 440.0, 0.5), 20000, DH_MAX_F64), 1.5, 1024, 7);
+    s_("f64 max, opts 7: bad "); fmt_int(badcount(big)); s_(" after "); fv(rms_of(big, 33000, 70000)); nl();
+    s_("--- shapes"); nl();
+    var sf = sinebuf(2, 48000, 4000, 440.0, 0.5); DhAudioBuffer_set_frames(sf, 5000); pi("frames past storage", dhvani_time_stretch(sf, 1.5));
+    DhAudioBuffer_set_frames(sf, 2000); var sg = dhvani_time_stretch(sf, 1.5); pi("frames short of storage ->", dhvani_buffer_frames(sg));
+    DhAudioBuffer_set_frames(sf, 0 - 1); pi("frames -1", dhvani_time_stretch(sf, 1.5));
+    DhAudioBuffer_set_frames(sf, 2000); DhAudioBuffer_set_channels(sf, 0); pi("channels 0", dhvani_time_stretch(sf, 1.5));
+    DhAudioBuffer_set_channels(sf, 0 - 2); pi("channels -2", dhvani_time_stretch(sf, 1.5));
+    DhAudioBuffer_set_channels(sf, 2); DhAudioBuffer_set_sample_rate(sf, 0x7FFFFFFFFFFFFFFF); pi("rate INT64_MAX, opts 7 ->", dhvani_time_stretch_opts(sf, 1.5, 256, 7) != 0);
+}
+if (mode == 1) {
+    # transients at every rate and window: one burst, one transient; the output keeps its length and energy
+    s_("sr window ratio | bursts, transients taken | out rms / in rms"); nl();
+    var srs = vec_new(); vec_push(srs, 1); vec_push(srs, 1000); vec_push(srs, 8000); vec_push(srs, 768000);
+    var rts = vec_new(); vec_push(rts, 0.25); vec_push(rts, 0.6); vec_push(rts, 1.5); vec_push(rts, 3.0); vec_push(rts, 4.0);
+    var si = 0; var worst = 0;
+    while (si < 4) {
+        var sr = vec_get(srs, si); var nw = 256;
+        while (nw <= 4096) {
+            var ri2 = 0;
+            while (ri2 < 5) {
+                var gapn = 8 * nw; if (gapn < sr / 8) { gapn = sr / 8; }
+                var frames = 6 * gapn; if (frames > 200000) { frames = 200000; }
+                var b2 = bursts(sr, frames, gapn, nw);
+                var st = dhvani_stretcher_new(1, sr, nw, 4096); dhvani_stretcher_set_stretch(st, vec_get(rts, ri2)); dhvani_stretcher_set_transients(st, 1);
+                var out = dhvani_buffer_silence(1, 4096, sr); var fed = 0; var ein = rms_of(b2, 0, frames); var eo = 0; var got = 0; var spin = 0;
+                var sp = dh_vec_data(dhvani_buffer_samples(b2));
+                while (fed < frames && spin < 5000) {
+                    var t2 = dh_str_feed(st, sp + fed * 8, dh_imin(4096, frames - fed)); fed = fed + t2;
+                    var g2 = dhvani_stretcher_pull(st, out); var r2 = rms_of(out, 0, g2); eo = f64_add(eo, f64_mul(f64_mul(r2, r2), f64_from(g2))); got = got + g2; spin = spin + 1;
+                }
+                dhvani_stretcher_finish(st);
+                var g3 = 1; while (g3 > 0) { g3 = dhvani_stretcher_pull(st, out); var r3 = rms_of(out, 0, g3); eo = f64_add(eo, f64_mul(f64_mul(r3, r3), f64_from(g3))); got = got + g3; }
+                var nb = (frames - gapn / 2 + gapn - 1) / gapn;
+                var rr = f64_div(f64_sqrt(f64_div(eo, f64_from(got))), ein);
+                var flag = 0;
+                var ct = dhvani_stretcher_transient_count(st);
+                if (ct > nb + 1 || fed < frames || f64_lt(rr, 0.3) == 1) { flag = 1; }
+                if (flag == 1) { s_("FLAG "); }
+                fmt_int(sr); s_(" "); fmt_int(nw); s_(" "); fv(vec_get(rts, ri2)); s_(" | "); fmt_int(nb); s_(", "); fmt_int(ct); s_(" | "); fv(rr);
+                s_(" got "); fmt_int(got); s_(" want "); fmt_int(f64_to(f64_floor(f64_add(f64_mul(f64_from(frames), vec_get(rts, ri2)), 0.5)))); nl();
+                ri2 = ri2 + 1;
+            }
+            nw = nw * 4;
+        }
+        si = si + 1;
+    }
+}
+if (mode == 2) {
+    # random settings, blocks and bad samples: finite output, zero bytes, no short count
+    var k = 0; var tot = 0; var nbad = 0; var grew = 0; var refused = 0;
+    while (k < 12) {
+        var srr = 48000; if (k % 3 == 1) { srr = 1; } if (k % 3 == 2) { srr = 768000; }
+        var w2 = 256 << (k % 3); var ch = 1 + k % 3;
+        var s2 = dhvani_stretcher_new(ch, srr, w2, 700);
+        var ib = dhvani_buffer_silence(ch, 700, srr); var ob = dhvani_buffer_silence(ch, 700, srr);
+        var id = dh_vec_data(dhvani_buffer_samples(ib)); var a0 = alloc_used(); var step = 0;
+        while (step < 250) {
+            var op = ri(12);
+            if (op == 0) { dhvani_stretcher_set_stretch(s2, f64_mul(0.25, f64_from(1 + ri(16)))); }
+            elif (op == 1) { dhvani_stretcher_set_pitch(s2, f64_mul(0.25, f64_from(1 + ri(16)))); }
+            elif (op == 2) { dhvani_stretcher_set_transients(s2, ri(2)); }
+            elif (op == 3) { dhvani_stretcher_set_channel_lock(s2, ri(2)); }
+            elif (op == 4) { dhvani_stretcher_set_formants(s2, ri(2)); }
+            elif (op == 5) { if (ri(20) == 0) { dhvani_stretcher_reset(s2); } if (ri(20) == 0) { dhvani_stretcher_finish(s2); } if (ri(5) == 0) { dhvani_stretcher_prime(s2); } }
+            var i3 = 0; while (i3 < 700 * ch) { var x = f64_mul(0.5, rnd()); if (ri(3000) == 0) { x = E300; } if (ri(3000) == 0) { x = DH_NAN; } if (ri(3000) == 0) { x = DH_NEG_INF; } store64(id + i3 * 8, x); i3 = i3 + 1; }
+            var pu = dhvani_stretcher_push(s2, ib);
+            if (pu < 0) { refused = refused + 1; dhvani_stretcher_pull(s2, ob); if (dhvani_stretcher_is_drained(s2) == 1) { dhvani_stretcher_reset(s2); } }
+            var g = 1; var lim = 0;
+            while (g > 0 && lim < 30) { g = dhvani_stretcher_pull(s2, ob); tot = tot + g; lim = lim + 1; var i4 = 0; while (i4 < g * ch) { if (dhvani_is_finite(vec_get(dhvani_buffer_samples(ob), i4)) == 0) { nbad = nbad + 1; } i4 = i4 + 1; } }
+            step = step + 1;
+        }
+        grew = grew + alloc_used() - a0;
+        k = k + 1;
+    }
+    pi("frames pulled", tot); pi("non-finite samples", nbad); pi("bytes allocated", grew); pi("pushes refused (finished)", refused);
+}
+syscall(SYS_EXIT, 0);

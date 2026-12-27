@@ -45,7 +45,7 @@ var _sil_mom = dhvani_r128_momentary_lufs(rsil);
 
 # ---- sine_r128_reasonable ----
 # 2s of 1000Hz sine at amplitude 0.5, interleaved stereo @48000.
-# A -6 dBFS sine should measure around -9 to -12 LUFS: -20 < LUFS < 0.
+# rust-old's bounds, -20 < LUFS < 0, hold for the right answer too: -6.0 LUFS.
 test_group("sine_r128_reasonable");
 var sr2 = 48000;
 var frames2 = 96000;    # sr * 2
@@ -195,6 +195,140 @@ assert_eq(dhvani_r128_momentary_lufs(lbad), dhvani_r128_momentary_lufs(lgood), "
 var lnegb = dhvani_buffer_from_interleaved(lfv, 2, 48000);
 DhAudioBuffer_set_channels(lnegb, 0 - 1);
 assert_eq(dhvani_loudness_measure_r128(lnegb), 0, "negative channels -> 0");
+
+# ---- ebu_r128_2_11_5 ----
+# The signals of EBU Tech 3341 (cases 1, 2, 3, 5 and 6) and BS.1770's own 997 Hz anchor, each
+# to 3341's 0.1 LU. Through 2.11.4 case 1 read -26.95 and case 6 -31.33.
+
+# append `tenths` of a second of a 1 kHz sine to v over ch channels, channel c at db[c] dBFS
+# (a level of 1.0 leaves the channel silent)
+fn ebu_tone(v, ch, db, tenths) {
+    var amp: i64[8];
+    var c = 0;
+    while (c < ch) {
+        amp[c] = 0;
+        if (f64_lt(vec_get(db, c), 0.5) == 1) { amp[c] = f64_pow(10.0, f64_div(vec_get(db, c), 20.0)); }
+        c = c + 1;
+    }
+    var n = tenths * 4800;
+    var i = 0;
+    while (i < n) {
+        # 1 kHz at 48 kHz repeats every 48 samples
+        var s = f64_sin(f64_div(f64_mul(f64_mul(2.0, F64_PI), f64_from(i % 48)), 48.0));
+        c = 0;
+        while (c < ch) { vec_push(v, f64_mul(s, amp[c])); c = c + 1; }
+        i = i + 1;
+    }
+    return 0;
+}
+# a vec of ch copies of the level db
+fn ebu_levels(ch, db) {
+    var v = vec_new();
+    var c = 0;
+    while (c < ch) { vec_push(v, db); c = c + 1; }
+    return v;
+}
+# 1 iff x is within 0.1 of want
+fn ebu_near(x, want) { return f64_le(f64_abs(f64_sub(x, want)), 0.1); }
+# the R128 measurement of v over ch channels at 48 kHz
+fn ebu_measure(v, ch) { return dhvani_loudness_measure_r128(dhvani_buffer_from_interleaved(v, ch, 48000)); }
+
+test_group("ebu_r128_2_11_5");
+var ev1 = vec_new();
+ebu_tone(ev1, 2, ebu_levels(2, f64_neg(23.0)), 200);
+var er1 = ebu_measure(ev1, 2);
+assert_eq(ebu_near(dhvani_r128_integrated_lufs(er1), f64_neg(23.0)), 1, "3341 case 1: integrated -23.0");
+assert_eq(ebu_near(dhvani_r128_short_term_lufs(er1), f64_neg(23.0)), 1, "3341 case 1: short-term -23.0");
+assert_eq(ebu_near(dhvani_r128_momentary_lufs(er1), f64_neg(23.0)), 1, "3341 case 1: momentary -23.0");
+var ev2 = vec_new();
+ebu_tone(ev2, 2, ebu_levels(2, f64_neg(33.0)), 200);
+assert_eq(ebu_near(dhvani_r128_integrated_lufs(ebu_measure(ev2, 2)), f64_neg(33.0)), 1, "3341 case 2: -33.0");
+var ev3 = vec_new();
+ebu_tone(ev3, 2, ebu_levels(2, f64_neg(36.0)), 100);
+ebu_tone(ev3, 2, ebu_levels(2, f64_neg(23.0)), 600);
+ebu_tone(ev3, 2, ebu_levels(2, f64_neg(36.0)), 100);
+assert_eq(ebu_near(dhvani_r128_integrated_lufs(ebu_measure(ev3, 2)), f64_neg(23.0)), 1,
+  "3341 case 3: the relative gate, -23.0");
+var ev5 = vec_new();
+ebu_tone(ev5, 2, ebu_levels(2, f64_neg(26.0)), 200);
+ebu_tone(ev5, 2, ebu_levels(2, f64_neg(20.0)), 201);
+ebu_tone(ev5, 2, ebu_levels(2, f64_neg(26.0)), 200);
+assert_eq(ebu_near(dhvani_r128_integrated_lufs(ebu_measure(ev5, 2)), f64_neg(23.0)), 1, "3341 case 5: -23.0");
+var edb = vec_new();
+vec_push(edb, f64_neg(28.0));
+vec_push(edb, f64_neg(28.0));
+vec_push(edb, f64_neg(24.0));
+vec_push(edb, f64_neg(30.0));
+vec_push(edb, f64_neg(30.0));
+var ev6 = vec_new();
+ebu_tone(ev6, 5, edb, 200);
+assert_eq(ebu_near(dhvani_r128_integrated_lufs(ebu_measure(ev6, 5)), f64_neg(23.0)), 1,
+  "3341 case 6: 5.0 by the channel weights, -23.0");
+# the same in 5.1, with an LFE far louder than the rest: it has no weight
+var edb1 = vec_new();
+vec_push(edb1, f64_neg(28.0));
+vec_push(edb1, f64_neg(28.0));
+vec_push(edb1, f64_neg(24.0));
+vec_push(edb1, f64_neg(3.0));
+vec_push(edb1, f64_neg(30.0));
+vec_push(edb1, f64_neg(30.0));
+var ev7 = vec_new();
+ebu_tone(ev7, 6, edb1, 50);
+assert_eq(ebu_near(dhvani_r128_integrated_lufs(ebu_measure(ev7, 6)), f64_neg(23.0)), 1,
+  "5.1: the LFE does not count, -23.0");
+var ev8 = vec_new();
+ebu_tone(ev8, 1, ebu_levels(1, 0), 50);
+assert_eq(ebu_near(dhvani_r128_integrated_lufs(ebu_measure(ev8, 1)), f64_neg(3.01)), 1,
+  "BS.1770: a 0 dBFS tone in one channel, -3.01");
+var ev9 = vec_new();
+ebu_tone(ev9, 4, ebu_levels(4, f64_neg(26.0103)), 50);
+assert_eq(ebu_near(dhvani_r128_integrated_lufs(ebu_measure(ev9, 4)), f64_neg(23.0)), 1, "four channels: each weighs 1");
+# the K-weighting curve at 1.5 and 4 kHz, from BS.1770's 48 kHz filter table (+2.036, +3.968)
+fn ebu_k_db(freq) {
+    var v = vec_new();
+    var i = 0;
+    while (i < 48000) {
+        vec_push(v, f64_sin(f64_div(f64_mul(f64_mul(f64_mul(2.0, F64_PI), freq), f64_from(i)), 48000.0)));
+        i = i + 1;
+    }
+    var b = dhvani_buffer_from_interleaved(v, 1, 48000);
+    var k = dhvani_loudness_apply_k_weighting(b);
+    return f64_mul(20.0, dh_log10(f64_div(vec_rms(k), dhvani_buffer_rms(b))));
+}
+assert(f64_le(f64_abs(f64_sub(ebu_k_db(1500.0), 2.036)), 0.06) == 1, "K-weighting at 1.5 kHz within 0.06 dB");
+assert(f64_le(f64_abs(f64_sub(ebu_k_db(4000.0), 3.968)), 0.06) == 1, "K-weighting at 4 kHz within 0.06 dB");
+
+# ---- bad_samples_2_11_5 ----
+# A bad sample is read as 0. Through 2.11.4 one NaN held the filters at NaN for the rest of
+# the file: its later blocks read -inf, and the integrated loudness was of what came before.
+test_group("bad_samples_2_11_5");
+# the integrated loudness of a second at -40 dBFS then two at -10, with `bad` in channel 0
+# where the level changes
+fn bad_lufs(bad) {
+    var v = vec_new();
+    ebu_tone(v, 2, ebu_levels(2, f64_neg(40.0)), 10);
+    ebu_tone(v, 2, ebu_levels(2, f64_neg(10.0)), 20);
+    vec_set(v, 48000 * 2, bad);
+    return dhvani_r128_integrated_lufs(ebu_measure(v, 2));
+}
+var bl0 = bad_lufs(0);
+assert(f64_gt(bl0, f64_neg(11.0)) == 1, "the loud part is what counts");
+assert_eq(bad_lufs(DH_NAN), bl0, "a NaN measures as a 0 there, bit for bit");
+assert_eq(bad_lufs(DH_POS_INF), bl0, "so does +inf");
+assert_eq(bad_lufs(DH_NEG_INF), bl0, "and -inf");
+assert_eq(bad_lufs(0x7E37E43C8800759C), bl0, "and a finite 1e300, whose square overflows");
+assert_eq(bad_lufs(0x5DF0000000000000), bl0, "and 2^480 exactly");
+assert(f64_gt(bad_lufs(0x5DEFFFFFFFFFFFFF), 2000.0) == 1, "the largest sample under 2^480 is measured");
+assert_eq(dhvani_is_finite(bad_lufs(0x5DEFFFFFFFFFFFFF)), 1, "and its loudness is finite");
+# no room for the filtered copy: 0, not a measurement of nothing
+var bl_b = dhvani_buffer_silence(2, 48000, 48000);
+var bl_al = arena_allocator(8192);
+alloc_push(bl_al);
+var bl_r = dhvani_loudness_measure_r128(bl_b);
+var bl_k = dhvani_loudness_apply_k_weighting(bl_b);
+alloc_pop();
+assert_eq(bl_r, 0, "measure_r128: a refused allocation is 0");
+assert_eq(bl_k, 0, "and so is apply_k_weighting");
 
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

@@ -1,0 +1,113 @@
+include "lib/freelist.cyr"
+include "lib/process.cyr"
+include "lib/fs.cyr"
+include "lib/sakshi.cyr"
+include "lib/hisab.cyr"
+include "lib/goonj.cyr"
+include "lib/naad.cyr"
+include "lib/shravan.cyr"
+include "lib/svara.cyr"
+include "lib/nidhi.cyr"
+include "lib/ghurni.cyr"
+include "lib/garjan.cyr"
+include "lib/prani.cyr"
+include "lib/varna.cyr"
+include "lib/shabdakosh.cyr"
+include "lib/shabda.cyr"
+include "lib/patra.cyr"
+include "lib/yukti.cyr"
+include "lib/vani.cyr"
+include "lib/abaco.cyr"
+include "dist/dhvani.cyr"
+include "src/device.cyr"
+
+# ---- a mock kernel under vani: these replace vani's raw layer (the last definition wins) ----
+var mk_frames = 0;      # frames asked of the last transfer
+var mk_buf = 0;         # its buffer
+var mk_calls = 0;
+var mk_max = 0;         # most frames one call moves (0: all)
+var mk_ret = 0;         # when non-zero, the return value instead
+var mk_sink = 0;        # bytes the device received (playback), appended
+var mk_sink_n = 0;
+var mk_src = 0;         # bytes the device delivers (capture)
+var mk_src_n = 0;
+var mk_touch = 1;       # 0: record the call, move nothing
+fn mk_bpf(dev) { return load64(dev + 16) * _alsa_phys_bytes_for_bits(load64(dev + 24)); }
+fn audio_write(dev, buf, frames): i64 {
+    mk_calls = mk_calls + 1;
+    mk_frames = frames; mk_buf = buf;
+    if (mk_ret != 0) { return mk_ret; }
+    var n = frames;
+    if (mk_max > 0) { if (n > mk_max) { n = mk_max; } }
+    if (mk_touch == 1) {
+        var nb = n * mk_bpf(dev);
+        memcpy(mk_sink + mk_sink_n, buf, nb);
+        mk_sink_n = mk_sink_n + nb;
+    }
+    return n;
+}
+fn audio_read(dev, buf, frames): i64 {
+    mk_calls = mk_calls + 1;
+    mk_frames = frames; mk_buf = buf;
+    if (mk_ret != 0) { return mk_ret; }
+    var n = frames;
+    if (mk_max > 0) { if (n > mk_max) { n = mk_max; } }
+    if (mk_touch == 1) {
+        var nb = n * mk_bpf(dev);
+        memcpy(buf, mk_src + mk_src_n, nb);
+        mk_src_n = mk_src_n + nb;
+    }
+    return n;
+}
+# a fake device: fd -1 (no real sound device is ever reached), configured
+fn mk_dev(dir, rate, ch, depth) {
+    var h = alloc(32);
+    store64(h, 0 - 1);
+    store64(h + 8, rate);
+    store64(h + 16, ch);
+    store64(h + 24, depth);
+    var d = alloc(64);
+    store64(d, h);
+    store64(d + 8, 0); store64(d + 16, 0);
+    store64(d + 24, vani_format_new(rate, ch, depth, vani_alsa_for(depth, 1)));
+    store64(d + 32, dir);
+    store64(d + 40, 0); store64(d + 48, 0); store64(d + 56, 0);
+    return d;
+}
+
+fn ps(s) { print(s, strlen(s)); return 0; }
+fn pi(name, x) { ps(name); ps(" "); fmt_int(x); ps("\n"); return 0; }
+fn pf(name, x) { ps(name); ps(" "); fmt_float(x, 9); ps("\n"); return 0; }
+
+# run fp() in a child with a time limit; print how it ended
+fn trial(name, fp, secs) {
+    var pid = syscall(57);
+    if (pid == 0) {
+        syscall(37, secs);
+        fncall0(fp);
+        syscall(60, 0);
+    }
+    var st[8];
+    store64(&st, 0);
+    syscall(61, pid, &st, 0, 0);
+    var s = load32(&st);
+    ps("[");
+    ps(name);
+    ps("] ");
+    var sig = s & 0x7F;
+    if (sig != 0) {
+        if (sig == 14) { ps("TIMEOUT after "); fmt_int(secs); ps(" s\n"); }
+        elif (sig == 11) { ps("SIGSEGV\n"); }
+        elif (sig == 8) { ps("SIGFPE\n"); }
+        elif (sig == 4) { ps("SIGILL\n"); }
+        else { ps("signal "); fmt_int(sig); ps("\n"); }
+    } else { ps("exit "); fmt_int((s >> 8) & 0xFF); ps("\n"); }
+    return 0;
+}
+# the output sample checks
+fn n_bad(buf) {
+    var v = dhvani_buffer_samples(buf);
+    var i = 0; var n = 0;
+    while (i < vec_len(v)) { if (dhvani_is_finite(vec_get(v, i)) == 0) { n = n + 1; } i = i + 1; }
+    return n;
+}

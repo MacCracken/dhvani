@@ -33,7 +33,10 @@ at runtime from CPUID, so there is nothing to toggle (`simd.md`). Capture hot-pa
 - `dhvani_buffer_apply_gain()`, `dhvani_buffer_clamp()`, `dhvani_buffer_peak()`, `dhvani_buffer_rms()`
 - All DSP `process()` paths (each reuses pre-allocated per-instance state), and since
   2.3.3 their parameter setters (`set_params`, `set_band`, …), which rewrite the existing
-  coefficients in place
+  coefficients in place. The exceptions, which allocate: `dhvani_eq_set_params()` (use
+  `dhvani_eq_set_band()`), `dhvani_moddelay_set_params()` for a longer delay,
+  `set_sample_rate()` on the reverb and the modulated delay, and `dhvani_conv_set_ir()` for a
+  longer IR
 - `dhvani_meter_peak_store()`, and the allocation-free readers `dhvani_meter_peak_left/right()`,
   `dhvani_meter_bank_left/right()` and the `*_into` forms (2.3.3). `dhvani_meter_peak_load()` /
   `bank_load()` / `read_all()` return a fresh vec, so poll with the readers instead.
@@ -90,16 +93,20 @@ requirement is just permission to open `/dev/snd/*` (typically the `audio`
 group). Blocking and RT-ring paths:
 
 ```cyr
-# Open the default playback endpoint, 48 kHz stereo 16-bit (0 if none)
+# Open the default playback endpoint, 48 kHz stereo 16-bit (0 if none). This one is in
+# src/device.cyr, not in the bundle, and needs yukti; with vani alone, open a known
+# endpoint: dhvani_playback_open_fmt(card, device, 48000, 2, 16)
 var dev = dhvani_playback_open_default_fmt(48000, 2, 16);
 
 # Blocking write of one AudioBuffer
 dhvani_playback_write(dev, buf);
 
-# ...or the lock-free RT ring (see rt-safety.md)
+# ...or the lock-free RT ring. push_from returns the frames it took: when the ring is full
+# that is fewer than the block's, and the rest has to be pushed again (see rt-safety.md)
 var player = dhvani_player_new(65536, 1024, 2);
-dhvani_player_push(player, buf);
+var done = dhvani_player_push_from(player, buf, 0);
 dhvani_player_drain(player, dev);
+if (done < dhvani_buffer_frames(buf)) { dhvani_player_push_from(player, buf, done); }
 ```
 
 Enumerate endpoints without hardcoding card/device numbers via

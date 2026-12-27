@@ -1,0 +1,678 @@
+item	file	verdict	counterpart or reason
+generate_ir	acoustics/mod.rs:132	ported	dhvani_acoustics_generate_ir(sx, sy, sz, lx, ly, lz, room, config) [src/acoustics.cyr:24]; six coordinates in place of two tuples
+convolution_from_ir	acoustics/mod.rs:158	ported	dhvani_acoustics_convolution_from_ir(ir, mix) [src/acoustics.cyr:35]
+convolution_from_dhvani_ir	acoustics/mod.rs:172	ported	dhvani_acoustics_convolution_from_dhvani_ir(ir, mix) [src/acoustics.cyr:43]
+convolve_multiband	acoustics/mod.rs:185	ported	dhvani_acoustics_convolve_multiband(buf, multiband, mix) [src/acoustics.cyr:74]; also filters the trailing partial block (ADR 005)
+process_fdn	acoustics/mod.rs:222	ported	dhvani_acoustics_process_fdn(fdn, buf, mix) [src/acoustics.cyr:87]
+decode_bformat_stereo	acoustics/mod.rs:259	ported	dhvani_acoustics_decode_bformat_stereo(bformat) [src/acoustics.cyr:132]
+export_ir_wav	acoustics/mod.rs:291	ported	dhvani_acoustics_export_ir_wav(ir) [src/acoustics.cyr:163]; returns a vec of WAV bytes in place of a writer
+studio	acoustics/mod.rs:312	ported	dhvani_acoustics_preset_studio() [src/acoustics.cyr:173]
+rehearsal_room	acoustics/mod.rs:318	ported	dhvani_acoustics_preset_rehearsal_room() [src/acoustics.cyr:178]
+concert_hall	acoustics/mod.rs:324	ported	dhvani_acoustics_preset_concert_hall() [src/acoustics.cyr:183]
+bathroom	acoustics/mod.rs:330	ported	dhvani_acoustics_preset_bathroom() [src/acoustics.cyr:189]
+cathedral	acoustics/mod.rs:336	ported	dhvani_acoustics_preset_cathedral() [src/acoustics.cyr:194]
+outdoor	acoustics/mod.rs:342	ported	dhvani_acoustics_preset_outdoor() [src/acoustics.cyr:200]
+struct BeatResult {bpm, confidence, beat_positions}	analysis/beat.rs:12	ported	DhBeatResult [src/beat.cyr:18], derived get / set per field
+detect_tempo	analysis/beat.rs:36	ported	dhvani_detect_tempo(buf, min_bpm, max_bpm) [src/beat.cyr:162]
+const PITCH_CLASSES	analysis/chroma.rs:7	ported	dhvani_chroma_pitch_class_name(idx) [src/chroma.cyr:9]; one name per index
+Chromagram::from_array	analysis/chroma.rs:23	ported	dhvani_chromagram_from_array(chroma) [src/chroma.cyr:33]; takes a vec of exactly 12, kept by reference; 0 otherwise
+Chromagram::chroma	analysis/chroma.rs:28	ported	dhvani_chromagram_chroma(self) [src/chroma.cyr:44]
+Chromagram::dominant_class	analysis/chroma.rs:33	ported	dhvani_chromagram_dominant_class(self) [src/chroma.cyr:52]
+Chromagram::dominant_name	analysis/chroma.rs:43	ported	dhvani_chromagram_dominant_name(self) [src/chroma.cyr:67]
+chromagram	analysis/chroma.rs:57	ported	dhvani_chroma_chromagram(buf, window_size) [src/chroma.cyr:76]
+DynamicsAnalysis::peak	analysis/dynamics.rs:37	ported	dhvani_dynamics_peak(self) [src/dynamics.cyr:28]
+DynamicsAnalysis::peak_db	analysis/dynamics.rs:42	ported	dhvani_dynamics_peak_db(self) [src/dynamics.cyr:32]
+DynamicsAnalysis::true_peak	analysis/dynamics.rs:47	ported	dhvani_dynamics_true_peak(self) [src/dynamics.cyr:36]
+DynamicsAnalysis::true_peak_db	analysis/dynamics.rs:52	ported	dhvani_dynamics_true_peak_db(self) [src/dynamics.cyr:40]
+DynamicsAnalysis::rms	analysis/dynamics.rs:57	ported	dhvani_dynamics_rms(self) [src/dynamics.cyr:44]
+DynamicsAnalysis::rms_db	analysis/dynamics.rs:62	ported	dhvani_dynamics_rms_db(self) [src/dynamics.cyr:48]
+DynamicsAnalysis::crest_factor_db	analysis/dynamics.rs:67	ported	dhvani_dynamics_crest_factor_db(self) [src/dynamics.cyr:52]
+DynamicsAnalysis::lufs	analysis/dynamics.rs:72	ported	dhvani_dynamics_lufs(self) [src/dynamics.cyr:57]
+DynamicsAnalysis::dynamic_range_db	analysis/dynamics.rs:77	ported	dhvani_dynamics_dynamic_range_db(self) [src/dynamics.cyr:61]
+DynamicsAnalysis::frame_count	analysis/dynamics.rs:82	ported	dhvani_dynamics_frame_count(self) [src/dynamics.cyr:65]
+DynamicsAnalysis::channel_count	analysis/dynamics.rs:87	ported	dhvani_dynamics_channel_count(self) [src/dynamics.cyr:69]
+DynamicsAnalysis::max_peak	analysis/dynamics.rs:92	ported	dhvani_dynamics_max_peak(self) [src/dynamics.cyr:75]
+DynamicsAnalysis::max_peak_db	analysis/dynamics.rs:97	ported	dhvani_dynamics_max_peak_db(self) [src/dynamics.cyr:86]
+DynamicsAnalysis::max_true_peak	analysis/dynamics.rs:105	ported	dhvani_dynamics_max_true_peak(self) [src/dynamics.cyr:97]
+DynamicsAnalysis::max_true_peak_db	analysis/dynamics.rs:110	ported	dhvani_dynamics_max_true_peak_db(self) [src/dynamics.cyr:108]
+DynamicsAnalysis::mean_rms	analysis/dynamics.rs:118	ported	dhvani_dynamics_mean_rms(self) [src/dynamics.cyr:119]
+DynamicsAnalysis::mean_crest_factor_db	analysis/dynamics.rs:126	ported	dhvani_dynamics_mean_crest_factor_db(self) [src/dynamics.cyr:131]
+analyze_dynamics	analysis/dynamics.rs:135	ported	dhvani_analyze_dynamics(buf) [src/dynamics.cyr:143]
+spectrum_fft	analysis/fft.rs:15	ported	dhvani_fft_spectrum(buf, window_size) [src/fft.cyr:371]
+fft_in_place	analysis/fft.rs:80	ported	dhvani_fft_in_place(real, imag) [src/fft.cyr:172]; crate-private in the oracle
+struct KeyResult {key, root, is_major, confidence, correlations}	analysis/key.rs:17	ported	DhKeyResult [src/key.cyr:57], derived get / set per field
+detect_key	analysis/key.rs:54	ported	dhvani_key_detect(buf, window_size) [src/key.cyr:235]
+detect_key_from_chroma	analysis/key.rs:63	ported	dhvani_key_detect_from_chroma(chroma) [src/key.cyr:177]
+R128Loudness::integrated_lufs	analysis/loudness.rs:30	ported	dhvani_r128_integrated_lufs(self) [src/loudness.cyr:18]
+R128Loudness::range_lu	analysis/loudness.rs:35	ported	dhvani_r128_range_lu(self) [src/loudness.cyr:23]
+R128Loudness::short_term_lufs	analysis/loudness.rs:40	ported	dhvani_r128_short_term_lufs(self) [src/loudness.cyr:28]
+R128Loudness::momentary_lufs	analysis/loudness.rs:45	ported	dhvani_r128_momentary_lufs(self) [src/loudness.cyr:33]
+measure_r128	analysis/loudness.rs:55	ported	dhvani_loudness_measure_r128(buf) [src/loudness.cyr:125]
+Spectrum::from_magnitudes	analysis/mod.rs:51	ported	dhvani_spectrum_from_magnitudes(magnitudes, freq_resolution, sample_rate, fft_size) [src/analysis.cyr:25]
+Spectrum::magnitudes	analysis/mod.rs:88	ported	dhvani_spectrum_magnitudes(self) [src/analysis.cyr:61]
+Spectrum::magnitude_db	analysis/mod.rs:92	ported	DhSpectrum_magnitude_db(self) [src/analysis.cyr:8]; derived accessor only: no dhvani_spectrum_* form
+Spectrum::freq_resolution	analysis/mod.rs:96	ported	dhvani_spectrum_freq_resolution(self) [src/analysis.cyr:65]
+Spectrum::sample_rate	analysis/mod.rs:100	ported	DhSpectrum_sample_rate(self) [src/analysis.cyr:8]; derived accessor only: no dhvani_spectrum_* form
+Spectrum::fft_size	analysis/mod.rs:104	ported	DhSpectrum_fft_size(self) [src/analysis.cyr:8]; derived accessor only: no dhvani_spectrum_* form
+Spectrum::peak_frequency	analysis/mod.rs:108	ported	DhSpectrum_peak_frequency(self) [src/analysis.cyr:8]; also dhvani_spectrum_dominant_frequency
+Spectrum::peak_magnitude_db	analysis/mod.rs:112	ported	DhSpectrum_peak_magnitude_db(self) [src/analysis.cyr:8]; derived accessor only: no dhvani_spectrum_* form
+Spectrum::bin_count	analysis/mod.rs:117	ported	dhvani_spectrum_bin_count(self) [src/analysis.cyr:69]
+Spectrum::bin_frequency	analysis/mod.rs:122	ported	dhvani_spectrum_bin_frequency(self, bin) [src/analysis.cyr:72]
+Spectrum::peak_bin	analysis/mod.rs:127	MISSING	no fn gives the peak bin index; no recorded reason. Nearest: DhSpectrum_peak_frequency / freq_resolution, rounded, then dhvani_spectrum_magnitude(self, k)
+Spectrum::dominant_frequency	analysis/mod.rs:136	ported	dhvani_spectrum_dominant_frequency(self) [src/analysis.cyr:80]
+Spectrum::spectral_centroid	analysis/mod.rs:144	ported	dhvani_spectrum_spectral_centroid(self) [src/analysis.cyr:84]
+Spectrum::spectral_rolloff	analysis/mod.rs:161	ported	dhvani_spectrum_spectral_rolloff(self, threshold) [src/analysis.cyr:100]
+spectrum_dft	analysis/mod.rs:186	ported	dhvani_analysis_spectrum_dft(buf, window_size) [src/analysis.cyr:122]
+loudness_lufs	analysis/mod.rs:239	ported	dhvani_analysis_loudness_lufs(buf) [src/analysis.cyr:165]
+is_silent	analysis/mod.rs:260	ported	dhvani_analysis_is_silent(buf, threshold_db) [src/analysis.cyr:179]
+suggest_gain	analysis/mod.rs:290	ported	dhvani_analysis_suggest_gain(buf, target_rms) [src/analysis.cyr:186]
+OnsetResult::positions	analysis/onset.rs:19	ported	dhvani_onset_positions(self) [src/onset.cyr:21]
+OnsetResult::strengths	analysis/onset.rs:24	ported	dhvani_onset_strengths(self) [src/onset.cyr:26]
+OnsetResult::count	analysis/onset.rs:29	ported	dhvani_onset_count(self) [src/onset.cyr:31]
+detect_onsets	analysis/onset.rs:43	ported	dhvani_detect_onsets(buf, window_size, hop_size, threshold) [src/onset.cyr:158]
+struct Spectrogram {frames, num_bins, freq_resolution, time_resolution, sample_rate}	analysis/stft.rs:11	ported	DhSpectrogram [src/stft.cyr:12], derived get / set per field
+Spectrogram::num_frames	analysis/stft.rs:27	ported	dhvani_spectrogram_num_frames(self) [src/stft.cyr:38]
+Spectrogram::bin_frequency	analysis/stft.rs:32	ported	dhvani_spectrogram_bin_frequency(self, bin) [src/stft.cyr:42]
+Spectrogram::frame_time	analysis/stft.rs:37	ported	dhvani_spectrogram_frame_time(self, frame) [src/stft.cyr:48]
+stft	analysis/stft.rs:52	ported	dhvani_stft(buf, window_size, hop_size) [src/stft.cyr:186]
+StftProcessor::new	analysis/stft.rs:133	ported	dhvani_stftproc_new(window_size) [src/stft.cyr:206]
+StftProcessor::compute	analysis/stft.rs:152	ported	dhvani_stftproc_compute(self, buf, hop_size) [src/stft.cyr:219]
+StftProcessor::window_size	analysis/stft.rs:211	ported	dhvani_stftproc_window_size(self) [src/stft.cyr:231]
+struct WaveformData {channels, peaks_per_second, sample_rate}	analysis/waveform.rs:9	ported	DhWaveformData [src/waveform.cyr:7], derived get / set per field; channels is a vec per channel of flat min, max pairs; dhvani_waveform_min / _max(self, c, i)
+WaveformData::num_peaks	analysis/waveform.rs:20	ported	dhvani_waveform_num_peaks(self) [src/waveform.cyr:11]
+WaveformData::num_channels	analysis/waveform.rs:25	ported	dhvani_waveform_num_channels(self) [src/waveform.cyr:19]
+WaveformData::duration_secs	analysis/waveform.rs:30	ported	dhvani_waveform_duration_secs(self) [src/waveform.cyr:22]
+compute_waveform	analysis/waveform.rs:43	ported	dhvani_waveform_compute(buf, peaks_per_second) [src/waveform.cyr:56]
+struct ZcrResult {rate_hz, per_channel, total_crossings}	analysis/zcr.rs:11	ported	DhZcrResult [src/zcr.cyr:6], derived get / set per field
+zero_crossing_rate	analysis/zcr.rs:28	ported	dhvani_zcr_compute(buf) [src/zcr.cyr:12]
+i16_to_f32	buffer/convert.rs:8	ported	dhvani_simd_i16_to_f32(src, dst) [src/simd.cyr:337]; (src, dst): caller-owned dst
+f32_to_i16	buffer/convert.rs:25	ported	dhvani_simd_f32_to_i16(src, dst) [src/simd.cyr:363]; (src, dst): caller-owned dst
+i32_to_f32	buffer/convert.rs:43	ported	dhvani_convert_i32_to_f32(src, dst) [src/convert.cyr:18]; (src, dst)
+f32_to_i32	buffer/convert.rs:52	ported	dhvani_convert_f32_to_i32(src, dst) [src/convert.cyr:33]; (src, dst)
+interleaved_to_planar	buffer/convert.rs:66	ported	dhvani_convert_interleaved_to_planar(buf) [src/convert.cyr:146]
+planar_to_interleaved	buffer/convert.rs:82	ported	dhvani_convert_planar_to_interleaved(channels, sample_rate) [src/convert.cyr:169]
+mono_to_stereo	buffer/convert.rs:121	ported	dhvani_convert_mono_to_stereo(buf) [src/convert.cyr:195]
+stereo_to_mono	buffer/convert.rs:143	ported	dhvani_convert_stereo_to_mono(buf) [src/convert.cyr:213]
+i24_to_f32	buffer/convert.rs:168	ported	dhvani_simd_i24_to_f32(src, dst) [src/simd.cyr:392]; (src, dst): caller-owned dst
+f32_to_i24	buffer/convert.rs:187	ported	dhvani_simd_f32_to_i24(src, dst) [src/simd.cyr:421]; (src, dst): caller-owned dst
+i24_packed_to_f32	buffer/convert.rs:205	ported	dhvani_convert_i24_packed_to_f32(bytes) [src/convert.cyr:109]
+f32_to_i24_packed	buffer/convert.rs:220	ported	dhvani_convert_f32_to_i24_packed(samples) [src/convert.cyr:126]
+f64_to_f32	buffer/convert.rs:234	ported	dhvani_convert_f64_to_f32(src, dst) [src/convert.cyr:101]; (src, dst): a copy, f64 throughout
+f32_to_f64	buffer/convert.rs:240	ported	dhvani_convert_f32_to_f64(src, dst) [src/convert.cyr:103]; (src, dst): a copy, f64 throughout
+u8_to_f32	buffer/convert.rs:247	ported	dhvani_simd_u8_to_f32(src, dst) [src/simd.cyr:450]; (src, dst): caller-owned dst
+f32_to_u8	buffer/convert.rs:265	ported	dhvani_simd_f32_to_u8(src, dst) [src/simd.cyr:477]; (src, dst); NaN -> 128 (ADR 005)
+downmix_5_1_to_stereo	buffer/convert.rs:291	ported	dhvani_convert_downmix_5_1_to_stereo(buf) [src/convert.cyr:231]
+tpdf_dither	buffer/dither.rs:11	ported	dhvani_dither_tpdf(samples, out, target_bits) [src/dither.cyr:30]; (samples, out, bits): caller-owned out
+noise_shaped_dither	buffer/dither.rs:37	ported	dhvani_dither_noise_shaped(samples, out, target_bits) [src/dither.cyr:52]; (samples, out, bits)
+enum SampleFormat (6 variants)	buffer/mod.rs:18	ported	DH_FMT_F32, DH_FMT_I16, DH_FMT_I32, DH_FMT_I24, DH_FMT_F64, DH_FMT_U8
+SampleFormat::bytes_per_sample	buffer/mod.rs:36	ported	dhvani_format_bytes_per_sample(fmt) [src/buffer.cyr:31]
+std::fmt::Display for SampleFormat::fmt	buffer/mod.rs:49	ported	dhvani_format_name(fmt) [src/buffer.cyr:46]
+enum Layout (2 variants)	buffer/mod.rs:64	ported	DH_LAYOUT_INTERLEAVED, DH_LAYOUT_PLANAR
+AudioBuffer::samples	buffer/mod.rs:93	ported	dhvani_buffer_samples(self) [src/buffer.cyr:139]
+AudioBuffer::samples_mut	buffer/mod.rs:99	ported	dhvani_buffer_samples(self) [src/buffer.cyr:139]; same live vec, written in place
+AudioBuffer::channels	buffer/mod.rs:105	ported	dhvani_buffer_channels(self) [src/buffer.cyr:143]
+AudioBuffer::sample_rate	buffer/mod.rs:111	ported	dhvani_buffer_sample_rate(self) [src/buffer.cyr:147]
+AudioBuffer::frames	buffer/mod.rs:117	ported	dhvani_buffer_frames(self) [src/buffer.cyr:151]
+AudioBuffer::from_interleaved	buffer/mod.rs:124	ported	dhvani_buffer_from_interleaved(samples, channels, sample_rate) [src/buffer.cyr:101]
+AudioBuffer::silence	buffer/mod.rs:164	ported	dhvani_buffer_silence(channels, frames, sample_rate) [src/buffer.cyr:122]
+AudioBuffer::duration_secs	buffer/mod.rs:180	ported	dhvani_buffer_duration_secs(self) [src/buffer.cyr:160]
+AudioBuffer::total_samples	buffer/mod.rs:186	ported	dhvani_buffer_total_samples(self) [src/buffer.cyr:155]
+AudioBuffer::peak	buffer/mod.rs:192	ported	dhvani_buffer_peak(self) [src/buffer.cyr:167]
+AudioBuffer::rms	buffer/mod.rs:205	ported	dhvani_buffer_rms(self) [src/buffer.cyr:173]
+AudioBuffer::apply_gain	buffer/mod.rs:222	ported	dhvani_buffer_apply_gain(self, gain) [src/buffer.cyr:181]
+AudioBuffer::clamp	buffer/mod.rs:236	ported	dhvani_buffer_clamp(self) [src/buffer.cyr:187]
+mix	buffer/mod.rs:251	ported	dhvani_buffer_mix(buffers) [src/buffer.cyr:207]
+resample_linear	buffer/mod.rs:299	ported	dhvani_buffer_resample_linear(buf, target_rate) [src/buffer.cyr:244]
+AudioBufferRef::from_buffer	buffer/mod.rs:352	dropped	dropped: "borrowed view -- no tests; a \"ref\" is the same handle" (port-audit.md:366, buffer.cyr:8)
+AudioBufferRef::from_slice	buffer/mod.rs:362	dropped	dropped: "borrowed view -- no tests; a \"ref\" is the same handle" (port-audit.md:366, buffer.cyr:8)
+AudioBufferRef::samples	buffer/mod.rs:378	dropped	dropped: "borrowed view -- no tests; a \"ref\" is the same handle" (port-audit.md:366, buffer.cyr:8)
+AudioBufferRef::channels	buffer/mod.rs:384	dropped	dropped: "borrowed view -- no tests; a \"ref\" is the same handle" (port-audit.md:366, buffer.cyr:8)
+AudioBufferRef::sample_rate	buffer/mod.rs:390	dropped	dropped: "borrowed view -- no tests; a \"ref\" is the same handle" (port-audit.md:366, buffer.cyr:8)
+AudioBufferRef::frames	buffer/mod.rs:396	dropped	dropped: "borrowed view -- no tests; a \"ref\" is the same handle" (port-audit.md:366, buffer.cyr:8)
+AudioBufferRef::peak	buffer/mod.rs:402	dropped	dropped: "borrowed view -- no tests; a \"ref\" is the same handle" (port-audit.md:366, buffer.cyr:8)
+AudioBufferRef::rms	buffer/mod.rs:408	dropped	dropped: "borrowed view -- no tests; a \"ref\" is the same handle" (port-audit.md:366, buffer.cyr:8)
+BufferPool::new	buffer/mod.rs:432	ported	dhvani_pool_new(capacity, channels, frames, sample_rate) [src/buffer.cyr:296]
+BufferPool::acquire	buffer/mod.rs:445	ported	dhvani_pool_acquire(self) [src/buffer.cyr:313]
+BufferPool::release	buffer/mod.rs:452	ported	dhvani_pool_release(self, buf) [src/buffer.cyr:322]
+BufferPool::available	buffer/mod.rs:459	ported	dhvani_pool_available(self) [src/buffer.cyr:334]
+enum CrossfadeType (2 variants)	buffer/ops.rs:9	ported	DH_XFADE_LINEAR, DH_XFADE_EQUAL_POWER
+enum FadeCurve (2 variants)	buffer/ops.rs:19	ported	DH_FADE_LINEAR, DH_FADE_EXPONENTIAL
+crossfade	buffer/ops.rs:30	ported	dhvani_ops_crossfade(a, b, kind) [src/ops.cyr:24]
+fade_in	buffer/ops.rs:83	ported	dhvani_ops_fade_in(buf, fade_frames, curve) [src/ops.cyr:76]
+fade_out	buffer/ops.rs:110	ported	dhvani_ops_fade_out(buf, fade_frames, curve) [src/ops.cyr:104]
+normalize_to_lufs	buffer/ops.rs:146	ported	dhvani_ops_normalize_to_lufs(buf, target_lufs) [src/ops.cyr:142]; NaN on error
+enum ResampleQuality (3 variants)	buffer/resample.rs:11	ported	DH_RESAMPLE_DRAFT, DH_RESAMPLE_GOOD, DH_RESAMPLE_BEST
+resample_sinc	buffer/resample.rs:35	ported	dhvani_resample_sinc(buf, target_rate, quality) [src/resample.cyr:79]; window fix, exact length (ADR 005)
+struct AudioDevice {id, name, device_type, channels, sample_rate}	capture/mod.rs:30	ported	DhAudioDevice [src/capture.cyr:32], derived get / set per field
+enum DeviceType (2 variants)	capture/mod.rs:46	ported	DH_DEVICE_SOURCE, DH_DEVICE_SINK
+struct CaptureConfig {sample_rate, channels, buffer_frames, device_id}	capture/mod.rs:57	ported	DhCaptureConfig [src/capture.cyr:71], derived get / set per field; dhvani_capture_config_new(sample_rate, channels, buffer_frames, device_id)
+Default for CaptureConfig::default	capture/mod.rs:69	ported	dhvani_capture_config_default() [src/capture.cyr:87]
+struct OutputConfig {sample_rate, channels, buffer_frames, device_id}	capture/mod.rs:83	ported	DhOutputConfig [src/capture.cyr:119], derived get / set per field; dhvani_capture_output_config_new(sample_rate, channels, buffer_frames, device_id)
+Default for OutputConfig::default	capture/mod.rs:95	ported	dhvani_capture_output_config_default() [src/capture.cyr:135]
+enum CaptureEvent (4 variants)	capture/mod.rs:108	ported	DH_CEVENT_DEVICE_ADDED, DH_CEVENT_DEVICE_REMOVED, DH_CEVENT_OVERFLOW, DH_CEVENT_UNDERRUN; dhvani_capture_event_* constructors. No dhvani code emits one
+PwCapture::new	capture/pw.rs:39	dropped	dropped: "`capture/pw` was platform-blocked and never ported ... Superseded by vani" (ADR 004; roadmap.md Not planned)
+PwCapture::start	capture/pw.rs:55	dropped	dropped: "`capture/pw` was platform-blocked and never ported ... Superseded by vani" (ADR 004; roadmap.md Not planned)
+PwCapture::stop	capture/pw.rs:95	dropped	dropped: "`capture/pw` was platform-blocked and never ported ... Superseded by vani" (ADR 004; roadmap.md Not planned)
+PwCapture::try_recv	capture/pw.rs:111	dropped	dropped: "`capture/pw` was platform-blocked and never ported ... Superseded by vani" (ADR 004; roadmap.md Not planned)
+PwCapture::recv	capture/pw.rs:116	dropped	dropped: "`capture/pw` was platform-blocked and never ported ... Superseded by vani" (ADR 004; roadmap.md Not planned)
+PwCapture::try_recv_event	capture/pw.rs:123	dropped	dropped: "`capture/pw` was platform-blocked and never ported ... Superseded by vani" (ADR 004; roadmap.md Not planned)
+PwCapture::is_running	capture/pw.rs:128	dropped	dropped: "`capture/pw` was platform-blocked and never ported ... Superseded by vani" (ADR 004; roadmap.md Not planned)
+PwCapture::config	capture/pw.rs:133	dropped	dropped: "`capture/pw` was platform-blocked and never ported ... Superseded by vani" (ADR 004; roadmap.md Not planned)
+Drop for PwCapture::drop	capture/pw.rs:139	dropped	dropped: "`capture/pw` was platform-blocked and never ported ... Superseded by vani" (ADR 004; roadmap.md Not planned)
+PwOutput::new	capture/pw.rs:317	dropped	dropped: "`capture/pw` was platform-blocked and never ported ... Superseded by vani" (ADR 004; roadmap.md Not planned)
+PwOutput::start	capture/pw.rs:330	dropped	dropped: "`capture/pw` was platform-blocked and never ported ... Superseded by vani" (ADR 004; roadmap.md Not planned)
+PwOutput::stop	capture/pw.rs:364	dropped	dropped: "`capture/pw` was platform-blocked and never ported ... Superseded by vani" (ADR 004; roadmap.md Not planned)
+PwOutput::send	capture/pw.rs:379	dropped	dropped: "`capture/pw` was platform-blocked and never ported ... Superseded by vani" (ADR 004; roadmap.md Not planned)
+PwOutput::is_running	capture/pw.rs:386	dropped	dropped: "`capture/pw` was platform-blocked and never ported ... Superseded by vani" (ADR 004; roadmap.md Not planned)
+PwOutput::config	capture/pw.rs:391	dropped	dropped: "`capture/pw` was platform-blocked and never ported ... Superseded by vani" (ADR 004; roadmap.md Not planned)
+Drop for PwOutput::drop	capture/pw.rs:397	dropped	dropped: "`capture/pw` was platform-blocked and never ported ... Superseded by vani" (ADR 004; roadmap.md Not planned)
+enumerate_devices	capture/pw.rs:550	dropped	dropped: "`capture/pw` was platform-blocked and never ported ... Superseded by vani" (ADR 004; roadmap.md Not planned); in its place dhvani_devices_list() (src/device.cyr, outside the bundle)
+enum RecordingMode (3 variants)	capture/record.rs:18	ported	DH_RECORDING_MODE_NORMAL, DH_RECORDING_MODE_OVERDUB, DH_RECORDING_MODE_REPLACE
+RecordManager::new	capture/record.rs:42	ported	dhvani_record_new(channel_bound) [src/record.cyr:119]
+RecordManager::push_samples	capture/record.rs:65	ported	dhvani_record_push_samples(self, data) [src/record.cyr:133]
+RecordManager::dropped_samples	capture/record.rs:80	ported	dhvani_record_dropped_samples(self) [src/record.cyr:154]
+RecordManager::finish	capture/record.rs:87	ported	dhvani_record_finish(self) [src/record.cyr:161]
+Drop for RecordManager::drop	capture/record.rs:98	dropped	single-threaded: the accumulator thread collapses into in-place accumulation (record.cyr header)
+LoopRecordManager::new	capture/record.rs:125	ported	dhvani_record_loop_new(channel_bound, mode) [src/record.cyr:179]
+LoopRecordManager::mode	capture/record.rs:156	ported	dhvani_record_loop_mode(self) [src/record.cyr:195]
+LoopRecordManager::push_samples	capture/record.rs:161	ported	dhvani_record_loop_push_samples(self, data) [src/record.cyr:201]
+LoopRecordManager::push_loop_marker	capture/record.rs:176	ported	dhvani_record_loop_push_marker(self) [src/record.cyr:216]
+LoopRecordManager::dropped_samples	capture/record.rs:183	ported	dhvani_record_loop_dropped_samples(self) [src/record.cyr:240]
+LoopRecordManager::finish	capture/record.rs:191	ported	dhvani_record_loop_finish(self) [src/record.cyr:247]
+Drop for LoopRecordManager::drop	capture/record.rs:201	dropped	single-threaded: the accumulator thread collapses into in-place accumulation (record.cyr header)
+AudioClock::new	clock/mod.rs:17	ported	dhvani_clock_new(sample_rate) [src/clock.cyr:18]
+AudioClock::with_tempo	clock/mod.rs:27	ported	dhvani_clock_with_tempo(sample_rate, bpm) [src/clock.cyr:29]
+AudioClock::position_secs	clock/mod.rs:38	ported	dhvani_clock_position_secs(self) [src/clock.cyr:41]
+AudioClock::position_ms	clock/mod.rs:44	ported	dhvani_clock_position_ms(self) [src/clock.cyr:49]
+AudioClock::position_beats	clock/mod.rs:50	ported	dhvani_clock_position_beats(self) [src/clock.cyr:56]
+AudioClock::advance	clock/mod.rs:58	ported	dhvani_clock_advance(self, frames) [src/clock.cyr:63]
+AudioClock::start	clock/mod.rs:65	ported	dhvani_clock_start(self) [src/clock.cyr:72]
+AudioClock::stop	clock/mod.rs:70	ported	dhvani_clock_stop(self) [src/clock.cyr:74]
+AudioClock::reset	clock/mod.rs:75	ported	dhvani_clock_reset(self) [src/clock.cyr:77]
+AudioClock::seek_secs	clock/mod.rs:80	ported	dhvani_clock_seek_secs(self, secs) [src/clock.cyr:80]
+AudioClock::samples_per_beat	clock/mod.rs:86	ported	dhvani_clock_samples_per_beat(self) [src/clock.cyr:89]
+AudioClock::pts_us	clock/mod.rs:95	ported	dhvani_clock_pts_us(self) [src/clock.cyr:98]
+AudioClock::position_samples	clock/mod.rs:101	ported	dhvani_clock_position_samples(self) [src/clock.cyr:105]
+AudioClock::sample_rate	clock/mod.rs:107	ported	dhvani_clock_sample_rate(self) [src/clock.cyr:109]
+AudioClock::tempo_bpm	clock/mod.rs:113	ported	dhvani_clock_tempo_bpm(self) [src/clock.cyr:113]
+AudioClock::set_tempo	clock/mod.rs:118	ported	dhvani_clock_set_tempo(self, bpm) [src/clock.cyr:120]
+AudioClock::is_running	clock/mod.rs:128	ported	dhvani_clock_is_running(self) [src/clock.cyr:117]
+render_vocalization	creature/mod.rs:65	ported	dhvani_creature_render_vocalization(voice, vocalization, sample_rate, duration) [src/creature.cyr:17]
+render_vocalization_with_intent	creature/mod.rs:85	ported	dhvani_creature_render_vocalization_with_intent(voice, vocalization, intent, sample_rate, duration) [src/creature.cyr:25]
+enum CurveType (4 variants)	dsp/automation.rs:12	ported	DH_CURVE_STEP, DH_CURVE_LINEAR, DH_CURVE_EXPONENTIAL, DH_CURVE_SMOOTH; Exponential payload is DhBreakpoint_exp
+struct Breakpoint {frame, value, curve}	dsp/automation.rs:26	ported	DhBreakpoint [src/automation.cyr:22], derived get / set per field; dhvani_breakpoint_new(frame, value, curve, exp); curve payload in a 4th field, exp
+Breakpoint::new	dsp/automation.rs:38	ported	dhvani_breakpoint_new(frame, value, curve, exp) [src/automation.cyr:29]
+AutomationLane::new	dsp/automation.rs:61	ported	dhvani_auto_new(default_value) [src/automation.cyr:64]
+AutomationLane::add	dsp/automation.rs:69	ported	dhvani_auto_add(self, bp) [src/automation.cyr:96]
+AutomationLane::remove_at	dsp/automation.rs:78	ported	dhvani_auto_remove_at(self, frame) [src/automation.cyr:111]
+AutomationLane::clear	dsp/automation.rs:83	ported	dhvani_auto_clear(self) [src/automation.cyr:129]
+AutomationLane::len	dsp/automation.rs:89	ported	dhvani_auto_len(self) [src/automation.cyr:134]
+AutomationLane::is_empty	dsp/automation.rs:95	ported	dhvani_auto_is_empty(self) [src/automation.cyr:137]
+AutomationLane::value_at	dsp/automation.rs:101	ported	dhvani_auto_value_at(self, frame) [src/automation.cyr:148]
+AutomationLane::render	dsp/automation.rs:142	ported	dhvani_auto_render(self, output, start_frame) [src/automation.cyr:169]
+AutomationLane::render_fast	dsp/automation.rs:151	ported	dhvani_auto_render_fast(self, output, start_frame) [src/automation.cyr:180]
+AutomationLane::breakpoints	dsp/automation.rs:197	ported	dhvani_auto_breakpoints(self) [src/automation.cyr:144]
+enum FilterType (8 variants)	dsp/biquad.rs:14	ported	DH_BQ_LOWPASS, DH_BQ_HIGHPASS, DH_BQ_BANDPASS, DH_BQ_NOTCH, DH_BQ_ALLPASS, DH_BQ_PEAKING, DH_BQ_LOWSHELF, DH_BQ_HIGHSHELF; gain_db payload is a separate argument
+struct BiquadCoeffs {b0, b1, b2, a1, a2}	dsp/biquad.rs:45	ported	DhBiquadCoeffs [src/biquad.cyr:18], derived get / set per field
+BiquadCoeffs::design	dsp/biquad.rs:60	ported	dhvani_biquad_design(filter_type, gain_db, freq_hz, q, sample_rate) [src/biquad.cyr:125]; gain_db is a separate argument
+BiquadCoeffs::unity	dsp/biquad.rs:142	ported	dhvani_biquad_coeffs_unity() [src/biquad.cyr:133]
+BiquadFilter::new	dsp/biquad.rs:187	ported	dhvani_biquad_new(filter_type, gain_db, freq_hz, q, sample_rate, channels) [src/biquad.cyr:150]
+BiquadFilter::set_bypass	dsp/biquad.rs:215	ported	dhvani_biquad_set_bypass(self, bypassed) [src/biquad.cyr:305]
+BiquadFilter::is_bypassed	dsp/biquad.rs:220	ported	dhvani_biquad_is_bypassed(self) [src/biquad.cyr:339]
+BiquadFilter::process	dsp/biquad.rs:226	ported	dhvani_biquad_process(self, buf) [src/biquad.cyr:187]
+BiquadFilter::process_sample	dsp/biquad.rs:271	ported	dhvani_biquad_process_sample(self, sample, channel) [src/biquad.cyr:252]
+BiquadFilter::reset	dsp/biquad.rs:280	ported	dhvani_biquad_reset(self) [src/biquad.cyr:264]
+BiquadFilter::set_params	dsp/biquad.rs:288	ported	dhvani_biquad_set_params(self, filter_type, gain_db, freq_hz, q) [src/biquad.cyr:278]
+BiquadFilter::filter_type	dsp/biquad.rs:296	ported	dhvani_biquad_filter_type(self) [src/biquad.cyr:324]
+BiquadFilter::freq_hz	dsp/biquad.rs:301	ported	dhvani_biquad_freq_hz(self) [src/biquad.cyr:328]
+BiquadFilter::q	dsp/biquad.rs:306	ported	dhvani_biquad_q(self) [src/biquad.cyr:332]
+BiquadFilter::set_mix	dsp/biquad.rs:311	ported	dhvani_biquad_set_mix(self, mix) [src/biquad.cyr:315]
+BiquadFilter::mix	dsp/biquad.rs:316	ported	dhvani_biquad_mix(self) [src/biquad.cyr:336]
+BiquadFilter::set_sample_rate	dsp/biquad.rs:321	ported	dhvani_biquad_set_sample_rate(self, sample_rate) [src/biquad.cyr:289]
+struct CompressorParams {threshold_db, ratio, attack_ms, release_ms, makeup_gain_db, knee_db, mix}	dsp/compressor.rs:16	ported	DhCompressorParams [src/compressor.cyr:16], derived get / set per field; dhvani_compparams_new(threshold_db, ratio, attack_ms, release_ms, makeup_gain_db, knee_db, mix)
+Default for CompressorParams::default	dsp/compressor.rs:34	ported	dhvani_compparams_default() [src/compressor.cyr:36]
+CompressorParams::new	dsp/compressor.rs:49	ported	dhvani_compparams_default() [src/compressor.cyr:36]; dhvani_compparams_new takes every field
+CompressorParams::with_threshold	dsp/compressor.rs:55	ported	DhCompressorParams_set_threshold_db(self, v) [src/compressor.cyr:16]; derived setter, not chainable, or the matching argument of dhvani_compparams_new
+CompressorParams::with_ratio	dsp/compressor.rs:62	ported	DhCompressorParams_set_ratio(self, v) [src/compressor.cyr:16]; derived setter, not chainable, or the matching argument of dhvani_compparams_new
+CompressorParams::with_attack	dsp/compressor.rs:69	ported	DhCompressorParams_set_attack_ms(self, v) [src/compressor.cyr:16]; derived setter, not chainable, or the matching argument of dhvani_compparams_new
+CompressorParams::with_release	dsp/compressor.rs:76	ported	DhCompressorParams_set_release_ms(self, v) [src/compressor.cyr:16]; derived setter, not chainable, or the matching argument of dhvani_compparams_new
+CompressorParams::with_makeup_gain	dsp/compressor.rs:83	ported	DhCompressorParams_set_makeup_gain_db(self, v) [src/compressor.cyr:16]; derived setter, not chainable, or the matching argument of dhvani_compparams_new
+CompressorParams::with_knee	dsp/compressor.rs:90	ported	DhCompressorParams_set_knee_db(self, v) [src/compressor.cyr:16]; derived setter, not chainable, or the matching argument of dhvani_compparams_new
+CompressorParams::with_mix	dsp/compressor.rs:97	ported	DhCompressorParams_set_mix(self, v) [src/compressor.cyr:16]; derived setter, not chainable, or the matching argument of dhvani_compparams_new
+CompressorParams::validate	dsp/compressor.rs:103	ported	dhvani_compparams_validate(p) [src/compressor.cyr:56]
+Compressor::new	dsp/compressor.rs:133	ported	dhvani_comp_new(params, sample_rate) [src/compressor.cyr:70]
+Compressor::process	dsp/compressor.rs:158	ported	dhvani_comp_process(self, buf) [src/compressor.cyr:94]
+Compressor::gain_reduction_db	dsp/compressor.rs:222	ported	dhvani_comp_gain_reduction_db(self) [src/compressor.cyr:192]
+Compressor::set_bypass	dsp/compressor.rs:227	ported	dhvani_comp_set_bypass(self, bypassed) [src/compressor.cyr:202]
+Compressor::is_bypassed	dsp/compressor.rs:232	ported	dhvani_comp_is_bypassed(self) [src/compressor.cyr:211]
+Compressor::set_params	dsp/compressor.rs:237	ported	dhvani_comp_set_params(self, params) [src/compressor.cyr:229]
+Compressor::set_sample_rate	dsp/compressor.rs:250	ported	dhvani_comp_set_sample_rate(self, sample_rate) [src/compressor.cyr:215]
+Compressor::reset	dsp/compressor.rs:256	ported	dhvani_comp_reset(self) [src/compressor.cyr:222]
+ConvolutionReverb::new	dsp/convolution.rs:61	ported	dhvani_conv_new(ir_samples, mix, sample_rate) [src/convolution.cyr:228]
+ConvolutionReverb::with_block_size	dsp/convolution.rs:69	ported	dhvani_conv_with_block_size(ir_samples, block_size, mix, sample_rate) [src/convolution.cyr:191]
+ConvolutionReverb::set_mix	dsp/convolution.rs:106	ported	dhvani_conv_set_mix(self, mix) [src/convolution.cyr:235]
+ConvolutionReverb::mix	dsp/convolution.rs:112	ported	dhvani_conv_mix(self) [src/convolution.cyr:244]
+ConvolutionReverb::set_ir	dsp/convolution.rs:117	ported	dhvani_conv_set_ir(self, ir_samples) [src/convolution.cyr:252]
+ConvolutionReverb::reset	dsp/convolution.rs:124	ported	dhvani_conv_reset(self) [src/convolution.cyr:277]
+ConvolutionReverb::process	dsp/convolution.rs:143	ported	dhvani_conv_process(self, buf) [src/convolution.cyr:417]
+struct DeEsserParams {freq_hz, threshold_db, reduction_db, q}	dsp/deesser.rs:17	ported	DhDeEsserParams [src/deesser.cyr:26], derived get / set per field; dhvani_deesserparams_new(freq_hz, threshold_db, reduction_db, q)
+Default for DeEsserParams::default	dsp/deesser.rs:29	ported	dhvani_deesserparams_default() [src/deesser.cyr:44]
+DeEsserParams::validate	dsp/deesser.rs:41	ported	dhvani_deesserparams_validate(p) [src/deesser.cyr:61]
+DeEsser::new	dsp/deesser.rs:71	ported	dhvani_deesser_new(params, sample_rate, channels) [src/deesser.cyr:72]
+DeEsser::set_bypass	dsp/deesser.rs:103	ported	dhvani_deesser_set_bypass(self, bypassed) [src/deesser.cyr:104]
+DeEsser::is_bypassed	dsp/deesser.rs:108	ported	dhvani_deesser_is_bypassed(self) [src/deesser.cyr:113]
+DeEsser::process	dsp/deesser.rs:114	ported	dhvani_deesser_process(self, buf) [src/deesser.cyr:116]
+DeEsser::set_sample_rate	dsp/deesser.rs:162	ported	dhvani_deesser_set_sample_rate(self, sample_rate) [src/deesser.cyr:195]
+DeEsser::reset	dsp/deesser.rs:175	ported	dhvani_deesser_reset(self) [src/deesser.cyr:202]
+DeEsser::set_params	dsp/deesser.rs:180	ported	dhvani_deesser_set_params(self, params) [src/deesser.cyr:209]
+DelayLine::new	dsp/delay.rs:27	ported	dhvani_delay_new(delay_ms, max_delay_ms, feedback, mix, sample_rate, channels) [src/delay.cyr:60]
+DelayLine::process	dsp/delay.rs:62	ported	dhvani_delay_process(self, buf) [src/delay.cyr:129]
+DelayLine::set_bypass	dsp/delay.rs:102	ported	dhvani_delay_set_bypass(self, bypassed) [src/delay.cyr:176]
+DelayLine::is_bypassed	dsp/delay.rs:107	ported	dhvani_delay_is_bypassed(self) [src/delay.cyr:185]
+DelayLine::latency_frames	dsp/delay.rs:112	ported	dhvani_delay_latency_frames(self) [src/delay.cyr:189]
+DelayLine::set_delay_ms	dsp/delay.rs:117	ported	dhvani_delay_set_delay_ms(self, delay_ms, sample_rate) [src/delay.cyr:192]
+DelayLine::reset	dsp/delay.rs:123	ported	dhvani_delay_reset(self) [src/delay.cyr:200]
+struct ModulatedDelayParams {base_delay_ms, depth_ms, rate_hz, feedback, mix}	dsp/delay.rs:136	ported	DhModulatedDelayParams [src/delay.cyr:28], derived get / set per field; dhvani_moddelayparams_new(base_delay_ms, depth_ms, rate_hz, feedback, mix)
+Default for ModulatedDelayParams::default	dsp/delay.rs:150	ported	dhvani_moddelayparams_default() [src/delay.cyr:265]
+ModulatedDelayParams::validate	dsp/delay.rs:163	ported	dhvani_moddelayparams_validate(p) [src/delay.cyr:281]
+ModulatedDelay::new	dsp/delay.rs:199	ported	dhvani_moddelay_new(params, sample_rate, channels) [src/delay.cyr:309]
+ModulatedDelay::process	dsp/delay.rs:220	ported	dhvani_moddelay_process(self, buf) [src/delay.cyr:326]
+ModulatedDelay::latency_frames	dsp/delay.rs:252	ported	dhvani_moddelay_latency_frames(self) [src/delay.cyr:399]
+ModulatedDelay::set_bypass	dsp/delay.rs:257	ported	dhvani_moddelay_set_bypass(self, bypassed) [src/delay.cyr:414]
+ModulatedDelay::is_bypassed	dsp/delay.rs:262	ported	dhvani_moddelay_is_bypassed(self) [src/delay.cyr:423]
+ModulatedDelay::set_params	dsp/delay.rs:268	ported	dhvani_moddelay_set_params(self, params) [src/delay.cyr:430]
+ModulatedDelay::set_sample_rate	dsp/delay.rs:275	ported	dhvani_moddelay_set_sample_rate(self, sample_rate) [src/delay.cyr:445]
+ModulatedDelay::reset	dsp/delay.rs:290	ported	dhvani_moddelay_reset(self) [src/delay.cyr:454]
+struct AdsrParams {attack, decay, sustain, release}	dsp/envelope.rs:13	ported	DhAdsrParams [src/envelope.cyr:18], derived get / set per field; dhvani_adsr_new(attack, decay, sustain, release)
+AdsrParams::validate	dsp/envelope.rs:26	ported	dhvani_adsr_validate(p) [src/envelope.cyr:48]
+Default for AdsrParams::default	dsp/envelope.rs:44	ported	dhvani_adsr_default() [src/envelope.cyr:35]
+enum EnvelopeState (5 variants)	dsp/envelope.rs:57	ported	DH_ENV_IDLE, DH_ENV_ATTACK, DH_ENV_DECAY, DH_ENV_SUSTAIN, DH_ENV_RELEASE
+Envelope::new	dsp/envelope.rs:86	ported	dhvani_env_new(params, sample_rate) [src/envelope.cyr:58]
+Envelope::trigger	dsp/envelope.rs:98	ported	dhvani_env_trigger(self) [src/envelope.cyr:70]
+Envelope::release	dsp/envelope.rs:104	ported	dhvani_env_release(self) [src/envelope.cyr:77]
+Envelope::tick	dsp/envelope.rs:114	ported	dhvani_env_tick(self) [src/envelope.cyr:87]
+Envelope::level	dsp/envelope.rs:162	ported	dhvani_env_level(self) [src/envelope.cyr:140]
+Envelope::state	dsp/envelope.rs:167	ported	dhvani_env_state(self) [src/envelope.cyr:144]
+Envelope::is_finished	dsp/envelope.rs:172	ported	dhvani_env_is_finished(self) [src/envelope.cyr:147]
+Envelope::set_sample_rate	dsp/envelope.rs:177	ported	dhvani_env_set_sample_rate(self, sample_rate) [src/envelope.cyr:153]
+Envelope::reset	dsp/envelope.rs:182	ported	dhvani_env_reset(self) [src/envelope.cyr:156]
+Envelope::set_params	dsp/envelope.rs:189	ported	dhvani_env_set_params(self, params) [src/envelope.cyr:165]
+enum BandType (7 variants)	dsp/eq.rs:11	ported	DH_BAND_PEAKING, DH_BAND_LOWSHELF, DH_BAND_HIGHSHELF, DH_BAND_LOWPASS, DH_BAND_HIGHPASS, DH_BAND_BANDPASS, DH_BAND_NOTCH
+struct EqBandConfig {band_type, freq_hz, gain_db, q, enabled}	dsp/eq.rs:32	ported	DhEqBandConfig [src/eq.cyr:44], derived get / set per field; dhvani_eq_band_config_new(band_type, freq_hz, gain_db, q, enabled)
+EqBandConfig::new	dsp/eq.rs:47	ported	dhvani_eq_band_config_new(band_type, freq_hz, gain_db, q, enabled) [src/eq.cyr:48]
+ParametricEq::new	dsp/eq.rs:90	ported	dhvani_eq_new(bands, sample_rate, channels) [src/eq.cyr:127]
+ParametricEq::set_bypass	dsp/eq.rs:121	ported	dhvani_eq_set_bypass(self, bypassed) [src/eq.cyr:157]
+ParametricEq::is_bypassed	dsp/eq.rs:126	ported	dhvani_eq_is_bypassed(self) [src/eq.cyr:182]
+ParametricEq::process	dsp/eq.rs:132	ported	dhvani_eq_process(self, buf) [src/eq.cyr:192]
+ParametricEq::set_band	dsp/eq.rs:158	ported	dhvani_eq_set_band(self, index, config) [src/eq.cyr:252]
+ParametricEq::add_band	dsp/eq.rs:166	ported	dhvani_eq_add_band(self, config) [src/eq.cyr:268]
+ParametricEq::remove_band	dsp/eq.rs:178	ported	dhvani_eq_remove_band(self, index) [src/eq.cyr:280]
+ParametricEq::band_count	dsp/eq.rs:185	ported	dhvani_eq_band_count(self) [src/eq.cyr:293]
+ParametricEq::band	dsp/eq.rs:190	ported	dhvani_eq_band(self, index) [src/eq.cyr:302]
+ParametricEq::set_params	dsp/eq.rs:195	ported	dhvani_eq_set_params(self, bands) [src/eq.cyr:311]
+ParametricEq::set_mix	dsp/eq.rs:212	ported	dhvani_eq_set_mix(self, mix) [src/eq.cyr:335]
+ParametricEq::mix	dsp/eq.rs:217	ported	dhvani_eq_mix(self) [src/eq.cyr:344]
+ParametricEq::set_sample_rate	dsp/eq.rs:222	ported	dhvani_eq_set_sample_rate(self, sample_rate) [src/eq.cyr:347]
+ParametricEq::reset	dsp/eq.rs:232	ported	dhvani_eq_reset(self) [src/eq.cyr:369]
+struct GainSmootherParams {attack, release}	dsp/gain_smoother.rs:27	ported	DhGainSmootherParams [src/gain_smoother.cyr:9], derived get / set per field; dhvani_gsparams_new(attack, release)
+Default for GainSmootherParams::default	dsp/gain_smoother.rs:35	ported	dhvani_gsparams_default() [src/gain_smoother.cyr:24]
+GainSmootherParams::validate	dsp/gain_smoother.rs:45	ported	dhvani_gsparams_validate(p) [src/gain_smoother.cyr:37]
+GainSmoother::new	dsp/gain_smoother.rs:73	ported	dhvani_gs_new(attack, release) [src/gain_smoother.cyr:55]
+GainSmoother::from_params	dsp/gain_smoother.rs:85	ported	dhvani_gs_from_params(params) [src/gain_smoother.cyr:66]
+GainSmoother::smooth	dsp/gain_smoother.rs:97	ported	dhvani_gs_smooth(self, target) [src/gain_smoother.cyr:77]
+GainSmoother::current	dsp/gain_smoother.rs:108	ported	dhvani_gs_current(self) [src/gain_smoother.cyr:91]
+GainSmoother::reset	dsp/gain_smoother.rs:113	ported	dhvani_gs_reset(self, value) [src/gain_smoother.cyr:95]
+GainSmoother::set_params	dsp/gain_smoother.rs:118	ported	dhvani_gs_set_params(self, params) [src/gain_smoother.cyr:101]
+GainSmoother::params	dsp/gain_smoother.rs:123	ported	dhvani_gs_params(self) [src/gain_smoother.cyr:105]
+const ISO_BANDS	dsp/graphic_eq.rs:27	ported	dhvani_geq_iso_band(i) [src/graphic_eq.cyr:37]; one band per index
+struct GraphicEqSettings {bands, enabled}	dsp/graphic_eq.rs:47	ported	DhGraphicEqSettings [src/graphic_eq.cyr:69], derived get / set per field
+Default for GraphicEqSettings::default	dsp/graphic_eq.rs:55	ported	dhvani_geq_settings_default() [src/graphic_eq.cyr:73]
+GraphicEqSettings::flat	dsp/graphic_eq.rs:65	ported	dhvani_geq_settings_flat() [src/graphic_eq.cyr:82]
+GraphicEqSettings::is_flat	dsp/graphic_eq.rs:70	ported	dhvani_geq_settings_is_flat(self) [src/graphic_eq.cyr:88]
+GraphicEqSettings::set_band	dsp/graphic_eq.rs:75	ported	dhvani_geq_settings_set_band(self, band, gain_db) [src/graphic_eq.cyr:102]
+GraphicEqSettings::preset	dsp/graphic_eq.rs:82	ported	dhvani_geq_settings_preset(name) [src/graphic_eq.cyr:160]
+GraphicEqSettings::preset_names	dsp/graphic_eq.rs:103	ported	dhvani_geq_preset_name(i) [src/graphic_eq.cyr:175]; with dhvani_geq_preset_count(): one name per index
+GraphicEqSettings::band_name	dsp/graphic_eq.rs:119	ported	dhvani_geq_band_name(i) [src/graphic_eq.cyr:52]
+GraphicEq::new	dsp/graphic_eq.rs:140	ported	dhvani_geq_new(sample_rate, channels) [src/graphic_eq.cyr:247]
+GraphicEq::process	dsp/graphic_eq.rs:156	ported	dhvani_geq_process(self, buf) [src/graphic_eq.cyr:308]
+GraphicEq::load_preset	dsp/graphic_eq.rs:169	ported	dhvani_geq_load_preset(self, name) [src/graphic_eq.cyr:337]
+GraphicEq::set_band	dsp/graphic_eq.rs:175	ported	dhvani_geq_set_band(self, band, gain_db) [src/graphic_eq.cyr:347]
+GraphicEq::set_settings	dsp/graphic_eq.rs:181	ported	dhvani_geq_set_settings(self, settings) [src/graphic_eq.cyr:355]
+GraphicEq::settings	dsp/graphic_eq.rs:187	ported	dhvani_geq_settings(self) [src/graphic_eq.cyr:366]
+GraphicEq::set_enabled	dsp/graphic_eq.rs:192	ported	dhvani_geq_set_enabled(self, enabled) [src/graphic_eq.cyr:370]
+GraphicEq::reset	dsp/graphic_eq.rs:197	ported	dhvani_geq_reset(self) [src/graphic_eq.cyr:376]
+enum LfoShape (6 variants)	dsp/lfo.rs:11	ported	DH_LFO_SINE, DH_LFO_TRIANGLE, DH_LFO_SQUARE, DH_LFO_SAWUP, DH_LFO_SAWDOWN, DH_LFO_SAMPLE_AND_HOLD
+Lfo::validate	dsp/lfo.rs:45	ported	dhvani_lfo_validate(self) [src/lfo.cyr:34]
+Lfo::new	dsp/lfo.rs:59	ported	dhvani_lfo_new(shape, rate, depth, sample_rate) [src/lfo.cyr:18]
+Lfo::tick	dsp/lfo.rs:74	ported	dhvani_lfo_tick(self) [src/lfo.cyr:42]
+Lfo::set_sample_rate	dsp/lfo.rs:112	ported	dhvani_lfo_set_sample_rate(self, sample_rate) [src/lfo.cyr:83]
+Lfo::reset	dsp/lfo.rs:117	ported	dhvani_lfo_reset(self) [src/lfo.cyr:86]
+Lfo::set_rate	dsp/lfo.rs:124	ported	dhvani_lfo_set_rate(self, rate) [src/lfo.cyr:94]
+Lfo::set_depth	dsp/lfo.rs:129	ported	dhvani_lfo_set_depth(self, depth) [src/lfo.cyr:97]
+Lfo::set_shape	dsp/lfo.rs:134	ported	dhvani_lfo_set_shape(self, shape) [src/lfo.cyr:103]
+Lfo::rate	dsp/lfo.rs:139	ported	dhvani_lfo_rate(self) [src/lfo.cyr:108]
+Lfo::depth	dsp/lfo.rs:144	ported	dhvani_lfo_depth(self) [src/lfo.cyr:112]
+Lfo::shape	dsp/lfo.rs:149	ported	dhvani_lfo_shape(self) [src/lfo.cyr:116]
+struct LimiterParams {ceiling_db, release_ms, knee_db, mix}	dsp/limiter.rs:13	ported	DhLimiterParams [src/limiter.cyr:13], derived get / set per field; dhvani_limparams_new(ceiling_db, release_ms, knee_db, mix)
+Default for LimiterParams::default	dsp/limiter.rs:25	ported	dhvani_limparams_default() [src/limiter.cyr:30]
+LimiterParams::new	dsp/limiter.rs:37	ported	dhvani_limparams_default() [src/limiter.cyr:30]; dhvani_limparams_new takes every field
+LimiterParams::with_ceiling	dsp/limiter.rs:43	ported	DhLimiterParams_set_ceiling_db(self, v) [src/limiter.cyr:13]; derived setter, not chainable, or the matching argument of dhvani_limparams_new
+LimiterParams::with_release	dsp/limiter.rs:50	ported	DhLimiterParams_set_release_ms(self, v) [src/limiter.cyr:13]; derived setter, not chainable, or the matching argument of dhvani_limparams_new
+LimiterParams::with_knee	dsp/limiter.rs:57	ported	DhLimiterParams_set_knee_db(self, v) [src/limiter.cyr:13]; derived setter, not chainable, or the matching argument of dhvani_limparams_new
+LimiterParams::with_mix	dsp/limiter.rs:64	ported	DhLimiterParams_set_mix(self, v) [src/limiter.cyr:13]; derived setter, not chainable, or the matching argument of dhvani_limparams_new
+LimiterParams::validate	dsp/limiter.rs:70	ported	dhvani_limparams_validate(p) [src/limiter.cyr:45]
+EnvelopeLimiter::new	dsp/limiter.rs:99	ported	dhvani_lim_new(params, sample_rate) [src/limiter.cyr:56]
+EnvelopeLimiter::set_bypass	dsp/limiter.rs:121	ported	dhvani_lim_set_bypass(self, bypassed) [src/limiter.cyr:160]
+EnvelopeLimiter::is_bypassed	dsp/limiter.rs:126	ported	dhvani_lim_is_bypassed(self) [src/limiter.cyr:169]
+EnvelopeLimiter::process	dsp/limiter.rs:132	ported	dhvani_lim_process(self, buf) [src/limiter.cyr:78]
+EnvelopeLimiter::gain_reduction_db	dsp/limiter.rs:189	ported	dhvani_lim_gain_reduction_db(self) [src/limiter.cyr:150]
+EnvelopeLimiter::set_params	dsp/limiter.rs:194	ported	dhvani_lim_set_params(self, params) [src/limiter.cyr:182]
+EnvelopeLimiter::set_sample_rate	dsp/limiter.rs:207	ported	dhvani_lim_set_sample_rate(self, sample_rate) [src/limiter.cyr:172]
+EnvelopeLimiter::reset	dsp/limiter.rs:213	ported	dhvani_lim_reset(self) [src/limiter.cyr:179]
+noise_gate	dsp/mod.rs:48	ported	dhvani_dsp_noise_gate(buf, threshold) [src/dsp.cyr:8]
+hard_limiter	dsp/mod.rs:64	ported	dhvani_dsp_hard_limiter(buf, ceiling) [src/dsp.cyr:14]
+normalize	dsp/mod.rs:79	ported	dhvani_dsp_normalize(buf, target_peak) [src/dsp.cyr:21]
+soft_knee_gain	dsp/mod.rs:103	ported	dhvani_dsp_soft_knee_gain(env_db, threshold_db, knee_db, slope) [src/dsp.cyr:33]
+noise_reduce	dsp/noise_reduction.rs:22	ported	dhvani_noise_reduce(buf, strength) [src/noise_reduction.cyr:257]
+NoiseReducer::new	dsp/noise_reduction.rs:42	ported	dhvani_noise_reducer_new() [src/noise_reduction.cyr:28]
+NoiseReducer::process	dsp/noise_reduction.rs:62	ported	dhvani_noise_reducer_process(self, buf, strength) [src/noise_reduction.cyr:207]
+Default for NoiseReducer::default	dsp/noise_reduction.rs:202	ported	dhvani_noise_reducer_new() [src/noise_reduction.cyr:28]
+enum Waveform (5 variants)	dsp/oscillator.rs:12	ported	DH_WAVE_SINE, DH_WAVE_SAW, DH_WAVE_SQUARE, DH_WAVE_TRIANGLE, DH_WAVE_NOISE
+Oscillator::validate	dsp/oscillator.rs:42	ported	dhvani_osc_validate(self) [src/oscillator.cyr:31]
+Oscillator::new	dsp/oscillator.rs:50	ported	dhvani_osc_new(waveform, sample_rate) [src/oscillator.cyr:18]
+Oscillator::set_waveform	dsp/oscillator.rs:61	ported	dhvani_osc_set_waveform(self, wf) [src/oscillator.cyr:96]
+Oscillator::waveform	dsp/oscillator.rs:66	ported	dhvani_osc_waveform(self) [src/oscillator.cyr:100]
+Oscillator::sample	dsp/oscillator.rs:74	ported	dhvani_osc_sample(self, freq) [src/oscillator.cyr:48]
+Oscillator::reset	dsp/oscillator.rs:116	ported	dhvani_osc_reset(self) [src/oscillator.cyr:103]
+Oscillator::phase	dsp/oscillator.rs:122	ported	dhvani_osc_phase(self) [src/oscillator.cyr:112]
+Oscillator::set_sample_rate	dsp/oscillator.rs:127	ported	dhvani_osc_set_sample_rate(self, sample_rate) [src/oscillator.cyr:116]
+StereoPanner::new	dsp/pan.rs:18	ported	dhvani_pan_new(pan) [src/pan.cyr:11]
+StereoPanner::set_pan	dsp/pan.rs:30	ported	dhvani_pan_set_pan(self, pan) [src/pan.cyr:21]
+StereoPanner::pan	dsp/pan.rs:38	ported	dhvani_pan_pan(self) [src/pan.cyr:37]
+StereoPanner::process	dsp/pan.rs:46	ported	dhvani_pan_process(self, buf) [src/pan.cyr:48]
+Default for StereoPanner::default	dsp/pan.rs:61	ported	dhvani_pan_new(pan) [src/pan.cyr:11]; pass 0.0
+struct ReverbParams {room_size, damping, mix}	dsp/reverb.rs:24	ported	DhReverbParams [src/reverb.cyr:31], derived get / set per field; dhvani_reverbparams_new(room_size, damping, mix)
+ReverbParams::new	dsp/reverb.rs:35	ported	dhvani_reverbparams_default() [src/reverb.cyr:59]; dhvani_reverbparams_new takes every field
+ReverbParams::with_room_size	dsp/reverb.rs:41	ported	DhReverbParams_set_room_size(self, v) [src/reverb.cyr:31]; derived setter, not chainable, or the matching argument of dhvani_reverbparams_new
+ReverbParams::with_damping	dsp/reverb.rs:48	ported	DhReverbParams_set_damping(self, v) [src/reverb.cyr:31]; derived setter, not chainable, or the matching argument of dhvani_reverbparams_new
+ReverbParams::with_mix	dsp/reverb.rs:55	ported	DhReverbParams_set_mix(self, v) [src/reverb.cyr:31]; derived setter, not chainable, or the matching argument of dhvani_reverbparams_new
+ReverbParams::validate	dsp/reverb.rs:61	ported	dhvani_reverbparams_validate(p) [src/reverb.cyr:62]
+Default for ReverbParams::default	dsp/reverb.rs:76	ported	dhvani_reverbparams_default() [src/reverb.cyr:59]
+Reverb::new	dsp/reverb.rs:181	ported	dhvani_reverb_new(params, sample_rate) [src/reverb.cyr:294]
+Reverb::process	dsp/reverb.rs:229	ported	dhvani_reverb_process(self, buf) [src/reverb.cyr:330]
+Reverb::set_bypass	dsp/reverb.rs:319	ported	dhvani_reverb_set_bypass(self, bypassed) [src/reverb.cyr:363]
+Reverb::is_bypassed	dsp/reverb.rs:324	ported	dhvani_reverb_is_bypassed(self) [src/reverb.cyr:372]
+Reverb::set_params	dsp/reverb.rs:329	ported	dhvani_reverb_set_params(self, params) [src/reverb.cyr:376]
+Reverb::set_sample_rate	dsp/reverb.rs:345	ported	dhvani_reverb_set_sample_rate(self, sample_rate) [src/reverb.cyr:386]
+Reverb::reset	dsp/reverb.rs:356	ported	dhvani_reverb_reset(self) [src/reverb.cyr:412]
+RoutingMatrix::new	dsp/routing.rs:27	ported	dhvani_routing_new(inputs, outputs) [src/routing.cyr:11]
+RoutingMatrix::identity	dsp/routing.rs:39	ported	dhvani_routing_identity(channels) [src/routing.cyr:56]
+RoutingMatrix::mono_to_stereo	dsp/routing.rs:48	ported	dhvani_routing_mono_to_stereo() [src/routing.cyr:64]
+RoutingMatrix::stereo_to_mono	dsp/routing.rs:56	ported	dhvani_routing_stereo_to_mono() [src/routing.cyr:72]
+RoutingMatrix::mid_side_encode	dsp/routing.rs:64	ported	dhvani_routing_mid_side_encode() [src/routing.cyr:80]
+RoutingMatrix::mid_side_decode	dsp/routing.rs:74	ported	dhvani_routing_mid_side_decode() [src/routing.cyr:90]
+RoutingMatrix::set_gain	dsp/routing.rs:86	ported	dhvani_routing_set_gain(self, output_ch, input_ch, gain) [src/routing.cyr:22]
+RoutingMatrix::gain	dsp/routing.rs:97	ported	dhvani_routing_gain(self, output_ch, input_ch) [src/routing.cyr:35]
+RoutingMatrix::inputs	dsp/routing.rs:107	ported	dhvani_routing_inputs(self) [src/routing.cyr:48]
+RoutingMatrix::outputs	dsp/routing.rs:113	ported	dhvani_routing_outputs(self) [src/routing.cyr:52]
+RoutingMatrix::apply	dsp/routing.rs:125	ported	dhvani_routing_apply(self, buf) [src/routing.cyr:102]
+enum SvfMode (8 variants)	dsp/svf.rs:15	ported	DH_SVF_LOWPASS, DH_SVF_HIGHPASS, DH_SVF_BANDPASS, DH_SVF_NOTCH, DH_SVF_ALLPASS, DH_SVF_PEAK, DH_SVF_LOWSHELF, DH_SVF_HIGHSHELF
+SvfFilter::new	dsp/svf.rs:70	ported	dhvani_svf_new(mode, freq_hz, q, gain_db, sample_rate, channels) [src/svf.cyr:38]
+SvfFilter::set_params	dsp/svf.rs:110	ported	dhvani_svf_set_params(self, mode, freq_hz, q, gain_db) [src/svf.cyr:244]
+SvfFilter::set_frequency	dsp/svf.rs:119	ported	dhvani_svf_set_frequency(self, freq_hz) [src/svf.cyr:254]
+SvfFilter::set_q	dsp/svf.rs:125	ported	dhvani_svf_set_q(self, q) [src/svf.cyr:260]
+SvfFilter::set_gain_db	dsp/svf.rs:131	ported	dhvani_svf_set_gain_db(self, gain_db) [src/svf.cyr:262]
+SvfFilter::set_sample_rate	dsp/svf.rs:137	ported	dhvani_svf_set_sample_rate(self, sample_rate) [src/svf.cyr:269]
+SvfFilter::set_bypass	dsp/svf.rs:143	ported	dhvani_svf_set_bypass(self, bypassed) [src/svf.cyr:279]
+SvfFilter::is_bypassed	dsp/svf.rs:148	ported	dhvani_svf_is_bypassed(self) [src/svf.cyr:331]
+SvfFilter::set_mix	dsp/svf.rs:153	ported	dhvani_svf_set_mix(self, mix) [src/svf.cyr:289]
+SvfFilter::reset	dsp/svf.rs:158	ported	dhvani_svf_reset(self) [src/svf.cyr:296]
+SvfFilter::process	dsp/svf.rs:166	ported	dhvani_svf_process(self, buf) [src/svf.cyr:161]
+SvfFilter::process_sample	dsp/svf.rs:187	ported	dhvani_svf_process_sample(self, sample, channel) [src/svf.cyr:233]
+SvfFilter::mode	dsp/svf.rs:196	ported	dhvani_svf_mode(self) [src/svf.cyr:312]
+SvfFilter::freq_hz	dsp/svf.rs:201	ported	dhvani_svf_freq_hz(self) [src/svf.cyr:316]
+SvfFilter::q	dsp/svf.rs:206	ported	dhvani_svf_q(self) [src/svf.cyr:320]
+SvfFilter::gain_db	dsp/svf.rs:211	ported	dhvani_svf_gain_db(self) [src/svf.cyr:324]
+SvfFilter::mix	dsp/svf.rs:216	ported	dhvani_svf_mix(self) [src/svf.cyr:328]
+render_environment	environment/mod.rs:134	ported	dhvani_env_render_environment(synth_fp, state, sample_rate, duration) [src/environment.cyr:26]; trait bound -> fn pointer + state
+trait EnvironmentSynth	environment/mod.rs:149	dropped	"trait->fn-ptr" (port-audit.md Wave F environment)
+EnvironmentSynth::synthesize	environment/mod.rs:155	dropped	"trait->fn-ptr" (port-audit.md Wave F environment; environment.cyr): the callback argument of dhvani_env_render_*
+render_impact	environment/mod.rs:200	ported	dhvani_env_render_impact(impact, impact_type, sample_rate) [src/environment.cyr:38]
+render_block	environment/mod.rs:215	ported	dhvani_env_render_block(block_fp, state, frames, sample_rate) [src/environment.cyr:51]; trait bound -> fn pointer + state
+trait EnvironmentBlock	environment/mod.rs:227	dropped	"trait->fn-ptr" (port-audit.md Wave F environment)
+EnvironmentBlock::process_block	environment/mod.rs:229	dropped	"trait->fn-ptr" (port-audit.md Wave F environment; environment.cyr): the callback argument of dhvani_env_render_*
+enum NadaError (9 variants)	error.rs:9	ported	DHVANI_ERR_FORMAT_MISMATCH, DHVANI_ERR_LENGTH_MISMATCH, DHVANI_ERR_INVALID_SAMPLE_RATE, DHVANI_ERR_INVALID_CHANNELS, DHVANI_ERR_DSP, DHVANI_ERR_CAPTURE, DHVANI_ERR_INVALID_PARAMETER, DHVANI_ERR_CONVERSION, DHVANI_ERR_OTHER
+From<Box<dyn std::error::Error + Send + Sync>> for NadaError::from	error.rs:65	dropped	"enum errors -> integer codes ... Rich struct-variant context can't ride an i64 -- drop it" (port-audit.md conventions); DHVANI_ERR_OTHER
+struct NadaBuffer	ffi.rs:18	dropped	dropped: "`ffi` (C ABI). Consumers are Cyrius-native, and the free-less allocator breaks the `*_free` model" (roadmap.md Not planned; port-audit.md Platform-blocked; docs/guides/ffi.md)
+nada_buffer_silence	ffi.rs:25	dropped	dropped: "`ffi` (C ABI). Consumers are Cyrius-native, and the free-less allocator breaks the `*_free` model" (roadmap.md Not planned; port-audit.md Platform-blocked; docs/guides/ffi.md)
+nada_buffer_from_interleaved	ffi.rs:48	dropped	dropped: "`ffi` (C ABI). Consumers are Cyrius-native, and the free-less allocator breaks the `*_free` model" (roadmap.md Not planned; port-audit.md Platform-blocked; docs/guides/ffi.md)
+nada_buffer_free	ffi.rs:83	dropped	dropped: "`ffi` (C ABI). Consumers are Cyrius-native, and the free-less allocator breaks the `*_free` model" (roadmap.md Not planned; port-audit.md Platform-blocked; docs/guides/ffi.md)
+nada_buffer_frames	ffi.rs:95	dropped	dropped: "`ffi` (C ABI). Consumers are Cyrius-native, and the free-less allocator breaks the `*_free` model" (roadmap.md Not planned; port-audit.md Platform-blocked; docs/guides/ffi.md)
+nada_buffer_channels	ffi.rs:108	dropped	dropped: "`ffi` (C ABI). Consumers are Cyrius-native, and the free-less allocator breaks the `*_free` model" (roadmap.md Not planned; port-audit.md Platform-blocked; docs/guides/ffi.md)
+nada_buffer_sample_rate	ffi.rs:121	dropped	dropped: "`ffi` (C ABI). Consumers are Cyrius-native, and the free-less allocator breaks the `*_free` model" (roadmap.md Not planned; port-audit.md Platform-blocked; docs/guides/ffi.md)
+nada_buffer_peak	ffi.rs:134	dropped	dropped: "`ffi` (C ABI). Consumers are Cyrius-native, and the free-less allocator breaks the `*_free` model" (roadmap.md Not planned; port-audit.md Platform-blocked; docs/guides/ffi.md)
+nada_buffer_rms	ffi.rs:147	dropped	dropped: "`ffi` (C ABI). Consumers are Cyrius-native, and the free-less allocator breaks the `*_free` model" (roadmap.md Not planned; port-audit.md Platform-blocked; docs/guides/ffi.md)
+nada_buffer_apply_gain	ffi.rs:160	dropped	dropped: "`ffi` (C ABI). Consumers are Cyrius-native, and the free-less allocator breaks the `*_free` model" (roadmap.md Not planned; port-audit.md Platform-blocked; docs/guides/ffi.md)
+nada_buffer_clamp	ffi.rs:172	dropped	dropped: "`ffi` (C ABI). Consumers are Cyrius-native, and the free-less allocator breaks the `*_free` model" (roadmap.md Not planned; port-audit.md Platform-blocked; docs/guides/ffi.md)
+nada_buffer_noise_gate	ffi.rs:185	dropped	dropped: "`ffi` (C ABI). Consumers are Cyrius-native, and the free-less allocator breaks the `*_free` model" (roadmap.md Not planned; port-audit.md Platform-blocked; docs/guides/ffi.md)
+nada_buffer_hard_limiter	ffi.rs:198	dropped	dropped: "`ffi` (C ABI). Consumers are Cyrius-native, and the free-less allocator breaks the `*_free` model" (roadmap.md Not planned; port-audit.md Platform-blocked; docs/guides/ffi.md)
+nada_buffer_samples	ffi.rs:211	dropped	dropped: "`ffi` (C ABI). Consumers are Cyrius-native, and the free-less allocator breaks the `*_free` model" (roadmap.md Not planned; port-audit.md Platform-blocked; docs/guides/ffi.md)
+nada_buffer_total_samples	ffi.rs:224	dropped	dropped: "`ffi` (C ABI). Consumers are Cyrius-native, and the free-less allocator breaks the `*_free` model" (roadmap.md Not planned; port-audit.md Platform-blocked; docs/guides/ffi.md)
+nada_free_string	ffi.rs:237	dropped	dropped: "`ffi` (C ABI). Consumers are Cyrius-native, and the free-less allocator breaks the `*_free` model" (roadmap.md Not planned; port-audit.md Platform-blocked; docs/guides/ffi.md)
+text_to_phonemes	g2p/mod.rs:102	ported	dhvani_g2p_text_to_phonemes(engine, text) [src/g2p.cyr:28]
+speak	g2p/mod.rs:126	ported	dhvani_g2p_speak(engine, text, voice, sample_rate) [src/g2p.cyr:49]
+NodeId::next	graph/mod.rs:28	ported	dhvani_node_id_next() [src/graph.cyr:44]; an id is a plain i64
+NodeId::value	graph/mod.rs:33	ported	identity: a node id is the plain i64 dhvani_node_id_next() returns [src/graph.cyr:44]
+trait AudioNode	graph/mod.rs:41	ported	dhvani_graph_node_new(process_fp, state, ninputs, noutputs, finished, bypassed, supports_byp, latency, name) [src/graph.cyr:96]
+AudioNode::name	graph/mod.rs:43	ported	dhvani_graph_node_name(node) [src/graph.cyr:145]; trait object -> fn pointer + state, fields given to dhvani_graph_node_new
+AudioNode::num_inputs	graph/mod.rs:45	ported	dhvani_graph_node_num_inputs(node) [src/graph.cyr:147]; trait object -> fn pointer + state, fields given to dhvani_graph_node_new
+AudioNode::num_outputs	graph/mod.rs:47	ported	dhvani_graph_node_num_outputs(node) [src/graph.cyr:149]; trait object -> fn pointer + state, fields given to dhvani_graph_node_new
+AudioNode::process	graph/mod.rs:49	ported	dhvani_graph_node_process(node, inputs, output) [src/graph.cyr:180]; trait object -> fn pointer + state, fields given to dhvani_graph_node_new
+AudioNode::is_finished	graph/mod.rs:51	ported	dhvani_graph_node_is_finished(node) [src/graph.cyr:152]; trait object -> fn pointer + state, fields given to dhvani_graph_node_new
+AudioNode::is_bypassed	graph/mod.rs:58	ported	dhvani_graph_node_is_bypassed(node) [src/graph.cyr:160]; trait object -> fn pointer + state, fields given to dhvani_graph_node_new
+AudioNode::set_bypass	graph/mod.rs:62	ported	dhvani_graph_node_set_bypass(node, bypassed) [src/graph.cyr:188]; trait object -> fn pointer + state, fields given to dhvani_graph_node_new
+AudioNode::latency_frames	graph/mod.rs:69	ported	dhvani_graph_node_latency(node) [src/graph.cyr:167]; trait object -> fn pointer + state, fields given to dhvani_graph_node_new
+Connection::from	graph/mod.rs:89	ported	dhvani_connection_from(self) [src/graph.cyr:208]
+Connection::to	graph/mod.rs:94	ported	dhvani_connection_to(self) [src/graph.cyr:210]
+Graph::new	graph/mod.rs:112	ported	dhvani_graph_new() [src/graph.cyr:219]
+Graph::add_node	graph/mod.rs:120	ported	dhvani_graph_add_node(self, id, node) [src/graph.cyr:228]
+Graph::connect	graph/mod.rs:125	ported	dhvani_graph_connect(self, from, to) [src/graph.cyr:243]
+Graph::compile	graph/mod.rs:130	ported	dhvani_graph_compile(self) [src/graph.cyr:453]; copies the node table, 0 on error (ADR 005)
+Graph::node_count	graph/mod.rs:197	ported	dhvani_graph_node_count(self) [src/graph.cyr:252]
+Graph::connection_count	graph/mod.rs:202	ported	dhvani_graph_connection_count(self) [src/graph.cyr:254]
+Default for Graph::default	graph/mod.rs:208	ported	dhvani_graph_new() [src/graph.cyr:219]
+ExecutionPlan::order	graph/mod.rs:229	ported	dhvani_plan_order(plan) [src/graph.cyr:601]
+ExecutionPlan::levels	graph/mod.rs:234	ported	dhvani_plan_levels(plan) [src/graph.cyr:608]
+ExecutionPlan::is_finished	graph/mod.rs:239	ported	dhvani_plan_is_finished(plan) [src/graph.cyr:614]
+ExecutionPlan::set_bypass	graph/mod.rs:247	ported	dhvani_plan_set_bypass(plan, id, bypassed) [src/graph.cyr:625]
+ExecutionPlan::is_bypassed	graph/mod.rs:254	ported	dhvani_plan_is_bypassed(plan, id) [src/graph.cyr:634]
+ExecutionPlan::latency_frames	graph/mod.rs:259	ported	dhvani_plan_latency_frames(plan, id) [src/graph.cyr:644]
+ExecutionPlan::compensation_delay	graph/mod.rs:268	ported	dhvani_plan_compensation_delay(plan, id) [src/graph.cyr:652]
+ExecutionPlan::total_latency	graph/mod.rs:274	ported	dhvani_plan_total_latency(plan) [src/graph.cyr:684]
+GraphProcessor::new	graph/mod.rs:317	ported	dhvani_graph_proc_new(channels, sample_rate, buffer_frames) [src/graph.cyr:710]
+GraphProcessor::swap_handle	graph/mod.rs:330	ported	dhvani_graph_proc_swap_handle(self) [src/graph.cyr:735]
+GraphProcessor::process	graph/mod.rs:339	ported	dhvani_graph_proc_process(self) [src/graph.cyr:782]; returns the live output buffer, 0 for None
+GraphProcessor::process_parallel	graph/mod.rs:416	dropped	"`process_parallel` (rayon) was dropped (no threads)" (ADR 003, graph.cyr header, port-audit.md)
+GraphProcessor::is_finished	graph/mod.rs:542	ported	dhvani_graph_proc_is_finished(self) [src/graph.cyr:877]
+GraphSwapHandle::swap	graph/mod.rs:556	ported	dhvani_swap_handle_swap(self, plan) [src/graph.cyr:745]
+type Result	lib.rs:288	ported	sentinel returns: 0 / negative code / NaN (port-audit.md conventions)
+render_mechanical	mechanical/mod.rs:99	ported	dhvani_mech_render(process_fp, state, frames, sample_rate) [src/mechanical.cyr:26]; trait bound -> fn pointer + state
+render_mechanical_at_rpm	mechanical/mod.rs:113	ported	dhvani_mech_render_at_rpm(process_fp, setrpm_fp, state, rpm, frames, sample_rate) [src/mechanical.cyr:46]; trait bound -> fn pointer + state
+render_engine	mechanical/mod.rs:137	ported	dhvani_mech_render_engine(engine, rpm, load, sample_rate, duration) [src/mechanical.cyr:72]
+PeakMeter::new	meter/mod.rs:22	ported	dhvani_meter_peak_new() [src/meter.cyr:78]
+PeakMeter::store	meter/mod.rs:31	ported	dhvani_meter_peak_store(self, left, right) [src/meter.cyr:86]
+PeakMeter::load	meter/mod.rs:38	ported	dhvani_meter_peak_load(self) [src/meter.cyr:95]
+Default for PeakMeter::default	meter/mod.rs:46	ported	dhvani_meter_peak_new() [src/meter.cyr:78]
+MeterBank::new	meter/mod.rs:63	ported	dhvani_meter_bank_new(capacity) [src/meter.cyr:124]
+MeterBank::len	meter/mod.rs:71	ported	dhvani_meter_bank_len(self) [src/meter.cyr:137]
+MeterBank::is_empty	meter/mod.rs:76	ported	dhvani_meter_bank_is_empty(self) [src/meter.cyr:141]
+MeterBank::capacity	meter/mod.rs:81	ported	dhvani_meter_bank_capacity(self) [src/meter.cyr:149]
+MeterBank::store	meter/mod.rs:88	ported	dhvani_meter_bank_store(self, index, left, right) [src/meter.cyr:152]
+MeterBank::load	meter/mod.rs:97	ported	dhvani_meter_bank_load(self, index) [src/meter.cyr:163]
+MeterBank::read_all	meter/mod.rs:105	ported	dhvani_meter_bank_read_all(self) [src/meter.cyr:197]
+MeterBank::set_active	meter/mod.rs:111	ported	dhvani_meter_bank_set_active(self, count) [src/meter.cyr:223]
+std::fmt::Debug for MeterBank::fmt	meter/mod.rs:122	dropped	"DROPPED: Debug/Display formatters" (meter.cyr header)
+type SharedMeterBank	meter/mod.rs:131	dropped	"DROPPED: ... the SharedMeterBank Arc alias (Cyrius is single-threaded)" (meter.cyr header)
+shared_meter_bank	meter/mod.rs:134	ported	dhvani_meter_shared_bank(capacity) [src/meter.cyr:235]; a plain MeterBank handle: no Arc, single-threaded (meter.cyr header)
+LevelMeter::new	meter/mod.rs:191	ported	dhvani_meter_level_new(channels, sample_rate) [src/meter.cyr:269]; integer sample rate (ADR 005), 0 on a bad one
+LevelMeter::process	meter/mod.rs:211	ported	dhvani_meter_level_process(self, buf) [src/meter.cyr:299]
+LevelMeter::peak	meter/mod.rs:325	ported	dhvani_meter_level_peak(self) [src/meter.cyr:455]
+LevelMeter::rms	meter/mod.rs:330	ported	dhvani_meter_level_rms(self) [src/meter.cyr:459]
+LevelMeter::lufs	meter/mod.rs:335	ported	dhvani_meter_level_lufs(self) [src/meter.cyr:464]
+LevelMeter::peak_db	meter/mod.rs:340	ported	dhvani_meter_level_peak_db(self, channel) [src/meter.cyr:475]
+LevelMeter::rms_db	meter/mod.rs:345	ported	dhvani_meter_level_rms_db(self, channel) [src/meter.cyr:479]
+LevelMeter::peak_hold_db	meter/mod.rs:350	ported	dhvani_meter_level_peak_hold_db(self, channel) [src/meter.cyr:484]
+LevelMeter::peak_hold	meter/mod.rs:355	ported	dhvani_meter_level_peak_hold(self) [src/meter.cyr:490]
+LevelMeter::channels	meter/mod.rs:360	ported	dhvani_meter_level_channels(self) [src/meter.cyr:494]
+LevelMeter::reset	meter/mod.rs:365	ported	dhvani_meter_level_reset(self) [src/meter.cyr:506]
+type FramePos	midi/mod.rs:14	ported	a plain i64
+NoteEvent::position	midi/mod.rs:36	ported	dhvani_note_event_position(e) [src/midi.cyr:37]
+NoteEvent::duration	midi/mod.rs:41	ported	dhvani_note_event_duration(e) [src/midi.cyr:41]
+NoteEvent::note	midi/mod.rs:46	ported	dhvani_note_event_note(e) [src/midi.cyr:45]
+NoteEvent::velocity	midi/mod.rs:51	ported	dhvani_note_event_velocity(e) [src/midi.cyr:49]
+NoteEvent::channel	midi/mod.rs:56	ported	dhvani_note_event_channel(e) [src/midi.cyr:53]
+NoteEvent::new	midi/mod.rs:61	ported	dhvani_note_event_new(position, duration, note, velocity, channel) [src/midi.cyr:31]
+ControlChange::position	midi/mod.rs:94	ported	dhvani_cc_position(e) [src/midi.cyr:75]
+ControlChange::controller	midi/mod.rs:99	ported	dhvani_cc_controller(e) [src/midi.cyr:79]
+ControlChange::value	midi/mod.rs:104	ported	dhvani_cc_value(e) [src/midi.cyr:83]
+ControlChange::channel	midi/mod.rs:109	ported	dhvani_cc_channel(e) [src/midi.cyr:87]
+ControlChange::new	midi/mod.rs:114	ported	dhvani_cc_new(position, controller, value, channel) [src/midi.cyr:69]
+enum MidiEvent (7 variants)	midi/mod.rs:127	ported	DH_MIDI_NOTE_ON, DH_MIDI_NOTE_OFF, DH_MIDI_CONTROL_CHANGE, DH_MIDI_PITCH_BEND, DH_MIDI_AFTERTOUCH, DH_MIDI_POLY_AFTERTOUCH, DH_MIDI_PROGRAM_CHANGE; payload in a fat struct, dhvani_midi_* constructors
+MidiEvent::position	midi/mod.rs:203	ported	dhvani_midi_event_position(e) [src/midi.cyr:215]
+MidiEvent::channel	midi/mod.rs:216	ported	dhvani_midi_event_channel(e) [src/midi.cyr:219]
+MidiClip::name	midi/mod.rs:250	ported	dhvani_midi_clip_name(c) [src/midi.cyr:279]
+MidiClip::notes	midi/mod.rs:255	ported	dhvani_midi_clip_notes(c) [src/midi.cyr:284]
+MidiClip::control_changes	midi/mod.rs:260	ported	dhvani_midi_clip_control_changes(c) [src/midi.cyr:289]
+MidiClip::timeline_pos	midi/mod.rs:265	ported	dhvani_midi_clip_timeline_pos(c) [src/midi.cyr:298]
+MidiClip::duration	midi/mod.rs:270	ported	dhvani_midi_clip_duration(c) [src/midi.cyr:302]
+MidiClip::new	midi/mod.rs:275	ported	dhvani_midi_clip_new(name, timeline_pos, duration) [src/midi.cyr:265]
+MidiClip::add_note	midi/mod.rs:286	ported	dhvani_midi_clip_add_note(self, position, duration, note, velocity, channel) [src/midi.cyr:340]
+MidiClip::add_cc	midi/mod.rs:306	ported	dhvani_midi_clip_add_cc(self, position, controller, value, channel) [src/midi.cyr:346]
+MidiClip::end_pos	midi/mod.rs:320	ported	dhvani_midi_clip_end_pos(c) [src/midi.cyr:305]
+MidiClip::notes_at	midi/mod.rs:325	ported	dhvani_midi_clip_notes_at(self, frame) [src/midi.cyr:510]
+MidiClip::note_ons_at	midi/mod.rs:333	ported	dhvani_midi_clip_note_ons_at(self, frame) [src/midi.cyr:533]
+MidiClip::note_offs_at	midi/mod.rs:338	ported	dhvani_midi_clip_note_offs_at(self, frame) [src/midi.cyr:558]
+MidiClip::events_in_range	midi/mod.rs:348	ported	dhvani_midi_clip_events_in_range(self, start, end) [src/midi.cyr:590]
+MidiClip::merge	midi/mod.rs:362	ported	dhvani_midi_clip_merge(self, other) [src/midi.cyr:668]
+MidiClip::transpose	midi/mod.rs:385	ported	dhvani_midi_clip_transpose(self, semitones) [src/midi.cyr:711]
+MidiClip::quantize	midi/mod.rs:395	ported	dhvani_midi_clip_quantize(self, grid_frames) [src/midi.cyr:739]
+MidiClip::event_count	midi/mod.rs:410	ported	dhvani_midi_clip_event_count(c) [src/midi.cyr:308]
+enum VelocityCurve (4 variants)	midi/routing.rs:10	ported	DH_MIDIROUTE_CURVE_LINEAR, DH_MIDIROUTE_CURVE_SOFT, DH_MIDIROUTE_CURVE_HARD, DH_MIDIROUTE_CURVE_FIXED; Fixed payload is velocity_fixed
+VelocityCurve::apply	midi/routing.rs:25	ported	dhvani_midiroute_curve_apply(kind, fixed_value, velocity) [src/midi_routing.cyr:45]; kind code + fixed_value
+MidiRoute::new	midi/routing.rs:58	ported	dhvani_midiroute_new(channel_filter, velocity_curve, velocity_fixed, note_min, note_max) [src/midi_routing.cyr:79]
+MidiRoute::passthrough	midi/routing.rs:73	ported	dhvani_midiroute_passthrough() [src/midi_routing.cyr:105]
+MidiRoute::channel_filter	midi/routing.rs:82	ported	dhvani_midiroute_channel_filter(self) [src/midi_routing.cyr:116]
+MidiRoute::velocity_curve	midi/routing.rs:86	ported	dhvani_midiroute_velocity_curve(self) [src/midi_routing.cyr:120]
+MidiRoute::note_range	midi/routing.rs:90	ported	dhvani_midiroute_note_min(self) [src/midi_routing.cyr:129]; with dhvani_midiroute_note_max
+MidiRoute::set_channel_filter	midi/routing.rs:95	ported	dhvani_midiroute_set_channel_filter(self, channel) [src/midi_routing.cyr:136]
+MidiRoute::set_velocity_curve	midi/routing.rs:100	ported	dhvani_midiroute_set_velocity_curve(self, velocity_curve, velocity_fixed) [src/midi_routing.cyr:143]
+MidiRoute::set_note_range	midi/routing.rs:105	ported	dhvani_midiroute_set_note_range(self, min, max) [src/midi_routing.cyr:150]
+MidiRoute::filter_event	midi/routing.rs:112	ported	dhvani_midiroute_filter_event(self, event) [src/midi_routing.cyr:192]
+Default for MidiRoute::default	midi/routing.rs:136	ported	dhvani_midiroute_default() [src/midi_routing.cyr:111]
+struct CcMapping {cc, param_index, min_value, max_value}	midi/routing.rs:144	ported	DhCcMapping [src/midi_routing.cyr:204], derived get / set per field; dhvani_midiroute_cc_new(cc, param_index, min_value, max_value)
+CcMapping::new	midi/routing.rs:157	ported	dhvani_midiroute_cc_new(cc, param_index, min_value, max_value) [src/midi_routing.cyr:209]
+CcMapping::map_value	midi/routing.rs:168	ported	dhvani_midiroute_cc_map_value(m, cc_value) [src/midi_routing.cyr:238]
+CcMapping::map_value_32	midi/routing.rs:175	ported	dhvani_midiroute_cc_map_value_32(m, cc_value) [src/midi_routing.cyr:248]
+const PITCH_BEND_CENTER	midi/translate.rs:7	ported	DH_MIDITX_PITCH_BEND_CENTER [src/translate.cyr:34]
+velocity_7_to_16	midi/translate.rs:14	ported	dhvani_miditx_velocity_7_to_16(v) [src/translate.cyr:71]; min-center-max (ADR 005)
+velocity_16_to_7	midi/translate.rs:25	ported	dhvani_miditx_velocity_16_to_7(v) [src/translate.cyr:79]
+cc_7_to_32	midi/translate.rs:32	ported	dhvani_miditx_cc_7_to_32(v) [src/translate.cyr:86]; min-center-max (ADR 005)
+cc_32_to_7	midi/translate.rs:40	ported	dhvani_miditx_cc_32_to_7(v) [src/translate.cyr:93]
+pitch_bend_14_to_32	midi/translate.rs:47	ported	dhvani_miditx_pitch_bend_14_to_32(v) [src/translate.cyr:101]; min-center-max (ADR 005)
+pitch_bend_32_to_14	midi/translate.rs:55	ported	dhvani_miditx_pitch_bend_32_to_14(v) [src/translate.cyr:110]
+note_event_to_v2	midi/translate.rs:62	ported	dhvani_miditx_note_event_to_v2(event) [src/translate.cyr:130]
+note_on_v2_to_event	midi/translate.rs:78	ported	dhvani_miditx_note_on_v2_to_event(event, duration) [src/translate.cyr:153]; velocity floor 1 (ADR 005)
+cc_to_v2	midi/translate.rs:91	ported	dhvani_miditx_cc_to_v2(cc) [src/translate.cyr:169]
+cc_v2_to_cc	midi/translate.rs:103	ported	dhvani_miditx_cc_v2_to_cc(cc) [src/translate.cyr:185]
+struct NoteOnV2 {position, note, velocity, channel, attribute_type, attribute_data}	midi/v2.rs:9	ported	DhNoteOnV2 [src/midi_v2.cyr:26], derived get / set per field
+struct NoteOffV2 {position, note, velocity, channel, attribute_type, attribute_data}	midi/v2.rs:26	ported	DhNoteOffV2 [src/midi_v2.cyr:73], derived get / set per field
+struct ControlChangeV2 {position, controller, value, channel}	midi/v2.rs:43	ported	DhControlChangeV2 [src/midi_v2.cyr:120], derived get / set per field
+struct PerNotePitchBend {position, note, channel, value}	midi/v2.rs:56	ported	DhPerNotePitchBend [src/midi_v2.cyr:155], derived get / set per field
+struct PerNoteController {position, note, channel, controller, value}	midi/v2.rs:69	ported	DhPerNoteController [src/midi_v2.cyr:190], derived get / set per field
+struct ChannelPressureV2 {position, channel, value}	midi/v2.rs:84	ported	DhChannelPressureV2 [src/midi_v2.cyr:231], derived get / set per field
+struct PolyPressureV2 {position, note, channel, value}	midi/v2.rs:95	ported	DhPolyPressureV2 [src/midi_v2.cyr:261], derived get / set per field
+struct PitchBendV2 {position, channel, value}	midi/v2.rs:108	ported	DhPitchBendV2 [src/midi_v2.cyr:296], derived get / set per field
+enum UmpMessageType (6 variants)	midi/v2.rs:120	ported	DH_UMP_UTILITY, DH_UMP_SYSTEM_COMMON, DH_UMP_MIDI1_CHANNEL_VOICE, DH_UMP_DATA64, DH_UMP_MIDI2_CHANNEL_VOICE, DH_UMP_DATA128
+enum VoiceState (3 variants)	midi/voice.rs:11	ported	DH_VOICE_STATE_IDLE, DH_VOICE_STATE_ACTIVE, DH_VOICE_STATE_RELEASING
+enum VoiceStealMode (4 variants)	midi/voice.rs:23	ported	DH_STEAL_OLDEST, DH_STEAL_QUIETEST, DH_STEAL_LOWEST, DH_STEAL_NONE
+Voice::new	midi/voice.rs:58	ported	dhvani_voice_new() [src/voice.cyr:47]
+Voice::state	midi/voice.rs:73	ported	dhvani_voice_state(v) [src/voice.cyr:64]
+Voice::note	midi/voice.rs:77	ported	dhvani_voice_note(v) [src/voice.cyr:68]
+Voice::velocity	midi/voice.rs:81	ported	dhvani_voice_velocity(v) [src/voice.cyr:72]
+Voice::channel	midi/voice.rs:85	ported	dhvani_voice_channel(v) [src/voice.cyr:76]
+Voice::envelope_level	midi/voice.rs:89	ported	dhvani_voice_envelope_level(v) [src/voice.cyr:81]
+Voice::age	midi/voice.rs:93	ported	dhvani_voice_age(v) [src/voice.cyr:85]
+Voice::pitch_bend	midi/voice.rs:97	ported	dhvani_voice_pitch_bend(v) [src/voice.cyr:89]
+Voice::pressure	midi/voice.rs:101	ported	dhvani_voice_pressure(v) [src/voice.cyr:93]
+Voice::brightness	midi/voice.rs:105	ported	dhvani_voice_brightness(v) [src/voice.cyr:97]
+Voice::is_idle	midi/voice.rs:111	ported	dhvani_voice_is_idle(v) [src/voice.cyr:101]
+Voice::is_active	midi/voice.rs:117	ported	dhvani_voice_is_active(v) [src/voice.cyr:108]
+Voice::frequency	midi/voice.rs:123	ported	dhvani_voice_frequency(v) [src/voice.cyr:118]
+Voice::apply_per_note_cc	midi/voice.rs:131	ported	dhvani_voice_apply_per_note_cc(v, controller, value_normalized) [src/voice.cyr:127]
+Default for Voice::default	midi/voice.rs:139	ported	dhvani_voice_new() [src/voice.cyr:47]
+VoiceManager::new	midi/voice.rs:155	ported	dhvani_voice_manager_new(max_voices, steal_mode) [src/voice.cyr:155]
+VoiceManager::note_on	midi/voice.rs:165	ported	dhvani_voice_manager_note_on(self, note, velocity, channel) [src/voice.cyr:186]
+VoiceManager::note_off	midi/voice.rs:208	ported	dhvani_voice_manager_note_off(self, note, channel) [src/voice.cyr:255]
+VoiceManager::free_voice	midi/voice.rs:218	ported	dhvani_voice_manager_free_voice(self, index) [src/voice.cyr:275]
+VoiceManager::active_count	midi/voice.rs:226	ported	dhvani_voice_manager_active_count(self) [src/voice.cyr:289]
+VoiceManager::tick_age	midi/voice.rs:231	ported	dhvani_voice_manager_tick_age(self) [src/voice.cyr:302]
+VoiceManager::reset	midi/voice.rs:240	ported	dhvani_voice_manager_reset(self) [src/voice.cyr:317]
+VoiceManager::voice	midi/voice.rs:247	ported	dhvani_voice_manager_voice(self, index) [src/voice.cyr:339]
+VoiceManager::voice_mut	midi/voice.rs:252	ported	dhvani_voice_manager_voice_mut(self, index) [src/voice.cyr:349]
+VoiceManager::capacity	midi/voice.rs:257	ported	dhvani_voice_manager_capacity(self) [src/voice.cyr:356]
+VoiceManager::steal_mode	midi/voice.rs:262	ported	dhvani_voice_manager_steal_mode(self) [src/voice.cyr:361]
+render_to_buffer	sampler/mod.rs:48	ported	dhvani_sampler_render_to_buffer(engine, channels, frames, sample_rate) [src/sampler.cyr:17]
+aarch64::add_buffers	simd/aarch64.rs:6	dropped	dropped: "The intrinsics do not port; the kernels they accelerate run on f64v_* / f64v256_*" (port-audit.md Platform-blocked, ADR 002; simd.md); kernel: dhvani_simd_add_buffers
+aarch64::apply_gain	simd/aarch64.rs:11	dropped	dropped: "The intrinsics do not port; the kernels they accelerate run on f64v_* / f64v256_*" (port-audit.md Platform-blocked, ADR 002; simd.md); kernel: dhvani_simd_apply_gain
+aarch64::clamp	simd/aarch64.rs:16	dropped	dropped: "The intrinsics do not port; the kernels they accelerate run on f64v_* / f64v256_*" (port-audit.md Platform-blocked, ADR 002; simd.md); kernel: dhvani_simd_clamp
+aarch64::peak_abs	simd/aarch64.rs:21	dropped	dropped: "The intrinsics do not port; the kernels they accelerate run on f64v_* / f64v256_*" (port-audit.md Platform-blocked, ADR 002; simd.md); kernel: dhvani_simd_peak_abs
+aarch64::sum_of_squares	simd/aarch64.rs:26	dropped	dropped: "The intrinsics do not port; the kernels they accelerate run on f64v_* / f64v256_*" (port-audit.md Platform-blocked, ADR 002; simd.md); kernel: dhvani_simd_sum_of_squares
+aarch64::noise_gate	simd/aarch64.rs:31	dropped	dropped: "The intrinsics do not port; the kernels they accelerate run on f64v_* / f64v256_*" (port-audit.md Platform-blocked, ADR 002; simd.md); kernel: dhvani_simd_noise_gate
+aarch64::i16_to_f32	simd/aarch64.rs:36	dropped	dropped: "The intrinsics do not port; the kernels they accelerate run on f64v_* / f64v256_*" (port-audit.md Platform-blocked, ADR 002; simd.md); kernel: dhvani_simd_i16_to_f32
+aarch64::f32_to_i16	simd/aarch64.rs:41	dropped	dropped: "The intrinsics do not port; the kernels they accelerate run on f64v_* / f64v256_*" (port-audit.md Platform-blocked, ADR 002; simd.md); kernel: dhvani_simd_f32_to_i16
+aarch64::i24_to_f32	simd/aarch64.rs:46	dropped	dropped: "The intrinsics do not port; the kernels they accelerate run on f64v_* / f64v256_*" (port-audit.md Platform-blocked, ADR 002; simd.md); kernel: dhvani_simd_i24_to_f32
+aarch64::f32_to_i24	simd/aarch64.rs:51	dropped	dropped: "The intrinsics do not port; the kernels they accelerate run on f64v_* / f64v256_*" (port-audit.md Platform-blocked, ADR 002; simd.md); kernel: dhvani_simd_f32_to_i24
+aarch64::u8_to_f32	simd/aarch64.rs:56	dropped	dropped: "The intrinsics do not port; the kernels they accelerate run on f64v_* / f64v256_*" (port-audit.md Platform-blocked, ADR 002; simd.md); kernel: dhvani_simd_u8_to_f32
+aarch64::f32_to_u8	simd/aarch64.rs:61	dropped	dropped: "The intrinsics do not port; the kernels they accelerate run on f64v_* / f64v256_*" (port-audit.md Platform-blocked, ADR 002; simd.md); kernel: dhvani_simd_f32_to_u8
+aarch64::biquad_stereo	simd/aarch64.rs:66	dropped	dropped: "The intrinsics do not port; the kernels they accelerate run on f64v_* / f64v256_*" (port-audit.md Platform-blocked, ADR 002; simd.md); kernel: dhvani_simd_biquad_stereo
+aarch64::weighted_sum	simd/aarch64.rs:72	dropped	dropped: "The intrinsics do not port; the kernels they accelerate run on f64v_* / f64v256_*" (port-audit.md Platform-blocked, ADR 002; simd.md); kernel: dhvani_simd_weighted_sum
+simd::add_buffers	simd/mod.rs:20	ported	dhvani_simd_add_buffers(dst, src) [src/simd.cyr:193]; `_scalar` form kept as its oracle
+simd::apply_gain	simd/mod.rs:36	ported	dhvani_simd_apply_gain(samples, gain) [src/simd.cyr:212]; `_scalar` form kept as its oracle
+simd::clamp	simd/mod.rs:52	ported	dhvani_simd_clamp(samples, min, max) [src/simd.cyr:232]; `_scalar` form kept as its oracle
+simd::peak_abs	simd/mod.rs:69	ported	dhvani_simd_peak_abs(samples) [src/simd.cyr:260]; `_scalar` form kept as its oracle
+simd::sum_of_squares	simd/mod.rs:88	ported	dhvani_simd_sum_of_squares(samples) [src/simd.cyr:287]; `_scalar` form kept as its oracle
+simd::noise_gate	simd/mod.rs:106	ported	dhvani_simd_noise_gate(samples, threshold) [src/simd.cyr:307]; `_scalar` form kept as its oracle
+simd::i16_to_f32	simd/mod.rs:122	ported	dhvani_simd_i16_to_f32(src, dst) [src/simd.cyr:337]; `_scalar` form kept as its oracle
+simd::f32_to_i16	simd/mod.rs:138	ported	dhvani_simd_f32_to_i16(src, dst) [src/simd.cyr:363]; `_scalar` form kept as its oracle
+simd::weighted_sum	simd/mod.rs:157	ported	dhvani_simd_weighted_sum(samples, weights, out_sum, out_weight_sum) [src/simd.cyr:518]; `_scalar` form kept as its oracle; two out-pointers
+simd::i24_to_f32	simd/mod.rs:179	ported	dhvani_simd_i24_to_f32(src, dst) [src/simd.cyr:392]; `_scalar` form kept as its oracle
+simd::f32_to_i24	simd/mod.rs:196	ported	dhvani_simd_f32_to_i24(src, dst) [src/simd.cyr:421]; `_scalar` form kept as its oracle
+simd::u8_to_f32	simd/mod.rs:215	ported	dhvani_simd_u8_to_f32(src, dst) [src/simd.cyr:450]; `_scalar` form kept as its oracle
+simd::f32_to_u8	simd/mod.rs:232	ported	dhvani_simd_f32_to_u8(src, dst) [src/simd.cyr:477]; `_scalar` form kept as its oracle
+simd::biquad_stereo	simd/mod.rs:254	ported	dhvani_simd_biquad_stereo(samples, coeffs, state) [src/simd.cyr:595]; `_scalar` form kept as its oracle
+x86::add_buffers	simd/x86.rs:6	dropped	dropped: "The intrinsics do not port; the kernels they accelerate run on f64v_* / f64v256_*" (port-audit.md Platform-blocked, ADR 002; simd.md); kernel: dhvani_simd_add_buffers
+x86::apply_gain	simd/x86.rs:16	dropped	dropped: "The intrinsics do not port; the kernels they accelerate run on f64v_* / f64v256_*" (port-audit.md Platform-blocked, ADR 002; simd.md); kernel: dhvani_simd_apply_gain
+x86::clamp	simd/x86.rs:26	dropped	dropped: "The intrinsics do not port; the kernels they accelerate run on f64v_* / f64v256_*" (port-audit.md Platform-blocked, ADR 002; simd.md); kernel: dhvani_simd_clamp
+x86::peak_abs	simd/x86.rs:36	dropped	dropped: "The intrinsics do not port; the kernels they accelerate run on f64v_* / f64v256_*" (port-audit.md Platform-blocked, ADR 002; simd.md); kernel: dhvani_simd_peak_abs
+x86::sum_of_squares	simd/x86.rs:46	dropped	dropped: "The intrinsics do not port; the kernels they accelerate run on f64v_* / f64v256_*" (port-audit.md Platform-blocked, ADR 002; simd.md); kernel: dhvani_simd_sum_of_squares
+x86::noise_gate	simd/x86.rs:56	dropped	dropped: "The intrinsics do not port; the kernels they accelerate run on f64v_* / f64v256_*" (port-audit.md Platform-blocked, ADR 002; simd.md); kernel: dhvani_simd_noise_gate
+x86::i16_to_f32	simd/x86.rs:66	dropped	dropped: "The intrinsics do not port; the kernels they accelerate run on f64v_* / f64v256_*" (port-audit.md Platform-blocked, ADR 002; simd.md); kernel: dhvani_simd_i16_to_f32
+x86::f32_to_i16	simd/x86.rs:76	dropped	dropped: "The intrinsics do not port; the kernels they accelerate run on f64v_* / f64v256_*" (port-audit.md Platform-blocked, ADR 002; simd.md); kernel: dhvani_simd_f32_to_i16
+x86::weighted_sum	simd/x86.rs:86	dropped	dropped: "The intrinsics do not port; the kernels they accelerate run on f64v_* / f64v256_*" (port-audit.md Platform-blocked, ADR 002; simd.md); kernel: dhvani_simd_weighted_sum
+x86::i24_to_f32	simd/x86.rs:96	dropped	dropped: "The intrinsics do not port; the kernels they accelerate run on f64v_* / f64v256_*" (port-audit.md Platform-blocked, ADR 002; simd.md); kernel: dhvani_simd_i24_to_f32
+x86::f32_to_i24	simd/x86.rs:106	dropped	dropped: "The intrinsics do not port; the kernels they accelerate run on f64v_* / f64v256_*" (port-audit.md Platform-blocked, ADR 002; simd.md); kernel: dhvani_simd_f32_to_i24
+x86::u8_to_f32	simd/x86.rs:116	dropped	dropped: "The intrinsics do not port; the kernels they accelerate run on f64v_* / f64v256_*" (port-audit.md Platform-blocked, ADR 002; simd.md); kernel: dhvani_simd_u8_to_f32
+x86::f32_to_u8	simd/x86.rs:126	dropped	dropped: "The intrinsics do not port; the kernels they accelerate run on f64v_* / f64v256_*" (port-audit.md Platform-blocked, ADR 002; simd.md); kernel: dhvani_simd_f32_to_u8
+x86::biquad_stereo	simd/x86.rs:136	dropped	dropped: "The intrinsics do not port; the kernels they accelerate run on f64v_* / f64v256_*" (port-audit.md Platform-blocked, ADR 002; simd.md); kernel: dhvani_simd_biquad_stereo
+render_to_buffer	synthesis/mod.rs:121	ported	dhvani_synth_render_to_buffer(sample_fp, state, channels, frames, sample_rate) [src/synthesis.cyr:28]; FnMut -> fn pointer + state
+render_stereo_to_buffer	synthesis/mod.rs:143	ported	dhvani_synth_render_stereo_to_buffer(sample_fp, state, frames, sample_rate) [src/synthesis.cyr:87]; FnMut -> fn pointer + state
+voice_from_personality	voice_synth/bhava_bridge.rs:98	blocked	bhava bridge, not ported yet (roadmap.md Later: `voice_synth/bhava_bridge`; bhava itself is in Cyrius since 3.0.0)
+prosody_from_mood	voice_synth/bhava_bridge.rs:139	blocked	bhava bridge, not ported yet (roadmap.md Later: `voice_synth/bhava_bridge`; bhava itself is in Cyrius since 3.0.0)
+effort_from_mood	voice_synth/bhava_bridge.rs:199	blocked	bhava bridge, not ported yet (roadmap.md Later: `voice_synth/bhava_bridge`; bhava itself is in Cyrius since 3.0.0)
+apply_mood_to_voice	voice_synth/bhava_bridge.rs:233	blocked	bhava bridge, not ported yet (roadmap.md Later: `voice_synth/bhava_bridge`; bhava itself is in Cyrius since 3.0.0)
+apply_stress_to_voice	voice_synth/bhava_bridge.rs:261	blocked	bhava bridge, not ported yet (roadmap.md Later: `voice_synth/bhava_bridge`; bhava itself is in Cyrius since 3.0.0)
+quality_from_energy	voice_synth/bhava_bridge.rs:292	blocked	bhava bridge, not ported yet (roadmap.md Later: `voice_synth/bhava_bridge`; bhava itself is in Cyrius since 3.0.0)
+intonation_from_mood	voice_synth/bhava_bridge.rs:321	blocked	bhava bridge, not ported yet (roadmap.md Later: `voice_synth/bhava_bridge`; bhava itself is in Cyrius since 3.0.0)
+render_sequence	voice_synth/mod.rs:179	ported	dhvani_vsynth_render_sequence(sequence, voice, sample_rate) [src/voice_synth.cyr:24]
+render_phoneme	voice_synth/mod.rs:197	ported	dhvani_vsynth_render_phoneme(phoneme, voice, sample_rate, duration) [src/voice_synth.cyr:37]
+render_vocal_tract	voice_synth/mod.rs:214	ported	dhvani_vsynth_render_vocal_tract(source, tract, frames, sample_rate) [src/voice_synth.cyr:66]

@@ -1,0 +1,211 @@
+include "lib/abaco.cyr"
+include "dist/dhvani.cyr"
+alloc_init();
+fn pf(name, x) { print(name, strlen(name)); print(" ", 1); if (f64_eq(x, x) == 0) { print("NaN\n", 4); return 0; } fmt_float(x, 12); print("\n", 1); return 0; }
+fn pi(name, x) { print(name, strlen(name)); print(" ", 1); fmt_int(x); print("\n", 1); return 0; }
+var g_s = 0x9E3779B97F4A7C15;
+fn rnd() { g_s = g_s ^ (g_s << 13); g_s = g_s ^ (g_s >> 7); g_s = g_s ^ (g_s << 17); return g_s; }
+fn ri(n) { return (rnd() >> 1) % n; }
+# a sample: mostly noise in -1..1, sometimes special
+fn rs(special) {
+    if (special == 1) { var k = ri(40); if (k == 0) { return DH_NAN; } if (k == 1) { return 0x8000000000000000; } if (k == 2) { return DH_POS_INF; } if (k == 3) { return 0x7FE1CCF385EBC8A0; } if (k == 4) { return 0; } }
+    return f64_sub(f64_div(f64_from(ri(2000001)), 1000000.0), 1.0);
+}
+# same bits, or both NaN
+fn eqb(a, b) { if (a == b) { return 1; } if (f64_eq(a, a) == 0) { if (f64_eq(b, b) == 0) { return 1; } } return 0; }
+fn noise(n, sp) { var v = dh_vec_zeros(n); var i = 0; while (i < n) { vec_set(v, i, rs(sp)); i = i + 1; } return v; }
+fn sx(x, n, ch, i, c) { if (i < 0) { return 0; } if (i >= n) { return 0; } return vec_get(x, i * ch + c); }
+fn cmpv(a, b, n) { var bad = 0; var i = 0; while (i < n) { if (eqb(vec_get(a, i), vec_get(b, i)) == 0) { bad = bad + 1; } i = i + 1; } return bad; }
+
+fn t_halfband() {
+    var bad = 0; var cnt = 0; var tr = 0;
+    while (tr < 400) {
+        var taps = dh_rsm_halfband(80.0, f64_div(f64_from(ri(40) + 5), 100.0));
+        if (tr % 3 == 0) { taps = noise(1 + ri(12), 0); }
+        var nt = vec_len(taps);
+        var ch = 1 + ri(3); var n = 1 + ri(60); var x = noise(n * ch, tr & 1);
+        var y = dh_rsm_decimate(x, n, ch, taps); var no = (n + 1) / 2;
+        var j = 0;
+        while (j < no) { var c = 0; while (c < ch) {
+            var acc = f64_mul(0.5, sx(x, n, ch, 2 * j, c)); var t = 0;
+            while (t < nt) { var s = 0; if (2 * j - 2 * t - 1 >= 0) { s = sx(x, n, ch, 2 * j - 2 * t - 1, c); } if (2 * j + 2 * t + 1 < n) { s = f64_add(s, sx(x, n, ch, 2 * j + 2 * t + 1, c)); } acc = f64_add(acc, f64_mul(vec_get(taps, t), s)); t = t + 1; }
+            if (eqb(acc, vec_get(y, j * ch + c)) == 0) { bad = bad + 1; } cnt = cnt + 1; c = c + 1; } j = j + 1; }
+        var nm = 1 + ri(2 * n);
+        y = dh_rsm_interpolate(x, n, ch, taps, nm);
+        if (vec_len(y) != nm * ch) { bad = bad + 1; }
+        j = 0;
+        while (j < nm) { var c2 = 0; while (c2 < ch) {
+            var e = 0; var m = j / 2;
+            if ((j & 1) == 0) { e = sx(x, n, ch, m, c2); }
+            else { var a2 = 0; var t2 = 0; while (t2 < nt) { var s2 = 0; if (m - t2 >= 0) { s2 = sx(x, n, ch, m - t2, c2); } if (m + 1 + t2 < n) { s2 = f64_add(s2, sx(x, n, ch, m + 1 + t2, c2)); } a2 = f64_add(a2, f64_mul(vec_get(taps, t2), s2)); t2 = t2 + 1; } e = f64_mul(2.0, a2); }
+            if (eqb(e, vec_get(y, j * ch + c2)) == 0) { bad = bad + 1; } cnt = cnt + 1; c2 = c2 + 1; } j = j + 1; }
+        tr = tr + 1;
+    }
+    pi("halfband decimate/interpolate: samples compared", cnt); pi("  mismatches", bad); return 0;
+}
+fn t_g711() {
+    var n = 70000; var src = dh_vec_zeros(n); var i = 0; while (i < n) { vec_set(src, i, i - 35000); i = i + 1; }
+    var d = dh_vec_zeros(n + 2); vec_set(d, n, 777); vec_set(d, n + 1, 778); var bad = 0;
+    dhvani_convert_i16_to_alaw(src, d); i = 0; while (i < n) { if (vec_get(d, i) != dhvani_g711_alaw_encode(i - 35000)) { bad = bad + 1; } i = i + 1; }
+    if (vec_get(d, n) != 777) { bad = bad + 1; }
+    dhvani_convert_i16_to_ulaw(src, d); i = 0; while (i < n) { if (vec_get(d, i) != dhvani_g711_ulaw_encode(i - 35000)) { bad = bad + 1; } i = i + 1; }
+    if (vec_get(d, n) != 777) { bad = bad + 1; }
+    dhvani_convert_alaw_to_i16(src, d); i = 0; while (i < n) { if (vec_get(d, i) != dhvani_g711_alaw_decode((i - 35000) & 0xFF)) { bad = bad + 1; } i = i + 1; }
+    dhvani_convert_ulaw_to_i16(src, d); i = 0; while (i < n) { if (vec_get(d, i) != dhvani_g711_ulaw_decode((i - 35000) & 0xFF)) { bad = bad + 1; } i = i + 1; }
+    # independent quantizer check: the code's decoded value is within half a step (nearest or the lower interval), sign kept
+    i = 0 - 32768; var worst = 0;
+    while (i < 32768) { var v = dhvani_g711_alaw_decode(dhvani_g711_alaw_encode(i)); var e = v - i; if (e < 0) { e = 0 - e; } var mg = i; if (mg < 0) { mg = 0 - mg; } if (e * 32 > mg + 512) { worst = worst + 1; }
+        var u = dhvani_g711_ulaw_decode(dhvani_g711_ulaw_encode(i)); var e2 = u - i; if (e2 < 0) { e2 = 0 - e2; } if (e2 * 32 > mg + 512) { worst = worst + 1; } i = i + 1; }
+    pi("g711 loop vs codec mismatches", bad); pi("g711 roundtrip error past 1/32 + 16", worst);
+    # dst shorter than src, in place
+    var sh = dh_vec_zeros(3); dhvani_convert_i16_to_alaw(src, sh); pi("short dst ok", vec_get(sh, 2) == dhvani_g711_alaw_encode(0 - 34998));
+    var ip = dh_vec_copy(src); dhvani_convert_i16_to_ulaw(ip, ip); bad = 0; i = 0; while (i < n) { if (vec_get(ip, i) != dhvani_g711_ulaw_encode(i - 35000)) { bad = bad + 1; } i = i + 1; } pi("in place mismatches", bad);
+    var f = noise(5000, 1); var a = dh_vec_zeros(5000); var b = dh_vec_zeros(5000);
+    dhvani_convert_f32_to_alaw(f, a); dhvani_simd_f32_to_i16(f, b); dhvani_convert_i16_to_alaw(b, b); pi("f32->alaw vs f32->i16->alaw", cmpv(a, b, 5000));
+    dhvani_convert_f32_to_ulaw(f, a); dhvani_simd_f32_to_i16(f, b); dhvani_convert_i16_to_ulaw(b, b); pi("f32->ulaw vs f32->i16->ulaw", cmpv(a, b, 5000));
+    return 0;
+}
+fn t_wrap() {
+    var bad = 0; var i = 0;
+    while (i < 200000) {
+        var x = rnd(); # any bits
+        if (i % 2 == 0) { x = f64_mul(rs(0), f64_from(1 << ri(40))); }
+        var r = dh_wrap01(x);
+        if (dh_in_range(r, 0, 1.0) == 0) { bad = bad + 1; } if (f64_eq(r, 1.0) == 1) { bad = bad + 1; }
+        if (f64_ge(x, 0) == 1) { if (f64_lt(x, 1.0) == 1) { if (r != x) { bad = bad + 1; } } }
+        if (f64_ge(x, 1.0) == 1) { if (f64_lt(x, 2.0) == 1) { if (r != f64_sub(x, 1.0)) { bad = bad + 1; } } }
+        i = i + 1;
+    }
+    pi("dh_wrap01 bad of 200000", bad); pi(" of -0.0", dh_wrap01(0x8000000000000000)); pi(" of -5e-324", dh_wrap01(0x8000000000000001)); return 0;
+}
+fn t_simd() {
+    var bad = 0; var tr = 0;
+    while (tr < 300) {
+        var n = ri(140); var m = ri(140); var a = noise(n, 1); var b = noise(m, 1);
+        var a1 = dh_vec_copy(a); var a2 = dh_vec_copy(a);
+        dhvani_simd_add_buffers(a1, b); dhvani_simd_add_buffers_scalar(a2, b); bad = bad + cmpv(a1, a2, n);
+        var g = rs(1); dhvani_simd_apply_gain(a1, g); dhvani_simd_apply_gain_scalar(a2, g); bad = bad + cmpv(a1, a2, n);
+        var lo = rs(1); var hi = rs(1); dhvani_simd_clamp(a1, lo, hi); dhvani_simd_clamp_scalar(a2, lo, hi); bad = bad + cmpv(a1, a2, n);
+        a1 = dh_vec_copy(a); a2 = dh_vec_copy(a); var th = rs(1); dhvani_simd_noise_gate(a1, th); dhvani_simd_noise_gate_scalar(a2, th); bad = bad + cmpv(a1, a2, n);
+        if (dhvani_simd_peak_abs(a) != dhvani_simd_peak_abs_scalar(a)) { bad = bad + 1; }
+        var d1 = dh_vec_zeros(m); var d2 = dh_vec_zeros(m);
+        dhvani_simd_f32_to_i16(a, d1); dhvani_simd_f32_to_i16_scalar(a, d2); bad = bad + cmpv(d1, d2, m);
+        dhvani_simd_f32_to_i24(a, d1); dhvani_simd_f32_to_i24_scalar(a, d2); bad = bad + cmpv(d1, d2, m);
+        dhvani_simd_f32_to_u8(a, d1); dhvani_simd_f32_to_u8_scalar(a, d2); bad = bad + cmpv(d1, d2, m);
+        var q = dh_vec_zeros(n); var i = 0; while (i < n) { vec_set(q, i, ri(1 << 26) - (1 << 25)); i = i + 1; }
+        dhvani_simd_i16_to_f32(q, d1); dhvani_simd_i16_to_f32_scalar(q, d2); bad = bad + cmpv(d1, d2, m);
+        dhvani_simd_i24_to_f32(q, d1); dhvani_simd_i24_to_f32_scalar(q, d2); bad = bad + cmpv(d1, d2, m);
+        dhvani_simd_u8_to_f32(q, d1); dhvani_simd_u8_to_f32_scalar(q, d2); bad = bad + cmpv(d1, d2, m);
+        var co = noise(5, 0); var s1 = noise(4, 0); var s2 = dh_vec_copy(s1); a1 = dh_vec_copy(a); a2 = dh_vec_copy(a);
+        dhvani_simd_biquad_stereo(a1, co, s1); dhvani_simd_biquad_stereo_scalar(a2, co, s2); bad = bad + cmpv(a1, a2, n) + cmpv(s1, s2, 4);
+        tr = tr + 1;
+    }
+    pi("simd vs scalar mismatches (300 rounds)", bad); return 0;
+}
+var rates[16];
+fn rate_of(k) { return load64(&rates + k * 8); }
+fn t_stream(mp, trials) {
+    var bad = 0; var cnt = 0; var tr = 0; var refused = 0; var sched_bad = 0; var allocs = 0;
+    while (tr < trials) {
+        var src = rate_of(ri(13)); var dst = rate_of(ri(13)); var q = ri(3); if (q == 2) { q = ri(3); }
+        var ch = 1 + ri(3); var n = ri(500);
+        if (dst > src) { if (dst / src > 40) { n = ri(40); } }
+        var x = noise(n * ch, tr & 1);
+        var ib = dhvani_buffer_from_interleaved(x, ch, src);
+        var off = 0; if (mp == 1) { off = dhvani_resample_multistage_min_phase(ib, dst, q); } else { off = dhvani_resample_multistage(ib, dst, q); }
+        var no = dhvani_buffer_frames(off);
+        var mb = 1 + ri(64); var rz = 0;
+        if (mp == 1) { rz = dhvani_resampler_new_min_phase(src, dst, ch, q, mb); } else { rz = dhvani_resampler_new(src, dst, ch, q, mb); }
+        if (rz == 0) { pi("new refused src", src); pi(" dst", dst); refused = refused + 1; tr = tr + 1; continue; }
+        var got = dh_vec_zeros((no + dhvani_resampler_delay_frames(rz) + 200) * ch);
+        var tmpi = dhvani_buffer_silence(ch, 600, src); var tmpo = dhvani_buffer_silence(ch, no + dhvani_resampler_delay_frames(rz) + 200, dst);
+        var pass = 0;
+        while (pass < 2) {
+            var pos = 0; var gp = 0; var primed = ri(2); if (primed == 1) { dhvani_resampler_prime(rz); }
+            var a0 = alloc_used();
+            var guard = 0;
+            while (pos < n && guard < 100000) {
+                guard = guard + 1;
+                var k = 1 + ri(3 * mb); if (k > n - pos) { k = n - pos; }
+                memcpy(dh_vec_data(dhvani_buffer_samples(tmpi)), dh_vec_data(x) + pos * ch * 8, k * ch * 8); DhAudioBuffer_set_frames(tmpi, k);
+                DhAudioBuffer_set_frames(tmpo, no + dhvani_resampler_delay_frames(rz) + 200);
+                var w = 0;
+                if (ri(2) == 0) {
+                    var want = dhvani_resampler_output_frames(rz, k);
+                    w = dhvani_resampler_process(rz, tmpi, tmpo);
+                    if (w == DHVANI_ERR_LENGTH_MISMATCH) { w = dhvani_resampler_pull(rz, tmpo); k = 0; }
+                } else { k = dhvani_resampler_push(rz, tmpi); DhAudioBuffer_set_frames(tmpo, ri(50)); w = dhvani_resampler_pull(rz, tmpo); }
+                if (w < 0) { bad = bad + 1; w = 0; } if (k < 0) { bad = bad + 1; k = 0; }
+                memcpy(dh_vec_data(got) + gp * ch * 8, dh_vec_data(dhvani_buffer_samples(tmpo)), w * ch * 8); gp = gp + w; pos = pos + k;
+            }
+            dhvani_resampler_finish(rz);
+            DhAudioBuffer_set_frames(tmpo, 1 + ri(60));
+            var w2 = 1; while (w2 > 0) { w2 = dhvani_resampler_pull(rz, tmpo); memcpy(dh_vec_data(got) + gp * ch * 8, dh_vec_data(dhvani_buffer_samples(tmpo)), w2 * ch * 8); gp = gp + w2; }
+            allocs = allocs + alloc_used() - a0;
+            var dl = 0; if (primed == 1) { dl = dhvani_resampler_delay_frames(rz); }
+            if (gp != no + dl) { bad = bad + 1; pi("length", gp); pi(" want", no + dl); pi(" src", src); pi(" dst", dst); }
+            else { var i = 0; while (i < no * ch) { if (eqb(vec_get(got, dl * ch + i), vec_get(dhvani_buffer_samples(off), i)) == 0) { bad = bad + 1; } cnt = cnt + 1; i = i + 1; } }
+            dhvani_resampler_reset(rz); pass = pass + 1;
+        }
+        tr = tr + 1;
+    }
+    pi("stream vs offline: mp", mp); pi("  samples", cnt); pi("  mismatches", bad); pi("  refused", refused); pi("  bytes allocated in push/pull/process/prime/finish/reset", allocs); return 0;
+}
+fn t_os() {
+    var bad = 0; var cnt = 0; var tr = 0; var al = 0;
+    while (tr < 60) {
+        var f = 2 + 2 * ri(2); var ch = 1 + ri(3); var mb = 1 + ri(70); var q = ri(3); var mp = ri(2); var n = 1 + ri(400);
+        var o1 = 0; var o2 = 0;
+        if (mp == 1) { o1 = dhvani_oversampler_new_min_phase(f, ch, mb, q); o2 = dhvani_oversampler_new_min_phase(f, ch, 512, q); } else { o1 = dhvani_oversampler_new(f, ch, mb, q); o2 = dhvani_oversampler_new(f, ch, 512, q); }
+        var x = noise(n * ch, 0); var y = dh_vec_copy(x); var z = dh_vec_copy(x);
+        var by = dhvani_buffer_from_interleaved(y, ch, 48000); var bz = dhvani_buffer_from_interleaved(z, ch, 48000); var sat = dhvani_saturator_new(3.0);
+        var a0 = alloc_used();
+        dhvani_oversampler_process(o1, by, &dhvani_saturator_process, sat); dhvani_oversampler_process(o2, bz, &dhvani_saturator_process, sat);
+        al = al + alloc_used() - a0;
+        bad = bad + cmpv(y, z, n * ch); cnt = cnt + n * ch;
+        # reset then the same input: the same output
+        memcpy(dh_vec_data(y), dh_vec_data(x), n * ch * 8); dhvani_oversampler_reset(o1); dhvani_oversampler_process(o1, by, &dhvani_saturator_process, sat); bad = bad + cmpv(y, z, n * ch);
+        tr = tr + 1;
+    }
+    pi("oversampler: samples", cnt); pi("  mismatches", bad); pi("  bytes", al); return 0;
+}
+fn t_misc() {
+    # resample_sinc vs its scalar oracle
+    var worst = 0; var tr = 0;
+    while (tr < 60) { var ch = 1 + ri(3); var n = 1 + ri(80); var b = dhvani_buffer_from_interleaved(noise(n * ch, 0), ch, rate_of(ri(11))); var t = rate_of(ri(11)); var q = ri(3);
+        if (q == 2) { q = 1; }
+        var p1 = dhvani_resample_sinc(b, t, q); var p2 = dhvani_resample_sinc_scalar(b, t, q);
+        if (dhvani_buffer_frames(p1) != dhvani_buffer_frames(p2)) { pi("frames differ", tr); }
+        var i = 0; var l = dhvani_buffer_total_samples(p1); while (i < l) { worst = f64_max(worst, f64_abs(f64_sub(vec_get(dhvani_buffer_samples(p1), i), vec_get(dhvani_buffer_samples(p2), i)))); i = i + 1; }
+        tr = tr + 1; }
+    pf("sinc vs scalar worst diff", worst);
+    # planar round trip, channel maps, waveform and zcr against naive forms, frames field short of and past the storage
+    var bad = 0; tr = 0;
+    while (tr < 300) { var k = 0; var z = 0; var ch2 = 1 + ri(6); var n2 = ri(50); var v = noise(n2 * ch2, 0); var b2 = dhvani_buffer_from_interleaved(v, ch2, 8000);
+        var fr = ri(80); DhAudioBuffer_set_frames(b2, fr); var ef = dh_imin(fr, n2);
+        var pls = dhvani_convert_interleaved_to_planar(b2); if (vec_len(pls) != ch2) { bad = bad + 1; }
+        var c = 0; while (c < ch2) { if (vec_len(vec_get(pls, c)) != ef) { bad = bad + 1; } k = 0; while (k < ef) { if (vec_get(vec_get(pls, c), k) != vec_get(v, k * ch2 + c)) { bad = bad + 1; } k = k + 1; } c = c + 1; }
+        var bk = dhvani_convert_planar_to_interleaved(pls, 8000); if (dhvani_buffer_frames(bk) != ef) { bad = bad + 1; } else { bad = bad + cmpv(dhvani_buffer_samples(bk), v, ef * ch2); }
+        var zc = dhvani_zcr_compute(b2); if (ef < 2) { if (zc != 0) { bad = bad + 1; } } else { var tot = 0; c = 0; while (c < ch2) { k = 1; while (k < ef) { if (f64_lt(f64_mul(vec_get(v, k * ch2 + c), vec_get(v, (k - 1) * ch2 + c)), 0) == 1) { tot = tot + 1; } k = k + 1; } c = c + 1; } if (tot != dhvani_zcr_total_crossings(zc)) { bad = bad + 1; } }
+        var pps = 1 + ri(4000); var wf = dhvani_waveform_compute(b2, pps); var spp = (8000 + pps - 1) / pps; if (dhvani_waveform_num_peaks(wf) != (ef + spp - 1) / spp) { bad = bad + 1; }
+        c = 0; while (c < ch2) { k = 0; while (k < dhvani_waveform_num_peaks(wf)) { var lo = vec_get(v, k * spp * ch2 + c); var hi = lo; z = k * spp; while (z < (k + 1) * spp && z < ef) { lo = f64_min(lo, vec_get(v, z * ch2 + c)); hi = f64_max(hi, vec_get(v, z * ch2 + c)); z = z + 1; } if (f64_eq(lo, dhvani_waveform_min(wf, c, k)) == 0) { bad = bad + 1; } if (f64_eq(hi, dhvani_waveform_max(wf, c, k)) == 0) { bad = bad + 1; } k = k + 1; } c = c + 1; }
+        # routing vs a naive matrix product
+        var oc = 1 + ri(4); var rm = dhvani_routing_new(ch2, oc); c = 0; while (c < ch2) { k = 0; while (k < oc) { dhvani_routing_set_gain(rm, k, c, rs(0)); k = k + 1; } c = c + 1; }
+        var ro = dhvani_routing_apply(rm, b2); if (dhvani_buffer_frames(ro) != ef) { bad = bad + 1; } else { z = 0; while (z < ef) { k = 0; while (k < oc) { var s = 0; c = 0; while (c < ch2) { s = f64_add(s, f64_mul(vec_get(v, z * ch2 + c), dhvani_routing_gain(rm, k, c))); c = c + 1; } if (f64_eq(s, vec_get(dhvani_buffer_samples(ro), z * oc + k)) == 0) { bad = bad + 1; } k = k + 1; } z = z + 1; } }
+        tr = tr + 1; }
+    pi("planar/zcr/waveform/routing vs naive: mismatches", bad);
+    # pan and fades on a header past the storage, canary after
+    var pn = dhvani_pan_new(0.3); var pv = noise(20, 0); var pb = dhvani_buffer_from_interleaved(pv, 3, 48000); pi("odd length refused", pb == 0);
+    var a0 = alloc_used(); var i2 = 0; while (i2 < 1000) { dhvani_pan_set_pan(pn, rs(0)); i2 = i2 + 1; } pi("set_pan x1000 bytes", alloc_used() - a0);
+    # PLC and DoP: no allocation
+    var plc = dhvani_g711_plc_new(); var fv = dh_vec_zeros(80); var dp = dhvani_dop_new(2, DH_DOP_PAIR, 32, 4); var by = alloc(4000); var pc = alloc(40000);
+    a0 = alloc_used(); i2 = 0; while (i2 < 200) { var h = 0; while (h < 80) { vec_set(fv, h, ri(65536) - 32768); h = h + 1; } if (ri(3) == 0) { dhvani_g711_plc_conceal(plc, fv); } else { dhvani_g711_plc_receive(plc, fv); } dhvani_dop_pack(dp, by, ri(900), pc, 40000); dhvani_dop_idle(dp, pc, ri(20), 40000); i2 = i2 + 1; } pi("plc + dop bytes", alloc_used() - a0);
+    return 0;
+}
+fn main(): i64 {
+    store64(&rates, 8000); store64(&rates + 8, 11025); store64(&rates + 16, 16000); store64(&rates + 24, 22050); store64(&rates + 32, 32000); store64(&rates + 40, 44100); store64(&rates + 48, 48000); store64(&rates + 56, 88200); store64(&rates + 64, 96000); store64(&rates + 72, 44101); store64(&rates + 80, 12347); store64(&rates + 88, 768000); store64(&rates + 96, 701);
+    t_halfband(); t_g711(); t_wrap(); t_simd(); t_misc(); t_os(); t_stream(0, 60); t_stream(1, 90);
+    return 0;
+}
+fn _entry(): i64 { var r = main(); syscall(SYS_EXIT, r); return 0; }
+_entry();

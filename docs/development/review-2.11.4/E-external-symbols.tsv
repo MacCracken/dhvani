@@ -1,0 +1,67 @@
+symbol	bundle	defined at (lib/)	kind	arity there	args passed	arity agrees	types and units there	what dhvani passes / does	also defined in	used at
+amplitude_to_db	abaco	abaco.cyr:1589	fn	1	1	yes	f64 linear -> f64 dB; -Inf at <= 0, NaN for NaN	callers clamp with f64_max(.., -120)	none	src/analysis.cyr:180 src/compressor.cyr:154 src/dynamics.cyr:256,257,258 src/limiter.cyr:113
+angular_frequency	abaco	abaco.cyr:1483	fn	2	2	yes	(f64 Hz, f64 rate)	biquad passes f64_from(rate)	none	src/biquad.cyr:41
+constant_power_pan	abaco	abaco.cyr:1673	fn	3	3	yes	(f64 pan, out_l ptr, out_r ptr)	clamped pan and two stack slots	none	src/pan.cyr:28
+db_gain_factor	abaco	abaco.cyr:1603	fn	1	1	yes	f64 dB -> 10^(dB/40)	the cookbook A	none	src/biquad.cyr:69,77,87
+db_to_amplitude	abaco	abaco.cyr:1598	fn	1	1	yes	f64 dB -> f64 linear		none	src/compressor.cyr:126,164 src/deesser.cyr:146,147 src/limiter.cyr:92,122 src/ops.cyr:149
+f64_round_half_away	abaco	abaco.cyr:1559	fn	1	1	yes	f64 -> f64, ties away from zero	the oracle's f32::round	none	src/chroma.cyr:91 src/dither.cyr:69 src/reverb.cyr:79
+poly_blep	abaco	abaco.cyr:1491	fn	2	2	yes	(f64 phase, f64 dt)		none	src/oscillator.cyr:60,65,65,70,70
+time_constant	abaco	abaco.cyr:1652	fn	2	2	yes	(f64 ms, f64 rate); NaN for a bad rate or time	compressor / limiter pass f64_from(rate)	none	src/compressor.cyr:124,125 src/limiter.cyr:88
+impact_synthesize	garjan	garjan.cyr:5034	fn	2	2	yes	(impact, type code) -> vec > 0 or negative GARJAN_ERR_*	the rate is the impact's own	none	src/environment.cyr:40
+ghurni_engine_synthesize	ghurni	ghurni.cyr:1601	fn	4	4	yes	(engine, f64 rpm, f64 load, f64 s) -> vec > 0 or negative GH_ERR_*	the rate is the engine's own; dhvani's sample_rate only labels the buffer, as rust-old	none	src/mechanical.cyr:74
+BFormatIr_sample_rate	goonj	goonj.cyr:1481	acc	1	1	yes	integer Hz	integer passed on to from_interleaved	none	src/acoustics.cyr:154
+BFormatIr_w	goonj	goonj.cyr:1481	acc	1	1	yes	vec of f64	read; length checked against y	none	src/acoustics.cyr:134
+BFormatIr_y	goonj	goonj.cyr:1481	acc	1	1	yes	vec of f64	read; length checked against w	none	src/acoustics.cyr:135
+ImpulseResponse_sample_rate	goonj	goonj.cyr:8115	acc	1	1	yes	integer Hz	integer passed to conv_new (unused there) and write_wav_mono	none	src/acoustics.cyr:38,58,166
+ImpulseResponse_samples	goonj	goonj.cyr:8115	acc	1	1	yes	vec of f64	the reverb copies it into partitions	none	src/acoustics.cyr:37,57,165
+acoustic_material_carpet	goonj	goonj.cyr:665	fn	0	0	yes	no args -> material		none	src/acoustics.cyr:174,202
+acoustic_material_concrete	goonj	goonj.cyr:660	fn	0	0	yes	no args -> material		none	src/acoustics.cyr:185,196
+acoustic_material_glass	goonj	goonj.cyr:670	fn	0	0	yes	no args -> material		none	src/acoustics.cyr:190
+acoustic_material_wood	goonj	goonj.cyr:675	fn	0	0	yes	no args -> material		none	src/acoustics.cyr:179
+acoustic_room_shoebox	goonj	goonj.cyr:2764	fn	4	4	yes	(length, width, height) f64 m, material	rust-old argument order and values	none	src/acoustics.cyr:174,179,184,190,195,201
+dhvani_ir_ir	goonj	goonj.cyr:9780	fn	1	1	yes	DhvaniIr -> ImpulseResponse ptr	name carries a dhvani_ prefix but is goonj's; no dhvani symbol collides	none	src/acoustics.cyr:45
+fdn_process_sample	goonj	goonj.cyr:3237	fn	2	2	yes	(fdn, f64) -> f64	one mono sample per frame; keeps a NaN / Inf in its lines (finding E-1)	none	src/acoustics.cyr:114
+generate_dhvani_ir	goonj	goonj.cyr:9813	fn	4	4	yes	(HVec3 src, HVec3 listener, room, IrConfig) -> DhvaniIr		none	src/acoustics.cyr:29
+multiband_ir_to_broadband	goonj	goonj.cyr:8230	fn	1	1	yes	MultibandIr -> ImpulseResponse	peak-normalized	none	src/acoustics.cyr:56
+write_wav_mono	goonj	goonj.cyr:9440	fn	2	2	yes	(vec of f64, integer Hz) -> WavBytes ptr or negative ERR_COMPUTATION		none	src/acoustics.cyr:165
+hvec3_new	hisab	hisab.cyr:804	fn	3	3	yes	(f64, f64, f64) -> HVec3		none	src/acoustics.cyr:27,28
+n_engine_next_sample	nidhi	nidhi.cyr:5765	fn	1	1	yes	engine -> f64 (mono mix of the stereo sample)		none	src/sampler.cyr:28,59
+crvoice_vocalize	prani	prani.cyr:6872	fn	4	4	yes	(voice, voc code, f64 rate, f64 s) -> vec > 0 or negative PRANI_ERR_*	f64_from(sample_rate); refuses voice <= 0 itself	none	src/creature.cyr:18
+crvoice_vocalize_with_intent	prani	prani.cyr:6886	fn	5	5	yes	(voice, voc, intent, f64 rate, f64 s) -> vec > 0 or negative	f64_from(sample_rate)	none	src/creature.cyr:26
+shabda_convert	shabda	shabda.cyr:8844	fn	3	3	yes	(engine, cstr, out ptr) -> packed err, 0 = ok	8-byte slot	none	src/g2p.cyr:33
+shabda_is_err	shabda	shabda.cyr:120	fn	1	1	yes	packed err -> 1 / 0	over sakshi_is_err	none	src/g2p.cyr:34,56
+shabda_speak	shabda	shabda.cyr:9011	fn	5	5	yes	(engine, cstr, voice, f64 rate, out ptr) -> packed err	f64_from(sample_rate); samples vec of f64	none	src/g2p.cyr:55
+F64_PI	shravan	shravan.cyr:11335	var	-	-	yes	0x400921FB54442D18	the stdlib's math.cyr defines it first with the same bits, so either copy serves	math.cyr	src/ambisonics.cyr:775 src/analysis.cyr:137 src/automation.cyr:58 src/delay.cyr:352 src/denoise.cyr:122 src/fft.cyr:56,128,212,395 src/noise_reduction.cyr:35 src/resample.cyr:17 src/stft.cyr:66 src/stretch.cyr:113 src/svf.cyr:86
+svara_glottal_next_sample	svara	svara.cyr:2840	fn	1	1	yes	source -> f64		none	src/voice_synth.cyr:75,100
+svara_is_err	svara	svara.cyr:304	fn	1	1	yes	code < 0 -> 1	0 is not an error: handles tested for 0 apart	none	src/voice_synth.cyr:28,40,53,55
+svara_phoneme_synthesize	svara	svara.cyr:5144	fn	4	4	yes	(phoneme code, voice, f64 rate, f64 s) -> vec or negative	f64_from(sample_rate); the phoneme code is validated by svara	none	src/voice_synth.cyr:39
+svara_sequence_render	svara	svara.cyr:6862	fn	3	3	yes	(sequence, voice, f64 rate) -> vec or negative	f64_from(sample_rate)	none	src/voice_synth.cyr:27
+svara_tract_process_sample	svara	svara.cyr:3391	fn	2	2	yes	(tract, f64) -> f64		none	src/voice_synth.cyr:76,101
+vani_alsa_for	vani	vani.cyr:2217	fn	2	2	yes	(bits, signed 1/0) -> ALSA format or -1	always signed = 1	none	src/playback.cyr:286,310,427
+vani_close	vani	vani.cyr:2724	fn	1	1	yes	device -> 0; null and second call are no-ops		none	src/playback.cyr:311,313,351,428,430,432
+vani_configure	vani	vani.cyr:2791	fn	2	2	yes	(device, VaniFormat) -> Result pair	tag tested with is_ok	none	src/playback.cyr:309,426
+vani_format_alsa	vani	vani.cyr:2164	fn	1	1	yes	VaniFormat -> ALSA format		none	src/playback.cyr:286
+vani_format_bit_depth	vani	vani.cyr:2163	fn	1	1	yes	VaniFormat -> signal bits (24 for S24_LE)	storage width taken from dh_pcm_store_bytes	none	src/playback.cyr:284
+vani_format_channels	vani	vani.cyr:2162	fn	1	1	yes	VaniFormat -> count		none	src/playback.cyr:295
+vani_format_get	vani	vani.cyr:2755	fn	1	1	yes	device -> VaniFormat or 0 when unconfigured	0 handled	none	src/playback.cyr:282,293
+vani_format_new	vani	vani.cyr:2142	fn	4	4	yes	(integer rate, channels, bits, ALSA format)	in that order	none	src/playback.cyr:310,427
+vani_open_capture	vani	vani.cyr:2713	fn	2	2	yes	(card, device) -> Result pair		none	src/playback.cyr:424
+vani_open_playback	vani	vani.cyr:2709	fn	2	2	yes	(card, device) -> Result pair		none	src/playback.cyr:307
+vani_play	vani	vani.cyr:3447	fn	3	3	yes	(device, bytes ptr, FRAMES) -> Result(frames), may be short, at most 2^28 a call	frames; the DoP writer retries, playback_write returns the short count	none	src/playback.cyr:344,378
+vani_play_from_ring	vani	vani.cyr:3513	fn	2	2	yes	(device, ring) -> Result(frames)	the pair is passed through	none	src/playback.cyr:597,598
+vani_prepare	vani	vani.cyr:2966	fn	1	1	yes	device -> Result pair		none	src/playback.cyr:312,429
+vani_record	vani	vani.cyr:3589	fn	3	3	yes	(device, bytes ptr, FRAMES) -> Result(frames), at most 2^28 a call	frames; buffer sized by frames x channels x storage bytes, which wraps (finding E-2)	none	src/playback.cyr:446
+vani_record_to_ring	vani	vani.cyr:3645	fn	3	3	yes	(device, ring, FRAMES) -> Result(frames)	the pair is passed through	none	src/playback.cyr:655,656
+vani_ring_free	vani	vani.cyr:2335	fn	1	1	yes	ring -> BYTES	divided by the frame size	none	src/playback.cyr:572
+vani_ring_new	vani	vani.cyr:2280	fn	1	1	yes	BYTES -> ring or 0	0 handled	none	src/playback.cyr:522,617
+vani_ring_read	vani	vani.cyr:2446	fn	3	3	yes	(ring, dst, BYTES) -> bytes	whole frames	none	src/playback.cyr:670
+vani_ring_used	vani	vani.cyr:2331	fn	1	1	yes	ring -> BYTES	divided by the frame size	none	src/playback.cyr:668
+vani_ring_write	vani	vani.cyr:2393	fn	3	3	yes	(ring, src, BYTES) -> bytes	whole frames	none	src/playback.cyr:578
+vani_start	vani	vani.cyr:2973	fn	1	1	yes	device -> Result pair	capture only	none	src/playback.cyr:431
+YUKTI_AUDIO_CAPTURE	yukti	yukti.cyr:9936	enum	-	-	yes	enum = 1	compared with yukti_audio_direction	none	src/device.cyr:36,107
+YUKTI_AUDIO_PLAYBACK	yukti	yukti.cyr:9936	enum	-	-	yes	enum = 0	compared with yukti_audio_direction	none	src/device.cyr:31,85
+yukti_audio_card	yukti	yukti.cyr:9966	fn	1	1	yes	descriptor -> integer 0..255	vani opens 0..99 only; a higher one fails its open and the search goes on	none	src/device.cyr:21,45,90,112
+yukti_audio_device	yukti	yukti.cyr:9967	fn	1	1	yes	descriptor -> integer 0..255		none	src/device.cyr:23,45,90,112
+yukti_audio_devices	yukti	yukti.cyr:10597	fn	0	0	yes	no args -> vec of descriptors		none	src/device.cyr:18,85,107
+yukti_audio_direction	yukti	yukti.cyr:9969	fn	1	1	yes	descriptor -> 0 playback / 1 capture	equals vani's VaniDirection	none	src/device.cyr:25,31,36,61
+yukti_audio_name	yukti	yukti.cyr:9970	fn	1	1	yes	descriptor -> Str or 0	the id: line when name: is blank since yukti 2.4.1; the dhvani comment says 0 (finding E-11)	none	src/device.cyr:28

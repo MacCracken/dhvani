@@ -1,0 +1,204 @@
+include "probes/E_common.cyr"
+alloc_init();
+var seed = 99;
+fn rnd(n) { seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF; return (seed >> 8) % n; }
+fn rs() { return f64_sub(f64_div(f64_from(rnd(1 << 20)), 524288.0), 1.0); }
+var fails = 0;
+fn ck(name, got, want) {
+    if (got != want) { fails = fails + 1; ps("FAIL "); ps(name); ps(": got "); fmt_int(got); ps(" want "); fmt_int(want); ps("\n"); }
+    return 0;
+}
+fn sig(n) { var v = dh_vec_zeros(n); var i = 0; while (i < n) { vec_set(v, i, rs()); i = i + 1; } return v; }
+fn eqb(a, b, n) { var i = 0; while (i < n) { if (load8(a + i) != load8(b + i)) { return i + 1; } i = i + 1; } return 0; }
+fn setup() { mk_ret = 0; mk_max = 0; mk_sink_n = 0; mk_src_n = 0; mk_calls = 0; return 0; }
+var DEP = vec_new(); vec_push(DEP, 16); vec_push(DEP, 24); vec_push(DEP, 32);
+var CHS = vec_new(); vec_push(CHS, 1); vec_push(CHS, 2); vec_push(CHS, 6);
+mk_sink = alloc(1 << 22);
+mk_src = alloc(1 << 22);
+var exp = alloc(1 << 22);
+fn blocking() {
+    var di = 0;
+    while (di < 3) {
+        var ci = 0;
+        while (ci < 3) {
+            var dep = vec_get(DEP, di); var ch = vec_get(CHS, ci);
+            var st = dh_pcm_store_bytes(dep);
+            var d = mk_dev(0, 48000, ch, dep);
+            var c = mk_dev(1, 48000, ch, dep);
+            var fr = 333;
+            var b = dhvani_buffer_from_interleaved(sig(fr * ch), ch, 48000);
+            setup();
+            ck("write returns frames", dhvani_playback_write(d, b), fr);
+            ck("bytes at the device", mk_sink_n, fr * ch * st);
+            dh_pack_le_w(dhvani_buffer_samples(b), fr * ch, exp, dep, st);
+            ck("bytes equal", eqb(exp, mk_sink, mk_sink_n), 0);
+            # partial, zero, negative
+            setup(); mk_max = 100;
+            ck("partial write", dhvani_playback_write(d, b), 100);
+            setup(); mk_ret = 0 - 32;
+            ck("-EPIPE", dhvani_playback_write(d, b), 0 - 1);
+            ck("write on a capture handle", dhvani_playback_write(c, b), 0 - 1);
+            # capture
+            setup();
+            memcpy(mk_src, exp, fr * ch * st);
+            var r = dhvani_capture_read_fmt(c, fr, ch, 48000, dep);
+            ck("read frames", dhvani_buffer_frames(r), fr);
+            var want = dh_vec_zeros(fr * ch);
+            dh_unpack_le_w(exp, fr * ch, want, dep, st);
+            ck("read samples", eqb(dh_vec_data(dhvani_buffer_samples(r)), dh_vec_data(want), fr * ch * 8), 0);
+            setup(); mk_max = 7;
+            r = dhvani_capture_read_fmt(c, fr, ch, 48000, dep);
+            ck("short read frames", dhvani_buffer_frames(r), 7);
+            ck("short read len", vec_len(dhvani_buffer_samples(r)), 7 * ch);
+            setup();
+            var ib = dhvani_buffer_silence(ch, fr, 48000);
+            ck("read_into", dhvani_capture_read_into(c, ib), fr);
+            ck("read_into samples", eqb(dh_vec_data(dhvani_buffer_samples(ib)), dh_vec_data(want), fr * ch * 8), 0);
+            setup(); mk_ret = 0 - 5;
+            ck("read error", dhvani_capture_read_fmt(c, fr, ch, 48000, dep), 0);
+            ck("read_into error", dhvani_capture_read_into(c, ib), 0 - 1);
+            setup();
+            ck("read on a playback handle", dhvani_capture_read_fmt(d, fr, ch, 48000, dep), 0);
+            ck("read_into on a playback handle", dhvani_capture_read_into(d, ib), 0 - 1);
+            # steady state
+            setup();
+            var a0 = alloc_used();
+            var k = 0;
+            while (k < 20) { mk_sink_n = 0; mk_src_n = 0; dhvani_playback_write(d, b); dhvani_capture_read_into(c, ib); k = k + 1; }
+            mk_ret = 0 - 32;
+            k = 0;
+            while (k < 20) { dhvani_playback_write(d, b); dhvani_capture_read_into(c, ib); k = k + 1; }
+            ck("40 calls allocate", alloc_used() - a0, 0);
+            ci = ci + 1;
+        }
+        di = di + 1;
+    }
+    return 0;
+}
+# random-sized pushes and drains with short device writes: the device must get exactly the packed stream
+fn rings() {
+    var di = 0;
+    while (di < 3) {
+        var ci = 0;
+        while (ci < 3) {
+            var dep = vec_get(DEP, di); var ch = vec_get(CHS, ci);
+            var st = dh_pcm_store_bytes(dep);
+            var fb = ch * st;
+            var total = 20000;
+            var all = sig(total * ch);
+            dh_pack_le_w(all, total * ch, exp, dep, st);
+            var d = mk_dev(0, 48000, ch, dep);
+            var p = dhvani_player_new_fmt(4096, 300, ch, dep);
+            setup();
+            var pos = 0; var drained = 0; var guard = 0; var a1 = 0; var alo = 0; var bads = 0;
+            var bufs = vec_new();
+            while (drained < total) {
+                guard = guard + 1;
+                if (guard > 200000) { ck("ring stalled", 1, 0); break; }
+                if (pos < total) {
+                    var nb = 1 + rnd(500);
+                    if (nb > total - pos) { nb = total - pos; }
+                    var b = dhvani_buffer_silence(ch, nb, 48000);
+                    memcpy(dh_vec_data(dhvani_buffer_samples(b)), dh_vec_data(all) + pos * ch * 8, nb * ch * 8);
+                    alo = alloc_used();
+                    var sent = dhvani_player_push(p, b) / fb;
+                    if (rnd(2) == 1) { var s2 = dhvani_player_push_from(p, b, sent); if (s2 > 0) { sent = sent + s2; } }
+                    a1 = a1 + alloc_used() - alo;
+                    pos = pos + sent;
+                }
+                mk_max = rnd(400);
+                if (mk_max == 0) { mk_ret = 0 - 32; }
+                alo = alloc_used();
+                var t, w = dhvani_player_drain(p, d);
+                a1 = a1 + alloc_used() - alo;
+                mk_ret = 0;
+                if (is_ok(t) == 1) { drained = drained + w; } else { bads = bads + 1; if (vani_err_code(w) != VANI_ERR_WRITE) { ck("drain error code", vani_err_code(w), VANI_ERR_WRITE); } }
+            }
+            ck("drain bytes", mk_sink_n, total * fb);
+            ck("drain equal", eqb(exp, mk_sink, total * fb), 0);
+            ck("player allocates", a1, 0);
+            # capture side
+            var c = mk_dev(1, 48000, ch, dep);
+            var r = dhvani_recorder_new_fmt(4096, 300, ch, 48000, dep);
+            setup();
+            memcpy(mk_src, exp, total * fb);
+            var want = dh_vec_zeros(total * ch);
+            dh_unpack_le_w(exp, total * ch, want, dep, st);
+            var out = dh_vec_zeros(total * ch);
+            var gotn = 0; var filled = 0; guard = 0; a1 = 0;
+            while (gotn < total) {
+                guard = guard + 1;
+                if (guard > 200000) { ck("recorder stalled", 1, 0); break; }
+                mk_max = rnd(400);
+                if (mk_max == 0) { mk_ret = 0 - 5; }
+                alo = alloc_used();
+                var rq = rnd(500);
+                if (rq > total - filled) { rq = total - filled; }
+                var t2, w2 = dhvani_recorder_fill(r, c, rq);
+                a1 = a1 + alloc_used() - alo;
+                mk_ret = 0;
+                if (is_ok(t2) == 1) { filled = filled + w2; }
+                var o = dhvani_recorder_read(r, rnd(400));
+                var on = dhvani_buffer_frames(o);
+                memcpy(dh_vec_data(out) + gotn * ch * 8, dh_vec_data(dhvani_buffer_samples(o)), on * ch * 8);
+                gotn = gotn + on;
+            }
+            ck("recorder frames", gotn, total);
+            ck("recorder equal", eqb(dh_vec_data(want), dh_vec_data(out), total * ch * 8), 0);
+            ck("recorder allocates", a1, 0);
+            var t3, w3 = dhvani_recorder_fill(r, c, 0 - 5);
+            ck("fill(-5) ok", is_ok(t3), 1); ck("fill(-5) frames", w3, 0);
+            ck("recorder_read(-5) frames", dhvani_buffer_frames(dhvani_recorder_read(r, 0 - 5)), 0);
+            ci = ci + 1;
+        }
+        di = di + 1;
+    }
+    var tn, wn = dhvani_player_drain(0, mk_dev(0, 48000, 2, 16));
+    ck("null player drain is Err", is_ok(tn), 0);
+    var tr, wr = dhvani_recorder_fill(0, mk_dev(1, 48000, 2, 16), 10);
+    ck("null recorder fill is Err", is_ok(tr), 0);
+    return 0;
+}
+fn dop() {
+    var d = mk_dev(0, 176400, 2, 24);
+    var dp = dhvani_dop_new(2, DH_DOP_STD, 24, 4);
+    var ref = dhvani_dop_new(2, DH_DOP_STD, 24, 4);
+    var n = 2002;
+    var src = alloc(n * 2);
+    var i = 0; while (i < n * 2) { store8(src + i, rnd(256)); i = i + 1; }
+    var fr = dhvani_dop_frames_for(ref, n);
+    dhvani_dop_pack(ref, src, n, exp, fr * 8);
+    setup(); mk_max = 7;
+    ck("write_dop frames", dhvani_playback_write_dop(d, dp, src, n), fr);
+    ck("write_dop bytes", mk_sink_n, fr * 8);
+    ck("write_dop equal", eqb(exp, mk_sink, fr * 8), 0);
+    setup(); mk_max = 5;
+    dhvani_dop_idle(ref, exp, 33, 33 * 8);
+    ck("idle_dop frames", dhvani_playback_idle_dop(d, dp, 33), 33);
+    ck("idle_dop equal", eqb(exp, mk_sink, 33 * 8), 0);
+    setup(); mk_ret = 0 - 32;
+    ck("write_dop error", dhvani_playback_write_dop(d, dp, src, n), 0 - 1);
+    return 0;
+}
+blocking();
+rings();
+dop();
+pi("failures", fails);
+# a device whose negotiated rate is not the buffer's
+setup();
+var d44 = mk_dev(0, 44100, 2, 16);
+var c44 = mk_dev(1, 44100, 2, 16);
+pi("write of a 48000 Hz buffer to a 44100 Hz device returns", dhvani_playback_write(d44, dhvani_buffer_silence(2, 16, 48000)));
+pi("read of a 44100 Hz device labelled 48000: buffer rate", dhvani_buffer_sample_rate(dhvani_capture_read(c44, 16, 2, 48000)));
+# a bad sample rate is found after the transfer
+mk_calls = 0;
+var ab = alloc_used();
+pi("capture_read(sample_rate 0) returns", dhvani_capture_read(c44, 1024, 2, 0));
+pi("  device reads it made", mk_calls);
+pi("  bytes it allocated", alloc_used() - ab);
+# opening card -1: refused by vani before any open
+pi("playback_open(card -1)", dhvani_playback_open(0 - 1, 0, 48000, 2));
+pi("capture_open(card 100)", dhvani_capture_open(100, 0, 48000, 2));
+# the set_bypass-like values: null-op close
+pi("close(0)", dhvani_playback_close(0));
+syscall(SYS_EXIT, 0);

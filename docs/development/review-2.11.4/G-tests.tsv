@@ -1,0 +1,664 @@
+item	file	verdict	counterpart or reason	strength against the Rust assertion	compared by
+error_display	error.rs:75	ported	tests/error.tcyr:16 error names		read
+error_from_boxed	error.rs:103	dropped	"no Box<dyn Error> / trait objects in Cyrius" (tests/error.tcyr:4)		
+ffi_silence_and_free	ffi.rs:249	dropped	`ffi` is a non-goal (roadmap.md Not planned; port-audit.md Platform-blocked, "ffi 417 LOC, 13 tests")		
+ffi_from_interleaved	ffi.rs:263	dropped	`ffi` is a non-goal (roadmap.md Not planned; port-audit.md Platform-blocked, "ffi 417 LOC, 13 tests")		
+ffi_null_safety	ffi.rs:278	dropped	`ffi` is a non-goal (roadmap.md Not planned; port-audit.md Platform-blocked, "ffi 417 LOC, 13 tests")		
+ffi_apply_gain	ffi.rs:290	dropped	`ffi` is a non-goal (roadmap.md Not planned; port-audit.md Platform-blocked, "ffi 417 LOC, 13 tests")		
+ffi_invalid_params_return_null	ffi.rs:305	dropped	`ffi` is a non-goal (roadmap.md Not planned; port-audit.md Platform-blocked, "ffi 417 LOC, 13 tests")		
+ffi_rms	ffi.rs:314	dropped	`ffi` is a non-goal (roadmap.md Not planned; port-audit.md Platform-blocked, "ffi 417 LOC, 13 tests")		
+ffi_clamp	ffi.rs:330	dropped	`ffi` is a non-goal (roadmap.md Not planned; port-audit.md Platform-blocked, "ffi 417 LOC, 13 tests")		
+ffi_noise_gate	ffi.rs:346	dropped	`ffi` is a non-goal (roadmap.md Not planned; port-audit.md Platform-blocked, "ffi 417 LOC, 13 tests")		
+ffi_hard_limiter	ffi.rs:361	dropped	`ffi` is a non-goal (roadmap.md Not planned; port-audit.md Platform-blocked, "ffi 417 LOC, 13 tests")		
+ffi_samples_ptr	ffi.rs:376	dropped	`ffi` is a non-goal (roadmap.md Not planned; port-audit.md Platform-blocked, "ffi 417 LOC, 13 tests")		
+ffi_sample_rate_null	ffi.rs:393	dropped	`ffi` is a non-goal (roadmap.md Not planned; port-audit.md Platform-blocked, "ffi 417 LOC, 13 tests")		
+ffi_apply_gain_null	ffi.rs:401	dropped	`ffi` is a non-goal (roadmap.md Not planned; port-audit.md Platform-blocked, "ffi 417 LOC, 13 tests")		
+ffi_zero_sample_rate_returns_null	ffi.rs:409	dropped	`ffi` is a non-goal (roadmap.md Not planned; port-audit.md Platform-blocked, "ffi 417 LOC, 13 tests")		
+core_types_are_send_sync	lib.rs:318	dropped	ADR 003: "the `Send`/`Sync` trait bounds are Rust-specific and do not carry over" (written for the graph; no reason is recorded for these 3 compile-time tests themselves)		
+dsp_types_are_send_sync	lib.rs:326	dropped	ADR 003: "the `Send`/`Sync` trait bounds are Rust-specific and do not carry over" (written for the graph; no reason is recorded for these 3 compile-time tests themselves)		
+graph_types_are_send	lib.rs:343	dropped	ADR 003: "the `Send`/`Sync` trait bounds are Rust-specific and do not carry over" (written for the graph; no reason is recorded for these 3 compile-time tests themselves)		
+convolution_from_ir_works	acoustics/mod.rs:352	ported	tests/acoustics.tcyr:93 convolution_from_ir		read
+fdn_processing	acoustics/mod.rs:365	ported	tests/acoustics.tcyr:105 fdn_processing		read
+dhvani_ir_generation	acoustics/mod.rs:374	ported	tests/acoustics.tcyr:113 dhvani_ir_generation		read
+dhvani_ir_to_convolution	acoustics/mod.rs:388	ported	tests/acoustics.tcyr:122 dhvani_ir_to_convolution		read
+multiband_convolution	acoustics/mod.rs:403	ported	tests/acoustics.tcyr:132 multiband_convolution		read
+bformat_decode_stereo	acoustics/mod.rs:418	ported	tests/acoustics.tcyr:143 bformat_decode_stereo		read
+wav_export	acoustics/mod.rs:426	ported	tests/acoustics.tcyr:151 wav_export		read
+room_presets_valid	acoustics/mod.rs:440	ported	tests/acoustics.tcyr:167 room_presets_valid		read
+preset_ir_generation	acoustics/mod.rs:455	ported	tests/acoustics.tcyr:182 preset_ir_generation		read
+silence_no_beats	analysis/beat.rs:218	ported	tests/beat.tcyr:30 silence_no_beats		read
+click_track_120bpm	analysis/beat.rs:225	ported	tests/beat.tcyr:43 click_track_120bpm		read
+too_short_buffer	analysis/beat.rs:256	ported	tests/beat.tcyr:73 too_short_buffer		read
+beat_positions_ordered	analysis/beat.rs:262	ported	tests/beat.tcyr:82 beat_positions_ordered		read
+a440_dominant_class	analysis/chroma.rs:92	ported	tests/chroma.tcyr:34 a440_dominant_class		read
+c_note_dominant	analysis/chroma.rs:112	ported	tests/chroma.tcyr:39 c_note_dominant		read
+silence_chromagram	analysis/chroma.rs:126	ported	tests/chroma.tcyr:44 silence_chromagram		read
+pitch_class_names	analysis/chroma.rs:134	ported	tests/chroma.tcyr:49 pitch_class_names		read
+silence_dynamics	analysis/dynamics.rs:262	ported	tests/dynamics.tcyr:29 silence_dynamics		script
+sine_dynamics	analysis/dynamics.rs:273	ported	tests/dynamics.tcyr:39 sine_dynamics		script
+true_peak_exceeds_sample_peak	analysis/dynamics.rs:283	ported	tests/dynamics.tcyr:47 true_peak_exceeds_sample_peak		script
+crest_factor_positive_for_sine	analysis/dynamics.rs:291	ported	tests/dynamics.tcyr:62 crest_factor_positive_for_sine		script
+dynamics_all_finite	analysis/dynamics.rs:299	ported	tests/dynamics.tcyr:68 dynamics_all_finite		script
+stereo_independent_channels	analysis/dynamics.rs:309	ported	tests/dynamics.tcyr:76 stereo_independent_channels		script
+max_peak_across_channels	analysis/dynamics.rs:326	ported	tests/dynamics.tcyr:94 max_peak_across_channels		script
+lufs_finite_for_signal	analysis/dynamics.rs:339	ported	tests/dynamics.tcyr:107 lufs_finite_for_signal		script
+empty_buffer	analysis/dynamics.rs:347	ported	tests/dynamics.tcyr:113 empty_buffer		script
+single_frame	analysis/dynamics.rs:356	ported	tests/dynamics.tcyr:120 single_frame		script
+silence_spectrum	analysis/fft.rs:137	ported	tests/fft.tcyr:27 silence_spectrum		read
+sine_dominant_frequency	analysis/fft.rs:145	ported	tests/fft.tcyr:36 sine_dominant_frequency		read
+fft_matches_dft_roughly	analysis/fft.rs:163	ported	tests/fft.tcyr:42 fft_matches_dft_roughly		read
+non_power_of_two_handled	analysis/fft.rs:185	ported	tests/fft.tcyr:50 non_power_of_two_handled		read
+frequency_resolution_correct	analysis/fft.rs:193	ported	tests/fft.tcyr:55 frequency_resolution_correct		read
+c_major_scale	analysis/key.rs:140	ported	tests/key.tcyr:45 c_major_scale		read
+a_minor_scale	analysis/key.rs:162	ported	tests/key.tcyr:60 a_minor_scale		read
+all_correlations_present	analysis/key.rs:183	ported	tests/key.tcyr:74 all_correlations_present		read
+detect_key_from_audio	analysis/key.rs:190	ported	tests/key.tcyr:81 detect_key_from_audio		script
+key_result_display	analysis/key.rs:207	dropped	"a Display/string-content test ... out of parity scope" (tests/key.tcyr:5). It is not a Display test: it reads result.key, which is ported (dhvani_key_result_key) and which no test reads		
+silence_r128	analysis/loudness.rs:252	ported	tests/loudness.tcyr:33 silence_r128		script
+sine_r128_reasonable	analysis/loudness.rs:263	ported	tests/loudness.tcyr:49 sine_r128_reasonable		script
+k_weighting_applied	analysis/loudness.rs:278	ported	tests/loudness.tcyr:71 k_weighting_applied		script
+range_non_negative	analysis/loudness.rs:299	ported	tests/loudness.tcyr:89 range_non_negative		read
+spectrum_of_silence	analysis/mod.rs:303	ported	tests/analysis.tcyr:36 spectrum_of_silence		script
+spectrum_bin_frequency	analysis/mod.rs:311	ported	tests/analysis.tcyr:42 spectrum_bin_frequency		script
+loudness_of_silence	analysis/mod.rs:320	ported	tests/analysis.tcyr:49 loudness_of_silence		read
+is_silent_detects_silence	analysis/mod.rs:327	ported	tests/analysis.tcyr:53 is_silent		script
+is_silent_detects_signal	analysis/mod.rs:333	ported	tests/analysis.tcyr:53 is_silent		script
+spectrum_dominant_frequency	analysis/mod.rs:339	ported	tests/analysis.tcyr:59 spectrum_dominant_frequency		script
+suggest_gain_loud_signal	analysis/mod.rs:359	ported	tests/analysis.tcyr:65 suggest_gain		script
+suggest_gain_quiet_signal	analysis/mod.rs:367	ported	tests/analysis.tcyr:65 suggest_gain		script
+suggest_gain_silence	analysis/mod.rs:376	ported	tests/analysis.tcyr:65 suggest_gain		script
+suggest_gain_clamps_extreme	analysis/mod.rs:383	ported	tests/analysis.tcyr:65 suggest_gain		script
+spectral_centroid_of_silence	analysis/mod.rs:391	ported	tests/analysis.tcyr:76 spectral_centroid		script
+spectral_centroid_of_sine	analysis/mod.rs:398	ported	tests/analysis.tcyr:76 spectral_centroid		script
+spectral_rolloff_of_silence	analysis/mod.rs:415	ported	tests/analysis.tcyr:83 spectral_rolloff		script
+spectral_rolloff_below_nyquist	analysis/mod.rs:422	ported	tests/analysis.tcyr:83 spectral_rolloff		script
+silence_no_onsets	analysis/onset.rs:112	ported	tests/onset.tcyr:36 silence_no_onsets		read
+impulse_detected	analysis/onset.rs:120	ported	tests/onset.tcyr:46 impulse_detected		read
+multiple_onsets	analysis/onset.rs:142	ported	tests/onset.tcyr:68 multiple_onsets		read
+strengths_match_positions	analysis/onset.rs:158	ported	tests/onset.tcyr:81 strengths_match_positions		read
+high_threshold_fewer_onsets	analysis/onset.rs:172	ported	tests/onset.tcyr:103 high_threshold_fewer_onsets		read
+silence_spectrogram	analysis/stft.rs:221	ported	tests/stft.tcyr:34 silence_spectrogram		read
+sine_spectrogram_has_energy	analysis/stft.rs:233	ported	tests/stft.tcyr:52 sine_spectrogram_has_energy		read
+time_resolution	analysis/stft.rs:250	ported	tests/stft.tcyr:72 time_resolution		read
+freq_resolution	analysis/stft.rs:257	ported	tests/stft.tcyr:80 freq_resolution		read
+silence_waveform	analysis/waveform.rs:88	ported	tests/waveform.tcyr:15 silence_waveform		read
+sine_waveform_has_range	analysis/waveform.rs:102	ported	tests/waveform.tcyr:33 sine_waveform_has_range		script
+resolution_affects_peak_count	analysis/waveform.rs:123	ported	tests/waveform.tcyr:54 resolution_affects_peak_count		script
+duration_correct	analysis/waveform.rs:131	ported	tests/waveform.tcyr:60 duration_correct		script
+stereo_waveform	analysis/waveform.rs:138	ported	tests/waveform.tcyr:65 stereo_waveform	looser: 1e-4 where Rust has f32::EPSILON or equality (rule: "Loosen f32-oracle test tolerances"), though the values are exact in f64	read
+silence_zcr	analysis/zcr.rs:70	ported	tests/zcr.tcyr:15 silence_zcr		script
+sine_zcr_matches_frequency	analysis/zcr.rs:78	ported	tests/zcr.tcyr:21 sine_zcr_matches_frequency		script
+stereo_independent	analysis/zcr.rs:94	ported	tests/zcr.tcyr:33 stereo_independent		read
+too_short_buffer	analysis/zcr.rs:117	ported	tests/zcr.tcyr:47 too_short_buffer		script
+i16_f32_roundtrip	buffer/convert.rs:327	ported	tests/convert.tcyr:29 i16_f32_roundtrip		read
+i32_f32_roundtrip	buffer/convert.rs:337	ported	tests/convert.tcyr:39 i32_f32_roundtrip		script
+f32_to_i16_clamps	buffer/convert.rs:349	ported	tests/convert.tcyr:59 f32_to_i16_clamps		script
+f32_to_i32_clamps	buffer/convert.rs:357	ported	tests/convert.tcyr:67 f32_to_i32_clamps		script
+interleaved_planar_roundtrip	buffer/convert.rs:365	ported	tests/convert.tcyr:75 interleaved_planar_roundtrip	looser: 1e-4 where Rust has f32::EPSILON or equality (rule: "Loosen f32-oracle test tolerances"), though the values are exact in f64	read
+planar_rejects_mismatched_lengths	buffer/convert.rs:378	ported	tests/convert.tcyr:93 planar_rejects_mismatched_lengths		script
+planar_rejects_empty	buffer/convert.rs:384	ported	tests/convert.tcyr:100 planar_rejects_empty		script
+mono_to_stereo_duplicates	buffer/convert.rs:390	ported	tests/convert.tcyr:105 mono_to_stereo_duplicates	looser: 1e-4 where Rust has f32::EPSILON or equality (rule: "Loosen f32-oracle test tolerances"), though the values are exact in f64	read
+mono_to_stereo_rejects_non_mono	buffer/convert.rs:399	ported	tests/convert.tcyr:118 mono_to_stereo_rejects_non_mono		script
+stereo_to_mono_averages	buffer/convert.rs:405	ported	tests/convert.tcyr:124 stereo_to_mono_averages	looser: 1e-4 where Rust has f32::EPSILON or equality (rule: "Loosen f32-oracle test tolerances"), though the values are exact in f64	read
+stereo_to_mono_rejects_non_stereo	buffer/convert.rs:415	ported	tests/convert.tcyr:134 stereo_to_mono_rejects_non_stereo		script
+downmix_5_1_basic	buffer/convert.rs:421	ported	tests/convert.tcyr:140 downmix_5_1_basic		script
+downmix_5_1_rejects_non_6ch	buffer/convert.rs:434	ported	tests/convert.tcyr:152 downmix_5_1_rejects_non_6ch		script
+i24_f32_roundtrip	buffer/convert.rs:440	ported	tests/convert.tcyr:157 i24_f32_roundtrip		script
+i24_packed_roundtrip	buffer/convert.rs:450	ported	tests/convert.tcyr:167 i24_packed_roundtrip		read
+f64_f32_roundtrip	buffer/convert.rs:461	ported	tests/convert.tcyr:182 f64_f32_roundtrip		script
+u8_f32_roundtrip	buffer/convert.rs:471	ported	tests/convert.tcyr:198 u8_f32_roundtrip		read
+u8_center_is_silence	buffer/convert.rs:481	ported	tests/convert.tcyr:207 u8_center_is_silence	looser: 1e-4 where Rust has f32::EPSILON or equality (rule: "Loosen f32-oracle test tolerances"), though the values are exact in f64	read
+f32_to_u8_clamps	buffer/convert.rs:487	ported	tests/convert.tcyr:214 f32_to_u8_clamps		script
+f32_to_i24_clamps	buffer/convert.rs:494	ported	tests/convert.tcyr:222 f32_to_i24_clamps		script
+tpdf_preserves_length	buffer/dither.rs:71	ported	tests/dither.tcyr:34 tpdf_dither	holds by construction: the caller owns the output vec	read
+tpdf_noise_is_small	buffer/dither.rs:78	ported	tests/dither.tcyr:34 tpdf_dither		script
+noise_shaped_preserves_length	buffer/dither.rs:91	ported	tests/dither.tcyr:42 noise_shaped_dither	holds by construction: the caller owns the output vec	read
+noise_shaped_noise_is_small	buffer/dither.rs:98	ported	tests/dither.tcyr:42 noise_shaped_dither		script
+empty_input	buffer/dither.rs:110	ported	tests/dither.tcyr:50 empty_input		script
+buffer_from_interleaved	buffer/mod.rs:469	ported	tests/buffer.tcyr:15 buffer_from_interleaved		script
+buffer_silence	buffer/mod.rs:478	ported	tests/buffer.tcyr:24 buffer_silence		script
+buffer_duration	buffer/mod.rs:486	ported	tests/buffer.tcyr:31 buffer_duration		script
+buffer_gain	buffer/mod.rs:492	ported	tests/buffer.tcyr:36 buffer_gain	looser: 1e-4 where Rust has f32::EPSILON or equality (rule: "Loosen f32-oracle test tolerances"), though the values are exact in f64	read
+buffer_clamp	buffer/mod.rs:500	ported	tests/buffer.tcyr:44 buffer_clamp	looser: 1e-4 where Rust has f32::EPSILON or equality (rule: "Loosen f32-oracle test tolerances"), though the values are exact in f64	read
+buffer_peak	buffer/mod.rs:508	ported	tests/buffer.tcyr:52 buffer_peak	looser: 1e-4 where Rust has f32::EPSILON or equality (rule: "Loosen f32-oracle test tolerances"), though the values are exact in f64	read
+buffer_zero_channels_rejected	buffer/mod.rs:514	ported	tests/buffer.tcyr:58 buffer_zero_channels_rejected		script
+mix_two_buffers	buffer/mod.rs:520	ported	tests/buffer.tcyr:63 mix_two_buffers	looser: 1e-4 where Rust has f32::EPSILON or equality (rule: "Loosen f32-oracle test tolerances"), though the values are exact in f64	read
+mix_channel_mismatch	buffer/mod.rs:528	ported	tests/buffer.tcyr:73 mix_channel_mismatch		script
+resample_same_rate	buffer/mod.rs:535	ported	tests/buffer.tcyr:80 resample_same_rate		script
+resample_double_rate	buffer/mod.rs:542	ported	tests/buffer.tcyr:86 resample_double_rate		read
+sample_format_bytes	buffer/mod.rs:550	ported	tests/buffer.tcyr:94 sample_format_bytes		script
+sample_format_display	buffer/mod.rs:557	ported	tests/buffer.tcyr:100 sample_format_display		script
+linear_crossfade_midpoint	buffer/ops.rs:174	ported	tests/ops.tcyr:40 linear_crossfade_midpoint		script
+equal_power_crossfade	buffer/ops.rs:184	ported	tests/ops.tcyr:48 equal_power_crossfade		read
+crossfade_channel_mismatch	buffer/ops.rs:196	ported	tests/ops.tcyr:64 crossfade_channel_mismatch		script
+fade_in_starts_silent	buffer/ops.rs:203	ported	tests/ops.tcyr:70 fade_in_starts_silent	looser: 1e-4 where Rust has f32::EPSILON or equality (rule: "Loosen f32-oracle test tolerances"), though the values are exact in f64	read
+fade_out_ends_silent	buffer/ops.rs:212	ported	tests/ops.tcyr:77 fade_out_ends_silent	looser: 1e-4 where Rust has f32::EPSILON or equality (rule: "Loosen f32-oracle test tolerances"), though the values are exact in f64	read
+fade_exponential	buffer/ops.rs:221	ported	tests/ops.tcyr:84 fade_exponential		script
+normalize_to_target_lufs	buffer/ops.rs:231	ported	tests/ops.tcyr:91 normalize_to_target_lufs		script
+same_rate_identity	buffer/resample.rs:183	ported	tests/resample.tcyr:33 same_rate_identity		script
+zero_rate_rejected	buffer/resample.rs:191	ported	tests/resample.tcyr:42 zero_rate_rejected		script
+empty_buffer	buffer/resample.rs:197	ported	tests/resample.tcyr:47 empty_buffer		script
+upsample_increases_frames	buffer/resample.rs:205	ported	tests/resample.tcyr:54 upsample_increases_frames		script
+downsample_decreases_frames	buffer/resample.rs:213	ported	tests/resample.tcyr:61 downsample_decreases_frames		script
+roundtrip_preserves_signal	buffer/resample.rs:221	ported	tests/resample.tcyr:68 roundtrip_preserves_signal		script
+sine_frequency_preserved	buffer/resample.rs:246	ported	tests/resample.tcyr:100 sine_frequency_preserved		script
+quality_levels_all_work	buffer/resample.rs:267	ported	tests/resample.tcyr:77 quality_levels_all_work		read
+capture_config_default	capture/mod.rs:127	ported	tests/capture.tcyr:16 capture_config_default		script
+output_config_default	capture/mod.rs:136	ported	tests/capture.tcyr:24 output_config_default		script
+device_type_equality	capture/mod.rs:143	ported	tests/capture.tcyr:30 device_type_equality		script
+audio_device_serde	capture/mod.rs:149	ported	tests/capture.tcyr:35 audio_device_fields	weaker, reason stated (tests/capture.tcyr:3): no serde, so the field reads are checked without the JSON round trip	read
+capture_create_and_config	capture/pw.rs:651	dropped	`capture/pw` superseded by vani (ADR 004; port-audit.md Platform-blocked, 9 tests)		
+output_create_and_config	capture/pw.rs:659	dropped	`capture/pw` superseded by vani (ADR 004; port-audit.md Platform-blocked, 9 tests)		
+capture_try_recv_empty	capture/pw.rs:666	dropped	`capture/pw` superseded by vani (ADR 004; port-audit.md Platform-blocked, 9 tests)		
+enumerate_devices_runs	capture/pw.rs:672	dropped	`capture/pw` superseded by vani (ADR 004; port-audit.md Platform-blocked, 9 tests)		
+output_start_send_stop	capture/pw.rs:692	dropped	`capture/pw` superseded by vani (ADR 004; port-audit.md Platform-blocked, 9 tests)		
+capture_start_stop	capture/pw.rs:724	dropped	`capture/pw` superseded by vani (ADR 004; port-audit.md Platform-blocked, 9 tests)		
+enumerate_returns_at_least_dummy	capture/pw.rs:751	dropped	`capture/pw` superseded by vani (ADR 004; port-audit.md Platform-blocked, 9 tests)		
+double_start_idempotent	capture/pw.rs:770	dropped	`capture/pw` superseded by vani (ADR 004; port-audit.md Platform-blocked, 9 tests)		
+stop_without_start	capture/pw.rs:782	dropped	`capture/pw` superseded by vani (ADR 004; port-audit.md Platform-blocked, 9 tests)		
+record_and_finish	capture/record.rs:214	ported	tests/record.tcyr:18 record_and_finish		read
+record_empty	capture/record.rs:225	ported	tests/record.tcyr:32 record_empty		read
+loop_record_single_take	capture/record.rs:232	ported	tests/record.tcyr:38 loop_record_single_take		read
+loop_record_multiple_takes	capture/record.rs:241	ported	tests/record.tcyr:48 loop_record_multiple_takes		read
+loop_record_mode	capture/record.rs:256	ported	tests/record.tcyr:68 loop_record_mode		read
+dropped_samples_initially_zero	capture/record.rs:262	ported	tests/record.tcyr:73 dropped_samples_initially_zero		read
+record_drop_without_finish	capture/record.rs:268	ported	tests/record.tcyr:80 record_drop_without_finish		read
+loop_record_drop_without_finish	capture/record.rs:276	ported	tests/record.tcyr:88 loop_record_drop_without_finish		read
+loop_record_empty_takes	capture/record.rs:285	ported	tests/record.tcyr:102 loop_record_empty_takes		read
+loop_record_replace_mode	capture/record.rs:299	ported	tests/record.tcyr:116 loop_record_replace_mode		read
+loop_record_dropped_samples	capture/record.rs:305	ported	tests/record.tcyr:121 loop_record_dropped_samples		read
+large_recording	capture/record.rs:311	ported	tests/record.tcyr:126 large_recording		read
+clock_basic	clock/mod.rs:138	ported	tests/clock.tcyr:17 clock_basic		script
+clock_no_advance_when_stopped	clock/mod.rs:148	ported	tests/clock.tcyr:26 clock_no_advance_when_stopped		script
+clock_seek	clock/mod.rs:155	ported	tests/clock.tcyr:32 clock_seek		script
+clock_tempo	clock/mod.rs:163	ported	tests/clock.tcyr:39 clock_tempo		script
+clock_beats_position	clock/mod.rs:170	ported	tests/clock.tcyr:45 clock_beats_position		script
+clock_no_beats_without_tempo	clock/mod.rs:179	ported	tests/clock.tcyr:52 clock_no_beats_without_tempo		script
+clock_pts	clock/mod.rs:186	ported	tests/clock.tcyr:58 clock_pts		script
+clock_reset	clock/mod.rs:194	ported	tests/clock.tcyr:65 clock_reset		script
+clock_ms	clock/mod.rs:203	ported	tests/clock.tcyr:73 clock_ms		script
+wolf_howl	creature/mod.rs:104	ported	tests/creature.tcyr:35 wolf_howl		script
+cat_purr	creature/mod.rs:113	ported	tests/creature.tcyr:43 cat_purr		script
+dragon_roar_with_intent	creature/mod.rs:121	ported	tests/creature.tcyr:50 dragon_roar_with_intent		script
+songbird_chirp	creature/mod.rs:136	ported	tests/creature.tcyr:57 songbird_chirp		script
+species_supports_vocalization	creature/mod.rs:143	ported	tests/creature.tcyr:63 species_supports_vocalization		script
+voice_builder	creature/mod.rs:150	ported	tests/creature.tcyr:69 voice_builder		script
+empty_lane_returns_default	dsp/automation.rs:239	ported	tests/automation.tcyr:14 empty_lane_returns_default		read
+single_breakpoint	dsp/automation.rs:246	ported	tests/automation.tcyr:20 single_breakpoint		read
+linear_interpolation	dsp/automation.rs:255	ported	tests/automation.tcyr:28 linear_interpolation		read
+step_interpolation	dsp/automation.rs:266	ported	tests/automation.tcyr:37 step_interpolation		read
+exponential_curve	dsp/automation.rs:277	ported	tests/automation.tcyr:46 exponential_curve		read
+smooth_curve_midpoint	dsp/automation.rs:288	ported	tests/automation.tcyr:53 smooth_curve_midpoint		read
+render_buffer	dsp/automation.rs:299	ported	tests/automation.tcyr:60 render_buffer		read
+render_fast_matches_render	dsp/automation.rs:313	ported	tests/automation.tcyr:73 render_fast_matches_render		read
+add_maintains_order	dsp/automation.rs:330	ported	tests/automation.tcyr:93 add_maintains_order		read
+remove_at_frame	dsp/automation.rs:341	ported	tests/automation.tcyr:104 remove_at_frame		read
+silence_passthrough	dsp/biquad.rs:339	ported	tests/biquad.tcyr:26 silence_passthrough		script
+unity_coeffs_passthrough	dsp/biquad.rs:347	ported	tests/biquad.tcyr:33 unity_coeffs_passthrough		script
+lowpass_attenuates_high_frequencies	dsp/biquad.rs:355	ported	tests/biquad.tcyr:41 lowpass_attenuates_high_frequencies		script
+highpass_attenuates_low_frequencies	dsp/biquad.rs:365	ported	tests/biquad.tcyr:49 highpass_attenuates_low_frequencies		script
+peaking_boosts_target_frequency	dsp/biquad.rs:375	ported	tests/biquad.tcyr:57 peaking_boosts_target_frequency		script
+notch_attenuates_target_frequency	dsp/biquad.rs:386	ported	tests/biquad.tcyr:65 notch_attenuates_target_frequency		script
+reset_clears_state	dsp/biquad.rs:398	ported	tests/biquad.tcyr:73 reset_clears_state		script
+set_params_updates_coefficients	dsp/biquad.rs:409	ported	tests/biquad.tcyr:81 set_params_updates_coefficients	looser: 1e-4 where Rust has f32::EPSILON or equality (rule: "Loosen f32-oracle test tolerances"), though the values are exact in f64	read
+stereo_channels_independent	dsp/biquad.rs:417	ported	tests/biquad.tcyr:88 stereo_channels_independent		read
+extreme_q_does_not_panic	dsp/biquad.rs:432	ported	tests/biquad.tcyr:105 extreme_q_does_not_panic		script
+allpass_preserves_magnitude	dsp/biquad.rs:440	ported	tests/biquad.tcyr:116 allpass_preserves_magnitude		script
+low_shelf_boosts_lows	dsp/biquad.rs:455	ported	tests/biquad.tcyr:124 low_shelf_boosts_lows		script
+high_shelf_boosts_highs	dsp/biquad.rs:473	ported	tests/biquad.tcyr:132 high_shelf_boosts_highs		script
+low_shelf_cuts_lows	dsp/biquad.rs:491	ported	tests/biquad.tcyr:140 low_shelf_cuts_lows		script
+process_sample_out_of_range_channel	dsp/biquad.rs:506	ported	tests/biquad.tcyr:148 process_sample_out_of_range_channel		script
+ratio_one_no_compression	dsp/compressor.rs:274	ported	tests/compressor.tcyr:34 ratio_one_no_compression		read
+below_threshold_unchanged	dsp/compressor.rs:287	ported	tests/compressor.tcyr:47 below_threshold_unchanged		read
+above_threshold_compressed	dsp/compressor.rs:310	ported	tests/compressor.tcyr:55 above_threshold_compressed		read
+makeup_gain_boosts	dsp/compressor.rs:335	ported	tests/compressor.tcyr:63 makeup_gain_boosts		read
+soft_knee_smoother_than_hard	dsp/compressor.rs:354	ported	tests/compressor.tcyr:71 soft_knee_smoother_than_hard		read
+reset_clears_state	dsp/compressor.rs:373	ported	tests/compressor.tcyr:79 reset_clears_state		read
+identity_ir	dsp/convolution.rs:307	ported	tests/convolution.tcyr:36 identity_ir		read
+delay_ir	dsp/convolution.rs:324	ported	tests/convolution.tcyr:48 delay_ir		read
+stereo_convolution	dsp/convolution.rs:340	ported	tests/convolution.tcyr:60 stereo_convolution		read
+mix_control	dsp/convolution.rs:355	ported	tests/convolution.tcyr:73 mix_control		read
+empty_ir_passthrough	dsp/convolution.rs:368	ported	tests/convolution.tcyr:85 empty_ir_passthrough		read
+long_ir	dsp/convolution.rs:381	ported	tests/convolution.tcyr:101 long_ir		read
+reset_clears_state	dsp/convolution.rs:397	ported	tests/convolution.tcyr:123 reset_clears_state		read
+set_ir_replaces	dsp/convolution.rs:416	ported	tests/convolution.tcyr:138 set_ir_replaces		read
+low_frequency_unaffected	dsp/deesser.rs:212	ported	tests/deesser.tcyr:38 low_frequency_unaffected		read
+sibilance_reduced	dsp/deesser.rs:231	ported	tests/deesser.tcyr:47 sibilance_reduced		read
+below_threshold_passthrough	dsp/deesser.rs:249	ported	tests/deesser.tcyr:55 below_threshold_passthrough		read
+reset_clears_state	dsp/deesser.rs:268	ported	tests/deesser.tcyr:64 reset_clears_state		read
+set_params_updates_detector	dsp/deesser.rs:278	ported	tests/deesser.tcyr:73 set_params_updates_detector		read
+stereo_deessing	dsp/deesser.rs:294	ported	tests/deesser.tcyr:82 stereo_deessing		read
+sidechain_buffer_reused	dsp/deesser.rs:311	ported	tests/deesser.tcyr:96 sidechain_buffer_reused	weaker here: compares the sidechain's length, which a new vec would pass; Rust compares the capacity. set_params_is_alloc_free in the same file covers it (0 bytes a call)	read
+zero_mix_passthrough	dsp/delay.rs:301	ported	tests/delay.tcyr:15 zero_mix_passthrough		script
+delay_shifts_signal	dsp/delay.rs:310	ported	tests/delay.tcyr:27 delay_shifts_signal		script
+feedback_produces_echoes	dsp/delay.rs:333	ported	tests/delay.tcyr:38 feedback_produces_echoes		script
+reset_clears_buffers	dsp/delay.rs:350	ported	tests/delay.tcyr:50 reset_clears_buffers		read
+modulated_delay_produces_output	dsp/delay.rs:360	ported	tests/delay.tcyr:69 modulated_delay_produces_output	second assert dropped; it cannot fail in Rust either (`|| peak > 0`)	read
+modulated_delay_reset	dsp/delay.rs:378	ported	tests/delay.tcyr:83 modulated_delay_reset		script
+idle_by_default	dsp/envelope.rs:207	ported	tests/envelope.tcyr:10 idle_by_default		script
+attack_ramps_up	dsp/envelope.rs:215	ported	tests/envelope.tcyr:17 attack_ramps_up		script
+sustain_holds	dsp/envelope.rs:235	ported	tests/envelope.tcyr:31 sustain_holds		script
+release_decays_to_zero	dsp/envelope.rs:253	ported	tests/envelope.tcyr:40 release_decays_to_zero		script
+release_from_attack	dsp/envelope.rs:275	ported	tests/envelope.tcyr:53 release_from_attack		script
+reset_goes_idle	dsp/envelope.rs:298	ported	tests/envelope.tcyr:64 reset_goes_idle		script
+set_params_updates	dsp/envelope.rs:310	ported	tests/envelope.tcyr:74 set_params_updates		script
+flat_eq_passthrough	dsp/eq.rs:251	ported	tests/eq.tcyr:28 flat_eq_passthrough		read
+peaking_boosts_frequency	dsp/eq.rs:271	ported	tests/eq.tcyr:38 peaking_boosts_frequency		read
+disabled_band_no_effect	dsp/eq.rs:287	ported	tests/eq.tcyr:48 disabled_band_no_effect		read
+add_remove_band	dsp/eq.rs:303	ported	tests/eq.tcyr:63 add_remove_band		read
+set_band_updates_config	dsp/eq.rs:319	ported	tests/eq.tcyr:72 set_band_updates_config		read
+lowpass_band_attenuates_highs	dsp/eq.rs:344	ported	tests/eq.tcyr:82 lowpass_band_attenuates_highs		read
+reset_clears_all_bands	dsp/eq.rs:360	ported	tests/eq.tcyr:92 reset_clears_all_bands		read
+empty_eq_passthrough	dsp/eq.rs:379	ported	tests/eq.tcyr:104 empty_eq_passthrough		read
+remove_band_out_of_bounds	dsp/eq.rs:388	ported	tests/eq.tcyr:117 remove_band_out_of_bounds		read
+set_band_out_of_bounds	dsp/eq.rs:395	ported	tests/eq.tcyr:123 set_band_out_of_bounds		read
+band_returns_none_for_invalid_index	dsp/eq.rs:411	ported	tests/eq.tcyr:129 band_returns_none_for_invalid_index		read
+notch_band	dsp/eq.rs:418	ported	tests/eq.tcyr:135 notch_band		read
+highpass_band	dsp/eq.rs:434	ported	tests/eq.tcyr:145 highpass_band		read
+bandpass_band	dsp/eq.rs:450	ported	tests/eq.tcyr:155 bandpass_band		read
+converges_toward_target	dsp/gain_smoother.rs:133	ported	tests/gain_smoother.tcyr:14 converges_toward_target		script
+attack_faster_than_release	dsp/gain_smoother.rs:143	ported	tests/gain_smoother.tcyr:21 attack_faster_than_release		script
+reset_sets_value	dsp/gain_smoother.rs:160	ported	tests/gain_smoother.tcyr:32 reset_sets_value		script
+identity_when_target_equals_current	dsp/gain_smoother.rs:168	ported	tests/gain_smoother.tcyr:39 identity_when_target_equals_current		script
+params_default	dsp/gain_smoother.rs:175	ported	tests/gain_smoother.tcyr:44 params_default		script
+params_validate_rejects_out_of_range	dsp/gain_smoother.rs:183	ported	tests/gain_smoother.tcyr:51 params_validate_rejects_out_of_range		script
+serde_roundtrip	dsp/gain_smoother.rs:197	dropped	dropped: "serde round-trip + Display-string tests dropped (no serde; integer codes)" (CLAUDE.md, port-audit.md conventions)		
+flat_is_passthrough	dsp/graphic_eq.rs:226	ported	tests/graphic_eq.tcyr:31 flat_is_passthrough		read
+boost_increases_energy	dsp/graphic_eq.rs:239	ported	tests/graphic_eq.tcyr:45 boost_increases_energy		read
+cut_decreases_energy	dsp/graphic_eq.rs:258	ported	tests/graphic_eq.tcyr:61 cut_decreases_energy		read
+preset_loading	dsp/graphic_eq.rs:277	ported	tests/graphic_eq.tcyr:76 preset_loading		read
+all_presets_valid_range	dsp/graphic_eq.rs:286	ported	tests/graphic_eq.tcyr:86 all_presets_valid_range		read
+unknown_preset_is_flat	dsp/graphic_eq.rs:299	ported	tests/graphic_eq.tcyr:103 unknown_preset_is_flat		read
+band_names	dsp/graphic_eq.rs:305	ported	tests/graphic_eq.tcyr:111 band_names		read
+set_band_clamps	dsp/graphic_eq.rs:313	ported	tests/graphic_eq.tcyr:118 set_band_clamps		read
+set_band_out_of_range_ignored	dsp/graphic_eq.rs:322	ported	tests/graphic_eq.tcyr:126 set_band_out_of_range_ignored		read
+disabled_is_passthrough	dsp/graphic_eq.rs:329	ported	tests/graphic_eq.tcyr:132 disabled_is_passthrough		read
+stereo_processing	dsp/graphic_eq.rs:343	ported	tests/graphic_eq.tcyr:147 stereo_processing		read
+serde_roundtrip	dsp/graphic_eq.rs:358	dropped	dropped: "serde round-trip + Display-string tests dropped (no serde; integer codes)" (CLAUDE.md, port-audit.md conventions)		
+reset_clears_state	dsp/graphic_eq.rs:367	ported	tests/graphic_eq.tcyr:170 reset_clears_state		script
+sine_oscillates	dsp/lfo.rs:159	ported	tests/lfo.tcyr:11 sine_oscillates		read
+depth_scales_output	dsp/lfo.rs:176	ported	tests/lfo.tcyr:26 depth_scales_output		read
+square_bipolar	dsp/lfo.rs:187	ported	tests/lfo.tcyr:39 square_bipolar		read
+triangle_range	dsp/lfo.rs:203	ported	tests/lfo.tcyr:54 triangle_range		read
+saw_up_range	dsp/lfo.rs:217	ported	tests/lfo.tcyr:69 saw_up_range		read
+sample_and_hold_changes	dsp/lfo.rs:231	ported	tests/lfo.tcyr:84 sample_and_hold_changes		read
+reset_clears	dsp/lfo.rs:249	ported	tests/lfo.tcyr:98 reset_clears		read
+setters	dsp/lfo.rs:259	ported	tests/lfo.tcyr:106 setters		read
+below_ceiling_unchanged	dsp/limiter.rs:230	ported	tests/limiter.tcyr:33 below_ceiling_unchanged		script
+above_ceiling_limited	dsp/limiter.rs:248	ported	tests/limiter.tcyr:41 above_ceiling_limited		script
+output_finite	dsp/limiter.rs:269	ported	tests/limiter.tcyr:49 output_finite		script
+reset_clears_state	dsp/limiter.rs:277	ported	tests/limiter.tcyr:56 reset_clears_state		script
+soft_knee_limits	dsp/limiter.rs:286	ported	tests/limiter.tcyr:64 soft_knee_limits		script
+gain_reduction_reports	dsp/limiter.rs:302	ported	tests/limiter.tcyr:73 gain_reduction_reports		script
+set_params_updates	dsp/limiter.rs:317	ported	tests/limiter.tcyr:80 set_params_updates		script
+stereo_limiting	dsp/limiter.rs:333	ported	tests/limiter.tcyr:89 stereo_limiting		script
+noise_gate_silences_below_threshold	dsp/mod.rs:124	ported	tests/dsp.tcyr:41 noise_gate_silences_below_threshold	looser: 1e-4 where Rust has f32::EPSILON or equality (rule: "Loosen f32-oracle test tolerances"), though the values are exact in f64	read
+hard_limiter_clamps	dsp/mod.rs:134	ported	tests/dsp.tcyr:51 hard_limiter_clamps	looser: 1e-4 where Rust has f32::EPSILON or equality (rule: "Loosen f32-oracle test tolerances"), though the values are exact in f64	read
+normalize_to_peak	dsp/mod.rs:143	ported	tests/dsp.tcyr:61 normalize_to_peak		read
+db_conversions	dsp/mod.rs:150	ported	tests/dsp.tcyr:68 db_conversions		read
+soft_knee_hard_below_threshold	dsp/mod.rs:160	ported	tests/dsp.tcyr:75 soft_knee_gain		read
+soft_knee_hard_above_threshold	dsp/mod.rs:166	ported	tests/dsp.tcyr:75 soft_knee_gain		read
+soft_knee_quadratic_mid	dsp/mod.rs:173	ported	tests/dsp.tcyr:75 soft_knee_gain		read
+soft_knee_zero_knee_is_hard	dsp/mod.rs:181	ported	tests/dsp.tcyr:75 soft_knee_gain		read
+biquad_bypass	dsp/mod.rs:191	ported	tests/dsp.tcyr:86 biquad_bypass		read
+compressor_bypass	dsp/mod.rs:205	ported	tests/dsp.tcyr:125 compressor_bypass		read
+limiter_bypass	dsp/mod.rs:223	ported	tests/dsp.tcyr:143 limiter_bypass		read
+biquad_set_sample_rate	dsp/mod.rs:242	ported	tests/dsp.tcyr:100 biquad_set_sample_rate		read
+compressor_set_sample_rate	dsp/mod.rs:252	ported	tests/dsp.tcyr:135 compressor_set_sample_rate		read
+clock_getters	dsp/mod.rs:263	ported	tests/dsp.tcyr:111 clock_getters		read
+clock_set_tempo	dsp/mod.rs:272	ported	tests/dsp.tcyr:119 clock_set_tempo		read
+delay_latency_frames	dsp/mod.rs:281	ported	tests/dsp.tcyr:153 delay_latency_frames		read
+modulated_delay_latency_frames	dsp/mod.rs:288	ported	tests/dsp.tcyr:158 modulated_delay_latency_frames		read
+parametric_eq_set_params	dsp/mod.rs:296	ported	tests/dsp.tcyr:171 parametric_eq_set_params		read
+modulated_delay_set_params	dsp/mod.rs:322	ported	tests/dsp.tcyr:163 modulated_delay_set_params		read
+silence_unchanged	dsp/noise_reduction.rs:212	ported	tests/noise_reduction.tcyr:40 silence_unchanged		read
+loud_signal_preserved	dsp/noise_reduction.rs:219	ported	tests/noise_reduction.tcyr:46 loud_signal_preserved		read
+noise_reduced	dsp/noise_reduction.rs:238	ported	tests/noise_reduction.tcyr:54 noise_reduced		read
+short_buffer_fallback	dsp/noise_reduction.rs:257	ported	tests/noise_reduction.tcyr:70 short_buffer_fallback		read
+stereo_processing	dsp/noise_reduction.rs:264	ported	tests/noise_reduction.tcyr:79 stereo_processing		read
+output_finite	dsp/noise_reduction.rs:275	ported	tests/noise_reduction.tcyr:93 output_finite		read
+sine_oscillates	dsp/oscillator.rs:139	ported	tests/oscillator.tcyr:12 sine_oscillates		read
+saw_range	dsp/oscillator.rs:156	ported	tests/oscillator.tcyr:27 saw_range		read
+square_bipolar	dsp/oscillator.rs:170	ported	tests/oscillator.tcyr:42 square_bipolar		read
+triangle_range	dsp/oscillator.rs:187	ported	tests/oscillator.tcyr:57 triangle_range		read
+noise_nonzero	dsp/oscillator.rs:201	ported	tests/oscillator.tcyr:72 noise_nonzero		read
+reset_clears_phase	dsp/oscillator.rs:211	ported	tests/oscillator.tcyr:83 reset_clears_phase		script
+all_waveforms_finite	dsp/oscillator.rs:222	ported	tests/oscillator.tcyr:92 all_waveforms_finite		script
+set_waveform	dsp/oscillator.rs:239	ported	tests/oscillator.tcyr:110 set_waveform		script
+center_pan_equal_gains	dsp/pan.rs:71	ported	tests/pan.tcyr:16 center_pan_equal_gains		read
+full_left	dsp/pan.rs:79	ported	tests/pan.tcyr:22 full_left		read
+full_right	dsp/pan.rs:86	ported	tests/pan.tcyr:28 full_right		read
+constant_power_preserved	dsp/pan.rs:93	ported	tests/pan.tcyr:34 constant_power_preserved		script
+process_stereo	dsp/pan.rs:103	ported	tests/pan.tcyr:51 process_stereo		script
+mono_no_op	dsp/pan.rs:112	ported	tests/pan.tcyr:60 mono_no_op		script
+silence_in_silence_out	dsp/reverb.rs:375	ported	tests/reverb.tcyr:27 silence_in_silence_out		script
+impulse_produces_tail	dsp/reverb.rs:383	ported	tests/reverb.tcyr:34 impulse_produces_tail		script
+zero_room_size_minimal_reverb	dsp/reverb.rs:415	ported	tests/reverb.tcyr:43 zero_room_size_minimal_reverb		script
+mono_processing	dsp/reverb.rs:445	ported	tests/reverb.tcyr:52 mono_processing		script
+reset_clears_tail	dsp/reverb.rs:455	ported	tests/reverb.tcyr:61 reset_clears_tail		script
+different_sample_rates	dsp/reverb.rs:481	ported	tests/reverb.tcyr:73 different_sample_rates		script
+identity_passthrough	dsp/routing.rs:160	ported	tests/routing.tcyr:15 identity_passthrough		script
+mono_to_stereo	dsp/routing.rs:169	ported	tests/routing.tcyr:27 mono_to_stereo	looser: 1e-6 where Rust has f32::EPSILON or equality (rule: "Loosen f32-oracle test tolerances"), though the values are exact in f64	read
+stereo_to_mono	dsp/routing.rs:182	ported	tests/routing.tcyr:39 stereo_to_mono		script
+mid_side_roundtrip	dsp/routing.rs:191	ported	tests/routing.tcyr:47 mid_side_roundtrip		script
+custom_crosspoint_gain	dsp/routing.rs:202	ported	tests/routing.tcyr:58 custom_crosspoint_gain	looser: 1e-6 where Rust has f32::EPSILON or equality (rule: "Loosen f32-oracle test tolerances"), though the values are exact in f64	read
+channel_mismatch_error	dsp/routing.rs:212	ported	tests/routing.tcyr:67 channel_mismatch_error		script
+zero_gain_passthrough	dsp/routing.rs:219	ported	tests/routing.tcyr:74 zero_gain_passthrough		script
+out_of_bounds_set_gain	dsp/routing.rs:227	ported	tests/routing.tcyr:85 out_of_bounds_set_gain		script
+lowpass_attenuates_highs	dsp/svf.rs:311	ported	tests/svf.tcyr:36 lowpass_attenuates_highs		script
+highpass_attenuates_lows	dsp/svf.rs:324	ported	tests/svf.tcyr:44 highpass_attenuates_lows		script
+bandpass_passes_center	dsp/svf.rs:337	ported	tests/svf.tcyr:52 bandpass_passes_center		script
+bypass_no_change	dsp/svf.rs:351	ported	tests/svf.tcyr:60 bypass_no_change		script
+reset_clears_state	dsp/svf.rs:361	ported	tests/svf.tcyr:76 reset_clears_state		script
+modulation_safe	dsp/svf.rs:372	ported	tests/svf.tcyr:84 modulation_safe		script
+notch_rejects_center	dsp/svf.rs:384	ported	tests/svf.tcyr:97 notch_rejects_center		script
+stereo_independent	dsp/svf.rs:397	ported	tests/svf.tcyr:105 stereo_independent		script
+output_finite	dsp/svf.rs:406	ported	tests/svf.tcyr:112 output_finite		script
+peak_unity_passthrough	dsp/svf.rs:414	ported	tests/svf.tcyr:123 peak_unity_passthrough		read
+peak_boosts_center	dsp/svf.rs:430	ported	tests/svf.tcyr:138 peak_boosts_center		script
+peak_leaves_far_frequencies	dsp/svf.rs:444	ported	tests/svf.tcyr:146 peak_leaves_far_frequencies		script
+low_shelf_boosts_lows	dsp/svf.rs:459	ported	tests/svf.tcyr:154 low_shelf_boosts_lows		script
+low_shelf_spares_highs	dsp/svf.rs:473	ported	tests/svf.tcyr:162 low_shelf_spares_highs		script
+high_shelf_boosts_highs	dsp/svf.rs:488	ported	tests/svf.tcyr:170 high_shelf_boosts_highs		script
+high_shelf_spares_lows	dsp/svf.rs:502	ported	tests/svf.tcyr:178 high_shelf_spares_lows		script
+rain_synthesis	environment/mod.rs:272	ported	tests/environment.tcyr:33 rain_synthesis		script
+wind_synthesis	environment/mod.rs:280	ported	tests/environment.tcyr:40 wind_synthesis		script
+thunder_synthesis	environment/mod.rs:288	ported	tests/environment.tcyr:47 thunder_synthesis		script
+fire_synthesis	environment/mod.rs:295	ported	tests/environment.tcyr:53 fire_synthesis		script
+impact_synthesis	environment/mod.rs:303	ported	tests/environment.tcyr:60 impact_synthesis		script
+render_block_streaming	environment/mod.rs:310	ported	tests/environment.tcyr:66 render_block_streaming		script
+english_g2p	g2p/mod.rs:144	ported	tests/g2p.tcyr:56 english_g2p		script
+speak_hello	g2p/mod.rs:151	ported	tests/g2p.tcyr:63 speak_hello		script
+phonemes_to_sequence	g2p/mod.rs:161	ported	tests/g2p.tcyr:72 phonemes_to_sequence		script
+convert_options_builder	g2p/mod.rs:176	ported	tests/g2p.tcyr:87 convert_options_builder		script
+timing_profile_creation	g2p/mod.rs:185	ported	tests/g2p.tcyr:95 timing_profile_creation		read
+heteronym_lookup	g2p/mod.rs:195	ported	tests/g2p.tcyr:103 heteronym_lookup		script
+heteronym_select_variant_default	g2p/mod.rs:204	ported	tests/g2p.tcyr:116 heteronym_select_variant_default		script
+heteronym_select_variant_triggered	g2p/mod.rs:211	ported	tests/g2p.tcyr:125 heteronym_select_variant_triggered		script
+heteronym_unknown_word	g2p/mod.rs:218	ported	tests/g2p.tcyr:132 heteronym_unknown_word		script
+ssml_parse_plain_text	g2p/mod.rs:223	ported	tests/g2p.tcyr:136 ssml_parse_plain_text		script
+ssml_parse_break	g2p/mod.rs:230	ported	tests/g2p.tcyr:143 ssml_parse_break		script
+ssml_parse_emphasis	g2p/mod.rs:240	ported	tests/g2p.tcyr:150 ssml_parse_emphasis		script
+ssml_parse_prosody	g2p/mod.rs:253	ported	tests/g2p.tcyr:157 ssml_parse_prosody		script
+ssml_speaking_rate_wpm	g2p/mod.rs:266	ported	tests/g2p.tcyr:164 ssml_speaking_rate_wpm		read
+node_id_unique	graph/mod.rs:726	ported	tests/graph.tcyr:199 node_id_unique		read
+empty_graph_compiles	graph/mod.rs:733	ported	tests/graph.tcyr:205 empty_graph_compiles		read
+single_node_graph	graph/mod.rs:740	ported	tests/graph.tcyr:212 single_node_graph		read
+linear_chain	graph/mod.rs:749	ported	tests/graph.tcyr:220 linear_chain		read
+cycle_detected	graph/mod.rs:769	ported	tests/graph.tcyr:235 cycle_detected		read
+graph_processor_no_plan_returns_none	graph/mod.rs:784	ported	tests/graph.tcyr:246 graph_processor_no_plan_returns_none		read
+graph_processor_with_plan	graph/mod.rs:790	ported	tests/graph.tcyr:251 graph_processor_with_plan	looser: 1e-4 where Rust has f32::EPSILON or equality (rule: "Loosen f32-oracle test tolerances"), though the values are exact in f64	read
+graph_processor_swap_plan	graph/mod.rs:807	ported	tests/graph.tcyr:271 graph_processor_swap_plan	looser: 1e-4 where Rust has f32::EPSILON or equality (rule: "Loosen f32-oracle test tolerances"), though the values are exact in f64	read
+graph_node_count	graph/mod.rs:829	ported	tests/graph.tcyr:288 graph_node_count		read
+execution_plan_is_finished	graph/mod.rs:843	ported	tests/graph.tcyr:301 execution_plan_is_finished		read
+graph_processor_is_finished	graph/mod.rs:869	ported	tests/graph.tcyr:309 graph_processor_is_finished		read
+linear_chain_processes_correctly	graph/mod.rs:901	ported	tests/graph.tcyr:321 linear_chain_processes_correctly	looser: 1e-4 where Rust has f32::EPSILON or equality (rule: "Loosen f32-oracle test tolerances"), though the values are exact in f64	read
+default_graph	graph/mod.rs:926	ported	tests/graph.tcyr:343 default_graph		read
+swap_handle_clone	graph/mod.rs:932	ported	tests/graph.tcyr:347 swap_handle_clone		read
+node_bypass_passes_input	graph/mod.rs:971	ported	tests/graph.tcyr:354 node_bypass_passes_input	looser: 1e-4 where Rust has f32::EPSILON or equality (rule: "Loosen f32-oracle test tolerances"), though the values are exact in f64	read
+node_bypass_toggle	graph/mod.rs:1003	ported	tests/graph.tcyr:375 node_bypass_toggle		read
+latency_single_node	graph/mod.rs:1058	ported	tests/graph.tcyr:391 latency_single_node		read
+latency_chain_accumulates	graph/mod.rs:1068	ported	tests/graph.tcyr:400 latency_chain_accumulates		read
+levels_computed_correctly	graph/mod.rs:1087	ported	tests/graph.tcyr:414 levels_computed_correctly		read
+parallel_process_matches_sequential	graph/mod.rs:1117	dropped	"rayon" (tests/graph.tcyr:3; ADR 003: no threads)		
+latency_zero_by_default	graph/mod.rs:1166	ported	tests/graph.tcyr:436 latency_zero_by_default		read
+engine_gasoline_renders	mechanical/mod.rs:156	ported	tests/mechanical.tcyr:34 engine_gasoline_renders		read
+motor_renders	mechanical/mod.rs:165	ported	tests/mechanical.tcyr:44 motor_renders		read
+gear_renders	mechanical/mod.rs:173	ported	tests/mechanical.tcyr:53 gear_renders		read
+turbine_renders	mechanical/mod.rs:181	ported	tests/mechanical.tcyr:62 turbine_renders		read
+synthesizer_trait_rpm	mechanical/mod.rs:188	ported	tests/mechanical.tcyr:70 synthesizer_trait_rpm	looser: 1e-4 where Rust has f32::EPSILON or equality (rule: "Loosen f32-oracle test tolerances"), though the values are exact in f64	read
+peak_meter_store_load	meter/mod.rs:383	ported	tests/meter.tcyr:138 peak_meter_store_load		read
+meter_bank_basic	meter/mod.rs:391	ported	tests/meter.tcyr:149 meter_bank_basic		read
+meter_bank_read_all	meter/mod.rs:404	ported	tests/meter.tcyr:166 meter_bank_read_all		read
+meter_bank_set_active	meter/mod.rs:416	ported	tests/meter.tcyr:181 meter_bank_set_active		read
+shared_meter_bank_threaded	meter/mod.rs:426	ported	tests/meter.tcyr:190 shared_meter_bank_sequential	weaker, reason stated (meter.cyr header): no threads	read
+meter_bank_out_of_bounds_store_noop	meter/mod.rs:440	ported	tests/meter.tcyr:198 meter_bank_out_of_bounds_store_noop		read
+level_meter_silence	meter/mod.rs:449	ported	tests/meter.tcyr:206 level_meter_silence		read
+level_meter_peak_detection	meter/mod.rs:459	ported	tests/meter.tcyr:217 level_meter_peak_detection		read
+level_meter_rms_constant	meter/mod.rs:470	ported	tests/meter.tcyr:228 level_meter_rms_constant		read
+level_meter_rms_sine	meter/mod.rs:479	ported	tests/meter.tcyr:240 level_meter_rms_sine		read
+level_meter_db_conversion	meter/mod.rs:495	ported	tests/meter.tcyr:256 level_meter_db_conversion		read
+level_meter_reset	meter/mod.rs:502	ported	tests/meter.tcyr:262 level_meter_reset		read
+level_meter_lufs_with_signal	meter/mod.rs:514	ported	tests/meter.tcyr:278 level_meter_lufs_with_signal		read
+level_meter_peak_hold_decay	meter/mod.rs:535	ported	tests/meter.tcyr:295 level_meter_peak_hold_decay		read
+level_meter_multi_channel	meter/mod.rs:552	ported	tests/meter.tcyr:313 level_meter_multi_channel		read
+level_meter_invalid_channel_db	meter/mod.rs:568	ported	tests/meter.tcyr:331 level_meter_invalid_channel_db		read
+level_meter_public_accessors	meter/mod.rs:576	ported	tests/meter.tcyr:338 level_meter_public_accessors		read
+clip_creation	midi/mod.rs:420	ported	tests/midi.tcyr:14 clip_creation		script
+add_note_sorted	midi/mod.rs:429	ported	tests/midi.tcyr:22 add_note_sorted		script
+notes_at_frame	midi/mod.rs:441	ported	tests/midi.tcyr:33 notes_at_frame		script
+note_ons_and_offs	midi/mod.rs:458	ported	tests/midi.tcyr:44 note_ons_and_offs		script
+events_in_range_binary_search	midi/mod.rs:470	ported	tests/midi.tcyr:54 events_in_range_uniform		script
+merge_clips	midi/mod.rs:482	ported	tests/midi.tcyr:63 merge_clips		script
+transpose	midi/mod.rs:498	ported	tests/midi.tcyr:77 transpose		script
+quantize_basic	midi/mod.rs:516	ported	tests/midi.tcyr:93 quantize_basic		script
+quantize_zero_grid_noop	midi/mod.rs:529	ported	tests/midi.tcyr:105 quantize_zero_grid_noop		script
+add_cc_sorted	midi/mod.rs:537	ported	tests/midi.tcyr:112 add_cc_sorted		script
+midi_event_position_and_channel	midi/mod.rs:546	ported	tests/midi.tcyr:121 midi_event_position_and_channel		script
+end_pos	midi/mod.rs:558	ported	tests/midi.tcyr:127 end_pos		script
+note_event_accessors	midi/mod.rs:564	ported	tests/midi.tcyr:131 note_event_accessors		script
+control_change_accessors	midi/mod.rs:574	ported	tests/midi.tcyr:140 control_change_accessors		script
+midi_clip_accessors	midi/mod.rs:583	ported	tests/midi.tcyr:148 midi_clip_accessors		script
+midi_event_all_variants_position_channel	midi/mod.rs:595	ported	tests/midi.tcyr:159 midi_event_all_variants_position_channel		read
+velocity_curve_linear	midi/routing.rs:186	ported	tests/midi_routing.tcyr:14 velocity_curve_linear		script
+velocity_curve_soft	midi/routing.rs:193	ported	tests/midi_routing.tcyr:20 velocity_curve_soft		script
+velocity_curve_hard	midi/routing.rs:205	ported	tests/midi_routing.tcyr:27 velocity_curve_hard		script
+velocity_curve_fixed	midi/routing.rs:217	ported	tests/midi_routing.tcyr:34 velocity_curve_fixed		script
+route_passthrough	midi/routing.rs:223	ported	tests/midi_routing.tcyr:39 route_passthrough		script
+route_channel_filter	midi/routing.rs:238	ported	tests/midi_routing.tcyr:48 route_channel_filter		script
+route_note_range	midi/routing.rs:257	ported	tests/midi_routing.tcyr:56 route_note_range		script
+route_velocity_curve_applied	midi/routing.rs:281	ported	tests/midi_routing.tcyr:66 route_velocity_curve_applied		script
+cc_mapping_7bit	midi/routing.rs:295	ported	tests/midi_routing.tcyr:74 cc_mapping_7bit		script
+cc_mapping_32bit	midi/routing.rs:303	ported	tests/midi_routing.tcyr:81 cc_mapping_32bit		script
+cc_mapping_custom_range	midi/routing.rs:310	ported	tests/midi_routing.tcyr:87 cc_mapping_custom_range		script
+velocity_7_to_16_zero	midi/translate.rs:117	ported	tests/translate.tcyr:16 velocity_7_to_16_zero		script
+velocity_7_to_16_max	midi/translate.rs:122	ported	tests/translate.tcyr:20 velocity_7_to_16_max		script
+velocity_roundtrip	midi/translate.rs:128	ported	tests/translate.tcyr:25 velocity_roundtrip		script
+cc_roundtrip	midi/translate.rs:137	ported	tests/translate.tcyr:35 cc_roundtrip		script
+pitch_bend_roundtrip	midi/translate.rs:146	ported	tests/translate.tcyr:45 pitch_bend_roundtrip		script
+pitch_bend_center	midi/translate.rs:155	ported	tests/translate.tcyr:61 pitch_bend_center		script
+note_event_to_v2_and_back	midi/translate.rs:163	ported	tests/translate.tcyr:68 note_event_to_v2_and_back		script
+cc_to_v2_and_back	midi/translate.rs:182	ported	tests/translate.tcyr:79 cc_to_v2_and_back		script
+cc_7_to_32_max	midi/translate.rs:198	ported	tests/translate.tcyr:88 cc_7_to_32_max		script
+pitch_bend_center_constant	midi/translate.rs:207	ported	tests/translate.tcyr:93 pitch_bend_center_constant		script
+note_on_v2_creation	midi/v2.rs:140	ported	tests/midi_v2.tcyr:16 note_on_v2_creation		script
+control_change_v2_full_range	midi/v2.rs:153	ported	tests/midi_v2.tcyr:21 control_change_v2_full_range		script
+per_note_pitch_bend_center	midi/v2.rs:164	ported	tests/midi_v2.tcyr:26 per_note_pitch_bend_center		script
+ump_message_types	midi/v2.rs:175	ported	tests/midi_v2.tcyr:31 ump_message_types		script
+serde_roundtrip	midi/v2.rs:181	dropped	dropped: "serde round-trip + Display-string tests dropped (no serde; integer codes)" (CLAUDE.md, port-audit.md conventions)		
+voice_frequency	midi/voice.rs:285	ported	tests/voice.tcyr:12 voice_frequency		read
+voice_state	midi/voice.rs:299	ported	tests/voice.tcyr:24 voice_state		script
+voice_per_note_cc	midi/voice.rs:306	ported	tests/voice.tcyr:30 voice_per_note_cc		script
+voice_manager_basic	midi/voice.rs:317	ported	tests/voice.tcyr:39 voice_manager_basic		script
+voice_stealing_oldest	midi/voice.rs:333	ported	tests/voice.tcyr:51 voice_stealing_oldest		script
+voice_stealing_quietest	midi/voice.rs:347	ported	tests/voice.tcyr:63 voice_stealing_quietest		read
+voice_stealing_lowest	midi/voice.rs:360	ported	tests/voice.tcyr:74 voice_stealing_lowest		script
+voice_stealing_none	midi/voice.rs:372	ported	tests/voice.tcyr:84 voice_stealing_none		script
+voice_manager_reset	midi/voice.rs:382	ported	tests/voice.tcyr:92 voice_manager_reset		script
+voice_reuse_after_free	midi/voice.rs:393	ported	tests/voice.tcyr:101 voice_reuse_after_free		script
+tick_age_only_active	midi/voice.rs:405	ported	tests/voice.tcyr:111 tick_age_only_active		script
+sampler_to_buffer	sampler/mod.rs:87	ported	tests/sampler.tcyr:60 sampler_to_buffer		script
+sampler_pitch_shift	sampler/mod.rs:97	ported	tests/sampler.tcyr:69 sampler_pitch_shift		script
+sampler_note_off	sampler/mod.rs:105	ported	tests/sampler.tcyr:76 sampler_note_off		script
+add_buffers_basic	simd/mod.rs:400	ported	tests/simd.tcyr:20 add_buffers_basic	looser: 1e-4 where Rust is exact	read
+add_buffers_mismatched_len	simd/mod.rs:411	ported	tests/simd.tcyr:37 add_buffers_mismatched_len	looser: 1e-4 where Rust has f32::EPSILON or equality (rule: "Loosen f32-oracle test tolerances"), though the values are exact in f64	read
+apply_gain_basic	simd/mod.rs:419	ported	tests/simd.tcyr:46 apply_gain_basic	looser: 1e-4 where Rust has f32::EPSILON or equality (rule: "Loosen f32-oracle test tolerances"), though the values are exact in f64	read
+clamp_basic	simd/mod.rs:426	ported	tests/simd.tcyr:57 clamp_basic	WEAKER, no reason: 5 of the 9 inputs, 4 checked, within 1e-4 where Rust is exact (-1.5, 0.0, +-0.99 and the 9th-element tail are not in it)	read
+peak_abs_basic	simd/mod.rs:436	ported	tests/simd.tcyr:67 peak_abs	WEAKER, no reason: 5 of the 9 inputs, 1e-4 against 1.2e-7 (the 9th element is what reaches the SIMD tail)	read
+peak_abs_empty	simd/mod.rs:442	ported	tests/simd.tcyr:67 peak_abs		script
+sum_of_squares_basic	simd/mod.rs:447	ported	tests/simd.tcyr:75 sum_of_squares		script
+noise_gate_basic	simd/mod.rs:454	ported	tests/simd.tcyr:80 noise_gate	looser: 1e-4 where Rust has f32::EPSILON or equality (rule: "Loosen f32-oracle test tolerances"), though the values are exact in f64	read
+i16_f32_roundtrip	simd/mod.rs:466	ported	tests/simd.tcyr:93 i16_f32_roundtrip		script
+weighted_sum_basic	simd/mod.rs:478	ported	tests/simd.tcyr:116 weighted_sum		script
+weighted_sum_unequal_weights	simd/mod.rs:487	ported	tests/simd.tcyr:116 weighted_sum		script
+simd_scalar_parity	simd/mod.rs:497	ported	tests/simd.tcyr:243 simd_scalar_parity		script
+i24_f32_roundtrip	simd/mod.rs:589	ported	tests/simd.tcyr:131 i24_f32_roundtrip		script
+u8_f32_roundtrip	simd/mod.rs:601	ported	tests/simd.tcyr:152 u8_f32_roundtrip	WEAKER, no reason: the way back, f32_to_u8, is not run here (convert.tcyr and u8_parity do run it)	read
+i24_parity	simd/mod.rs:620	ported	tests/simd.tcyr:296 i24_parity		script
+u8_parity	simd/mod.rs:648	ported	tests/simd.tcyr:312 u8_parity		read
+biquad_stereo_parity	simd/mod.rs:674	ported	tests/simd.tcyr:328 biquad_stereo_parity		read
+various_buffer_sizes	simd/mod.rs:714	ported	tests/simd.tcyr:347 various_buffer_sizes		read
+render_sine_to_buffer	synthesis/mod.rs:163	ported	tests/synthesis.tcyr:61 render_sine_to_buffer		script
+render_fm_synth	synthesis/mod.rs:173	ported	tests/synthesis.tcyr:70 render_fm_synth		read
+render_stereo_panned	synthesis/mod.rs:186	ported	tests/synthesis.tcyr:82 render_stereo_panned		read
+subtractive_synth_works	synthesis/mod.rs:202	ported	tests/synthesis.tcyr:89 subtractive_synth_works		script
+granular_engine_works	synthesis/mod.rs:210	ported	tests/synthesis.tcyr:96 granular_engine_works		script
+karplus_strong_works	synthesis/mod.rs:224	ported	tests/synthesis.tcyr:105 karplus_strong_works		script
+drum_kick_works	synthesis/mod.rs:232	ported	tests/synthesis.tcyr:112 drum_kick_works		script
+full_pipeline_mix_compress_normalize	tests/mod.rs:11	ported	tests/integration.tcyr:60 full_pipeline_mix_compress_normalize		read
+resample_preserves_duration	tests/mod.rs:41	ported	tests/integration.tcyr:78 resample_preserves_duration		read
+clock_syncs_with_buffer	tests/mod.rs:53	ported	tests/integration.tcyr:89 clock_syncs_with_buffer		read
+noise_gate_then_analyze	tests/mod.rs:65	ported	tests/integration.tcyr:101 noise_gate_then_analyze	looser: 1e-4 where Rust has f32::EPSILON or equality (rule: "Loosen f32-oracle test tolerances"), though the values are exact in f64	read
+db_roundtrip	tests/mod.rs:84	ported	tests/integration.tcyr:116 db_roundtrip		read
+full_dsp_chain_eq_compress_reverb_delay	tests/mod.rs:94	ported	tests/integration.tcyr:125 full_dsp_chain_eq_compress_reverb_delay		read
+format_conversion_pipeline	tests/mod.rs:165	ported	tests/integration.tcyr:150 format_conversion_pipeline		read
+sinc_resample_preserves_frequency	tests/mod.rs:197	ported	tests/integration.tcyr:179 sinc_resample_preserves_frequency		read
+oscillator_zero_freq_silent	tests/mod.rs:226	ported	tests/integration.tcyr:192 oscillator_zero_freq_silent		read
+delay_zero_ms_passthrough	tests/mod.rs:243	ported	tests/integration.tcyr:205 delay_zero_ms_passthrough		read
+envelope_sub_sample_attack	tests/mod.rs:255	ported	tests/integration.tcyr:215 envelope_sub_sample_attack		read
+graph_cycle_detection	tests/mod.rs:277	ported	tests/integration_advanced.tcyr:61 graph_cycle_detection		read
+compressor_parallel_mix	tests/mod.rs:313	ported	tests/integration.tcyr:227 compressor_parallel_mix		read
+from_interleaved_rejects_non_divisible_samples	tests/mod.rs:339	ported	tests/integration.tcyr:245 from_interleaved_rejects_non_divisible_samples		read
+resample_linear_empty_buffer	tests/mod.rs:346	ported	tests/integration.tcyr:253 resample_linear_empty_buffer		read
+resample_linear_rejects_high_rate	tests/mod.rs:354	ported	tests/integration.tcyr:263 resample_linear_rejects_high_rate		read
+true_peak_exceeds_sample_peak_cubic	tests/mod.rs:362	ported	tests/integration_advanced.tcyr:180 true_peak_exceeds_sample_peak_cubic		read
+set_params_rejects_invalid	tests/mod.rs:379	ported	tests/integration.tcyr:271 set_params_rejects_invalid		read
+limiter_set_params_rejects_invalid	tests/mod.rs:392	ported	tests/integration.tcyr:280 limiter_set_params_rejects_invalid		read
+lfo_set_rate_clamps_negative	tests/mod.rs:404	ported	tests/integration.tcyr:289 lfo_set_rate_clamps_negative		read
+clock_set_tempo_rejects_nan	tests/mod.rs:412	ported	tests/integration.tcyr:297 clock_set_tempo_rejects_nan		read
+triangle_oscillator_produces_output	tests/mod.rs:424	ported	tests/integration.tcyr:309 triangle_oscillator_produces_output		read
+stress_long_buffer_dsp_chain	tests/mod.rs:445	ported	tests/integration_advanced.tcyr:103 stress_long_buffer_dsp_chain	WEAKER, no reason: the 80 Hz high-pass is built with f64_from(44100) for the integer rate and passes everything (probe par1: gain 1.0 at 20 Hz against 0.063)	read
+stress_analysis_long_buffer	tests/mod.rs:501	ported	tests/integration_advanced.tcyr:142 stress_analysis_long_buffer		read
+stress_graph_concurrent_swap	tests/mod.rs:535	ported	tests/integration_advanced.tcyr:76 stress_graph_concurrent_swap	weaker, reason stated in the test: no threads. 100 cycles, one after each swap	read
+ebu_r128_silence_is_minus_infinity	tests/mod.rs:592	ported	tests/integration_advanced.tcyr:198 ebu_r128_silence_is_minus_infinity		read
+ebu_r128_sine_in_expected_range	tests/mod.rs:605	ported	tests/integration_advanced.tcyr:209 ebu_r128_sine_in_expected_range		read
+ebu_r128_k_weighting_attenuates_lows	tests/mod.rs:630	ported	tests/integration_advanced.tcyr:229 ebu_r128_k_weighting_attenuates_lows		read
+biquad_half_mix	tests/mod.rs:661	ported	tests/integration.tcyr:326 biquad_half_mix	looser: 1e-4 where Rust has f32::EPSILON or equality (rule: "Loosen f32-oracle test tolerances"), though the values are exact in f64	read
+biquad_lp_at_cutoff_minus_3db	tests/mod.rs:732	ported	tests/dsp_reference.tcyr:72 biquad_lp_at_cutoff_minus_3db		read
+biquad_lp_passband_unity	tests/mod.rs:753	ported	tests/dsp_reference.tcyr:85 biquad_lp_passband_unity		read
+biquad_hp_passband_unity	tests/mod.rs:774	ported	tests/dsp_reference.tcyr:97 biquad_hp_passband_unity		read
+biquad_hp_at_cutoff_minus_3db	tests/mod.rs:795	ported	tests/dsp_reference.tcyr:109 biquad_hp_at_cutoff_minus_3db		read
+biquad_peaking_exact_boost	tests/mod.rs:816	ported	tests/dsp_reference.tcyr:122 biquad_peaking_exact_boost		read
+biquad_peaking_exact_cut	tests/mod.rs:831	ported	tests/dsp_reference.tcyr:134 biquad_peaking_exact_cut		read
+biquad_peaking_passthrough_off_freq	tests/mod.rs:847	ported	tests/dsp_reference.tcyr:146 biquad_peaking_passthrough_off_freq		read
+biquad_low_shelf_exact_boost	tests/mod.rs:863	ported	tests/dsp_reference.tcyr:158 biquad_low_shelf_exact_boost		read
+biquad_high_shelf_exact_boost	tests/mod.rs:884	ported	tests/dsp_reference.tcyr:170 biquad_high_shelf_exact_boost		read
+biquad_allpass_unity_magnitude	tests/mod.rs:905	ported	tests/dsp_reference.tcyr:182 biquad_allpass_unity_magnitude		read
+biquad_notch_deep_at_center	tests/mod.rs:929	ported	tests/dsp_reference.tcyr:204 biquad_notch_deep_at_center		read
+limiter_ceiling_accuracy	tests/mod.rs:944	ported	tests/dsp_reference.tcyr:217 limiter_ceiling_accuracy		read
+compressor_below_threshold_unity	tests/mod.rs:973	ported	tests/dsp_reference.tcyr:238 compressor_below_threshold_unity		read
+panner_center_constant_power	tests/mod.rs:1002	ported	tests/dsp_reference.tcyr:253 panner_center_constant_power		read
+biquad_coeffs_dc_gain_unity_lp	tests/mod.rs:1038	ported	tests/dsp_reference.tcyr:294 biquad_coeffs_dc_gain_unity_lp		read
+biquad_coeffs_dc_gain_zero_hp	tests/mod.rs:1056	ported	tests/dsp_reference.tcyr:306 biquad_coeffs_dc_gain_zero_hp		read
+biquad_coeffs_nyquist_gain_unity_hp	tests/mod.rs:1072	ported	tests/dsp_reference.tcyr:317 biquad_coeffs_nyquist_gain_unity_hp		read
+db_conversion_roundtrip_accuracy	tests/mod.rs:1090	ported	tests/dsp_reference.tcyr:329 db_conversion_roundtrip_accuracy		read
+mix_produces_finite_output	tests/proptest_tests.rs:27	ported	tests/proptest.tcyr:83 mix_produces_finite_output	fixed inputs in place of random ones (stated in the file header)	read
+gain_preserves_finiteness	tests/proptest_tests.rs:39	ported	tests/proptest.tcyr:97 gain_preserves_finiteness	fixed inputs in place of random ones (stated in the file header)	read
+clamp_bounds_output	tests/proptest_tests.rs:46	ported	tests/proptest.tcyr:116 clamp_bounds_output	fixed inputs in place of random ones (stated in the file header)	read
+peak_is_non_negative	tests/proptest_tests.rs:53	ported	tests/proptest.tcyr:138 peak_is_non_negative	fixed inputs in place of random ones (stated in the file header)	read
+rms_is_non_negative	tests/proptest_tests.rs:58	ported	tests/proptest.tcyr:147 rms_is_non_negative	fixed inputs in place of random ones (stated in the file header)	read
+normalize_reaches_target	tests/proptest_tests.rs:64	ported	tests/proptest.tcyr:157 normalize_reaches_target	fixed inputs in place of random ones (stated in the file header)	read
+noise_gate_output_finite	tests/proptest_tests.rs:74	ported	tests/proptest.tcyr:170 noise_gate_output_finite	fixed inputs in place of random ones (stated in the file header)	read
+hard_limiter_bounds_output	tests/proptest_tests.rs:82	ported	tests/proptest.tcyr:188 hard_limiter_bounds_output	looser, no reason: slack 1e-4 against 1.2e-7; fixed inputs in place of random ones (stated in the file header)	read
+db_roundtrip_accurate	tests/proptest_tests.rs:90	ported	tests/proptest.tcyr:217 db_roundtrip_accurate	WEAKER, stated reason no longer true: amp*0.01 against amp*0.001, for "~0.5-1% error" in abaco. The error is 1.4e-15 now (probe par1, 13,163 amplitudes); fixed inputs in place of random ones (stated in the file header)	read
+i16_f32_roundtrip	tests/proptest_tests.rs:97	ported	tests/proptest.tcyr:231 i16_f32_roundtrip	fixed inputs in place of random ones (stated in the file header)	read
+velocity_roundtrip	tests/proptest_tests.rs:107	ported	tests/proptest.tcyr:249 velocity_roundtrip	fixed inputs in place of random ones (stated in the file header)	read
+add_buffers_commutative	tests/proptest_tests.rs:116	ported	tests/proptest.tcyr:263 add_buffers_commutative	fixed inputs in place of random ones (stated in the file header)	read
+i24_f32_roundtrip	tests/proptest_tests.rs:131	ported	tests/proptest.tcyr:300 i24_f32_roundtrip	fixed inputs in place of random ones (stated in the file header)	read
+u8_f32_roundtrip	tests/proptest_tests.rs:140	ported	tests/proptest.tcyr:318 u8_f32_roundtrip	fixed inputs in place of random ones (stated in the file header)	read
+simd_sum_of_squares_non_negative	tests/proptest_tests.rs:150	ported	tests/proptest.tcyr:335 simd_sum_of_squares_non_negative	fixed inputs in place of random ones (stated in the file header)	read
+simd_weighted_sum_finite	tests/proptest_tests.rs:158	ported	tests/proptest.tcyr:347 simd_weighted_sum_finite	fixed inputs in place of random ones (stated in the file header)	read
+svf_output_finite	tests/proptest_tests.rs:170	ported	tests/proptest.tcyr:371 svf_output_finite	fixed inputs in place of random ones (stated in the file header)	read
+automation_monotonic_linear	tests/proptest_tests.rs:185	ported	tests/proptest.tcyr:395 automation_monotonic_linear	fixed inputs in place of random ones (stated in the file header)	read
+routing_matrix_preserves_energy	tests/proptest_tests.rs:209	ported	tests/proptest.tcyr:426 routing_matrix_preserves_energy	fixed inputs in place of random ones (stated in the file header)	read
+zcr_non_negative	tests/proptest_tests.rs:223	ported	tests/proptest.tcyr:451 zcr_non_negative	fixed inputs in place of random ones (stated in the file header)	read
+personality_balanced_preserves_base	voice_synth/bhava_bridge.rs:363	blocked	bhava bridge, not ported yet (roadmap.md Later: "its 38 tests")		
+warm_personality_increases_breathiness	voice_synth/bhava_bridge.rs:373	blocked	bhava bridge, not ported yet (roadmap.md Later: "its 38 tests")		
+confident_personality_widens_range	voice_synth/bhava_bridge.rs:382	blocked	bhava bridge, not ported yet (roadmap.md Later: "its 38 tests")		
+formal_personality_reduces_breathiness	voice_synth/bhava_bridge.rs:393	blocked	bhava bridge, not ported yet (roadmap.md Later: "its 38 tests")		
+personality_output_finite	voice_synth/bhava_bridge.rs:402	blocked	bhava bridge, not ported yet (roadmap.md Later: "its 38 tests")		
+personality_all_lowest_valid	voice_synth/bhava_bridge.rs:420	blocked	bhava bridge, not ported yet (roadmap.md Later: "its 38 tests")		
+personality_lowest_confidence_increases_jitter	voice_synth/bhava_bridge.rs:439	blocked	bhava bridge, not ported yet (roadmap.md Later: "its 38 tests")		
+neutral_mood_flat_prosody	voice_synth/bhava_bridge.rs:453	blocked	bhava bridge, not ported yet (roadmap.md Later: "its 38 tests")		
+sad_mood_lowers_f0_and_slows	voice_synth/bhava_bridge.rs:464	blocked	bhava bridge, not ported yet (roadmap.md Later: "its 38 tests")		
+extreme_negative_mood_contour_positive	voice_synth/bhava_bridge.rs:476	blocked	bhava bridge, not ported yet (roadmap.md Later: "its 38 tests")		
+extreme_positive_mood_contour_valid	voice_synth/bhava_bridge.rs:496	blocked	bhava bridge, not ported yet (roadmap.md Later: "its 38 tests")		
+happy_mood_raises_f0	voice_synth/bhava_bridge.rs:512	blocked	bhava bridge, not ported yet (roadmap.md Later: "its 38 tests")		
+aroused_mood_faster_louder	voice_synth/bhava_bridge.rs:524	blocked	bhava bridge, not ported yet (roadmap.md Later: "its 38 tests")		
+prosody_points_valid	voice_synth/bhava_bridge.rs:533	blocked	bhava bridge, not ported yet (roadmap.md Later: "its 38 tests")		
+neutral_mood_normal_effort	voice_synth/bhava_bridge.rs:550	blocked	bhava bridge, not ported yet (roadmap.md Later: "its 38 tests")		
+high_arousal_loud_or_shout	voice_synth/bhava_bridge.rs:555	blocked	bhava bridge, not ported yet (roadmap.md Later: "its 38 tests")		
+low_arousal_soft_or_whisper	voice_synth/bhava_bridge.rs:564	blocked	bhava bridge, not ported yet (roadmap.md Later: "its 38 tests")		
+effort_monotonic_with_arousal	voice_synth/bhava_bridge.rs:573	blocked	bhava bridge, not ported yet (roadmap.md Later: "its 38 tests")		
+neutral_mood_preserves_voice	voice_synth/bhava_bridge.rs:598	blocked	bhava bridge, not ported yet (roadmap.md Later: "its 38 tests")		
+joy_raises_f0	voice_synth/bhava_bridge.rs:606	blocked	bhava bridge, not ported yet (roadmap.md Later: "its 38 tests")		
+frustration_increases_perturbation	voice_synth/bhava_bridge.rs:615	blocked	bhava bridge, not ported yet (roadmap.md Later: "its 38 tests")		
+mood_voice_output_finite	voice_synth/bhava_bridge.rs:625	blocked	bhava bridge, not ported yet (roadmap.md Later: "its 38 tests")		
+zero_stress_preserves_voice	voice_synth/bhava_bridge.rs:645	blocked	bhava bridge, not ported yet (roadmap.md Later: "its 38 tests")		
+stress_increases_jitter_monotonically	voice_synth/bhava_bridge.rs:654	blocked	bhava bridge, not ported yet (roadmap.md Later: "its 38 tests")		
+high_stress_raises_f0	voice_synth/bhava_bridge.rs:679	blocked	bhava bridge, not ported yet (roadmap.md Later: "its 38 tests")		
+burnout_widens_bandwidth	voice_synth/bhava_bridge.rs:695	blocked	bhava bridge, not ported yet (roadmap.md Later: "its 38 tests")		
+full_energy_full_quality	voice_synth/bhava_bridge.rs:715	blocked	bhava bridge, not ported yet (roadmap.md Later: "its 38 tests")		
+depleted_energy_minimal_quality	voice_synth/bhava_bridge.rs:721	blocked	bhava bridge, not ported yet (roadmap.md Later: "its 38 tests")		
+neutral_mood_declarative	voice_synth/bhava_bridge.rs:735	blocked	bhava bridge, not ported yet (roadmap.md Later: "its 38 tests")		
+excited_happy_exclamatory	voice_synth/bhava_bridge.rs:743	blocked	bhava bridge, not ported yet (roadmap.md Later: "its 38 tests")		
+frustrated_aroused_exclamatory	voice_synth/bhava_bridge.rs:753	blocked	bhava bridge, not ported yet (roadmap.md Later: "its 38 tests")		
+curious_yielding_interrogative	voice_synth/bhava_bridge.rs:763	blocked	bhava bridge, not ported yet (roadmap.md Later: "its 38 tests")		
+assertive_continuation	voice_synth/bhava_bridge.rs:776	blocked	bhava bridge, not ported yet (roadmap.md Later: "its 38 tests")		
+mood_to_voice_always_valid	voice_synth/bhava_bridge.rs:832	blocked	bhava bridge, not ported yet (roadmap.md Later: "its 38 tests")		
+mood_to_prosody_always_valid	voice_synth/bhava_bridge.rs:844	blocked	bhava bridge, not ported yet (roadmap.md Later: "its 38 tests")		
+mood_to_effort_always_valid	voice_synth/bhava_bridge.rs:856	blocked	bhava bridge, not ported yet (roadmap.md Later: "its 38 tests")		
+mood_to_intonation_always_valid	voice_synth/bhava_bridge.rs:862	blocked	bhava bridge, not ported yet (roadmap.md Later: "its 38 tests")		
+personality_to_voice_always_valid	voice_synth/bhava_bridge.rs:867	blocked	bhava bridge, not ported yet (roadmap.md Later: "its 38 tests")		
+render_vowel_a	voice_synth/mod.rs:234	ported	tests/voice_synth.tcyr:54 render_vowel_a		script
+render_phoneme_sequence	voice_synth/mod.rs:244	ported	tests/voice_synth.tcyr:64 render_phoneme_sequence		script
+voice_profiles	voice_synth/mod.rs:257	ported	tests/voice_synth.tcyr:76 voice_profiles		script
+glottal_source_renders	voice_synth/mod.rs:269	ported	tests/voice_synth.tcyr:85 glottal_source_renders		script
+vocal_effort_variants	voice_synth/mod.rs:282	ported	tests/voice_synth.tcyr:95 vocal_effort_variants		script
+quality_lod_levels	voice_synth/mod.rs:294	ported	tests/voice_synth.tcyr:100 quality_lod_levels		script
+tone_accessible	voice_synth/mod.rs:303	ported	tests/voice_synth.tcyr:108 tone_accessible		script
+nasalization_detection	voice_synth/mod.rs:312	ported	tests/voice_synth.tcyr:113 nasalization_detection		script
+phoneme_spectral_tilt_values	voice_synth/mod.rs:321	ported	tests/voice_synth.tcyr:123 phoneme_spectral_tilt_values		script
+height_adjusted_amplitudes_values	voice_synth/mod.rs:329	ported	tests/voice_synth.tcyr:130 height_adjusted_amplitudes_values	the length assert became the 5-slot out buffer	read
+voice_onset_time_accessible	voice_synth/mod.rs:336	ported	tests/voice_synth.tcyr:142 voice_onset_time_accessible		script
+synthesis_context_creation	voice_synth/mod.rs:343	ported	tests/voice_synth.tcyr:148 synthesis_context_creation		script
+synthesize_phoneme_nasalized_works	voice_synth/mod.rs:350	ported	tests/voice_synth.tcyr:155 synthesize_phoneme_nasalized_works		script
+synthesis_pool_render	voice_synth/mod.rs:361	ported	tests/voice_synth.tcyr:165 synthesis_pool_render		script
+synthesis_pool_with_capacity	voice_synth/mod.rs:371	ported	tests/voice_synth.tcyr:183 synthesis_pool_with_capacity		script
+batch_renderer_render	voice_synth/mod.rs:378	ported	tests/voice_synth.tcyr:190 batch_renderer_render		script
+batch_renderer_with_progress	voice_synth/mod.rs:393	ported	tests/voice_synth.tcyr:205 batch_renderer_with_progress		read
+render_progress_fraction	voice_synth/mod.rs:412	ported	tests/voice_synth.tcyr:219 render_progress_fraction	looser: 1e-4 where Rust has f32::EPSILON or equality (rule: "Loosen f32-oracle test tolerances"), though the values are exact in f64	read
+trajectory_planner_basic	voice_synth/mod.rs:422	ported	tests/voice_synth.tcyr:224 trajectory_planner_basic		read
+trajectory_planner_speaking_rate	voice_synth/mod.rs:441	ported	tests/voice_synth.tcyr:250 trajectory_planner_speaking_rate		script
+formant_keypoint_accessible	voice_synth/mod.rs:454	ported	tests/voice_synth.tcyr:265 formant_keypoint_accessible		script
+sample_format_f32	tests/serde_tests.rs:25	dropped	dropped: "serde round-trip + Display-string tests dropped (no serde; integer codes)" (CLAUDE.md, port-audit.md conventions); port-audit.md "Dropped (not ported)"		
+sample_format_i16	tests/serde_tests.rs:26	dropped	dropped: "serde round-trip + Display-string tests dropped (no serde; integer codes)" (CLAUDE.md, port-audit.md conventions); port-audit.md "Dropped (not ported)"		
+audio_clock	tests/serde_tests.rs:28	dropped	dropped: "serde round-trip + Display-string tests dropped (no serde; integer codes)" (CLAUDE.md, port-audit.md conventions); port-audit.md "Dropped (not ported)"		
+capture_config	tests/serde_tests.rs:34	dropped	dropped: "serde round-trip + Display-string tests dropped (no serde; integer codes)" (CLAUDE.md, port-audit.md conventions); port-audit.md "Dropped (not ported)"		
+output_config	tests/serde_tests.rs:35	dropped	dropped: "serde round-trip + Display-string tests dropped (no serde; integer codes)" (CLAUDE.md, port-audit.md conventions); port-audit.md "Dropped (not ported)"		
+audio_device	tests/serde_tests.rs:37	dropped	dropped: "serde round-trip + Display-string tests dropped (no serde; integer codes)" (CLAUDE.md, port-audit.md conventions); port-audit.md "Dropped (not ported)"		
+recording_mode	tests/serde_tests.rs:49	dropped	dropped: "serde round-trip + Display-string tests dropped (no serde; integer codes)" (CLAUDE.md, port-audit.md conventions); port-audit.md "Dropped (not ported)"		
+compressor_params	tests/serde_tests.rs:68	dropped	dropped: "serde round-trip + Display-string tests dropped (no serde; integer codes)" (CLAUDE.md, port-audit.md conventions); port-audit.md "Dropped (not ported)"		
+reverb_params	tests/serde_tests.rs:74	dropped	dropped: "serde round-trip + Display-string tests dropped (no serde; integer codes)" (CLAUDE.md, port-audit.md conventions); port-audit.md "Dropped (not ported)"		
+limiter_params	tests/serde_tests.rs:84	dropped	dropped: "serde round-trip + Display-string tests dropped (no serde; integer codes)" (CLAUDE.md, port-audit.md conventions); port-audit.md "Dropped (not ported)"		
+deesser_params	tests/serde_tests.rs:85	dropped	dropped: "serde round-trip + Display-string tests dropped (no serde; integer codes)" (CLAUDE.md, port-audit.md conventions); port-audit.md "Dropped (not ported)"		
+modulated_delay_params	tests/serde_tests.rs:87	dropped	dropped: "serde round-trip + Display-string tests dropped (no serde; integer codes)" (CLAUDE.md, port-audit.md conventions); port-audit.md "Dropped (not ported)"		
+adsr_params	tests/serde_tests.rs:93	dropped	dropped: "serde round-trip + Display-string tests dropped (no serde; integer codes)" (CLAUDE.md, port-audit.md conventions); port-audit.md "Dropped (not ported)"		
+eq_band_config	tests/serde_tests.rs:95	dropped	dropped: "serde round-trip + Display-string tests dropped (no serde; integer codes)" (CLAUDE.md, port-audit.md conventions); port-audit.md "Dropped (not ported)"		
+filter_type_lp	tests/serde_tests.rs:107	dropped	dropped: "serde round-trip + Display-string tests dropped (no serde; integer codes)" (CLAUDE.md, port-audit.md conventions); port-audit.md "Dropped (not ported)"		
+filter_type_peaking	tests/serde_tests.rs:108	dropped	dropped: "serde round-trip + Display-string tests dropped (no serde; integer codes)" (CLAUDE.md, port-audit.md conventions); port-audit.md "Dropped (not ported)"		
+waveform_sine	tests/serde_tests.rs:114	dropped	dropped: "serde round-trip + Display-string tests dropped (no serde; integer codes)" (CLAUDE.md, port-audit.md conventions); port-audit.md "Dropped (not ported)"		
+waveform_saw	tests/serde_tests.rs:115	dropped	dropped: "serde round-trip + Display-string tests dropped (no serde; integer codes)" (CLAUDE.md, port-audit.md conventions); port-audit.md "Dropped (not ported)"		
+lfo_shape_sh	tests/serde_tests.rs:116	dropped	dropped: "serde round-trip + Display-string tests dropped (no serde; integer codes)" (CLAUDE.md, port-audit.md conventions); port-audit.md "Dropped (not ported)"		
+band_type_notch	tests/serde_tests.rs:117	dropped	dropped: "serde round-trip + Display-string tests dropped (no serde; integer codes)" (CLAUDE.md, port-audit.md conventions); port-audit.md "Dropped (not ported)"		
+biquad_coeffs	tests/serde_tests.rs:119	dropped	dropped: "serde round-trip + Display-string tests dropped (no serde; integer codes)" (CLAUDE.md, port-audit.md conventions); port-audit.md "Dropped (not ported)"		
+note_event	tests/serde_tests.rs:136	dropped	dropped: "serde round-trip + Display-string tests dropped (no serde; integer codes)" (CLAUDE.md, port-audit.md conventions); port-audit.md "Dropped (not ported)"		
+control_change	tests/serde_tests.rs:148	dropped	dropped: "serde round-trip + Display-string tests dropped (no serde; integer codes)" (CLAUDE.md, port-audit.md conventions); port-audit.md "Dropped (not ported)"		
+midi_event_note_on	tests/serde_tests.rs:159	dropped	dropped: "serde round-trip + Display-string tests dropped (no serde; integer codes)" (CLAUDE.md, port-audit.md conventions); port-audit.md "Dropped (not ported)"		
+midi_clip	tests/serde_tests.rs:170	dropped	dropped: "serde round-trip + Display-string tests dropped (no serde; integer codes)" (CLAUDE.md, port-audit.md conventions); port-audit.md "Dropped (not ported)"		
+note_on_v2	tests/serde_tests.rs:172	dropped	dropped: "serde round-trip + Display-string tests dropped (no serde; integer codes)" (CLAUDE.md, port-audit.md conventions); port-audit.md "Dropped (not ported)"		
+cc_v2	tests/serde_tests.rs:185	dropped	dropped: "serde round-trip + Display-string tests dropped (no serde; integer codes)" (CLAUDE.md, port-audit.md conventions); port-audit.md "Dropped (not ported)"		
+ump_type	tests/serde_tests.rs:196	dropped	dropped: "serde round-trip + Display-string tests dropped (no serde; integer codes)" (CLAUDE.md, port-audit.md conventions); port-audit.md "Dropped (not ported)"		
+velocity_curve_soft	tests/serde_tests.rs:197	dropped	dropped: "serde round-trip + Display-string tests dropped (no serde; integer codes)" (CLAUDE.md, port-audit.md conventions); port-audit.md "Dropped (not ported)"		
+velocity_curve_fixed	tests/serde_tests.rs:199	dropped	dropped: "serde round-trip + Display-string tests dropped (no serde; integer codes)" (CLAUDE.md, port-audit.md conventions); port-audit.md "Dropped (not ported)"		
+cc_mapping	tests/serde_tests.rs:205	dropped	dropped: "serde round-trip + Display-string tests dropped (no serde; integer codes)" (CLAUDE.md, port-audit.md conventions); port-audit.md "Dropped (not ported)"		

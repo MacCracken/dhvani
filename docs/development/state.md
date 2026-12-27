@@ -5,6 +5,29 @@
 
 ## Version
 
+**2.11.5** — **The first repairs from the review of 2.11.4** (ADR 005 and ADR 013 amended;
+[`review-2.11.4.md`](review-2.11.4.md) is the ledger). No public function, dependency or toolchain
+change.
+- **The review** read the whole engine for the first time since 2.3.3: all 1,268 public functions,
+  8 P-1, 49 P-2 and 66 P-3 findings, and a gap analysis that re-ranked the roadmap.
+- **Fixed, wrong output on ordinary input:**
+  - EBU R128 loudness read 3.95 LU low in stereo and 0.95 in mono. `normalize_to_lufs` applies
+    that much less gain now;
+  - spectra, chroma and key of a stereo buffer were of the interleaved samples read as one
+    channel. They are of the channels' mean;
+  - the noise reducer's first and last hop peaked at up to 190 on noise of 0.05;
+  - a delay under one sample played the whole ring's length;
+  - `spp_from_clock` was a sixteenth low on some exact boundaries, and the clock follower read
+    clocks stamped by block at half their tempo.
+- **Fixed, aborts and memory:** long recordings through three converters and `routing_apply`;
+  refused allocations, which `resample_sinc` and `crossfade` had written past; frame counts that
+  wrap, `capture_read`'s 1 GiB into 4 KiB among them; and `convolve_multiband` with a NaN mix.
+- +143 assertions, each new group failing on 2.11.4. 64 mutants: 59 caught, 2 equivalent, 3
+  redundant checks removed.
+- **Speed:** 100 of 106 rows execute the same instructions. R128 takes 25 % fewer, the noise
+  reducer 42 % more on a 4,096-frame block, the delays 1.6–2.6 % more.
+- **Not done:** the ledger's other findings, proposed as 2.11.6 and 2.11.7.
+
 **2.11.4** — **A maintenance release on cyrius 6.7.24**, with all 18 dependencies moved. No
 public function added, removed or changed in signature.
 - **Fixed:** what dhvani keeps in a global (the FFT twiddles, the pitch shifter's kernel, the
@@ -623,7 +646,7 @@ zero per-block allocation, as the free-less bump allocator requires.
   sankoch, patra, yukti, vani — also ship in this pin's stdlib snapshot; their tags
   are kept equal to it (see `dependency-watch.md`).
 - Build: `cyrius build src/main.cyr build/dhvani` (smoke binary — builds green).
-- Test ONE suite: `cyrius test tests/<mod>.tcyr` (explicit path — no discovery).
+- Test ONE suite: `cyrius test tests/<mod>.tcyr`.
 - ⚠ **`cyrius test` discovery is RECURSIVE as of 6.5.x** — it walks `tests/`
   subdirectories, so `tests/hw/` is no longer invisible to CI. `tests/hw/device.tcyr`
   self-gates instead: no PCM endpoints → a named SKIP for that group, while its
@@ -636,16 +659,19 @@ zero per-block allocation, as the free-less bump allocator requires.
 
 - Rust reference: 23,695 lines across 64 modules at `rust-old/` (frozen — do
   not edit; it is the oracle).
-- Cyrius port: `src/main.cyr` (smoke stub only so far) + per-module `src/*.cyr`
-  as they land (subdir modules `buffer/`, `dsp/`, `analysis/`, `midi/`,
-  `capture/` flatten to `src/<name>.cyr`).
+- Cyrius port: 74 modules, one `src/<name>.cyr` each (the oracle's `buffer/`, `dsp/`,
+  `analysis/`, `midi/` and `capture/` are flattened), and `src/main.cyr`, a smoke stub that
+  includes none of them. `[lib].modules` in `cyrius.cyml` orders the 73 in the bundle; the
+  other is `device.cyr`. 1,268 public functions.
 
 ## Dependencies
 
 **As of 2.2.3 all of these are real `[deps.X]` entries** (`git`+`tag`; no committed `path` since 2.2.6),
 resolved by `cyrius deps` into `lib/` and hash-locked in `cyrius.lock` — 18
-declared, 88 locked, 100% tag-pinned (versions below as of 2.11.4). The ordered `include` lines still govern
-compile order. Bump a version via its `tag`, never by hand-copying into `lib/`.
+declared, 88 locked, 100% tag-pinned (versions below as of 2.11.5, unchanged since 2.11.4). `cyrius
+build` compiles every one into each unit, in the order `cyrius.cyml` declares them; the `include`
+lines repeat that order for a unit built without the prepend.
+Bump a version via its `tag`, never by hand-copying into `lib/`.
 Cost of the migration: `lib/` grew ~5.4 MB → 8.5 MB, because the siblings'
 declared stdlib closure (bayan, chrono, mmap, slice, sync, thread*, sankoch, …)
 comes along; all of it is unreachable from dhvani and DCE-prunes.
@@ -680,9 +706,8 @@ Direct (declared in `cyrius.cyml`):
 
 ## Consumers
 
-- **jalwa** (media player) is on the Cyrius bundle. It pins dhvani **2.7.2**'s
-  `dist/dhvani.cyr`, with cyrius 6.7.18 and abaco 2.8.0. It could not take 2.11.2: its build
-  came to 524 `#derive` registrations and cyrius stopped at 512, a limit gone since 6.7.19.
+- **jalwa** (media player) is on the Cyrius bundle. Its manifest pins dhvani **2.11.4**'s
+  `dist/dhvani.cyr`, with cyrius 6.7.24.
   - **Its surface** is 17 functions: `dhvani_geq_*` (new, process, reset, set_enabled,
     set_settings, band_name, settings_default / band / set_band / enabled / is_flat),
     `dhvani_buffer_{from_interleaved, silence, samples, rms, peak}` and
@@ -697,8 +722,13 @@ Direct (declared in `cyrius.cyml`):
     bundle, abaco 2.11.0, sankoch 2.10.2, shravan 2.12.7, vani 1.3.2 and its own other packages
     on their newest tags, builds with no source change. Its `dsp` (42), `engine` (46),
     `engine_playback` (27) and `decode_thread` (15) suites pass.
+  - **Checked for 2.11.5** (2026-12-26): a copy of jalwa 1.5.2 with this bundle and no source
+    change passes its `dsp` (42), `engine` (46) and `engine_playback` (30) suites. Nothing it calls
+    changed.
   - **Before changing that surface**, grep jalwa for the symbol.
-- shruti, aethersafta and kiran are still Rust, or have no checkout here.
+- **shruti** (dhvani 0.21.3), **aethersafta** (1.x) and **kiran** (1.1, optional) are still Rust.
+  Every call they make is mapped to the bundle in
+  [`review-2.11.4/G-consumers.tsv`](review-2.11.4/G-consumers.tsv).
 
 ## Port progress
 
@@ -706,7 +736,7 @@ Direct (declared in `cyrius.cyml`):
 blocked deps/platform): Waves A–F + Wave G assembly (dist bundle, integration/
 dsp-reference/proptest suites, hot-path benches + Rust-vs-Cyrius comparison).
 
-**2.1.x (in progress):** device I/O via vani. `playback` bridges `AudioBuffer` ↔
+**2.1.x:** device I/O via vani. `playback` bridges `AudioBuffer` ↔
 little-endian PCM (**S16/S24/S32**) + device glue (open/write/close/capture) + the
 alloc-free RT ring **player** (`dhvani_player_*`, 2.1.1) and **recorder**
 (`dhvani_recorder_*`, 2.1.2); bundled into the dist (DCE-prunes for vani-free
@@ -721,6 +751,12 @@ externalized from the dist like the Wave F siblings; stdlib gained only `hashmap
 (the dictionary `map_*`) — not `mmap`/`bayan` (unreachable, DCE-prune). Parity `tests/g2p.tcyr` (14 one-for-one) +
 `tests/bundle_g2p.tcyr`. **Full CI suite: 1692 assertions across 64 top-level
 suites, all green on 6.4.12** (+ `tests/hw/device.tcyr`, HW-gated, excluded from CI).
+**As of 2.11.5: 84 suites green on 6.7.24**: 7,040 assertions headless (the CI shape).
+- New since 2.11.4, +143, in `*_2_11_5` groups: loudness +22 (36), midi_sync +20 (379), fft +16
+  (54), delay +15 (91), buffer +12 (52), playback +12 (164), noise_reduction +10 (22), convert +8
+  (62), acoustics +6 (56), routing +5 (34), key +4 (16), synthesis +4 (29), graph +3 (170), ops +3
+  (15), resample +2 (34), sampler +2 (14), integration_advanced −1 (124).
+
 **As of 2.11.4: 84 suites green on 6.7.24**: 6,897 assertions headless (the CI shape).
 - New since 2.11.3, +44: alloc_scope 35 (new suite), playback +5 (152), convert +3 (54), simd +1 (86).
 
@@ -860,22 +896,13 @@ constants (`DB_SCALE`/`DB_EXP`/`DB_GAIN_EXP`) encoding a wrong `ln(10)` — ~0.0
 error across 8 dhvani DSP modules. Fixed upstream (abaco 2.3.2), re-vendored;
 `dsp_reference` now tests the real shipped dB path.
 
-**Bundle:** `[lib].modules` = all 65 modules in L0→L4 order: 54 ports, plus the 2.3.4
-multiband compressor, the 2.4.0 vocoder, the 2.4.1 stretcher, the 2.4.2 suppressor, the
-2.5.0 SMF module, the 2.5.1 sync module, the 2.5.2 SysEx module, the 2.5.3 MPE module, the
-2.6.0 G.711 module, the 2.6.1 multistage resampler and the 2.6.2 oversampler.
-`cyrius distlib` → `dist/dhvani.cyr` (19.6k lines at 2.6.3). It **externalizes abaco + the 10 siblings**
-— dhvani ships only its own auditable code; a consumer links the siblings for the
-features it uses (unused refs DCE-prune). Validated by `tests/bundle.tcyr` (core:
-abaco+dist) + `tests/bundle_synth.tcyr` (synthesis feature: naad chain+abaco+dist).
-
-**Wave F consumption pattern:** the 7 synthesis-stack siblings + sakshi + hisab +
-shravan are vendored into `lib/` (committed) and included **in dependency order**
-(`sakshi → hisab → goonj → naad → shravan → svara → ghurni → garjan → prani`) —
-NOT wired as `[deps]` (which mis-orders cross-bundle types and force-includes the
-136 KB `bayan`, overflowing the compiler's identifier cap). Every dist externalizes
-its deps (nidhi→naad+shravan, naad→goonj, …); the consumer assembles the full set.
-See the manifest and [`port-audit.md`](port-audit.md).
+**Bundle:** `[lib].modules` = 73 modules in L0→L4 order: the 54 ports of 2.0.0, g2p, playback,
+and the 17 modules added since (the multiband compressor of 2.3.4 to the ambisonics of 2.11.1).
+`cyrius distlib` → `dist/dhvani.cyr` (30.0k lines at 2.11.5). It **externalizes abaco and the
+siblings** — dhvani ships only its own auditable code; a consumer links the siblings for the
+features it uses (unused refs DCE-prune). A core consumer links it with abaco alone (checked by
+hand at 2.11.4). `tests/bundle.tcyr` calls only the core, and `tests/bundle_synth.tcyr` the
+synthesis bridges, but in this repo the build adds every `[deps]` bundle to both.
 
 | Layer / Wave | Modules | Status |
 |--------------|---------|--------|
@@ -898,31 +925,29 @@ Per-module parity ledger + conventions: [`port-audit.md`](port-audit.md).
 
 One `tests/<module>.tcyr` per ported module, each Rust `#[test]` ported one-for-one
 (serde round-trip + Display tests dropped), plus the integration / dsp-reference /
-proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **84 suites, 6,897
-assertions headless** (6,853 at 2.11.3, 6,821 at 2.11.2, 6,699 at 2.11.1, 6,502 at 2.11.0, 6,342 at 2.10.3, 6,266 at 2.10.2, 6,198 at 2.10.1, 6,074 at 2.10.0, 6,031 at 2.9.5, 5,806 at 2.9.4, 5,531 at 2.9.3, 5,383 at 2.9.2, 5,307 at 2.9.1, 5,062 at 2.9.0, 4,839 at 2.8.3, 4,634 at 2.8.2, 4,523 at 2.8.1, 4,372 at 2.8.0, 4,306 at 2.7.2, 4,165 at 2.7.1, 4,153 at 2.7.0, 4,137 at 2.6.3, 4,005 at 2.6.2, 3,911 at 2.6.1, 3,809 at 2.6.0, 3,715 at 2.5.3, 3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
+proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **84 suites, 7,040
+assertions headless** (6,897 at 2.11.4, 6,853 at 2.11.3, 6,821 at 2.11.2, 6,699 at 2.11.1, 6,502 at 2.11.0, 6,342 at 2.10.3, 6,266 at 2.10.2, 6,198 at 2.10.1, 6,074 at 2.10.0, 6,031 at 2.9.5, 5,806 at 2.9.4, 5,531 at 2.9.3, 5,383 at 2.9.2, 5,307 at 2.9.1, 5,062 at 2.9.0, 4,839 at 2.8.3, 4,634 at 2.8.2, 4,523 at 2.8.1, 4,372 at 2.8.0, 4,306 at 2.7.2, 4,165 at 2.7.1, 4,153 at 2.7.0, 4,137 at 2.6.3, 4,005 at 2.6.2, 3,911 at 2.6.1, 3,809 at 2.6.0, 3,715 at 2.5.3, 3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
 tests, dropped while only the scalar path existed, are ported since 2.3.2.
 
 ## Next
 
-The release lines are in [`roadmap.md`](roadmap.md). Every line from 2.4.x through 2.11.x
-is done; the CHANGELOG has each release. Each sweep audited what was added after the one
-before it (2.3.3, 2.6.3, 2.8.3, 2.9.5, 2.10.3, 2.11.3), and the 2.7.x debt line's changes
-fell between two of them.
+The release lines are in [`roadmap.md`](roadmap.md). Every line from 2.4.x through 2.11.x is
+done, and the review and gap analysis scheduled on 2026-12-04 has reported.
 
-**Next: a review and gap analysis**, scheduled 2026-12-04 (`roadmap.md` has its scope):
-1. **a P(-1) review of the whole engine,** the first since 2.3.3: the cross-cutting rules on
-   every public entry point, the seams between modules, the 2.7.x changes, the docs against
-   the code, and a full benchmark baseline;
-2. **a gap analysis** against `rust-old`, the consumers' calls, the Goal and upstream.
+**Next: the rest of the review's repairs** ([`review-2.11.4.md`](review-2.11.4.md), Part 3), each
+proposed and waiting for the maintainer's word:
+1. **2.11.6:** the NaN parameters and bad samples 2.7.2 missed, old audio replayed, and two
+   allocations on live paths;
+2. **2.11.7:** sizes and channel counts, the MIDI findings, tests and docs, then the close-out.
 
-Defects it finds ship as 2.11.x patches from 2.11.5. Gaps re-rank the demand-gated list,
-and the line at its top is scheduled. No release is scheduled until it reports.
+After them the gap analysis puts mixer building blocks first (proposed as 2.12.x): what
+aethersafta's and shruti's ports would otherwise write themselves, or leak memory without.
 
 Waiting on something outside dhvani (2.x.x), each rechecked on 2026-12-26:
 - packed min/max/compare verbs for `peak_abs` / `clamp` / `noise_gate`;
 - JACK and the FFI-gated backends;
-- consumers: jalwa is on the bundle at 2.7.2, and its pin move is jalwa-side work.
-  shruti, aethersafta and kiran are still Rust.
+- MIDI device I/O: neither vani nor yukti has a MIDI endpoint;
+- consumers: jalwa is on the bundle; shruti, aethersafta and kiran are still Rust.
 
 Nothing blocks `voice_synth/bhava_bridge` any more (bhava is in Cyrius since its 3.0.0). It is
 not ported yet.

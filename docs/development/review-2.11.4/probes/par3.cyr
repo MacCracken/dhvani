@@ -1,0 +1,48 @@
+include "lib/abaco.cyr"
+include "dist/dhvani.cyr"
+alloc_init();
+fn pf(name, x) { print(name, strlen(name)); print(" ", 1); fmt_float(x, 9); print("\n", 1); return 0; }
+fn pi(name, x) { print(name, strlen(name)); print(" ", 1); fmt_int(x); print("\n", 1); return 0; }
+fn ps(name, s) { print(name, strlen(name)); print(" ", 1); print(s, strlen(s)); print("\n", 1); return 0; }
+# the string the dropped test key_result_display checks
+var bad = 0; var r = 0;
+while (r < 24) {
+    var v = vec_new(); var i = 0;
+    while (i < 12) { vec_push(v, 0.0); i = i + 1; }
+    var prof = dhvani_key_major_profile(); if (r >= 12) { prof = dhvani_key_minor_profile(); }
+    i = 0; while (i < 12) { vec_set(v, (i + r) % 12, vec_get(prof, i)); i = i + 1; }
+    var k = dhvani_key_detect_from_chroma(dhvani_chromagram_from_array(v));
+    if (r == 0) { ps("key of the C major profile:", dhvani_key_result_key(k)); }
+    if (r == 21) { ps("key of the A minor profile:", dhvani_key_result_key(k)); }
+    if (dhvani_key_result_root(k) != r % 12) { bad = bad + 1; }
+    if (streq(dhvani_key_result_key(k), dhvani_key_name(r % 12, r < 12)) == 0) { bad = bad + 1; }
+    r = r + 1;
+}
+pi("24 profiles, wrong root or name:", bad);
+# capture config / event types: what a config carries
+var c = dhvani_capture_config_default();
+pi("capture config default device_id", dhvani_capture_config_device_id(c));
+# processors at a rate given as an f64
+var b = dhvani_buffer_silence(1, 1000, 44100); vec_set(dhvani_buffer_samples(b), 0, 1.0);
+var d = dhvani_delay_new(10.0, 10.0, 0, 1.0, 44100.0, 1);
+pi("delay_new(rate 44100.0) handle", d > 0);
+if (d > 0) {
+    dhvani_delay_process(d, b);
+    pf("  10 ms fully wet delay, impulse in: sample 0 out", vec_get(dhvani_buffer_samples(b), 0));
+    pf("  sample 441 out", vec_get(dhvani_buffer_samples(b), 441));
+}
+var e = dhvani_env_new(dhvani_adsr_new(0.01, 0.1, 0.5, 0.1), 44100.0);
+dhvani_env_trigger(e); var j = 0; var lv = 0;
+while (j < 44100) { lv = dhvani_env_tick(e); j = j + 1; }
+pf("envelope (10 ms attack) at rate 44100.0, level after 1 s", lv);
+var ck = dhvani_clock_new(44100.0); dhvani_clock_start(ck); dhvani_clock_advance(ck, 44100);
+pf("clock at rate 44100.0 after 44100 frames, seconds x 1e9", f64_mul(dhvani_clock_position_secs(ck), 1000000000.0));
+var rv = dhvani_reverb_new(dhvani_reverbparams_default(), 44100.0);
+pi("reverb_new(rate 44100.0) handle", rv > 0);
+if (rv > 0) {
+    var b2 = dhvani_buffer_silence(1, 4000, 44100); vec_set(dhvani_buffer_samples(b2), 0, 1.0);
+    dhvani_reverb_process(rv, b2);
+    var nz = 0; j = 0; while (j < 4000) { if (vec_get(dhvani_buffer_samples(b2), j) != 0) { nz = nz + 1; } j = j + 1; }
+    pi("  impulse response, non-zero samples of 4000", nz);
+}
+syscall(SYS_EXIT, 0);

@@ -244,6 +244,88 @@ while (rt_c < 10) {
 }
 assert_eq(alloc_used() - rt_u, 0, "10 forward and inverse transforms of 2048: 0 bytes");
 
+# ---- stereo_spectra_2_11_5 ----
+# A spectrum of more than one channel is of their mean. rust-old, and dhvani through 2.11.4,
+# read the interleaved samples as one channel: 1000 Hz in stereo came out at 495 Hz.
+test_group("stereo_spectra_2_11_5");
+# frames of ch channels at 44.1 kHz, channel c a sine of amplitude 0.5 at freqs[c] (0: silent)
+fn sp_buf(freqs, ch, frames) {
+    var v = vec_new();
+    var i = 0;
+    while (i < frames) {
+        var c = 0;
+        while (c < ch) {
+            var w = f64_div(f64_mul(f64_mul(f64_mul(2.0, F64_PI), vec_get(freqs, c)), f64_from(i)), 44100.0);
+            vec_push(v, f64_mul(0.5, f64_sin(w)));
+            c = c + 1;
+        }
+        i = i + 1;
+    }
+    return dhvani_buffer_from_interleaved(v, ch, 44100);
+}
+# a vec of the given two values
+fn sp_two(a, b) { var v = vec_new(); vec_push(v, a); vec_push(v, b); return v; }
+# 1 iff spectra a and b have the same bins, bit for bit
+fn sp_same(a, b) {
+    var ma = dhvani_spectrum_magnitudes(a);
+    var mb = dhvani_spectrum_magnitudes(b);
+    if (vec_len(ma) != vec_len(mb)) { return 0; }
+    var i = 0;
+    while (i < vec_len(ma)) { if (vec_get(ma, i) != vec_get(mb, i)) { return 0; } i = i + 1; }
+    return 1;
+}
+var sp1 = vec_new();
+vec_push(sp1, 1000.0);
+var sp_mono = dhvani_fft_spectrum(sp_buf(sp1, 1, 5000), 4096);
+var sp_dom = dhvani_spectrum_dominant_frequency(sp_mono);
+assert(near(sp_dom, 1000.0, 11.0), "mono: 1000 Hz within a bin");
+assert_eq(sp_same(dhvani_fft_spectrum(sp_buf(sp_two(1000.0, 1000.0), 2, 5000), 4096), sp_mono), 1,
+  "FFT, L = R: the mono spectrum, bit for bit");
+assert_eq(dhvani_spectrum_dominant_frequency(dhvani_fft_spectrum(sp_buf(sp_two(1000.0, 0), 2, 5000), 4096)), sp_dom,
+  "FFT, left only: 1000 Hz");
+assert_eq(dhvani_spectrum_dominant_frequency(dhvani_fft_spectrum(sp_buf(sp_two(0, 1000.0), 2, 5000), 4096)), sp_dom,
+  "FFT, right only: 1000 Hz");
+var sd_mono = dhvani_analysis_spectrum_dft(sp_buf(sp1, 1, 600), 512);
+assert_eq(sp_same(dhvani_analysis_spectrum_dft(sp_buf(sp_two(1000.0, 1000.0), 2, 600), 512), sd_mono), 1,
+  "DFT, L = R: the mono spectrum, bit for bit");
+assert_eq(dhvani_spectrum_dominant_frequency(dhvani_analysis_spectrum_dft(sp_buf(sp_two(0, 1000.0), 2, 600), 512)),
+  dhvani_spectrum_dominant_frequency(sd_mono), "DFT, right only: 1000 Hz");
+# three channels, a tone in each: every one is in the spectrum at its own frequency
+var sp3 = vec_new();
+vec_push(sp3, 1000.0);
+vec_push(sp3, 3000.0);
+vec_push(sp3, 7000.0);
+var sp3m = dhvani_fft_spectrum(sp_buf(sp3, 3, 4096), 4096);
+# the magnitude of the bin nearest hz
+fn sp_at(s, hz) {
+    return dhvani_spectrum_magnitude(s, f64_to(f64_add(f64_div(hz, dhvani_spectrum_freq_resolution(s)), 0.5)));
+}
+assert(f64_gt(sp_at(sp3m, 1000.0), 0.5) & f64_gt(sp_at(sp3m, 3000.0), 0.5) & f64_gt(sp_at(sp3m, 7000.0), 0.5),
+  "three channels: each tone at its own frequency");
+assert(f64_lt(sp_at(sp3m, 333.0), 0.01) & f64_lt(sp_at(sp3m, 2000.0), 0.01), "and nothing where there is none");
+# a buffer shorter than the window, and a header that claims more frames than the vec holds
+var sp_short = dhvani_fft_spectrum(sp_buf(sp_two(1000.0, 1000.0), 2, 300), 1024);
+assert_eq(sp_same(sp_short, dhvani_fft_spectrum(sp_buf(sp1, 1, 300), 1024)), 1,
+  "300 stereo frames in a 1024 window: as mono");
+var sp_lie = sp_buf(sp_two(1000.0, 1000.0), 2, 300);
+DhAudioBuffer_set_frames(sp_lie, 1 << 40);
+assert_eq(sp_same(dhvani_fft_spectrum(sp_lie, 1024), sp_short), 1, "frames past the storage: the stored ones");
+DhAudioBuffer_set_frames(sp_lie, 0 - 5);
+assert_eq(dhvani_fft_spectrum(sp_lie, 1024), 0, "a negative frame count: 0");
+assert_eq(dhvani_analysis_spectrum_dft(sp_lie, 256), 0, "DFT: the same");
+DhAudioBuffer_set_frames(sp_lie, 0);
+assert_eq(dhvani_fft_spectrum(sp_lie, 1024), 0, "a frame count of 0 over stored samples: 0");
+assert_eq(dhvani_analysis_spectrum_dft(sp_lie, 256), 0, "DFT: the same");
+# the mean that cannot be allocated: 0, not a spectrum of nothing
+var sp_al = arena_allocator(1024);
+var sp_big = sp_buf(sp_two(1000.0, 1000.0), 2, 5000);
+alloc_push(sp_al);
+var sp_ref = dhvani_fft_spectrum(sp_big, 4096);
+var sp_ref2 = dhvani_analysis_spectrum_dft(sp_big, 512);
+alloc_pop();
+assert_eq(sp_ref, 0, "FFT: a refused allocation is 0");
+assert_eq(sp_ref2, 0, "DFT: a refused allocation is 0");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);
 

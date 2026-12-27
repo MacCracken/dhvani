@@ -155,5 +155,74 @@ var z11 = dhvani_buffer_silence(0, 4096, 44100);
 dhvani_noise_reducer_process(nr9, z11, 0.5);
 assert_eq(vec_len(dhvani_buffer_samples(z11)), 0, "0-channel buffer is a no-op");
 
+# ---- edges_2_11_5 ----
+# The first and last hop lie under two windows, as every other sample does. rust-old, and
+# dhvani through 2.11.4, had one there, as small as 1e-5, and divided by its square: noise of
+# 0.05 came out at up to 116.
+test_group("edges_2_11_5");
+# n samples of white noise in -0.05 .. 0.05, plus `tone` x a 440 Hz sine at 48 kHz
+fn nr_noise(n, tone) {
+    var v = vec_new();
+    var r = 12345;
+    var i = 0;
+    while (i < n) {
+        r = (r * 1103515245 + 12345) & 0x7FFFFFFF;
+        var x = f64_mul(0.05, f64_sub(f64_div(f64_from(r), 1073741824.0), 1.0));
+        var w = f64_div(f64_mul(f64_mul(f64_mul(2.0, F64_PI), 440.0), f64_from(i)), 48000.0);
+        vec_push(v, f64_add(x, f64_mul(tone, f64_sin(w))));
+        i = i + 1;
+    }
+    return dhvani_buffer_from_interleaved(v, 1, 48000);
+}
+# the rms of samples from .. to - 1 of buf
+fn nr_rms(buf, from_i, to_i) {
+    var v = dhvani_buffer_samples(buf);
+    var sum = 0;
+    var i = from_i;
+    while (i < to_i) { sum = f64_add(sum, f64_mul(vec_get(v, i), vec_get(v, i))); i = i + 1; }
+    return f64_sqrt(f64_div(sum, f64_from(to_i - from_i)));
+}
+# the peak of `n` samples of noise reduced at `strength`, over the peak that went in (the
+# interior alone, which is as it was, goes up to 1.14 times it)
+fn nr_peak_ratio(n, strength) {
+    var b = nr_noise(n, 0);
+    var before = dhvani_buffer_peak(b);
+    dhvani_noise_reduce(b, strength);
+    return f64_div(dhvani_buffer_peak(b), before);
+}
+assert(f64_lt(nr_peak_ratio(48000, 0.3), 1.2) == 1, "strength 0.3: no louder than the input");
+assert(f64_lt(nr_peak_ratio(48000, 0.5), 1.2) == 1, "strength 0.5 (2.11.4: 2,300 times)");
+assert(f64_lt(nr_peak_ratio(48000, 1.0), 1.2) == 1, "strength 1");
+assert(f64_lt(nr_peak_ratio(2048, 0.7), 1.2) == 1, "one whole frame");
+assert(f64_lt(nr_peak_ratio(2049, 0.7), 1.2) == 1, "a sample more");
+assert(f64_lt(nr_peak_ratio(5000, 0.7), 1.2) == 1, "a part of a hop more");
+# every part is reduced, the samples past the last whole frame (47104 on) included
+var nre = nr_noise(48000, 0);
+var nre_in = nr_rms(nre, 0, 48000);
+dhvani_noise_reduce(nre, 1.0);
+assert(f64_lt(nr_rms(nre, 1024, 46080), f64_mul(nre_in, 0.9)) == 1, "the interior is reduced");
+assert(f64_lt(nr_rms(nre, 0, 1024), f64_mul(nre_in, 0.95)) == 1, "so is the first hop");
+assert(f64_lt(nr_rms(nre, 47104, 48000), f64_mul(nre_in, 0.95)) == 1,
+  "and what follows the last whole frame (2.11.4: as it came)");
+# a clean tone keeps its level to both ends (a cosine, so the first sample is not 0)
+var nrt = nr_noise(48000, 0);
+var nrt_v = dhvani_buffer_samples(nrt);
+var nrt_i = 0;
+while (nrt_i < 48000) {
+    var nrt_w = f64_div(f64_mul(f64_mul(f64_mul(2.0, F64_PI), 440.0), f64_from(nrt_i)), 48000.0);
+    vec_set(nrt_v, nrt_i, f64_mul(0.5, f64_cos(nrt_w)));
+    nrt_i = nrt_i + 1;
+}
+var nrt_c = dhvani_buffer_clone(nrt);
+dhvani_noise_reduce(nrt, 0.5);
+var nrt_worst = 0;
+nrt_i = 0;
+while (nrt_i < 48000) {
+    var nrt_d = f64_sub(vec_get(nrt_v, nrt_i), vec_get(dhvani_buffer_samples(nrt_c), nrt_i));
+    nrt_worst = f64_max(nrt_worst, f64_abs(nrt_d));
+    nrt_i = nrt_i + 1;
+}
+assert(f64_lt(nrt_worst, 0.005) == 1, "a clean 0.5 tone: within 0.005 of the input at every sample");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

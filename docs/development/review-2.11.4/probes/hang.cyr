@@ -1,0 +1,43 @@
+include "lib/args.cyr"
+include "lib/abaco.cyr"
+include "dist/dhvani.cyr"
+alloc_init();
+args_init();
+fn pi(name, x) { print(name, strlen(name)); print(" ", 1); fmt_int(x); print("\n", 1); return 0; }
+fn clkus() { var ts = alloc(16); syscall(228, 1, ts); return load64(ts) * 1000000 + load64(ts + 8) / 1000; }
+var m = load8(argv(1)) - 48;
+var pos = vec_new();
+vec_push(pos, 0); vec_push(pos, 1); vec_push(pos, 0 - 1); vec_push(pos, 0 - 1000000);
+vec_push(pos, 1 << 40); vec_push(pos, 1 << 53); vec_push(pos, 1 << 62); vec_push(pos, 0x7FFFFFFFFFFFFFFF);
+vec_push(pos, 0x7FFFFFFFFFFFFE00); vec_push(pos, 0x8000000000000000);
+var bp = vec_new();
+vec_push(bp, 1); vec_push(bp, 0x10000000000000); vec_push(bp, 0.000001);
+vec_push(bp, 1.0); vec_push(bp, 120.0); vec_push(bp, 119999.0); vec_push(bp, 1900000.0); vec_push(bp, 0x7FEFFFFFFFFFFFFF);
+var sr = vec_new();
+vec_push(sr, 1); vec_push(sr, 48000); vec_push(sr, 768000); vec_push(sr, 0x7FFFFFFFFFFFFFFF);
+var fr = 512;
+if (m == 1) { fr = 0x7FFFFFFFFFFFFFFF; }
+var out4 = vec_new();
+var a = 0;
+while (a < vec_len(pos)) {
+    var b = 0;
+    while (b < vec_len(bp)) {
+        var s = 0;
+        while (s < vec_len(sr)) {
+            var ck = dhvani_clock_with_tempo(vec_get(sr, s), vec_get(bp, b));
+            DhAudioClock_set_position_samples(ck, vec_get(pos, a));
+            var skip = 0;
+            if (m == 1) { if (f64_lt(dh_msync_tick_len(vec_get(sr, s), vec_get(bp, b)), 1000000.0) == 1) { skip = 1; } }
+            if (skip == 0) {
+                print("pos#", 4); fmt_int(a); print(" bpm#", 5); fmt_int(b); print(" sr#", 4); fmt_int(s);
+                var t0 = clkus();
+                var n4 = dhvani_midisync_clock_ticks_into(ck, fr, out4);
+                print(" -> ", 4); fmt_int(n4); print(" us ", 4); fmt_int(clkus() - t0); print("\n", 1);
+            }
+            s = s + 1;
+        }
+        b = b + 1;
+    }
+    a = a + 1;
+}
+syscall(SYS_EXIT, 0);

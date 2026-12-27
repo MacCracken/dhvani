@@ -144,5 +144,44 @@ dhvani_pool_release(pr_pool, pr_buf);
 assert_eq(vec_get(dhvani_buffer_samples(pr_buf), 0), 0, "first sample zeroed");
 assert_eq(vec_get(dhvani_buffer_samples(pr_buf), 15), 0, "last sample zeroed");
 
+# ---- refused_allocations_2_11_5 ----
+# What makes a buffer answers 0 when its samples cannot be allocated. Through 2.11.4 the
+# header came back over an empty vec, claiming every frame asked for.
+test_group("refused_allocations_2_11_5");
+var ra_b = dhvani_buffer_silence(2, 5000, 48000);
+var ra_l = vec_new();
+vec_push(ra_l, ra_b);
+vec_push(ra_l, ra_b);
+var ra_al = arena_allocator(8192);
+alloc_push(ra_al);
+var ra_s = dhvani_buffer_silence(2, 5000, 48000);
+var ra_c = dhvani_buffer_clone(ra_b);
+var ra_m = dhvani_buffer_mix(ra_l);
+var ra_r = dhvani_buffer_resample_linear(ra_b, 44100);
+var ra_p = dhvani_pool_new(2, 2, 5000, 48000);
+alloc_pop();
+assert_eq(ra_s, 0, "silence");
+assert_eq(ra_c, 0, "clone");
+assert_eq(ra_m, 0, "mix");
+assert_eq(ra_r, 0, "resample_linear");
+assert_eq(ra_p, 0, "pool_new: 0, not a pool of null buffers");
+assert_eq(dhvani_pool_new(3, 0 - 1, 64, 48000), 0, "pool_new with a shape silence refuses: 0");
+assert_eq(dhvani_buffer_frames(dhvani_buffer_clone(ra_b)), 5000, "with room, a clone is whole");
+# headers that claim more, or less, than there is
+var ra_h = dhvani_buffer_from_interleaved(dh_vec_zeros(20), 2, 48000);
+DhAudioBuffer_set_frames(ra_h, 300000000000000);
+var ra_hl = vec_new();
+vec_push(ra_hl, ra_h);
+assert_eq(dhvani_buffer_frames(dhvani_buffer_mix(ra_hl)), 10,
+  "mix: a frames field past the storage is clamped (2.11.4: 3e14 over an empty vec)");
+assert_eq(dhvani_buffer_resample_linear(ra_h, 44100), 0, "resample_linear: 3e14 frames -> 0 (2.11.4: -91762904165748)");
+DhAudioBuffer_set_frames(ra_h, 0 - 5);
+assert_eq(dhvani_buffer_resample_linear(ra_h, 44100), 0, "-5 frames -> 0 (2.11.4: -4)");
+DhAudioBuffer_set_frames(ra_h, 0 - 1);
+assert_eq(dhvani_buffer_resample_linear(ra_h, 44100), 0, "-1 frame, which rounds to 0 of output -> 0");
+DhAudioBuffer_set_frames(ra_h, 418293516410648);
+assert_eq(dhvani_buffer_resample_linear(ra_h, 44100), 0,
+  "a count whose product with the rate wraps to one frame of output -> 0");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

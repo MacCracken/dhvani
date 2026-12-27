@@ -97,7 +97,9 @@ fn dhvani_routing_mid_side_decode() {
 }
 
 # apply(buf) -- route to a new buffer with `outputs` channels; 0 on channel
-# count mismatch. A frames field past the storage is clamped to it (ADR 005).
+# count mismatch, for an output past the vec cap (2^28 samples: 11 min 39 s of 48 kHz in 8
+# channels), or a refused allocation; each of the last two aborted the process through
+# 2.11.4. A frames field past the storage is clamped to it (ADR 005).
 #must_use
 fn dhvani_routing_apply(self, buf) {
     var in_ch = DhAudioBuffer_channels(buf);
@@ -108,7 +110,13 @@ fn dhvani_routing_apply(self, buf) {
     var frames = DhAudioBuffer_frames(buf);
     if (in_ch > 0) { frames = dh_imin(frames, vec_len(samples) / in_ch); }
     var gains = DhRoutingMatrix_gains(self);
+    if (out_ch > 0) {
+        if (frames > VEC_CAP_MAX / out_ch) { return 0; }
+    }
     var output = dh_vec_zeros(frames * out_ch);
+    if (out_ch > 0) {
+        if (frames > 0) { if (vec_len(output) != frames * out_ch) { return 0; } }
+    }
     var frame = 0;
     while (frame < frames) {
         var o = 0;

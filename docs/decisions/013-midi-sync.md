@@ -6,8 +6,8 @@ line (`roadmap.md`). rust-old has no sync code, so there is no oracle. The refer
 the MIDI 1.0 specification (Timing Clock, Start / Continue / Stop, Song Position Pointer,
 MIDI Time Code quarter-frame and full-frame messages), the SMPTE drop-frame rule, and
 `DhAudioClock` itself. Amended in 2.6.3 (the close-out sweep), 2.9.1 (reverse-play
-quarter frames, MTC user bits and cueing), 2.9.2 (the system messages as UMP) and 2.9.5
-(the 2.9.x close-out sweep).
+quarter frames, MTC user bits and cueing), 2.9.2 (the system messages as UMP), 2.9.5
+(the 2.9.x close-out sweep) and 2.11.5 (the review of 2.11.4).
 
 ## Context
 
@@ -324,3 +324,16 @@ Packets, so `midi_sync` speaks UMP as well as bytes.
     messages;
   - 200,000 UMP words, and a UMP follower twinned with a byte follower over 50,000;
   - 0 bytes allocated over 5,000 warmed rounds of every 2.9.1 / 2.9.2 entry point.
+
+## Amended in 2.11.5 (the review of 2.11.4)
+
+- **`spp_from_clock` answers on the tick grid.** It floored samples / rate × bpm / 15, whose
+  rounding put an exact boundary one sixteenth low at some tempos: sixteenth 17 at 100 BPM and
+  48 kHz (sample 122,400) read 16, as did 153 of the first 1,999 there. A sixteenth p now
+  begins on the sample `clock_ticks_into` gives tick 6p, so a master's song position and the
+  clocks after it agree.
+- **The follower counts intervals of 0.** Clocks stamped with one sample, which a host that
+  stamps by block gives whenever a clock is shorter than its block, were left out of the mean:
+  120 BPM in 2,048-frame blocks read 58.6. They count now, so the error is the stamps' own,
+  under one block in 24 clocks. The tempo is NaN while every interval held is 0. A clock
+  stamped before the last one is still no interval.

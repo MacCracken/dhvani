@@ -1,0 +1,130 @@
+include "lib/abaco.cyr"
+include "dist/dhvani.cyr"
+alloc_init();
+fn pf(name, x) { print(name, strlen(name)); print(" ", 1); fmt_float(x, 9); print("\n", 1); return 0; }
+fn pi(name, x) { print(name, strlen(name)); print(" ", 1); fmt_int(x); print("\n", 1); return 0; }
+fn tone(sr, n, ch, hz, amp) {
+    var v = vec_new(); var i = 0;
+    while (i < n) {
+        var x = f64_mul(amp, f64_sin(f64_div(f64_mul(F64_TAU, f64_mul(hz, f64_from(i))), f64_from(sr))));
+        var c = 0; while (c < ch) { vec_push(v, x); c = c + 1; }
+        i = i + 1;
+    }
+    return dhvani_buffer_from_interleaved(v, ch, sr);
+}
+# ---- shruti: each wrapper rebuilds `inner` inside process(); bytes that costs per 512-frame block
+var B = 100;
+var buf = tone(48000, 512, 2, 440.0, 0.5);
+var u0 = alloc_used(); var i = 0;
+while (i < B) { var c = dhvani_comp_new(dhvani_compparams_new(f64_neg(20.0), 4.0, 10.0, 100.0, 0, 0, 1.0), 48000); dhvani_comp_process(c, buf); i = i + 1; }
+pi("compressor rebuilt per block, bytes/block", (alloc_used() - u0) / B);
+u0 = alloc_used(); i = 0;
+while (i < B) { var l = dhvani_lim_new(dhvani_limparams_new(f64_neg(0.3), 50.0, 0, 1.0), 48000); dhvani_lim_process(l, buf); i = i + 1; }
+pi("limiter rebuilt per block, bytes/block", (alloc_used() - u0) / B);
+u0 = alloc_used(); i = 0;
+while (i < B) { var s = dhvani_deesser_new(dhvani_deesserparams_default(), 48000, 2); dhvani_deesser_process(s, buf); i = i + 1; }
+pi("de-esser rebuilt per block, bytes/block", (alloc_used() - u0) / B);
+u0 = alloc_used(); i = 0;
+while (i < 5) { var dl = dhvani_delay_new(500.0, 5000.0, 0.3, 0.5, 48000, 2); dhvani_delay_process(dl, buf); i = i + 1; }
+pi("delay rebuilt per block (5 s max, stereo), bytes/block", (alloc_used() - u0) / 5);
+u0 = alloc_used(); i = 0;
+var bands = vec_new();
+var k = 0; while (k < 4) { vec_push(bands, dhvani_eq_band_config_new(DH_BAND_PEAKING, 1000.0, 3.0, 1.0, 1)); k = k + 1; }
+u0 = alloc_used();
+while (i < B) { var e = dhvani_eq_new(bands, 48000, 2); dhvani_eq_process(e, buf); i = i + 1; }
+pi("4-band EQ rebuilt, bytes/rebuild", (alloc_used() - u0) / B);
+# ---- the same through the setters
+var cp = dhvani_compparams_default(); var cc = dhvani_comp_new(cp, 48000); dhvani_comp_process(cc, buf);
+var lp = dhvani_limparams_default(); var ll = dhvani_lim_new(lp, 48000); dhvani_lim_process(ll, buf);
+var sp = dhvani_deesserparams_default(); var ss = dhvani_deesser_new(sp, 48000, 2); dhvani_deesser_process(ss, buf);
+var rp = dhvani_reverbparams_default(); var rr = dhvani_reverb_new(rp, 48000); dhvani_reverb_process(rr, buf);
+var dd = dhvani_delay_new(500.0, 5000.0, 0.3, 0.5, 48000, 2); dhvani_delay_process(dd, buf);
+var ee = dhvani_eq_new(bands, 48000, 2); dhvani_eq_process(ee, buf);
+u0 = alloc_used(); i = 0;
+while (i < B) {
+    DhCompressorParams_set_ratio(cp, f64_from(2 + i % 4)); dhvani_comp_set_params(cc, cp); dhvani_comp_process(cc, buf);
+    DhLimiterParams_set_release_ms(lp, f64_from(50 + i % 4)); dhvani_lim_set_params(ll, lp); dhvani_lim_process(ll, buf);
+    DhDeEsserParams_set_freq_hz(sp, f64_from(6000 + i % 4)); dhvani_deesser_set_params(ss, sp); dhvani_deesser_process(ss, buf);
+    DhReverbParams_set_mix(rp, 0.25); dhvani_reverb_set_params(rr, rp); dhvani_reverb_process(rr, buf);
+    dhvani_delay_set_delay_ms(dd, f64_from(400 + i % 4), 48000); dhvani_delay_process(dd, buf);
+    dhvani_eq_set_band(ee, 0, vec_get(bands, 0)); dhvani_eq_process(ee, buf);
+    i = i + 1;
+}
+pi("all six through their setters, bytes over 100 blocks", alloc_used() - u0);
+# the delay's feedback and mix have no setter but the derived ones, which do not guard
+DhDelayLine_set_feedback(dd, 1.5);
+var imp = dhvani_buffer_silence(2, 512, 48000); var pk = 0; i = 0;
+dhvani_delay_reset(dd); dhvani_delay_set_delay_ms(dd, 1.0, 48000); DhDelayLine_set_mix(dd, 1.0);
+vec_set(dhvani_buffer_samples(imp), 0, 1.0);
+while (i < 20) { dhvani_delay_process(dd, imp); pk = dhvani_buffer_peak(imp); vec_set(dhvani_buffer_samples(imp), 0, 0); var z = 0; if (i < 19) { while (z < 1024) { vec_set(dhvani_buffer_samples(imp), z, 0); z = z + 1; } } i = i + 1; }
+pf("delay with DhDelayLine_set_feedback(1.5): peak in block 20", pk);
+var ds = dhvani_delay_new(1.0, 5000.0, 1.5, 1.0, 48000, 2);
+pf("  the constructor stores", DhDelayLine_feedback(ds));
+
+# ---- aethersafta: AudioPipeline with 2 sources, its nodes written for the fn-ptr node
+fn input_process(st, inputs, output) {
+    # Rust: *output = self.buffer.take() (any frame count). Here the storage is swapped in.
+    var b = load64(st);
+    if (b != 0) {
+        DhAudioBuffer_set_samples(output, dhvani_buffer_samples(b));
+        DhAudioBuffer_set_frames(output, dhvani_buffer_frames(b));
+        store64(st, 0);
+    }
+    return 0;
+}
+fn copy_in(inputs, output) {
+    var b = vec_get(inputs, 0);
+    return dhvani_simd_add_buffers(dhvani_buffer_samples(output), dhvani_buffer_samples(b));
+}
+fn gain_process(st, inputs, output) { if (vec_len(inputs) > 0) { copy_in(inputs, output); dhvani_buffer_apply_gain(output, load64(st)); } return 0; }
+fn mixer_process(st, inputs, output) {
+    var n = vec_len(inputs); var j = 0;
+    while (j < n) { dhvani_simd_add_buffers(dhvani_buffer_samples(output), dhvani_buffer_samples(vec_get(inputs, j))); j = j + 1; }
+    return 0;
+}
+fn mk(v) { var p = alloc(24); store64(p, v); return p; }
+fn node(fp, st, ni) { return dhvani_graph_node_new(fp, st, ni, 1, 0, 0, 0, 0, "n"); }
+var g = dhvani_graph_new();
+var mixid = dhvani_node_id_next(); dhvani_graph_add_node(g, mixid, node(&mixer_process, 0, 2));
+var ins = vec_new(); var srcs = vec_new(); i = 0;
+while (i < 2) {
+    var a = dhvani_node_id_next(); var b2 = dhvani_node_id_next();
+    var st = mk(0); vec_push(ins, st);
+    dhvani_graph_add_node(g, a, node(&input_process, st, 0));
+    dhvani_graph_add_node(g, b2, node(&gain_process, mk(0.5), 1));
+    dhvani_graph_connect(g, a, b2); dhvani_graph_connect(g, b2, mixid);
+    i = i + 1;
+}
+var plan = dhvani_graph_compile(g);
+var proc = dhvani_graph_proc_new(2, 48000, 1024);
+dhvani_swap_handle_swap(dhvani_graph_proc_swap_handle(proc), plan);
+var s1 = tone(48000, 1024, 2, 440.0, 0.4); var s2 = tone(48000, 1024, 2, 440.0, 0.2);
+store64(vec_get(ins, 0), s1); store64(vec_get(ins, 1), s2);
+var out = dhvani_graph_proc_process(proc);
+pf("pipeline: 0.5 x (0.4 + 0.2) tone, output peak", dhvani_buffer_peak(out));
+# the next cycle with no new buffer: the processor clears the output samples of every slot first
+pf("source buffer s1 peak before the idle cycle", dhvani_buffer_peak(s1));
+out = dhvani_graph_proc_process(proc);
+pf("source buffer s1 peak after it", dhvani_buffer_peak(s1));
+pf("pipeline, idle cycle: output peak", dhvani_buffer_peak(out));
+# a source block shorter than the graph's: 512 frames into a 1024-frame graph
+store64(vec_get(ins, 0), tone(48000, 512, 2, 440.0, 0.4));
+out = dhvani_graph_proc_process(proc);
+pi("512-frame source block: output frames", dhvani_buffer_frames(out));
+pf("  output peak", dhvani_buffer_peak(out));
+# bytes per cycle: the literal port of the nodes (clone / mix) against the in-place one
+u0 = alloc_used(); i = 0;
+while (i < B) { store64(vec_get(ins, 0), s1); dhvani_graph_proc_process(proc); i = i + 1; }
+pi("in-place nodes, bytes per cycle", (alloc_used() - u0) / B);
+u0 = alloc_used(); i = 0;
+var mv = vec_new(); vec_push(mv, s1); vec_push(mv, s2);
+while (i < B) { var mm = dhvani_buffer_mix(mv); i = i + 1; }
+pi("dhvani_buffer_mix of two 1024-frame stereo blocks, bytes per call", (alloc_used() - u0) / B);
+u0 = alloc_used(); i = 0;
+while (i < B) { var mc = dhvani_buffer_clone(out); i = i + 1; }
+pi("dhvani_buffer_clone of the pipeline's output, bytes per call", (alloc_used() - u0) / B);
+# mixer: BufferPool acquire / release, 1024-frame pool given a 512-frame block
+var pool = dhvani_pool_new(1, 2, 1024, 48000);
+dhvani_pool_release(pool, tone(48000, 512, 2, 440.0, 0.1));
+pi("pool of 1024-frame buffers, after releasing a 512-frame one: acquired frames", dhvani_buffer_frames(dhvani_pool_acquire(pool)));
+syscall(SYS_EXIT, 0);

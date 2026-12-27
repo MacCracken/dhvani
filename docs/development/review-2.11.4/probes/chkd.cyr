@@ -1,0 +1,23 @@
+include "lib/abaco.cyr"
+include "dist/dhvani.cyr"
+alloc_init();
+fn s(t) { print(t, strlen(t)); return 0; }
+fn pi(t, x) { s(t); fmt_int(x); return 0; }
+fn pf(t, x) { s(t); fmt_float(x, 3); return 0; }
+fn main() {
+    # SPP: a clock placed exactly on sixteenth k at bpm; count the wrong answers over 2000 sixteenths
+    var bl: i64[4]; bl[0] = 100.0; bl[1] = 120.0; bl[2] = 125.0; bl[3] = 90.0; var j = 0;
+    while (j < 4) {
+        var c = dhvani_clock_with_tempo(48000, bl[j]); var bad = 0; var first = 0; var k = 1;
+        while (k < 2000) {
+            var num = k * 48000 * 15; var b = f64_to(bl[j]);
+            if (num % b == 0) { dhvani_clock_reset(c); dhvani_clock_start(c); dhvani_clock_advance(c, num / b);
+                if (dhvani_midisync_spp_from_clock(c) != k) { bad = bad + 1; if (first == 0) { first = k; } } }
+            k = k + 1;
+        }
+        pf("bpm ", bl[j]); pi(": wrong song positions ", bad); pi(" of 1999, first at sixteenth ", first); s("\n"); j = j + 1;
+    }
+    return 0;
+}
+main();
+syscall(SYS_EXIT, 0);

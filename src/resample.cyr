@@ -73,7 +73,7 @@ fn dh_resample_rates_ok(buf, target_rate) {
 }
 
 # resample_sinc(buf, target_rate, quality) -- buffer handle, or 0 when
-# dh_resample_rates_ok refuses the shapes.
+# dh_resample_rates_ok refuses the shapes, or for a refused allocation.
 # same rate -> clone; empty -> silence. The oracle's default path (see the header).
 #must_use
 fn dhvani_resample_sinc(buf, target_rate, quality) {
@@ -97,11 +97,16 @@ fn dhvani_resample_sinc(buf, target_rate, quality) {
         kernel_scale = ratio;
     }
     var out = dh_vec_zeros(new_frames * ch);
+    if (vec_len(out) != new_frames * ch) { return 0; }
     # The weight row and the gathered-tap row: once per call, like `out`, never per frame.
     var max_kernel_len = f64_to(f64_ceil(f64_div(f64_from(half_width), filter_scale))) * 2 + 1;
     if (max_kernel_len > VEC_CAP_MAX) { return 0; }
     var kw = dh_vec_zeros(max_kernel_len);
     var ks = dh_vec_zeros(max_kernel_len);
+    # the loops below store through all three with no bounds check (2.11.5: a refused
+    # allocation wrote the whole output past an empty vec)
+    if (vec_len(kw) != max_kernel_len) { return 0; }
+    if (vec_len(ks) != max_kernel_len) { return 0; }
     var wp = dh_vec_data(kw);
     var kp = dh_vec_data(ks);
     var sp = dh_vec_data(DhAudioBuffer_samples(buf));
@@ -157,12 +162,7 @@ fn dhvani_resample_sinc(buf, target_rate, quality) {
         }
         frame = frame + 1;
     }
-    var ob = alloc(sizeof(DhAudioBuffer));
-    DhAudioBuffer_set_samples(ob, out);
-    DhAudioBuffer_set_channels(ob, ch);
-    DhAudioBuffer_set_sample_rate(ob, target_rate);
-    DhAudioBuffer_set_frames(ob, new_frames);
-    return ob;
+    return dh_buffer_make(out, ch, target_rate, new_frames);
 }
 
 # resample_sinc_scalar(buf, target_rate, quality) -- the oracle's `not(simd)` path: the
@@ -190,6 +190,7 @@ fn dhvani_resample_sinc_scalar(buf, target_rate, quality) {
     }
     var src = DhAudioBuffer_samples(buf);
     var out = dh_vec_zeros(new_frames * ch);
+    if (vec_len(out) != new_frames * ch) { return 0; }
     var frame = 0;
     while (frame < new_frames) {
         var src_pos = f64_div(f64_from(frame), ratio);
@@ -221,10 +222,5 @@ fn dhvani_resample_sinc_scalar(buf, target_rate, quality) {
         }
         frame = frame + 1;
     }
-    var ob = alloc(sizeof(DhAudioBuffer));
-    DhAudioBuffer_set_samples(ob, out);
-    DhAudioBuffer_set_channels(ob, ch);
-    DhAudioBuffer_set_sample_rate(ob, target_rate);
-    DhAudioBuffer_set_frames(ob, new_frames);
-    return ob;
+    return dh_buffer_make(out, ch, target_rate, new_frames);
 }

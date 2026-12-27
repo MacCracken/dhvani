@@ -1,0 +1,24 @@
+include "lib/abaco.cyr"
+include "dist/dhvani.cyr"
+include "probes/cu.cyr"
+alloc_init();
+var PIT = 0;
+# one 128-sample 3 kHz burst (peak 0.8) centred p samples past a frame centre: the output's peak
+fn one(ratio, p, opts) {
+    var b = dhvani_buffer_silence(1, 24576, 44100); var d = dh_vec_data(dhvani_buffer_samples(b)); var at = 8192 + p - 64; var i = 0;
+    while (i < 128) {
+        var w = f64_mul(0.5, f64_sub(1.0, f64_cos(f64_div(f64_mul(F64_TAU, f64_from(i)), 128.0))));
+        store64(d + (at + i) * 8, f64_mul(f64_mul(0.8, w), f64_sin(f64_div(f64_mul(f64_mul(F64_TAU, 3000.0), f64_from(i)), 44100.0)))); i = i + 1;
+    }
+    if (PIT == 1) { return dhvani_buffer_peak(dhvani_pitch_shift_ratio_opts(b, ratio, 2048, opts)); }
+    return dhvani_buffer_peak(dhvani_time_stretch_opts(b, ratio, 2048, opts));
+}
+fn row(name, ratio, opts) {
+    s_(name); var p = 0; while (p <= 2048) { s_(" "); fv(one(ratio, p, opts)); p = p + 256; } nl(); return 0;
+}
+s_("output peak of one 0.8 burst, 0 / 256 / .. / 2048 samples past a frame centre, window 2048"); nl();
+row("0.25          ", 0.25, 0); row("0.25 transients", 0.25, 2); row("0.27          ", 0.27, 0);
+row("0.3           ", 0.3, 0); row("0.5           ", 0.5, 0); row("0.5 transients", 0.5, 2); row("1.0           ", 1.0, 0);
+PIT = 1;
+row("pitch 0.25      ", 0.25, 0); row("pitch 0.25 trans", 0.25, 2); row("pitch 0.5       ", 0.5, 0); row("pitch 0.5 trans ", 0.5, 2);
+syscall(SYS_EXIT, 0);

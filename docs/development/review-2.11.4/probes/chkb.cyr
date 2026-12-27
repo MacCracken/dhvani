@@ -1,0 +1,33 @@
+include "lib/abaco.cyr"
+include "dist/dhvani.cyr"
+alloc_init();
+fn s(t) { print(t, strlen(t)); return 0; }
+fn pf(t, x) { s(t); fmt_float(x, 4); return 0; }
+fn pi(t, x) { s(t); fmt_int(x); return 0; }
+var sm = 0;
+fn at(b, i) { return vec_get(dhvani_buffer_samples(b), i); }
+fn main() {
+    # noise reducer: my own noise (an LCG), one channel, both the class and the free fn
+    var b = dhvani_buffer_silence(1, 48000, 48000); var i = 0; var r = 12345;
+    while (i < 48000) { r = (r * 1103515245 + 12345) & 0x7FFFFFFF; vec_set(dhvani_buffer_samples(b), i, f64_mul(0.05, f64_sub(f64_div(f64_from(r), 1073741824.0), 1.0))); i = i + 1; }
+    pf("noise reduce: peak in ", dhvani_buffer_peak(b)); var o = dhvani_noise_reduce(b, 0.5); var pb = b;
+    pi("  returned ", o); pf("  peak out ", dhvani_buffer_peak(b)); 
+    var k = 0; var first = 0 - 1; var last = 0; i = 0; while (i < 48000) { if (f64_gt(f64_abs(at(b, i)), 0.1) == 1) { k = k + 1; if (first < 0) { first = i; } last = i; } i = i + 1; }
+    pi("  samples over 0.1: ", k); pi(" first ", first); pi(" last ", last); s("\n");
+    # fixed delay: impulse at 10, delay 0 / 0.5 sample / 1 sample, ring 100 ms
+    var d = 0; var ms: i64[3]; ms[0] = 0; ms[1] = 0.0104; ms[2] = 0.0209;
+    while (d < 3) {
+        var dl = dhvani_delay_new(ms[d], 100.0, 0, 1.0, 48000, 1); var x = dhvani_buffer_silence(1, 6000, 48000); vec_set(dhvani_buffer_samples(x), 10, 1.0);
+        dhvani_delay_process(dl, x); i = 0; var p = 0 - 1; while (i < 6000) { if (f64_gt(f64_abs(at(x, i)), 0.5) == 1) { p = i; } i = i + 1; }
+        pf("delay ms ", ms[d]); pi("  impulse in at 10, out at ", p); s("\n"); d = d + 1;
+    }
+    # chorus / flanger: a slow ramp in, full wet; output = input - delay * slope, so read the delay
+    var mp = dhvani_moddelayparams_new(1.0, 1.0, 1.0, 0, 1.0); var md = dhvani_moddelay_new(mp, 48000, 1);
+    var rb = dhvani_buffer_silence(1, 96000, 48000); i = 0; while (i < 96000) { vec_set(dhvani_buffer_samples(rb), i, f64_div(f64_from(i), 96000.0)); i = i + 1; }
+    dhvani_moddelay_process(md, rb); var mx = 0; var mn = 1000000000.0; i = 48000;
+    while (i < 96000) { var dl2 = f64_sub(f64_from(i), f64_mul(at(rb, i), 96000.0)); if (f64_gt(dl2, mx) == 1) { mx = dl2; } if (f64_lt(dl2, mn) == 1) { mn = dl2; } i = i + 1; }
+    pf("flanger base 1 ms, depth 1 ms: delay read, samples: min ", mn); pf(" max ", mx); s(" (the settings allow 0 .. 96)\n");
+    return 0;
+}
+main();
+syscall(SYS_EXIT, 0);

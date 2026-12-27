@@ -1,0 +1,145 @@
+include "probes/E_common.cyr"
+alloc_init();
+fn halfcb(st) { return 0.5; }
+fn t_synth_wrap() { pi("  synth render(4 ch, 2^62 frames) ->", dhvani_synth_render_to_buffer(&halfcb, 0, 4, 0x4000000000000000, 48000)); return 0; }
+fn t_synth_big() { pi("  synth render(1 ch, 2^40 frames) ->", dhvani_synth_render_to_buffer(&halfcb, 0, 1, 0x10000000000, 48000)); return 0; }
+fn t_sampler_wrap() {
+    var bank = n_sample_bank_new();
+    var v = dh_vec_zeros(100);
+    n_sample_bank_add(bank, n_sample_from_mono(v, 48000));
+    var e = n_engine_new(4, 48000.0);
+    n_engine_set_bank(e, bank);
+    n_engine_set_instrument(e, n_instrument_new(str_from("t")));
+    pi("  engine", e > 0);
+    pi("  sampler render(4 ch, 2^62 frames) ->", dhvani_sampler_render_to_buffer(e, 4, 0x4000000000000000, 48000));
+    return 0;
+}
+fn mkfdn() { return fdn_new(fdn_config_for_room(10.0, 8.0, 3.0, 1.2, 48000)); }
+fn t_fdn_wrap() {
+    var b = dhvani_buffer_silence(4, 16, 48000);
+    DhAudioBuffer_set_frames(b, 0x4000000000000000);
+    pi("  process_fdn(16-frame quad, frames field 2^62) ->", dhvani_acoustics_process_fdn(mkfdn(), b, 0.3));
+    return 0;
+}
+fn t_fdn_guard() {
+    var b = dhvani_buffer_silence(4, 16, 48000);
+    DhAudioBuffer_set_frames(b, 17);
+    pi("  process_fdn(16-frame quad, frames field 17) ->", dhvani_acoustics_process_fdn(mkfdn(), b, 0.3));
+    return 0;
+}
+fn t_fdn_0ch() {
+    var b = dhvani_buffer_silence(0, 0x10000000000, 48000);
+    pi("  silence(0 ch, 2^40 frames) handle ok", b > 0);
+    pi("  process_fdn ->", dhvani_acoustics_process_fdn(mkfdn(), b, 0.3));
+    return 0;
+}
+fn mkmbir(n) {
+    var m = multiband_ir_new(48000, 1.0);
+    var b = 0;
+    while (b < 8) {
+        var v = multiband_ir_band(m, b);
+        var i = 0;
+        while (i < n) { vec_push(v, 0.1); i = i + 1; }
+        b = b + 1;
+    }
+    return m;
+}
+fn t_mb_ok() {
+    var b = dhvani_buffer_silence(2, 1024, 48000);
+    pi("  convolve_multiband(mix 0.5) ->", dhvani_acoustics_convolve_multiband(b, mkmbir(64), 0.5));
+    return 0;
+}
+fn t_mb_nan() {
+    var b = dhvani_buffer_silence(2, 1024, 48000);
+    pi("  from_multiband(mix NaN) ->", dhvani_acoustics_convolution_from_multiband(mkmbir(64), DH_NAN));
+    pi("  convolve_multiband(mix NaN) ->", dhvani_acoustics_convolve_multiband(b, mkmbir(64), DH_NAN));
+    return 0;
+}
+fn nopnode(st, i, o) { return 0; }
+fn runproc(ch, sr, bf) {
+    var g = dhvani_graph_new();
+    dhvani_graph_add_node(g, 1, dhvani_graph_node_new(&nopnode, 0, 0, 1, 0, 0, 0, 0, "n"));
+    var p = dhvani_graph_proc_new(ch, sr, bf);
+    pi("  proc_new handle ok", p > 0);
+    dhvani_swap_handle_swap(dhvani_graph_proc_swap_handle(p), dhvani_graph_compile(g));
+    pi("  process ok", dhvani_graph_proc_process(p) > 0);
+    return 0;
+}
+fn t_gp_ok() { return runproc(2, 48000, 64); }
+fn t_gp_negch() { return runproc(0 - 1, 48000, 64); }
+fn t_gp_negbf() { return runproc(2, 48000, 0 - 1); }
+fn t_gp_big() { return runproc(2, 48000, 0x10000000); }
+fn t_cap_wrap() {
+    mk_touch = 0;
+    var d = mk_dev(1, 48000, 2, 16);
+    var r = dhvani_capture_read(d, 0x4000000000000000 + 1024, 2, 48000);
+    pi("  capture_read(2^62 + 1024 frames): scratch bytes", _dh_cap_scratch_cap);
+    pi("  frames asked of the kernel into it", mk_frames);
+    pi("  bytes that is", mk_frames * 4);
+    pi("  returned", r);
+    return 0;
+}
+fn t_cap_wrap2() {
+    # the mock kernel has 1 MiB ready and delivers it
+    mk_src = alloc(1 << 20);
+    memset(mk_src, 0x41, 1 << 20);
+    mk_max = 1 << 18;
+    var d = mk_dev(1, 48000, 2, 16);
+    var warm = dhvani_capture_read(d, 1, 2, 48000);
+    mk_src_n = 0;
+    var r = dhvani_capture_read(d, 0x4000000000000000 + 1024, 2, 48000);
+    var after = fl_alloc(4096);
+    pi("  scratch bytes", _dh_cap_scratch_cap);
+    pi("  bytes the kernel wrote there", mk_src_n);
+    pi("  returned", r);
+    return 0;
+}
+fn t_pb_wrap() {
+    mk_touch = 0;
+    var d = mk_dev(0, 48000, 4, 16);
+    var b = dhvani_buffer_silence(4, 16, 48000);
+    DhAudioBuffer_set_frames(b, 0x4000000000000000 + 8);
+    var r = dhvani_playback_write(d, b);
+    pi("  playback_write(16-frame quad, frames field 2^62 + 8): scratch bytes", _dh_pb_scratch_cap);
+    pi("  frames asked of the kernel from it", mk_frames);
+    pi("  returned", r);
+    return 0;
+}
+fn t_from_pcm() {
+    var pcm = alloc(64);
+    var b = dhvani_capture_from_pcm(pcm, 0x4000000000000000 + 1, 4, 48000, 16);
+    pi("  from_pcm(2^62 + 1 frames, 4 ch) handle ok", b > 0);
+    if (b > 0) { pi("  its frames", dhvani_buffer_frames(b)); }
+    pi("  from_pcm(2^61 frames, 1 ch) ->", dhvani_capture_from_pcm(pcm, 0x2000000000000000, 1, 48000, 16));
+    return 0;
+}
+fn t_player() {
+    var p = dhvani_player_new_fmt(65536, 0x4000000000000000 + 4, 1, 32);
+    pi("  player_new(max_frames 2^62 + 4, mono, 32-bit) ok", p > 0);
+    if (p > 0) {
+        pi("  its scratch bytes", DhPlayer_scratch_bytes(p));
+        pi("  push of 64 frames returns bytes", dhvani_player_push(p, dhvani_buffer_silence(1, 64, 48000)));
+    }
+    var r = dhvani_recorder_new_fmt(65536, 0x4000000000000000 + 4, 4, 48000, 16);
+    pi("  recorder_new(max_frames 2^62 + 4, 4 ch) ok", r > 0);
+    if (r > 0) { pi("  its scratch bytes", DhRecorder_scratch_bytes(r)); }
+    return 0;
+}
+trial("synth_wrap", &t_synth_wrap, 5);
+trial("synth_big", &t_synth_big, 5);
+trial("sampler_wrap", &t_sampler_wrap, 5);
+trial("fdn_guard", &t_fdn_guard, 5);
+trial("fdn_wrap", &t_fdn_wrap, 5);
+trial("fdn_0ch", &t_fdn_0ch, 5);
+trial("mb_ok", &t_mb_ok, 5);
+trial("mb_nan", &t_mb_nan, 5);
+trial("gp_ok", &t_gp_ok, 5);
+trial("gp_negch", &t_gp_negch, 5);
+trial("gp_negbf", &t_gp_negbf, 5);
+trial("gp_big", &t_gp_big, 5);
+trial("cap_wrap", &t_cap_wrap, 5);
+trial("cap_wrap2", &t_cap_wrap2, 5);
+trial("pb_wrap", &t_pb_wrap, 5);
+trial("from_pcm", &t_from_pcm, 5);
+trial("player", &t_player, 5);
+syscall(SYS_EXIT, 0);

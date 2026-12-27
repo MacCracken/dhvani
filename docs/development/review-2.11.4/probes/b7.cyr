@@ -1,0 +1,72 @@
+include "lib/abaco.cyr"
+include "dist/dhvani.cyr"
+alloc_init();
+fn pf(name, x) { print(name, strlen(name)); print(" ", 1); fmt_float(x, 9); print("\n", 1); return 0; }
+fn pi(name, x) { print(name, strlen(name)); print(" ", 1); fmt_int(x); print("\n", 1); return 0; }
+fn hd(name) { print("== ", 3); print(name, strlen(name)); print("\n", 1); return 0; }
+fn tn(i, f) { return f64_sin(f64_div(f64_mul(f64_mul(F64_TAU, f), f64_from(i)), 48000.0)); }
+fn tone(ch, n, f, a) { var b = dhvani_buffer_silence(ch, n, 48000); var i = 0; while (i < n) { var c = 0; while (c < ch) { vec_set(dhvani_buffer_samples(b), i * ch + c, f64_mul(a, tn(i, f))); c = c + 1; } i = i + 1; } return b; }
+fn t1() {
+    hd("a lowpass with a non-finite (unused) gain: rms of a 10 kHz 0.5 tone after a 200 Hz lowpass");
+    var a = tone(1, 48000, 10000.0, 0.5); dhvani_svf_process(dhvani_svf_new(DH_SVF_LOWPASS, 200.0, 0.7, 0, 48000, 1), a); pf("svf gain 0", dhvani_buffer_rms(a));
+    a = tone(1, 48000, 10000.0, 0.5); dhvani_svf_process(dhvani_svf_new(DH_SVF_LOWPASS, 200.0, 0.7, DH_NAN, 48000, 1), a); pf("svf gain NaN", dhvani_buffer_rms(a));
+    a = tone(1, 48000, 10000.0, 0.5); dhvani_biquad_process(dhvani_biquad_new(DH_BQ_LOWPASS, DH_NAN, 200.0, 0.7, 48000, 1), a); pf("biquad gain NaN", dhvani_buffer_rms(a));
+    return 0;
+}
+fn t2() {
+    hd("eq mix 0.3, no band enabled / past the frames field");
+    var bands = vec_new(); vec_push(bands, dhvani_eq_band_config_new(0, 1000.0, 6.0, 1.0, 0));
+    var e = dhvani_eq_new(bands, 48000, 1); dhvani_eq_set_mix(e, 0.3);
+    var b = tone(1, 480, 777.0, 0.7); var r = tone(1, 480, 777.0, 0.7);
+    DhAudioBuffer_set_frames(b, 100);
+    dhvani_eq_process(e, b);
+    var i = 0; var d = 0; var m = 0; while (i < 480) { if (vec_get(dhvani_buffer_samples(b), i) != vec_get(dhvani_buffer_samples(r), i)) { if (i < 100) { d = d + 1; } else { m = m + 1; } } i = i + 1; }
+    pi("every band off: samples changed inside the 100 frames", d); pi("past them (380)", m);
+    return 0;
+}
+fn t3() {
+    hd("mbcomp band at ratio 1 for 2 s, then back");
+    var xs = vec_new(); vec_push(xs, 500.0);
+    var p8 = dhvani_compparams_new(f64_neg(40.0), 8.0, 1.0, 100.0, 0, 0, 1.0); var p1 = dhvani_compparams_new(f64_neg(40.0), 1.0, 1.0, 100.0, 0, 0, 1.0);
+    var m = dhvani_mbcomp_new(xs, 48000, 1); dhvani_mbcomp_set_band_params(m, 0, p8);
+    dhvani_mbcomp_process(m, tone(1, 48000, 100.0, 1.0));
+    dhvani_mbcomp_set_band_params(m, 0, p1); dhvani_mbcomp_process(m, dhvani_buffer_silence(1, 96000, 48000));
+    pf("band 0 gain reduction at ratio 1, after 2 s of silence", dhvani_mbcomp_band_gain_reduction_db(m, 0));
+    dhvani_mbcomp_set_band_params(m, 0, p8);
+    var q = tone(1, 4800, 100.0, 0.005); dhvani_mbcomp_process(m, q); pf("0.005 tone: rms out (in 0.003536)", dhvani_buffer_rms(q));
+    return 0;
+}
+fn t4() {
+    hd("gs live params handle");
+    var g = dhvani_gs_new(0.3, 0.05); DhGainSmootherParams_set_attack(dhvani_gs_params(g), DH_NAN);
+    dhvani_gs_smooth(g, 0.5); DhGainSmootherParams_set_attack(dhvani_gs_params(g), 0.3); dhvani_gs_smooth(g, 0.5);
+    pi("current finite after NaN attack through params(), then 0.3 again", dhvani_is_finite(dhvani_gs_current(g)));
+    return 0;
+}
+fn t5() {
+    hd("svf gain threshold");
+    var g = 6100.0; while (f64_lt(g, 6300.0) == 1) {
+        var f = dhvani_svf_new(DH_SVF_PEAK, 1000.0, 1.0, g, 48000, 1); var b = dhvani_buffer_silence(1, 4, 48000); dhvani_svf_process(f, b);
+        print("gain ", 5); fmt_float(g, 0); print(": silence in, sample 0 finite ", 30); fmt_int(dhvani_is_finite(vec_get(dhvani_buffer_samples(b), 0))); print("\n", 1); g = f64_add(g, 20.0); }
+    return 0;
+}
+fn t6() {
+    hd("step breakpoint: render against render_fast at the breakpoint's own frame");
+    var l = dhvani_auto_new(0); dhvani_auto_add(l, dhvani_breakpoint_new(0, 0, DH_CURVE_STEP, 0)); dhvani_auto_add(l, dhvani_breakpoint_new(4, 1.0, DH_CURVE_STEP, 0)); dhvani_auto_add(l, dhvani_breakpoint_new(8, 0.25, DH_CURVE_STEP, 0));
+    var a = dh_vec_zeros(10); var b = dh_vec_zeros(10); dhvani_auto_render(l, a, 0); dhvani_auto_render_fast(l, b, 0);
+    var i = 0; print("render     ", 11); while (i < 10) { fmt_float(vec_get(a, i), 2); print(" ", 1); i = i + 1; } print("\n", 1);
+    i = 0; print("render_fast", 11); while (i < 10) { fmt_float(vec_get(b, i), 2); print(" ", 1); i = i + 1; } print("\n", 1);
+    return 0;
+}
+fn t7() {
+    hd("moddelay flanger recipe through rust-old's own code path: feedback 0.7, 1 s, against a delay floor");
+    var m = dhvani_moddelay_new(dhvani_moddelayparams_new(1.0, 1.0, 0.5, 0, 1.0), 48000, 1);
+    var b = dhvani_buffer_silence(1, 96000, 48000); var i = 0;
+    while (i < 96000) { vec_set(dhvani_buffer_samples(b), i, f64_from(i)); i = i + 1; }   # a ramp: out[i] = i - delay
+    dhvani_moddelay_process(m, b);
+    i = 71990; while (i < 72011) { print("frame ", 6); fmt_int(i); print(": delay read ", 13); fmt_float(f64_sub(f64_from(i), vec_get(dhvani_buffer_samples(b), i)), 3); print("\n", 1); i = i + 5; }
+    i = 70900; while (i < 73200) { print("frame ", 6); fmt_int(i); print(": delay read ", 13); fmt_float(f64_sub(f64_from(i), vec_get(dhvani_buffer_samples(b), i)), 3); print("\n", 1); i = i + 200; }
+    return 0;
+}
+t1(); t2(); t3(); t4(); t5(); t6(); t7();
+syscall(SYS_EXIT, 0);

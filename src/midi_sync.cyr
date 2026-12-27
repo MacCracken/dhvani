@@ -138,13 +138,25 @@ fn dhvani_midisync_clock_ticks_into(clock, frames, out) {
 # ---- Song Position Pointer ----
 
 # spp_from_clock(clock) -- the clock's position in MIDI beats (sixteenth notes), floored and
-# held to 0 .. 16383; 0 at a tempo <= 0.
+# held to 0 .. 16383; 0 at a tempo <= 0. A sixteenth begins on the sample clock_ticks_into
+# gives its first tick (tick 6p), so the two agree on every boundary. Through 2.11.4 the
+# floor was of samples / rate x bpm / 15 alone, whose rounding put an exact boundary a
+# sixteenth low: sixteenth 17 at 100 BPM and 48 kHz read 16 (2.11.5).
 #must_use
 fn dhvani_midisync_spp_from_clock(clock) {
     var beats = dhvani_clock_position_beats(clock);
     if (dhvani_is_finite(beats) == 0) { return 0; }
     var p = f64_to(f64_floor(f64_mul(beats, 4.0)));
     if (p < 0) { return 0; }
+    if (p > 16383) { return 16383; }
+    # the estimate is within one of the grid's answer
+    var pos = dhvani_clock_position_samples(clock);
+    var len = dh_msync_tick_len(dhvani_clock_sample_rate(clock), dhvani_clock_tempo_bpm(clock));
+    if (dh_msync_tick_at(6 * (p + 1), len) <= pos) {
+        p = p + 1;
+    } elif (dh_msync_tick_at(6 * p, len) > pos) {
+        p = p - 1;   # tick 0 is on sample 0, so never below it
+    }
     if (p > 16383) { return 16383; }
     return p;
 }
@@ -218,13 +230,16 @@ fn dhvani_clockfollow_reset(f) {
 
 # a tick arrived at sample `at`. The interval from the last tick feeds the tempo (any
 # sample values, negative too; a transport message breaks the chain, so a pause is not an
-# interval). While running a tick plays the song position `clocks` and moves it on; the
+# interval). Two ticks stamped with one sample are an interval of 0, which counts: a host
+# that stamps clocks with their block's start gives runs of them, and leaving them out (as
+# through 2.11.4) read 120 BPM in 2048-frame blocks as 58.6. A tick stamped before the last
+# one is no interval. While running a tick plays the song position `clocks` and moves it on; the
 # first tick after start / continue starts the running.
 fn dh_cf_tick(f, at) {
     var last = DhClockFollow_last_tick(f);
     if (DhClockFollow_have_last(f) == 1) {
         var d = at - last;
-        if (d > 0) {
+        if (d >= 0) {
             # the window's sum is kept as intervals come and go (2.7.1); integer, so exact
             var head = DhClockFollow_iv_head(f);
             var iv = DhClockFollow_iv(f);
@@ -295,11 +310,12 @@ fn dhvani_clockfollow_byte(f, b, at_sample) {
 }
 
 # clockfollow_bpm() -- the tempo from the mean of the last (up to 24) tick intervals, or
-# NaN before two ticks.
+# NaN before two ticks, or while every one of them carries the same sample.
 #must_use
 fn dhvani_clockfollow_bpm(f) {
     var n = DhClockFollow_n_iv(f);
     if (n < 1) { return DH_NAN; }
+    if (DhClockFollow_iv_sum(f) < 1) { return DH_NAN; }
     var mean = f64_div(f64_from(DhClockFollow_iv_sum(f)), f64_from(n));
     return f64_div(f64_mul(f64_from(DhClockFollow_sample_rate(f)), 60.0), f64_mul(mean, 24.0));
 }

@@ -350,5 +350,25 @@ assert_eq(gx_same, 1,
 assert(f64_gt(f64_abs(vec_get(dhvani_buffer_samples(gx_out), 6)), 0.1) == 1,
   "(and the reflection is there: L at frame 3)");
 
+# ---- nan_mix_2_11_5 ----
+# convolve_multiband with a NaN mix: refused, and the buffer as it was. dhvani_conv_new answers
+# 0 for one since 2.7.2, and through 2.11.4 that 0 was then rendered with: a crash.
+test_group("nan_mix_2_11_5");
+var nm_b = dhvani_buffer_from_interleaved(const_vec(1200, 0.25), 2, 44100);
+assert_eq(dhvani_acoustics_convolve_multiband(nm_b, mb10, DH_NAN), DHVANI_ERR_INVALID_PARAMETER,
+  "convolve_multiband(mix NaN) -> invalid");
+assert_eq(vec_get(dhvani_buffer_samples(nm_b), 1199), 0.25, "the buffer is untouched");
+assert_eq(dhvani_acoustics_convolution_from_multiband(mb10, DH_NAN), 0, "convolution_from_multiband(mix NaN) -> 0");
+# a frames field whose product with the channels wraps
+var nm_q = dhvani_buffer_from_interleaved(const_vec(64, 0.25), 4, 44100);
+DhAudioBuffer_set_frames(nm_q, 0x4000000000000000);
+assert_eq(dhvani_acoustics_process_fdn(fdnA, nm_q, 0.3), DHVANI_ERR_INVALID_PARAMETER,
+  "process_fdn: a frames field of 2^62 over 16 frames -> invalid (2.11.4: a crash)");
+var nm_r = dhvani_acoustics_convolution_from_multiband(mb10, 0.3);
+assert_eq(dhvani_conv_render(nm_r, nm_q), DHVANI_ERR_INVALID_PARAMETER, "conv_render: the same -> invalid");
+DhAudioBuffer_set_frames(nm_q, 17);
+assert_eq(dhvani_acoustics_process_fdn(fdnA, nm_q, 0.3), DHVANI_ERR_INVALID_PARAMETER,
+  "a frame past the storage -> invalid, as before");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

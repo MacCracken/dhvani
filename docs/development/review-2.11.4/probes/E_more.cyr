@@ -1,0 +1,77 @@
+include "probes/E_common.cyr"
+alloc_init();
+# a buffer whose frames field, times its channels, wraps to a small or negative count
+fn t_push_wild() {
+    var p = dhvani_player_new_fmt(65536, 64, 4, 16);
+    var b = dhvani_buffer_silence(4, 16, 48000);
+    DhAudioBuffer_set_frames(b, 0x4000000000000000);
+    pi("  push_from(16-frame quad, frames 2^62, start 2^61 + 2^57)", dhvani_player_push_from(p, b, 0x2200000000000000));
+    return 0;
+}
+fn t_push_ok() {
+    var p = dhvani_player_new_fmt(65536, 64, 4, 16);
+    var b = dhvani_buffer_silence(4, 16, 48000);
+    DhAudioBuffer_set_frames(b, 17);
+    pi("  push_from(16-frame quad, frames 17)", dhvani_player_push_from(p, b, 0));
+    return 0;
+}
+fn t_stereo_wrap() {
+    pi("  render_stereo(2^62 frames)", dhvani_synth_render_stereo_to_buffer(&svara_is_err, 0, 0x4000000000000000, 48000));
+    pi("  render_stereo(2^63 - 1 frames)", dhvani_synth_render_stereo_to_buffer(&svara_is_err, 0, 0x7FFFFFFFFFFFFFFF, 48000));
+    return 0;
+}
+fn one(st) { return 0.25; }
+fn t_smallwrap() {
+    # the smallest channel count that wraps: 3 channels, frames = (2^64 + 2) / 3
+    pi("  render(3 ch, (2^64 + 2) / 3 frames)", dhvani_synth_render_to_buffer(&one, 0, 3, 0x5555555555555556, 48000));
+    return 0;
+}
+fn t_into() {
+    var b = dhvani_buffer_silence(4, 16, 48000);
+    DhAudioBuffer_set_frames(b, 0x4000000000000000);
+    pi("  render_into(frames field 2^62)", dhvani_synth_render_into(&one, 0, b));
+    pf("  last sample", vec_get(dhvani_buffer_samples(b), 63));
+    DhAudioBuffer_set_frames(b, 0 - 3);
+    pi("  render_into(frames field -3)", dhvani_synth_render_into(&one, 0, b));
+    return 0;
+}
+fn t_fdn_time() {
+    var f = fdn_new(fdn_config_for_room(10.0, 8.0, 3.0, 1.2, 48000));
+    var t0 = clock_now_ms();
+    dhvani_acoustics_process_fdn(f, dhvani_buffer_silence(0, 2000000, 48000), 0.3);
+    pi("  process_fdn(0 ch, 2,000,000 frames) ms", clock_now_ms() - t0);
+    return 0;
+}
+fn t_reverb() {
+    # dhvani's own reverb takes the same bad sample and recovers: ADR 005's rule
+    var r = dhvani_reverb_new(dhvani_reverbparams_default(), 48000);
+    var b = dhvani_buffer_silence(2, 512, 48000);
+    var c = 0; var nb = 0;
+    while (c < 100) {
+        var v = dhvani_buffer_samples(b); var i = 0;
+        while (i < 1024) { vec_set(v, i, 0.1); i = i + 1; }
+        if (c == 2) { vec_set(v, 100, DH_NAN); }
+        dhvani_reverb_process(r, b);
+        nb = nb + n_bad(b);
+        c = c + 1;
+    }
+    pi("  dhvani_reverb: bad samples out of one NaN in, 100 blocks", nb);
+    return 0;
+}
+fn presets() {
+    var v = vec_new();
+    vec_push(v, dhvani_acoustics_preset_studio()); vec_push(v, dhvani_acoustics_preset_rehearsal_room()); vec_push(v, dhvani_acoustics_preset_concert_hall());
+    vec_push(v, dhvani_acoustics_preset_bathroom()); vec_push(v, dhvani_acoustics_preset_cathedral()); vec_push(v, dhvani_acoustics_preset_outdoor());
+    var i = 0;
+    while (i < 6) { pf("  volume", room_geometry_volume_shoebox(AcousticRoom_geometry(vec_get(v, i)))); i = i + 1; }
+    return 0;
+}
+trial("push_ok", &t_push_ok, 5);
+trial("push_wild", &t_push_wild, 5);
+trial("stereo_wrap", &t_stereo_wrap, 5);
+trial("smallwrap", &t_smallwrap, 5);
+trial("into", &t_into, 5);
+trial("reverb", &t_reverb, 10);
+trial("presets", &presets, 5);
+trial("fdn_time", &t_fdn_time, 20);
+syscall(SYS_EXIT, 0);

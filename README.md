@@ -31,7 +31,7 @@ dhvani is the **audio processing core** — it owns the audio math so nobody els
 | **Transport clock** | Sample-accurate position, tempo/beats, PTS timestamps for A/V sync |
 | **Audio graph** | RT-safe graph with topological execution, per-path latency compensation delays (reported for the host to apply), double-buffered plan swap; nodes report latency live and a plan says when it is stale; node forms of the compressor, limiter, saturator, convolution, denoiser, oversampler, pitch shift and multiband compressor |
 | **Metering** | Peak/RMS/LUFS metering, peak hold with decay |
-| **Device I/O** | ALSA PCM via [vani](https://github.com/MacCracken/vani) (raw `/dev/snd` ioctls, no FFI) — device enumeration, blocking play/record, lock-free RT ring player/recorder, DoP to a DSD DAC |
+| **Device I/O** | ALSA PCM via [vani](https://github.com/MacCracken/vani) (raw `/dev/snd` ioctls, no FFI) — blocking play/record, lock-free RT ring player/recorder, DoP to a DSD DAC; device enumeration via [yukti](https://github.com/MacCracken/yukti), in `src/device.cyr` beside the bundle |
 
 ---
 
@@ -49,27 +49,29 @@ cyrius test                              # run every suite under tests/
 include "dist/dhvani.cyr"
 
 # Create buffers (f64 interleaved) from sample vecs
-var vocals = dhvani_buffer_from_interleaved(samples_a, 2, 44100)
-var drums  = dhvani_buffer_from_interleaved(samples_b, 2, 44100)
+var vocals = dhvani_buffer_from_interleaved(samples_a, 2, 44100);
+var drums  = dhvani_buffer_from_interleaved(samples_b, 2, 44100);
 
 # Mix — dhvani_buffer_mix takes a vec of buffer handles
-var sources = vec_new()
-vec_push(sources, vocals)
-vec_push(sources, drums)
-var mixed = dhvani_buffer_mix(sources)
+var sources = vec_new();
+vec_push(sources, vocals);
+vec_push(sources, drums);
+var mixed = dhvani_buffer_mix(sources);
 
 # Compress: (threshold_db, ratio, attack_ms, release_ms, makeup_db, knee_db, mix).
-var params = dhvani_compparams_new(-18.0, 4.0, 10.0, 100.0, 3.0, 6.0, 1.0)
-var comp = dhvani_comp_new(params, 44100)
-dhvani_comp_process(comp, mixed)
-dhvani_dsp_normalize(mixed, 0.95)
+var params = dhvani_compparams_new(-18.0, 4.0, 10.0, 100.0, 3.0, 6.0, 1.0);
+var comp = dhvani_comp_new(params, 44100);
+dhvani_comp_process(comp, mixed);
 
-# Analyze
-var spectrum = dhvani_fft_spectrum(mixed, 4096)
-var lufs = dhvani_ops_normalize_to_lufs(mixed, -16.0)
+# Analyze: a spectrum (of the mean of the channels), and the EBU R128 loudness
+var spectrum = dhvani_fft_spectrum(mixed, 4096);
+var lufs = dhvani_r128_integrated_lufs(dhvani_loudness_measure_r128(mixed));
+
+# Bring it to -16 LUFS; returns the gain it applied, in dB
+var gain_db = dhvani_ops_normalize_to_lufs(mixed, -16.0);
 
 # Resample for output
-var output = dhvani_buffer_resample_linear(mixed, 48000)
+var output = dhvani_buffer_resample_linear(mixed, 48000);
 ```
 
 ---
@@ -88,7 +90,8 @@ sibling bundles it uses, and unused wrapper refs DCE-prune. The layers:
 | Analysis | — | FFT, STFT, R128 loudness, dynamics, chromagram, onset/beat/key detection |
 | MIDI | — | MIDI 1.0/2.0 events, voice management, routing, translation, Standard MIDI File read/write (strict or salvaging broken files; per-track tempo maps), MIDI clock / SPP / MTC sync as bytes or UMP (forward and reverse play, cueing, user bits), SysEx (1.0 + UMP SysEx7 / SysEx8 / Mixed Data Set; universal message catalogue, device inquiry), MPE (zones, per-note expression, channel allocation, Modes 3 / 4, the MIDI-CI MPE Profile), MIDI-CI (discovery, profile configuration) |
 | Graph | — | RT-safe audio graph, metering |
-| Device I/O | [vani](https://github.com/MacCracken/vani) | ALSA PCM play/record, RT ring player/recorder, device enumeration |
+| Device I/O | [vani](https://github.com/MacCracken/vani) | ALSA PCM play/record, RT ring player/recorder |
+| Device enumeration | [yukti](https://github.com/MacCracken/yukti) | The PCM endpoints, and opening the default one (`src/device.cyr`, not in the bundle) |
 | Synthesis | [naad](https://github.com/MacCracken/naad) | Subtractive, FM, additive, wavetable, granular, drum, vocoder |
 | Voice | [svara](https://github.com/MacCracken/svara) | Glottal source, formant, phoneme, prosody |
 | Creature | [prani](https://github.com/MacCracken/prani) | Creature/animal vocals |
@@ -117,7 +120,7 @@ src/                (flat bundle — one namespace, dhvani_* prefix)
 ├── graph_nodes.cyr  Graph-node forms of the streaming processors (2.8.2)
 ├── meter.cyr        Peak/RMS/LUFS metering, shared peak levels
 ├── playback.cyr     AudioBuffer ↔ vani PCM (S16/S24/S32) play/record + RT ring player/recorder
-├── device.cyr       ALSA device enumeration + default-open (via vani)
+├── device.cyr       ALSA device enumeration (via yukti) + default-open (via vani); not in the bundle
 ├── synthesis.cyr    Synth engines via naad (subtractive, FM, additive, wavetable, granular, drum, vocoder)
 ├── voice_synth.cyr  Voice synthesis via svara (glottal, formant, phoneme, prosody)
 ├── acoustics.cyr    Room acoustics via goonj (IR generation, convolution, FDN, ambisonics, presets)

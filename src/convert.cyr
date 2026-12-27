@@ -104,35 +104,47 @@ fn dhvani_convert_f32_to_f64(src, dst) { return dh_convert_copy(src, dst); }
 
 # ---- 24-bit packed bytes <-> f32 (3 bytes/sample, little-endian) ----
 
-# i24_packed_to_f32(bytes) -> fresh vec of len(bytes)/3 samples.
+# The converters below make their output in one allocation of its exact size and answer 0
+# when it would pass the vec cap (VEC_CAP_MAX, 2^28 values) or is refused: dh_vec_zeros
+# gives an empty vec for both, and no product here can wrap (a vec's length is at most 2^28). Through 2.11.4
+# they pushed a value at a time: either case ended the process, and every outgrown copy of
+# the vec stayed behind.
+
+# i24_packed_to_f32(bytes) -> fresh vec of len(bytes)/3 samples, or 0 (above).
 #must_use
 fn dhvani_convert_i24_packed_to_f32(bytes) {
     var n = vec_len(bytes) / 3;
-    var dst = vec_new();
+    var dst = dh_vec_zeros(n);
+    if (vec_len(dst) != n) { return 0; }
+    var d = dh_vec_data(dst);
     var i = 0;
     while (i < n) {
         var b0 = vec_get(bytes, i * 3);
         var b1 = vec_get(bytes, i * 3 + 1);
         var b2 = vec_get(bytes, i * 3 + 2);
         var raw = b0 | (b1 << 8) | (b2 << 16);
-        vec_push(dst, f64_div(f64_from(dh_sext24(raw)), 8388608.0));
+        store64(d + i * 8, f64_div(f64_from(dh_sext24(raw)), 8388608.0));
         i = i + 1;
     }
     return dst;
 }
 
-# f32_to_i24_packed(samples) -> fresh vec of len*3 bytes.
+# f32_to_i24_packed(samples) -> fresh vec of len*3 bytes, or 0 (above): past 15 min 32 s of
+# 48 kHz stereo there is no room for it.
 #must_use
 fn dhvani_convert_f32_to_i24_packed(samples) {
-    var out = vec_new();
     var len = vec_len(samples);
+    var out = dh_vec_zeros(len * 3);
+    if (vec_len(out) != len * 3) { return 0; }
+    var d = dh_vec_data(out);
     var i = 0;
     while (i < len) {
         var c = f64_clamp(vec_get(samples, i), DH_NEG_ONE, 1.0);
         var val = f64_to(f64_trunc(f64_mul(c, 8388607.0)));
-        vec_push(out, val & 0xFF);
-        vec_push(out, (val >> 8) & 0xFF);
-        vec_push(out, (val >> 16) & 0xFF);
+        store64(d, val & 0xFF);
+        store64(d + 8, (val >> 8) & 0xFF);
+        store64(d + 16, (val >> 16) & 0xFF);
+        d = d + 24;
         i = i + 1;
     }
     return out;
@@ -140,31 +152,35 @@ fn dhvani_convert_f32_to_i24_packed(samples) {
 
 # ---- layout: interleaved <-> planar ----
 
-# interleaved_to_planar(buf) -> a vec of `channels` plane vecs. A frames field past the
-# storage is clamped to it (ADR 005).
+# interleaved_to_planar(buf) -> a vec of `channels` plane vecs, or 0 for a refused
+# allocation. A frames field past the storage is clamped to it (ADR 005).
 #must_use
 fn dhvani_convert_interleaved_to_planar(buf) {
     var ch = DhAudioBuffer_channels(buf);
     var samples = DhAudioBuffer_samples(buf);
     var frames = 0;
     if (ch > 0) { frames = dh_imin(DhAudioBuffer_frames(buf), vec_len(samples) / ch); }
+    if (frames < 0) { frames = 0; }
     var planes = vec_new();
+    var sd = dh_vec_data(samples);
     var c = 0;
-    while (c < ch) { vec_push(planes, vec_new()); c = c + 1; }
-    var frame = 0;
-    while (frame < frames) {
-        var cc = 0;
-        while (cc < ch) {
-            vec_push(vec_get(planes, cc), vec_get(samples, frame * ch + cc));
-            cc = cc + 1;
+    while (c < ch) {
+        var plane = dh_vec_zeros(frames);
+        if (vec_len(plane) != frames) { return 0; }
+        var pd = dh_vec_data(plane);
+        var frame = 0;
+        while (frame < frames) {
+            store64(pd + frame * 8, load64(sd + (frame * ch + c) * 8));
+            frame = frame + 1;
         }
-        frame = frame + 1;
+        vec_push(planes, plane);
+        c = c + 1;
     }
     return planes;
 }
 
 # planar_to_interleaved(channels, sample_rate) -> buffer, or 0 on empty /
-# length-mismatch.
+# length-mismatch, or (above) for planes that do not fit one vec.
 #must_use
 fn dhvani_convert_planar_to_interleaved(channels, sample_rate) {
     var ch_count = vec_len(channels);
@@ -175,12 +191,15 @@ fn dhvani_convert_planar_to_interleaved(channels, sample_rate) {
         if (vec_len(vec_get(channels, i)) != frames) { return 0; }
         i = i + 1;
     }
-    var samples = vec_new();
+    var samples = dh_vec_zeros(frames * ch_count);
+    if (vec_len(samples) != frames * ch_count) { return 0; }
+    var d = dh_vec_data(samples);
     var frame = 0;
     while (frame < frames) {
         var c = 0;
         while (c < ch_count) {
-            vec_push(samples, vec_get(vec_get(channels, c), frame));
+            store64(d, vec_get(vec_get(channels, c), frame));
+            d = d + 8;
             c = c + 1;
         }
         frame = frame + 1;
@@ -190,49 +209,60 @@ fn dhvani_convert_planar_to_interleaved(channels, sample_rate) {
 
 # ---- channel maps ----
 
-# mono_to_stereo(buf) -- duplicate the single channel; 0 if not mono.
+# mono_to_stereo(buf) -- duplicate the single channel; 0 if not mono, or (above) past
+# 46 min 36 s of 48 kHz.
 #must_use
 fn dhvani_convert_mono_to_stereo(buf) {
     if (DhAudioBuffer_channels(buf) != 1) { return 0; }
     var src = DhAudioBuffer_samples(buf);
     var len = vec_len(src);
-    var out = vec_new();
+    var out = dh_vec_zeros(len * 2);
+    if (vec_len(out) != len * 2) { return 0; }
+    var d = dh_vec_data(out);
     var i = 0;
     while (i < len) {
         var s = vec_get(src, i);
-        vec_push(out, s);
-        vec_push(out, s);
+        store64(d, s);
+        store64(d + 8, s);
+        d = d + 16;
         i = i + 1;
     }
     return dhvani_buffer_from_interleaved(out, 2, DhAudioBuffer_sample_rate(buf));
 }
 
-# stereo_to_mono(buf) -- average L and R; 0 if not stereo. A frames field past the
+# stereo_to_mono(buf) -- average L and R; 0 if not stereo, or (above) refused. A frames field past the
 # storage is clamped to it (ADR 005).
 #must_use
 fn dhvani_convert_stereo_to_mono(buf) {
     if (DhAudioBuffer_channels(buf) != 2) { return 0; }
     var src = DhAudioBuffer_samples(buf);
     var frames = dh_imin(DhAudioBuffer_frames(buf), vec_len(src) / 2);
-    var out = vec_new();
+    if (frames < 0) { frames = 0; }
+    var out = dh_vec_zeros(frames);
+    if (vec_len(out) != frames) { return 0; }
+    var d = dh_vec_data(out);
     var frame = 0;
     while (frame < frames) {
         var l = vec_get(src, frame * 2);
         var r = vec_get(src, frame * 2 + 1);
-        vec_push(out, f64_mul(f64_add(l, r), 0.5));
+        store64(d + frame * 8, f64_mul(f64_add(l, r), 0.5));
         frame = frame + 1;
     }
     return dhvani_buffer_from_interleaved(out, 1, DhAudioBuffer_sample_rate(buf));
 }
 
 # downmix_5_1_to_stereo(buf) -- ITU-R BS.775 (L,R,C,LFE,Ls,Rs); LFE dropped.
-# 0 if not 6 channels. A frames field past the storage is clamped to it (ADR 005).
+# 0 if not 6 channels, or (above) refused. A frames field past the storage is clamped to it
+# (ADR 005).
 #must_use
 fn dhvani_convert_downmix_5_1_to_stereo(buf) {
     if (DhAudioBuffer_channels(buf) != 6) { return 0; }
     var src = DhAudioBuffer_samples(buf);
     var frames = dh_imin(DhAudioBuffer_frames(buf), vec_len(src) / 6);
-    var out = vec_new();
+    if (frames < 0) { frames = 0; }
+    var out = dh_vec_zeros(frames * 2);
+    if (vec_len(out) != frames * 2) { return 0; }
+    var d = dh_vec_data(out);
     var frame = 0;
     while (frame < frames) {
         var base = frame * 6;
@@ -243,8 +273,8 @@ fn dhvani_convert_downmix_5_1_to_stereo(buf) {
         var rs = vec_get(src, base + 5);
         var lo = f64_add(f64_add(l, f64_mul(DH_FRAC_1_SQRT_2, c)), f64_mul(DH_FRAC_1_SQRT_2, ls));
         var ro = f64_add(f64_add(r, f64_mul(DH_FRAC_1_SQRT_2, c)), f64_mul(DH_FRAC_1_SQRT_2, rs));
-        vec_push(out, lo);
-        vec_push(out, ro);
+        store64(d + frame * 16, lo);
+        store64(d + frame * 16 + 8, ro);
         frame = frame + 1;
     }
     return dhvani_buffer_from_interleaved(out, 2, DhAudioBuffer_sample_rate(buf));

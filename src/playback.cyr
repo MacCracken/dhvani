@@ -197,7 +197,8 @@ fn dhvani_playback_to_pcm_into(buf, bit_depth, dst, dst_bytes) {
 }
 
 # little-endian PCM bytes at `bit_depth` (packed layout) -> AudioBuffer. 0 for a null
-# pcm pointer, channels < 1, an unsupported depth, or a bad sample rate.
+# pcm pointer, channels < 1, an unsupported depth, a bad sample rate, or more samples
+# than a vec holds (2.11.5: a count that wrapped gave a tiny buffer).
 #must_use
 fn dhvani_capture_from_pcm(pcm, frames, channels, sample_rate, bit_depth) {
     if (pcm == 0) { return 0; }
@@ -205,6 +206,7 @@ fn dhvani_capture_from_pcm(pcm, frames, channels, sample_rate, bit_depth) {
     if (dh_pcm_depth_ok(bit_depth) == 0) { return 0; }
     var nf = frames;
     if (nf < 0) { nf = 0; }
+    if (nf > VEC_CAP_MAX / channels) { return 0; }
     var n = nf * channels;
     var f = dh_vec_zeros(n);
     if (vec_len(f) != n) { return 0; }
@@ -335,8 +337,9 @@ fn dhvani_playback_write(dev, buf) {
     var frames = dhvani_buffer_frames(buf);
     if (frames <= 0) { return 0; }
     var samples = dhvani_buffer_samples(buf);
+    # by division: a frames field near 2^62 wrapped the product past the check (2.11.5)
+    if (frames > vec_len(samples) / ch) { return 0 - 1; }
     var n = frames * ch;
-    if (n > vec_len(samples)) { return 0 - 1; }
     var bpp = dh_pcm_store_bytes(depth);
     var pcm = dh_pb_scratch(n * bpp);
     if (pcm == 0) { return 0 - 1; }
@@ -439,8 +442,11 @@ fn dhvani_capture_open(card, device, sample_rate, channels) {
 
 # Read up to `frames` frames of `ch` channels at `depth` into the capture scratch.
 # Frames ACTUALLY read (the kernel's count, clamped to [0, frames]), or -1. The
-# scratch is sized from the format the caller already checked against the device.
+# scratch is sized from the format the caller already checked against the device. More
+# samples than a vec holds are refused before the size is computed: 2^62 + 1024 frames
+# wrapped it to 4 KiB, and the kernel was then given 2^28 frames to write there (2.11.5).
 fn dh_capture_raw(dev, frames, ch, depth) {
+    if (frames > VEC_CAP_MAX / ch) { return 0 - 1; }
     var pcm = dh_cap_scratch(frames * ch * dh_pcm_store_bytes(depth));
     if (pcm == 0) { return 0 - 1; }
     var rres_tag, rres = vani_record(dev, pcm, frames);
@@ -512,13 +518,14 @@ struct DhPlayer { ring; scratch; scratch_bytes; bit_depth; channels; }
 
 # ring_bytes = ring capacity (rounded up to pow2 by vani); scratch is sized for
 # the largest block (max_frames * channels samples at `bit_depth`). 0 when vani
-# refuses the ring (ring_bytes <= 0 or > 1 GiB), for channels < 1, max_frames < 1,
-# an unsupported depth, or a refused allocation.
+# refuses the ring (ring_bytes <= 0 or > 1 GiB), for channels < 1, max_frames < 1, a block
+# of more samples than a vec holds, an unsupported depth, or a refused allocation.
 #must_use
 fn dhvani_player_new_fmt(ring_bytes, max_frames, channels, bit_depth) {
     if (dh_pcm_depth_ok(bit_depth) == 0) { return 0; }
     if (channels < 1) { return 0; }
     if (max_frames < 1) { return 0; }
+    if (max_frames > VEC_CAP_MAX / channels) { return 0; }
     var ring = vani_ring_new(ring_bytes);
     if (ring == 0) { return 0; }
     # STORAGE width: this scratch is copied into the ring, which vani drains
@@ -572,7 +579,8 @@ fn dhvani_player_push_from(self, buf, start_frame) {
     nf = dh_imin(nf, vani_ring_free(ring) / frame_bytes);
     if (nf <= 0) { return 0; }
     var samples = dhvani_buffer_samples(buf);
-    if ((start_frame + nf) * ch > vec_len(samples)) { return 0 - 1; }
+    # by division, as in dhvani_playback_write; both terms are at most the frames field
+    if (start_frame > vec_len(samples) / ch - nf) { return 0 - 1; }
     var scratch = DhPlayer_scratch(self);
     dh_pack_ptr(dh_vec_data(samples) + start_frame * ch * 8, nf * ch, scratch, depth, bpp);
     var wrote = vani_ring_write(ring, scratch, nf * frame_bytes);
@@ -606,14 +614,15 @@ fn dhvani_player_drain(self, dev) {
 #derive(accessors)
 struct DhRecorder { ring; scratch; scratch_bytes; bit_depth; channels; sample_rate; out; }
 
-# 0 when vani refuses the ring, for channels < 1, max_frames < 1, an unsupported
-# depth, a sample rate dhvani_buffer_from_interleaved rejects, or a refused
-# allocation.
+# 0 when vani refuses the ring, for channels < 1, max_frames < 1, a block of more samples
+# than a vec holds, an unsupported depth, a sample rate dhvani_buffer_from_interleaved
+# rejects, or a refused allocation.
 #must_use
 fn dhvani_recorder_new_fmt(ring_bytes, max_frames, channels, sample_rate, bit_depth) {
     if (dh_pcm_depth_ok(bit_depth) == 0) { return 0; }
     if (channels < 1) { return 0; }
     if (max_frames < 1) { return 0; }
+    if (max_frames > VEC_CAP_MAX / channels) { return 0; }
     var ring = vani_ring_new(ring_bytes);
     if (ring == 0) { return 0; }
     # STORAGE width — the ring is filled by vani straight from the device.

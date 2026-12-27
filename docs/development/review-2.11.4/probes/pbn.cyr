@@ -1,0 +1,60 @@
+# Bench shim over the CPU's own counters: user-space cycles and instructions of this process.
+# Same calls as lib/bench.cyr's (pbn_ for bench_); a row prints best and median window, per op.
+var _pfd = 0 - 1;
+var _pover_c = 0;
+var _pover_i = 0;
+fn _pev(config, group) {
+    var a[128];
+    var i = 0; while (i < 128) { store8(&a + i, 0); i = i + 1; }
+    store32(&a, 0); store32(&a + 4, 64);        # PERF_TYPE_HARDWARE, attr size v0
+    store64(&a + 8, config);
+    store64(&a + 32, 8);                         # PERF_FORMAT_GROUP
+    store64(&a + 40, 0x60);                      # exclude_kernel | exclude_hv
+    return syscall(298, &a, 0, 0 - 1, group, 0);
+}
+fn _pread(out) { syscall(0, _pfd, out, 24); return 0; }
+fn pbn_new(name) {
+    if (_pfd < 0) {
+        _pfd = _pev(0, 0 - 1); _pev(1, _pfd);
+        var x[24]; var y[24]; var k = 0; _pover_c = 1 << 40; _pover_i = 1 << 40;
+        while (k < 200) {
+            _pread(&x); _pread(&y);
+            var dc = load64(&y + 8) - load64(&x + 8); var di = load64(&y + 16) - load64(&x + 16);
+            if (dc < _pover_c) { _pover_c = dc; }
+            if (di < _pover_i) { _pover_i = di; }
+            k = k + 1;
+        }
+    }
+    var b = alloc(48 + 8 * 128); store64(b, name); store64(b + 8, 0); store64(b + 16, 0); return b;
+}
+# n ops of fp in windows of `per` ops; keeps every window's cycles / op (milli-cycles)
+fn _pgo(b, fp, per, rounds) {
+    var w = 0; var x[24]; var y[24]; var besti = 1 << 60;
+    while (w < rounds) {
+        _pread(&x);
+        var i = 0; while (i < per) { fncall0(fp); i = i + 1; }
+        _pread(&y);
+        store64(b + 48 + w * 8, (load64(&y + 8) - load64(&x + 8) - _pover_c) * 1000 / per);
+        var di = (load64(&y + 16) - load64(&x + 16) - _pover_i) * 1000 / per;
+        if (di < besti) { besti = di; }
+        w = w + 1;
+    }
+    var a = 1;
+    while (a < rounds) {
+        var v = load64(b + 48 + a * 8); var j = a - 1;
+        while (j >= 0) { if (load64(b + 48 + j * 8) <= v) { break; } store64(b + 56 + j * 8, load64(b + 48 + j * 8)); j = j - 1; }
+        store64(b + 56 + j * 8, v); a = a + 1;
+    }
+    store64(b + 8, load64(b + 48)); store64(b + 16, load64(b + 48 + (rounds / 2) * 8)); store64(b + 24, besti);
+    return 0;
+}
+fn pbn_run(b, fp, n) {
+    var w = 100; if (n < w) { w = n; }
+    return _pgo(b, fp, n / w, w);
+}
+fn pbn_run_batch(b, fp, size, rounds) { if (rounds > 100) { rounds = 100; } return _pgo(b, fp, size, rounds); }
+fn _pn(x) { print("\t", 1); fmt_int(x / 1000); print(".", 1); fmt_int((x % 1000) / 100); return 0; }
+fn pbn_report(b) {
+    var nm = load64(b); print("ROW\t", 4); print(nm, strlen(nm)); _pn(load64(b + 8)); _pn(load64(b + 16)); _pn(load64(b + 24)); print("\n", 1);
+    return 0;
+}

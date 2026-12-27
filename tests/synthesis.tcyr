@@ -175,5 +175,18 @@ var z0 = dhvani_synth_render_to_buffer(&osc_next_sample, oa, 0, 16, 44100);
 assert_eq(dhvani_buffer_channels(z0), 1, "channels 0 -> rust-old silence(1, frames, sr) fallback");
 assert_eq(dhvani_buffer_frames(z0), 16, "fallback keeps the frame count");
 
+# ---- wrapped_counts_2_11_5 ----
+# frames x channels past what a vec holds is refused, a product that wraps to a small count
+# included. Through 2.11.4 that one passed, and every frame was written past the vec.
+test_group("wrapped_counts_2_11_5");
+assert_eq(dhvani_synth_render_to_buffer(&osc_next_sample, oa, 4, 0x4000000000000000, 44100), 0,
+  "4 x 2^62 frames (0 samples) -> 0");
+assert_eq(dhvani_synth_render_to_buffer(&osc_next_sample, oa, 3, 0x5555555555555556, 44100), 0,
+  "3 x (2^64 + 2) / 3 frames (2 samples) -> 0");
+assert_eq(dhvani_synth_render_to_buffer(&osc_next_sample, oa, 2, VEC_CAP_MAX / 2 + 1, 44100), 0,
+  "a frame past the vec cap -> 0");
+assert_eq(dhvani_synth_render_stereo_to_buffer(&split_tick, oa, 0x4000000000000000, 44100), 0,
+  "stereo, 2^62 frames -> 0");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

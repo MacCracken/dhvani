@@ -1,0 +1,107 @@
+include "lib/abaco.cyr"
+include "dist/dhvani.cyr"
+include "probes/cu.cyr"
+alloc_init();
+var RS = 12345;
+fn rnd() { RS = RS * 6364136223846793005 + 1442695040888963407; return f64_sub(f64_div(f64_from((RS >> 33) & 0xFFFFF), 524288.0), 1.0); }
+fn noise(sr, frames, amp) {
+    var b = dhvani_buffer_silence(1, frames, sr); var i = 0;
+    while (i < frames) { vec_set(dhvani_buffer_samples(b), i, f64_mul(amp, rnd())); i = i + 1; }
+    return b;
+}
+# clicks at bpm: 10 ms 1 kHz bursts
+fn clicks(sr, secs, bpm) {
+    var frames = sr * secs; var b = dhvani_buffer_silence(1, frames, sr);
+    var d = dh_vec_data(dhvani_buffer_samples(b));
+    var per = f64_div(f64_mul(60.0, f64_from(sr)), bpm);
+    var n = 0; var at = 0;
+    while (at < frames) {
+        var i = 0;
+        while (i < sr / 100 && at + i < frames) {
+            store64(d + (at + i) * 8, f64_mul(0.9, f64_sin(f64_div(f64_mul(f64_mul(F64_TAU, 1000.0), f64_from(i)), f64_from(sr)))));
+            i = i + 1;
+        }
+        n = n + 1; at = f64_to(f64_round_half_away(f64_mul(per, f64_from(n))));
+    }
+    return b;
+}
+fn withs(b, i, v) { vec_set(dhvani_buffer_samples(b), i, v); return b; }
+fn tp(name, b, lo, hi) {
+    var r = dhvani_detect_tempo(b, lo, hi); s_(name);
+    if (r == 0) { s_(" -> 0"); nl(); return 0; }
+    s_(" bpm "); fv(dhvani_beat_bpm(r)); s_(" confidence "); fv(dhvani_beat_confidence(r));
+    s_(" beats "); fmt_int(dhvani_beat_count(r)); nl(); return 0;
+}
+s_("--- known tempo, 8 s at 44100, search 60..200"); nl();
+tp("click  70", clicks(44100, 8, 70.0), 60.0, 200.0);
+tp("click  90", clicks(44100, 8, 90.0), 60.0, 200.0);
+tp("click 100", clicks(44100, 8, 100.0), 60.0, 200.0);
+tp("click 120", clicks(44100, 8, 120.0), 60.0, 200.0);
+tp("click 128", clicks(44100, 8, 128.0), 60.0, 200.0);
+tp("click 150", clicks(44100, 8, 150.0), 60.0, 200.0);
+tp("click 180", clicks(44100, 8, 180.0), 60.0, 200.0);
+s_("--- no tempo at all"); nl();
+tp("white noise 8 s   ", noise(44100, 352800, 0.3), 60.0, 200.0);
+tp("steady 440 Hz 4 s ", sinebuf(1, 44100, 176400, 440.0, 0.5), 60.0, 200.0);
+tp("silence 4 s       ", dhvani_buffer_silence(1, 176400, 44100), 60.0, 200.0);
+s_("--- bounds"); nl();
+var c = clicks(44100, 8, 120.0);
+tp("max_bpm NaN ", c, 60.0, DH_NAN);
+tp("max_bpm +Inf", c, 60.0, DH_POS_INF);
+tp("max_bpm -5  ", c, 60.0, f64_neg(5.0));
+tp("max_bpm 6000", c, 60.0, 6000.0);
+tp("max_bpm 5000", c, 60.0, 5000.0);
+tp("min_bpm NaN ", c, DH_NAN, 200.0);
+tp("min > max   ", c, 200.0, 60.0);
+s_("--- rates, 60..200"); nl();
+tp("sr 8000, 120 bpm  ", clicks(8000, 20, 120.0), 60.0, 200.0);
+tp("sr 1600, 120 bpm  ", clicks(1600, 60, 120.0), 60.0, 200.0);
+tp("sr 1, 5000 frames ", noise(1, 5000, 0.3), 60.0, 200.0);
+tp("sr 768000, 2 s 240 bpm", clicks(768000, 2, 240.0), 100.0, 300.0);
+s_("--- one bad sample in the 120 bpm track, at 3.1 s"); nl();
+tp("clean", c, 60.0, 200.0);
+tp("NaN  ", withs(clicks(44100, 8, 120.0), 136710, DH_NAN), 60.0, 200.0);
+tp("Inf  ", withs(clicks(44100, 8, 120.0), 136710, DH_POS_INF), 60.0, 200.0);
+tp("1e300", withs(clicks(44100, 8, 120.0), 136710, E300), 60.0, 200.0);
+tp("1e100", withs(clicks(44100, 8, 120.0), 136710, E100), 60.0, 200.0);
+s_("--- onsets: bursts every 0.5 s, 2048/512, threshold 0.3"); nl();
+fn on(name, b, w, h, t) {
+    var r = dhvani_detect_onsets(b, w, h, t); s_(name);
+    if (r == 0) { s_(" -> 0"); nl(); return 0; }
+    s_(" n "); fmt_int(dhvani_onset_count(r));
+    var i = 0; while (i < dhvani_onset_count(r) && i < 6) { s_(" "); fmt_int(dhvani_onset_position(r, i)); s_("/"); fv(dhvani_onset_strength(r, i)); i = i + 1; }
+    nl(); return 0;
+}
+on("clean", c, 2048, 512, 0.3);
+on("NaN at 3.1 s", withs(clicks(44100, 8, 120.0), 136710, DH_NAN), 2048, 512, 0.3);
+on("1e300 at 3.1 s", withs(clicks(44100, 8, 120.0), 136710, E300), 2048, 512, 0.3);
+on("1e100 at 3.1 s", withs(clicks(44100, 8, 120.0), 136710, E100), 2048, 512, 0.3);
+on("tone*1e160", sinebuf(1, 44100, 44100, 440.0, E160), 2048, 512, 0.3);
+on("threshold NaN", c, 2048, 512, DH_NAN);
+on("hop 5000 > window", c, 2048, 5000, 0.3);
+on("window 2000", c, 2000, 512, 0.3);
+on("hop INT64_MAX", c, 2048, 0x7FFFFFFFFFFFFFFF, 0.3);
+on("silence", dhvani_buffer_silence(1, 44100, 44100), 2048, 512, 0.3);
+on("one frame", sinebuf(1, 44100, 1, 440.0, 0.5), 2048, 512, 0.3);
+on("zero frames", dhvani_buffer_silence(1, 0, 44100), 2048, 512, 0.3);
+s_("--- stft"); nl();
+fn sf(name, b, w, h) {
+    var g = dhvani_stft(b, w, h); s_(name);
+    if (g == 0) { s_(" -> 0"); nl(); return 0; }
+    var bad = 0; var i = 0;
+    while (i < dhvani_spectrogram_num_frames(g)) {
+        var f = dhvani_spectrogram_frame(g, i); var k = 0; var any = 0;
+        while (k < vec_len(f)) { if (dhvani_is_finite(vec_get(f, k)) == 0) { any = 1; } k = k + 1; }
+        bad = bad + any; i = i + 1;
+    }
+    s_(" frames "); fmt_int(dhvani_spectrogram_num_frames(g)); s_(" with non-finite bins "); fmt_int(bad); nl(); return 0;
+}
+sf("tone          ", sinebuf(1, 44100, 44100, 440.0, 0.5), 1024, 256);
+sf("tone, one NaN ", withs(sinebuf(1, 44100, 44100, 440.0, 0.5), 20000, DH_NAN), 1024, 256);
+sf("tone, one 1e300", withs(sinebuf(1, 44100, 44100, 440.0, 0.5), 20000, E300), 1024, 256);
+sf("tone * 1e160  ", sinebuf(1, 44100, 44100, 440.0, E160), 1024, 256);
+sf("hop > window  ", sinebuf(1, 44100, 44100, 440.0, 0.5), 1024, 30000);
+sf("window 4      ", sinebuf(1, 44100, 44100, 440.0, 0.5), 4, 1);
+sf("window 2      ", sinebuf(1, 44100, 44100, 440.0, 0.5), 2, 1);
+sf("window 1000   ", sinebuf(1, 44100, 44100, 440.0, 0.5), 1000, 256);
+syscall(SYS_EXIT, 0);

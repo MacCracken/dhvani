@@ -1,0 +1,37 @@
+include "src/error.cyr"
+include "src/simd.cyr"
+include "src/buffer.cyr"
+include "lib/abaco.cyr"
+include "src/analysis.cyr"
+include "src/biquad.cyr"
+include "src/loudness.cyr"
+alloc_init();
+fn s(t) { print(t, strlen(t)); return 0; }
+fn pf(t, x) { s(t); fmt_float(x, 3); return 0; }
+# append `secs` of a freq sine at `db` dBFS peak to v, on the channels of `mask` out of ch
+fn seg(v, ch, mask, freq, db, secs, sr) {
+    var a = f64_pow(10.0, f64_div(db, 20.0)); var n = secs * sr; var i = 0;
+    while (i < n) {
+        var x = f64_mul(a, f64_sin(f64_div(f64_mul(f64_mul(F64_TAU, freq), f64_from(i)), f64_from(sr))));
+        var c = 0; while (c < ch) { if (((mask >> c) & 1) == 1) { vec_push(v, x); } else { vec_push(v, 0); } c = c + 1; }
+        i = i + 1;
+    }
+    return 0;
+}
+fn rep(name, v, ch, sr) {
+    var r = dhvani_loudness_measure_r128(dhvani_buffer_from_interleaved(v, ch, sr));
+    s(name); pf("  I=", dhvani_r128_integrated_lufs(r)); pf(" S=", dhvani_r128_short_term_lufs(r)); pf(" M=", dhvani_r128_momentary_lufs(r)); pf(" LRA=", dhvani_r128_range_lu(r)); s("\n"); return 0;
+}
+fn main() {
+    var sr = 48000;
+    var v = vec_new(); seg(v, 2, 3, 1000.0, f64_neg(23.0), 20, sr); rep("3341 case 1: want I -23.0        ", v, 2, sr);
+    v = vec_new(); seg(v, 2, 3, 1000.0, f64_neg(33.0), 20, sr); rep("3341 case 2: want I -33.0        ", v, 2, sr);
+    v = vec_new(); seg(v, 2, 3, 1000.0, f64_neg(36.0), 10, sr); seg(v, 2, 3, 1000.0, f64_neg(23.0), 60, sr); seg(v, 2, 3, 1000.0, f64_neg(36.0), 10, sr);
+    rep("3341 case 3: want I -23.0        ", v, 2, sr);
+    v = vec_new(); seg(v, 2, 3, 1000.0, f64_neg(20.0), 20, sr); seg(v, 2, 3, 1000.0, f64_neg(30.0), 20, sr); rep("3342 case 1: want LRA 10         ", v, 2, sr);
+    v = vec_new(); seg(v, 1, 1, 997.0, 0.0, 10, sr); rep("BS.1770 mono 997 Hz 0 dBFS: -3.01", v, 1, sr);
+    v = vec_new(); seg(v, 2, 1, 997.0, 0.0, 10, sr); rep("BS.1770 left only 0 dBFS: -3.01  ", v, 2, sr);
+    return 0;
+}
+main();
+syscall(SYS_EXIT, 0);

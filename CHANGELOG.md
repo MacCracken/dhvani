@@ -7,6 +7,125 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.11.5] — the review's first repairs: loudness, stereo spectra, short delays
+
+A review of the whole engine at 2.11.4 (`docs/development/review-2.11.4.md`) found functions that
+gave wrong output, or ended the process, on ordinary input. Four of them were faithful copies of
+a rust-old bug. This release repairs those, and the worst of the memory faults it found. No public function is
+added, removed or changed in signature; no dependency or toolchain change (cyrius 6.7.24, and
+6.7.23 or newer for a consumer).
+
+### Results that change
+
+Two of these repairs move numbers a consumer may have stored or tuned against. Both leave
+rust-old (ADR 005, 2.11.5 section).
+
+- **EBU R128 loudness reads about 4 LU higher in stereo and 0.95 higher in mono,** where the
+  standard has it. So **`dhvani_ops_normalize_to_lufs` applies that much less gain:** a stereo
+  programme it brought to "−14 LUFS" was at −10. A gain chosen by ear against the old readings
+  has to move with them.
+- **A spectrum of a stereo buffer, and the chroma and key found from it, are of the mean of its
+  channels.** They were of the interleaved samples read as one channel. Mono results are the
+  same, bit for bit.
+
+### Fixed — wrong output on ordinary input
+
+- **`dhvani_loudness_measure_r128`** read −26.95 LUFS for EBU Tech 3341's −23.0 test signal. Its
+  offset was applied twice, the channels were averaged where BS.1770 sums them (surrounds at
+  1.41, no LFE), and the K-weighting's shelf sat too high. It now meets Tech 3341's cases 1, 2,
+  3, 5 and 6 to 0.1 LU. One NaN no longer hides the rest of the file from it, which had made the
+  normalizer apply 30 dB: a sample that is not finite, or is 2^480 or more, is read as 0.
+- **`dhvani_fft_spectrum` and `dhvani_analysis_spectrum_dft`** halved every frequency of a stereo
+  buffer: 1000 Hz read 495. Key detection on a left-only mix was wrong in 8 of 8.
+- **`dhvani_noise_reduce` and the noise reducer** turned quiet noise into peaks of up to 190 in the
+  first and last hop, and left the samples past the last whole frame as they came. Every
+  sample under two whole frames keeps its bits.
+- **Delays under one sample** played the whole ring's length: a delay of 0 ms in a 100 ms line came
+  out 4,800 samples late, and a flanger that swings through 0 jumped to its longest delay. 0
+  samples is the input itself now. From one sample up nothing changes, bit for bit.
+- **`dhvani_midisync_spp_from_clock`** was a sixteenth low on some exact boundaries: 153 of the
+  first 1,999 at 100 BPM and 48 kHz. It now agrees with `clock_ticks_into` on every one.
+- **The MIDI clock follower** left clocks stamped with one sample out of its mean, so 120 BPM
+  stamped by 2,048-frame blocks read 58.6. It counts them.
+
+### Fixed — aborts and memory
+
+- **Long recordings no longer end the process.** `dhvani_routing_apply` (1 to 8 channels past
+  11 min 39 s at 48 kHz), `dhvani_convert_f32_to_i24_packed` (15 min 32 s of stereo),
+  `dhvani_convert_mono_to_stereo` (46 min 36 s) and `dhvani_convert_planar_to_interleaved` answer
+  0 when the output would pass what a vec holds, as the resamplers do. **Check for that 0.**
+- **A refused allocation is 0 from everything that makes a buffer.** `dhvani_resample_sinc` and
+  `dhvani_ops_crossfade` wrote their whole output off the heap; `silence`, `clone` and `mix`
+  came back as headers claiming frames that were not there; the converters, `resample_linear`
+  and `resample_sinc_scalar` ended the process. A graph cycle that cannot make an output buffer
+  answers 0, and `dhvani_pool_new` answers 0 rather than a pool of null buffers.
+- **Frame counts that wrap are refused.** `dhvani_capture_read` of 2^62 + 1024 frames gave the
+  kernel 2^28 frames to write into 4 KiB. The same in the synthesis and sampler
+  `render_to_buffer`, `dhvani_playback_write`, `dhvani_player_push_from`,
+  `dhvani_acoustics_process_fdn`, `dhvani_capture_from_pcm` and the player and recorder
+  constructors.
+- **`dhvani_acoustics_convolve_multiband` with a NaN mix** answers
+  `DHVANI_ERR_INVALID_PARAMETER`. It had crashed since 2.7.2.
+
+### Changed
+
+- **The buffer converters allocate their output once, at its exact size.** They pushed value by
+  value and left every outgrown copy behind.
+
+### Docs
+
+- **The README's quick start compiles.** No statement ended in `;`, and what it called `lufs` was
+  a gain.
+- **The guides name the four parameter setters that allocate** (`dhvani_eq_set_params` first); they
+  had called all of them real-time safe.
+- **The player loop keeps what a full ring refuses,** through `dhvani_player_push_from`.
+- **The NaN safety net is the envelope limiter.** `dhvani_dsp_hard_limiter`, which the
+  troubleshooting page named, passes a NaN through.
+- **Device enumeration is yukti's,** not vani's, and is not in the bundle.
+- **The graph's comment on plan swaps:** the first swap away from a larger plan can grow the list of
+  spare buffers once, by an amount that follows the plan's size.
+- ADR 005 and ADR 013 have a 2.11.5 section.
+- **The review itself:** `docs/development/review-2.11.4.md`, its evidence beside it, and the
+  demand-gated list in `roadmap.md` re-ranked by the gaps it found.
+
+### Tests
+
+**84 suites, 7,040 assertions, all green headless** (2.11.4: 84 / 6,897), +143. Every new group fails,
+or crashes, on the 2.11.4 sources.
+
+- By suite: `loudness` 14 → 36, `midi_sync` 359 → 379, `fft` 38 → 54, `delay` 76 → 91, `buffer` 40 →
+  52, `playback` 152 → 164, `noise_reduction` 12 → 22, `convert` 54 → 62, `acoustics` 50 → 56,
+  `routing` 29 → 34, `key` 12 → 16, `synthesis` 25 → 29, `graph` 167 → 170, `ops` 12 → 15,
+  `resample` 32 → 34, `sampler` 12 → 14, `integration_advanced` 125 → 124.
+- **`tests/loudness.tcyr`** pins EBU Tech 3341's signals. The bounds the old tests took from
+  rust-old were wide enough to hold its error, and one held only the wrong answer: 0 dBFS in
+  both channels is 0.0 LUFS, where `tests/integration_advanced.tcyr` had asked for under −1.
+- **`tests/resample.tcyr`** keeps a canary block behind the arena it lets run out, since a store past
+  an empty vec does not always crash.
+- **64 mutants of the changed lines:** 59 caught, 7 of them only after the tests above were
+  tightened. Three were redundant checks, now removed. Two are equivalent: a spectrum is
+  normalized to its peak, so a sum of the channels gives what their mean does; and the
+  resampler's two kernel rows are the same size, so the second's check covers the first.
+
+### Benchmarks
+
+All 106 rows against the 2.11.4 baseline (`docs/development/review-2.11.4/benchmarks.md`), in
+instructions, which repeat exactly from run to run. Six rows moved, each on a path changed here:
+
+| row | 2.11.4 | now | |
+|---|---:|---:|---:|
+| `r128 stereo_1s` | 43.24 M | 32.33 M | −25 % |
+| `noise_red st 4096` | 39.51 M | 56.24 M | +42 % |
+| `delay stereo 512` | 156.1 k | 160.2 k | +2.6 % |
+| `moddelay stereo 512` | 384.6 k | 390.7 k | +1.6 % |
+| `clock follow F8 + bpm` | 325 | 330 | +1.5 % |
+| `clock follow ump + bpm` | 470 | 475 | +1.1 % |
+
+- **The loudness measurement** walks the filtered samples' storage where it read each through
+  `vec_get`.
+- **The noise reducer** transforms the two hops past the ends as well: a fixed cost for each
+  channel and call, so it shows most on a short block.
+
 ## [2.11.4] — what dhvani keeps stays its own; cyrius 6.7.24 and the current dependency set
 
 A maintenance release: one defect repaired, the AVX2 check handed back to the stdlib, and the

@@ -1,0 +1,127 @@
+include "lib/abaco.cyr"
+include "dist/dhvani.cyr"
+alloc_init();
+fn pf(name, x) { print(name, strlen(name)); print(" ", 1); fmt_float(x, 9); print("\n", 1); return 0; }
+fn pi(name, x) { print(name, strlen(name)); print(" ", 1); fmt_int(x); print("\n", 1); return 0; }
+fn ps(s) { print(s, strlen(s)); print("\n", 1); return 0; }
+# A: zero intervals (block-stamped clocks)
+fn t_block(bs, nt) {
+    var f = dhvani_clockfollow_new(48000);
+    dhvani_clockfollow_byte(f, 0xFA, 0);
+    var i = 0;
+    while (i < nt) { dhvani_clockfollow_byte(f, 0xF8, ((i * 1000) / bs) * bs); i = i + 1; }
+    return dhvani_clockfollow_bpm(f);
+}
+ps("A: 120 BPM clocks (1000 samples) stamped with their block's start");
+pf(" block 256:", t_block(256, 200));
+pf(" block 512:", t_block(512, 200));
+pf(" block 1024:", t_block(1024, 200));
+pf(" block 2048:", t_block(2048, 200));
+pf(" block 4096:", t_block(4096, 200));
+fn t_pair() {
+    var f = dhvani_clockfollow_new(48000);
+    var i = 0;
+    # USB-style bursts: clock i late, delivered with clock i+1
+    while (i < 48) {
+        dhvani_clockfollow_byte(f, 0xF8, i * 2000 + 1000);
+        dhvani_clockfollow_byte(f, 0xF8, i * 2000 + 1000);
+        i = i + 1;
+    }
+    return dhvani_clockfollow_bpm(f);
+}
+pf(" clocks delivered in pairs:", t_pair());
+# smallest: 3 clocks at 0, 0, 1000
+var a3 = dhvani_clockfollow_new(48000);
+dhvani_clockfollow_byte(a3, 0xF8, 0);
+dhvani_clockfollow_byte(a3, 0xF8, 1000);
+dhvani_clockfollow_byte(a3, 0xF8, 1000);
+pf(" 0, 1000, 1000 (mean 500 = 240):", dhvani_clockfollow_bpm(a3));
+
+# B: SPP while running
+ps("B: song position while running, then apply");
+var b = dhvani_clockfollow_new(48000);
+var bc = dhvani_clock_new(48000);
+var i = 0;
+dhvani_clockfollow_byte(b, 0xFA, 0);
+while (i < 25) { dhvani_clockfollow_byte(b, 0xF8, i * 1000); i = i + 1; }
+dhvani_clockfollow_byte(b, 0xF2, 24500);
+dhvani_clockfollow_byte(b, 0, 24500);
+dhvani_clockfollow_byte(b, 0, 24500);
+pi(" running:", dhvani_clockfollow_is_running(b));
+pi(" clocks:", dhvani_clockfollow_clocks(b));
+dhvani_clockfollow_apply(b, bc);
+pi(" clock position after F2 00 00 (want 0):", dhvani_clock_position_samples(bc));
+pf(" clock beats:", dhvani_clock_position_beats(bc));
+var qo = vec_new();
+var qb = vec_new();
+pi(" mtc_qf_into from there:", dhvani_mtc_qf_into(dhvani_clock_position_samples(bc), 48000, 48000, DH_MTC_25, qo, qb));
+pi(" mtc_from_samples from there:", dhvani_mtc_from_samples(dhvani_clock_position_samples(bc), 48000, DH_MTC_25));
+dhvani_clockfollow_byte(b, 0xF2, 24600);
+dhvani_clockfollow_byte(b, 1, 24600);
+dhvani_clockfollow_byte(b, 0, 24600);
+dhvani_clockfollow_apply(b, bc);
+pi(" after F2 01 00 (cue 6 clocks = 6000):", dhvani_clock_position_samples(bc));
+pi(" its spp:", dhvani_midisync_spp_from_clock(bc));
+
+# C: apply without a tempo
+ps("C: apply with no tempo known");
+var c = dhvani_clockfollow_new(48000);
+var cc = dhvani_clock_with_tempo(48000, 120.0);
+DhAudioClock_set_position_samples(cc, 1000000);
+dhvani_clockfollow_byte(c, 0xFA, 0);
+dhvani_clockfollow_byte(c, 0xF8, 100);
+dhvani_clockfollow_apply(c, cc);
+pi(" FA F8 (first clock, song position 0): running", dhvani_clock_is_running(cc));
+pi(" clock position:", dhvani_clock_position_samples(cc));
+dhvani_clockfollow_byte(c, 0xFC, 200);
+dhvani_clockfollow_byte(c, 0xF2, 200); dhvani_clockfollow_byte(c, 4, 200); dhvani_clockfollow_byte(c, 0, 200);
+dhvani_clockfollow_apply(c, cc);
+pi(" FC F2 04 00 (cue one beat = 24000 at the clock's 120): position", dhvani_clock_position_samples(cc));
+
+# D: spp_from_clock at exact boundaries vs the tick generator
+ps("D: SPP at the sample where tick 6k falls");
+var rates = vec_new(); vec_push(rates, 44100); vec_push(rates, 48000); vec_push(rates, 96000);
+var out = vec_new();
+var ri = 0;
+var worst = 0;
+while (ri < 3) {
+    var bpm = 60;
+    var tot = 0; var bad = 0; var exact = 0; var badbpm = 0; var rtbad = 0;
+    while (bpm <= 200) {
+        var clk = dhvani_clock_with_tempo(vec_get(rates, ri), f64_from(bpm));
+        var k = 1;
+        var bb = 0;
+        while (k < 400) {
+            # the exact sixteenth: k * rate * 15 / bpm samples
+            var num = k * vec_get(rates, ri) * 15;
+            var s = (num + bpm - 1) / bpm;   # exact ceil
+            DhAudioClock_set_position_samples(clk, s);
+            tot = tot + 1;
+            var got = dhvani_midisync_spp_from_clock(clk);
+            if (got != k) {
+                bad = bad + 1; bb = 1;
+                if (num % bpm == 0) { exact = exact + 1; }
+                if (worst == 0) {
+                    worst = 1;
+                    pi("  first: rate", vec_get(rates, ri)); pi("   bpm", bpm); pi("   k", k); pi("   sample", s); pi("   spp", got);
+                    dhvani_midisync_clock_ticks_into(clk, 1, out);
+                    pi("   clock_ticks_into(1 frame) count (tick 6k on this sample)", vec_len(out));
+                }
+            }
+            var rs = dhvani_midisync_spp_to_samples(k, vec_get(rates, ri), f64_from(bpm));
+            DhAudioClock_set_position_samples(clk, rs);
+            if (dhvani_midisync_spp_from_clock(clk) != k) { rtbad = rtbad + 1; }
+            k = k + 1;
+        }
+        badbpm = badbpm + bb;
+        bpm = bpm + 1;
+    }
+    pi(" rate", vec_get(rates, ri));
+    pi("  positions", tot);
+    pi("  spp one low", bad);
+    pi("  of them on an exact boundary", exact);
+    pi("  tempos (of 141) with one", badbpm);
+    pi("  spp_to_samples -> spp_from_clock not k", rtbad);
+    ri = ri + 1;
+}
+syscall(SYS_EXIT, 0);

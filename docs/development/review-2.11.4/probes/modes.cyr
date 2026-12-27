@@ -1,0 +1,88 @@
+include "lib/args.cyr"
+include "lib/abaco.cyr"
+include "dist/dhvani.cyr"
+alloc_init();
+args_init();
+fn pf(name, x) { print(name, strlen(name)); print(" ", 1); fmt_float(x, 9); print("\n", 1); return 0; }
+fn pi(name, x) { print(name, strlen(name)); print(" ", 1); fmt_int(x); print("\n", 1); return 0; }
+fn ps(s) { print(s, strlen(s)); print("\n", 1); return 0; }
+var mode = load8(argv(1)) - 48;
+if (mode == 1) {
+    var c = dhvani_midi_clip_new("q", 0, 48000);
+    dhvani_midi_clip_add_note(c, 0x8000000000000000, 100, 60, 100, 0);
+    ps("quantize(-1) of a note at INT64_MIN");
+    dhvani_midi_clip_quantize(c, 0 - 1);
+    pi("returned; position", dhvani_note_event_position(vec_get(dhvani_midi_clip_notes(c), 0)));
+}
+if (mode == 2) {
+    var n = 940000000;
+    var d = alloc(n);
+    var out = vec_new();
+    pi("mds_packets(940000000)", dhvani_ump_mds_packets(n));
+    var k = dhvani_ump_mds_encode_into(0, 0, 0x7D, 0x7F, 0, 0, d, n, out);
+    pi("returned", k);
+}
+if (mode == 3) {
+    var n3 = 806000000;
+    var d3 = alloc(n3);
+    var out3 = vec_new();
+    pi("sysex7_packets(806000000)", dhvani_ump_sysex7_packets(n3));
+    var k3 = dhvani_ump_sysex7_encode_into(0, d3, n3, out3);
+    pi("returned", k3);
+}
+if (mode == 4) {
+    # the tick generator at extremes: does anything loop?
+    var pos = vec_new();
+    vec_push(pos, 0); vec_push(pos, 1); vec_push(pos, 0 - 1); vec_push(pos, 0 - 1000000);
+    vec_push(pos, 1 << 40); vec_push(pos, 1 << 53); vec_push(pos, 1 << 62); vec_push(pos, 0x7FFFFFFFFFFFFFFF);
+    vec_push(pos, 0x7FFFFFFFFFFFFE00); vec_push(pos, 0x8000000000000000);
+    var bp = vec_new();
+    vec_push(bp, 1); vec_push(bp, 0x10000000000000); vec_push(bp, 0x0010000000000001); vec_push(bp, 0.000001);
+    vec_push(bp, 1.0); vec_push(bp, 120.0); vec_push(bp, 119999.0); vec_push(bp, 120000.0); vec_push(bp, 1900000.0); vec_push(bp, 0x7FEFFFFFFFFFFFFF);
+    var fr = vec_new();
+    vec_push(fr, 1); vec_push(fr, 512); vec_push(fr, 65536); vec_push(fr, 0x7FFFFFFFFFFFFFFF); vec_push(fr, VEC_CAP_MAX + 1);
+    var sr = vec_new();
+    vec_push(sr, 1); vec_push(sr, 48000); vec_push(sr, 768000); vec_push(sr, 0x7FFFFFFFFFFFFFFF);
+    var out4 = vec_new();
+    var a = 0; var calls = 0; var over = 0; var neg = 0; var big = 0;
+    while (a < vec_len(pos)) {
+        var b = 0;
+        while (b < vec_len(bp)) {
+            var f = 0;
+            while (f < vec_len(fr)) {
+                var s = 0;
+                while (s < vec_len(sr)) {
+                    var ck = dhvani_clock_with_tempo(vec_get(sr, s), vec_get(bp, b));
+                    DhAudioClock_set_position_samples(ck, vec_get(pos, a));
+                    # skip the ones that list up to 2^28 ticks by design
+                    var skip = 0;
+                    if (vec_get(fr, f) > 65536) {
+                        var l = dh_msync_tick_len(vec_get(sr, s), vec_get(bp, b));
+                        if (f64_lt(l, 1000000.0) == 1) { skip = 1; }
+                    }
+                    if (skip == 0) {
+                        var n4 = dhvani_midisync_clock_ticks_into(ck, vec_get(fr, f), out4);
+                        calls = calls + 1;
+                        if (n4 > vec_get(fr, f)) { over = over + 1; }
+                        if (n4 > big) { big = n4; }
+                        var j = 0;
+                        while (j < n4) {
+                            if (vec_get(out4, j) < 0) { neg = neg + 1; }
+                            if (vec_get(out4, j) >= vec_get(fr, f)) { neg = neg + 1; }
+                            j = j + 1;
+                        }
+                        dhvani_midisync_spp_from_clock(ck);
+                    }
+                    s = s + 1;
+                }
+                f = f + 1;
+            }
+            b = b + 1;
+        }
+        a = a + 1;
+    }
+    pi("clock_ticks_into extremes: calls", calls); pi(" over one a sample", over); pi(" offsets outside the block", neg); pi(" longest list", big);
+    pi("spp_to_samples(-5, 48000, 120)", dhvani_midisync_spp_to_samples(0 - 5, 48000, 120.0));
+    pi("spp_to_samples(20000, 48000, 120)", dhvani_midisync_spp_to_samples(20000, 48000, 120.0));
+}
+syscall(SYS_EXIT, 0);

@@ -876,5 +876,28 @@ dhvani_graph_node_set_bypass(gs3_rn, 1);
 dhvani_graph_node_set_bypass(gs3_rn, 0);
 assert_eq(load64(gs3_cnt), 2, "reset fn removed: leaving the bypass calls nothing");
 
+# ---- refused_output_buffer_2_11_5 ----
+# A cycle that cannot make a node's output buffer answers 0, and the next one with room runs.
+test_group("refused_output_buffer_2_11_5");
+# a node that writes 0.25 to every sample of its output
+fn ro_fill(state, inputs, output) {
+    var v = dhvani_buffer_samples(output);
+    var i = 0;
+    while (i < vec_len(v)) { vec_set(v, i, 0.25); i = i + 1; }
+    return 0;
+}
+var ro_g = dhvani_graph_new();
+dhvani_graph_add_node(ro_g, 1, dhvani_graph_node_new(&ro_fill, 0, 0, 1, 0, 0, 1, 0, "fill"));
+var ro_p = dhvani_graph_proc_new(2, 48000, 4096);
+dhvani_swap_handle_swap(dhvani_graph_proc_swap_handle(ro_p), dhvani_graph_compile(ro_g));
+var ro_al = arena_allocator(8192);
+alloc_push(ro_al);
+var ro_o = dhvani_graph_proc_process(ro_p);
+alloc_pop();
+assert_eq(ro_o, 0, "8 KB for a 64 KB buffer: 0");
+var ro_n = dhvani_graph_proc_process(ro_p);
+assert(ro_n != 0, "the next cycle, with room");
+assert_eq(vec_get(dhvani_buffer_samples(ro_n), 8191), 0.25, "runs the node");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

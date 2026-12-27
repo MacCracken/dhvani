@@ -59,7 +59,8 @@ src/
 ├── meter.cyr                   # peak / RMS / LUFS metering
 ├── simd.cyr                    # packed kernels, each with its scalar oracle (see below)
 ├── capture.cyr, record.cyr     # capture + ring-buffer recording
-├── device.cyr, playback.cyr    # ALSA device I/O via vani (enumeration, blocking + RT ring player/recorder)
+├── playback.cyr                # ALSA device I/O via vani (blocking + RT ring player/recorder)
+├── device.cyr                  # device enumeration via yukti, default-open via vani
 ├── synthesis.cyr, voice_synth.cyr, sampler.cyr, creature.cyr,
 │   environment.cyr, mechanical.cyr, acoustics.cyr      # synthesis-sibling wrappers
 tests/          # *.tcyr suites (unit + property-based) and *.bcyr benchmarks

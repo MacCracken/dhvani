@@ -1,0 +1,83 @@
+include "lib/abaco.cyr"
+include "dist/dhvani.cyr"
+include "probes/cu.cyr"
+alloc_init();
+fn show(name, b) {
+    var r = dhvani_loudness_measure_r128(b);
+    s_(name);
+    if (r == 0) { s_(" -> 0"); nl(); return 0; }
+    s_(" I "); fv(dhvani_r128_integrated_lufs(r));
+    s_(" M "); fv(dhvani_r128_momentary_lufs(r));
+    s_(" S "); fv(dhvani_r128_short_term_lufs(r));
+    s_(" LRA "); fv(dhvani_r128_range_lu(r)); nl();
+    return 0;
+}
+# piecewise 1 kHz stereo tone: n segments of (dBFS below 0, seconds)
+fn seg(b, ch, sr, at, secs, db) {
+    var d = dh_vec_data(dhvani_buffer_samples(b));
+    var w = f64_div(f64_mul(F64_TAU, 1000.0), f64_from(sr));
+    var a = dbl(f64_neg(f64_from(db)));
+    var i = at * sr;
+    while (i < (at + secs) * sr) {
+        var x = f64_mul(a, f64_sin(f64_mul(w, f64_from(i))));
+        var c = 0;
+        while (c < ch) { store64(d + (i * ch + c) * 8, x); c = c + 1; }
+        i = i + 1;
+    }
+    return at + secs;
+}
+s_("--- EBU Tech 3341 / BS.1770 references"); nl();
+show("mono 997 Hz 0 dBFS   (BS.1770: -3.01) ", sinebuf(1, 48000, 96000, 997.0, 1.0));
+show("mono 997 Hz -20 dBFS (BS.1770: -23.01)", sinebuf(1, 48000, 96000, 997.0, 0.1));
+show("3341 case 1: stereo 1 kHz -23 dBFS, 20 s (I=M=S -23.0 +-0.1)", sinebuf(2, 48000, 960000, 1000.0, dbl(f64_neg(23.0))));
+show("3341 case 2: stereo 1 kHz -33 dBFS, 20 s (I=M=S -33.0 +-0.1)", sinebuf(2, 48000, 960000, 1000.0, dbl(f64_neg(33.0))));
+var c3 = dhvani_buffer_silence(2, 48000 * 80, 48000);
+var at = seg(c3, 2, 48000, 0, 10, 36); at = seg(c3, 2, 48000, at, 60, 23); at = seg(c3, 2, 48000, at, 10, 36);
+show("3341 case 3: -36/-23/-36 (I -23.0)", c3);
+s_("--- EBU Tech 3342 LRA references"); nl();
+fn lra2(a, bb) {
+    var b = dhvani_buffer_silence(2, 48000 * 40, 48000);
+    var t = seg(b, 2, 48000, 0, 20, a); t = seg(b, 2, 48000, t, 20, bb);
+    return b;
+}
+show("3342 case 1: -20/-30 (LRA 10 +-1)", lra2(20, 30));
+show("3342 case 2: -20/-15 (LRA 5 +-1) ", lra2(20, 15));
+show("3342 case 3: -40/-20 (LRA 20 +-1)", lra2(40, 20));
+s_("--- the normaliser on it"); nl();
+var nb = sinebuf(2, 48000, 96000, 997.0, 0.1);
+pf("normalize_to_lufs(-23): gain dB (the tone is -20.0 LUFS by BS.1770, so -3.0)", dhvani_ops_normalize_to_lufs(nb, f64_neg(23.0)));
+s_("--- one bad sample in 10 s of stereo -20 dBFS 997 Hz"); nl();
+fn withbad(at_, v) {
+    var b = sinebuf(2, 48000, 480000, 997.0, 0.1);
+    vec_set(dhvani_buffer_samples(b), at_, v);
+    return b;
+}
+show("clean        ", withbad(0, 0));
+show("NaN at frame 0", withbad(0, DH_NAN));
+show("NaN at 5 s    ", withbad(480000, DH_NAN));
+show("Inf at frame 0", withbad(0, DH_POS_INF));
+show("1e300 at 0    ", withbad(0, E300));
+pf("normalize_to_lufs(-23) with a NaN at frame 0: gain dB", dhvani_ops_normalize_to_lufs(withbad(0, DH_NAN), f64_neg(23.0)));
+# loud 5 s, NaN, quiet 5 s and the other way: what the measure covers
+var lq = dhvani_buffer_silence(2, 480000, 48000);
+var t2 = seg(lq, 2, 48000, 0, 5, 40); t2 = seg(lq, 2, 48000, t2, 5, 10);
+show("-40 for 5 s then -10 for 5 s      ", lq);
+vec_set(dhvani_buffer_samples(lq), 480000, DH_NAN);
+show("the same with a NaN at 5 s, ch 0  ", lq);
+s_("--- shapes and rates"); nl();
+show("silence 2 s", dhvani_buffer_silence(2, 96000, 48000));
+show("one frame", sinebuf(2, 48000, 1, 997.0, 0.5));
+show("zero frames", dhvani_buffer_silence(2, 0, 48000));
+var one = vec_new(); var k = 0; while (k < 50) { vec_push(one, 0.5); k = k + 1; }
+show("sr 1, 50 frames of 0.5", dhvani_buffer_from_interleaved(one, 1, 1));
+show("sr 768000, 1 s 997 Hz -20 mono", sinebuf(1, 768000, 768000, 997.0, 0.1));
+show("sr 8000, 2 s 997 Hz -20 mono", sinebuf(1, 8000, 16000, 997.0, 0.1));
+var b0 = dhvani_buffer_from_interleaved(one, 1, 44100); DhAudioBuffer_set_sample_rate(b0, 0);
+show("sr field 0", b0);
+DhAudioBuffer_set_sample_rate(b0, 0 - 5);
+show("sr field -5", b0);
+# LRA helpers with NaN / -inf blocks
+var bl = vec_new(); k = 0;
+while (k < 200) { vec_push(bl, f64_neg(f64_from((k * 37) % 60))); if (k % 7 == 0) { vec_set(bl, k, DH_NAN); } k = k + 1; }
+pf("compute_lra of blocks with NaNs", dhvani_loudness_compute_lra(bl));
+syscall(SYS_EXIT, 0);

@@ -30,7 +30,7 @@ fn dhvani_acoustics_generate_ir(sx, sy, sz, lx, ly, lz, room, config) {
 }
 
 # ── Bridge: goonj ImpulseResponse -> dhvani ConvolutionReverb ──
-# ConvolutionReverb::new(&ir.samples, mix, ir.sample_rate). 0 for an ir <= 0.
+# ConvolutionReverb::new(&ir.samples, mix, ir.sample_rate). 0 for an ir <= 0 or a NaN mix.
 #must_use
 fn dhvani_acoustics_convolution_from_ir(ir, mix) {
     if (ir <= 0) { return 0; }
@@ -49,7 +49,7 @@ fn dhvani_acoustics_convolution_from_dhvani_ir(ir, mix) {
 # The reusable form of convolve_multiband: build once, then dhvani_conv_process
 # per block -- the reverb carries its tail across blocks, allocates nothing in
 # steady state, and delays its output by dhvani_conv_latency_frames (one block).
-# 0 for a multiband <= 0.
+# 0 for a multiband <= 0 or a NaN mix.
 #must_use
 fn dhvani_acoustics_convolution_from_multiband(multiband, mix) {
     if (multiband <= 0) { return 0; }
@@ -69,12 +69,14 @@ fn dhvani_acoustics_convolution_from_multiband(multiband, mix) {
 # It runs dhvani_conv_render: every frame is convolved, the last partial block
 # included, with no added latency. rust-old returned the last frames % 512 frames raw
 # (2.3.2 padded to whole blocks to fix that; 2.3.3's render does it for any length).
-# Returns DHVANI_ERR_NONE, or DHVANI_ERR_INVALID_PARAMETER for a null buffer, a
-# multiband <= 0, or a buffer whose samples do not cover frames * channels.
+# Returns DHVANI_ERR_NONE, or DHVANI_ERR_INVALID_PARAMETER, the buffer untouched, for a null
+# buffer, a multiband <= 0, a NaN mix (2.11.5: a crash since 2.7.2, when dhvani_conv_new
+# began to answer 0 for one), or a buffer whose samples do not cover frames * channels.
 fn dhvani_acoustics_convolve_multiband(buf, multiband, mix) {
     if (buf == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
     if (multiband <= 0) { return DHVANI_ERR_INVALID_PARAMETER; }
     var reverb = dhvani_acoustics_convolution_from_multiband(multiband, mix);
+    if (reverb == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
     return dhvani_conv_render(reverb, buf);
 }
 
@@ -95,7 +97,8 @@ fn dhvani_acoustics_process_fdn(fdn, buf, mix) {
     var frames = DhAudioBuffer_frames(buf);
     var samples = DhAudioBuffer_samples(buf);
     if (ch > 0) {
-        if (frames * ch > vec_len(samples)) { return DHVANI_ERR_INVALID_PARAMETER; }
+        # by division: a frames field near 2^62 wrapped the product past the check (2.11.5)
+        if (frames > vec_len(samples) / ch) { return DHVANI_ERR_INVALID_PARAMETER; }
     }
     var div = f64_from(chmax);
     var p = dh_vec_data(samples);

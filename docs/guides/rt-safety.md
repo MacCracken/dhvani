@@ -66,15 +66,22 @@ var player = dhvani_player_new(65536, 1024, 2);   # 16-bit PCM by default
 var dev = dhvani_playback_open_default_fmt(48000, 2, 16);   # 0 if no device
 
 # RT loop: push producer blocks, then drain to the device.
-# dhvani_player_push packs into the reusable scratch and writes the vani ring —
-# zero bytes allocated per block. It returns bytes written (< block when the
-# ring is full), so pace / retry the remainder next cycle.
+# dhvani_player_push_from packs into the reusable scratch and writes the vani ring —
+# zero bytes allocated per block. It returns the FRAMES written, fewer than the block's
+# when the ring is full: go on from there next cycle, or that audio is lost.
+var block = produce_block();                # a pre-sized AudioBuffer you own
+var done = 0;
 while (running) {
-    var block = produce_block();            # a pre-sized AudioBuffer you own
-    dhvani_player_push(player, block);
+    var n = dhvani_player_push_from(player, block, done);
+    if (n > 0) { done = done + n; }
     dhvani_player_drain(player, dev);       # vani_play_from_ring, no alloc
+    if (done == dhvani_buffer_frames(block)) { block = produce_block(); done = 0; }
 }
 ```
+
+`dhvani_playback_open_default_fmt` is in `src/device.cyr`, which is not in the bundle: include
+it after the bundle, with yukti and vani (and what they need) before both. With the bundle and
+vani alone, open an endpoint you know: `dhvani_playback_open_fmt(card, device, 48000, 2, 16)`.
 
 For a graph render, compile the plan off the RT path (`compile()` allocates)
 and hand it over with the non-blocking swap handle; the RT `process()` is
@@ -94,6 +101,12 @@ Recompiling allocates, so do not follow every step of a pitch automation lane wi
 1. **Pre-allocate everything** before entering the RT loop
 2. **Never call** `dhvani_buffer_from_interleaved()`, `dhvani_buffer_silence()`, `mix()` or `resample_*()` from the RT thread: they allocate, and the free-less allocator never reclaims it. For live rate conversion, build a `DhResampler` off the RT thread and `process()` on it
 3. **`AutomationLane::render_fast()`** is RT-safe if the lane is pre-built
-4. **Parameter changes** (`set_frequency()`, `set_params()`, `set_band()`, etc.) are RT-safe: they update coefficients in place. Through 2.3.2 the biquad family (biquad, EQ bands, de-esser, graphic EQ) allocated a new coefficient set per change. **Bypass toggles** are too: leaving a bypass restarts the processor's stream in place, allocation-free (2.8.3, ADR 005), so call `set_bypass` between blocks on the render thread, as any setter
+4. **Parameter changes** are RT-safe where they redesign in place: `set_frequency()`, `set_band()`, and the `set_params()` of the biquad, SVF, compressor, limiter, de-esser and reverb. **Four are not:**
+   - `dhvani_eq_set_params()` rebuilds every band, so it allocates and restarts the filters: change bands with `dhvani_eq_set_band()`
+   - `dhvani_moddelay_set_params()` allocates when the delay gets longer
+   - `set_sample_rate()` on the reverb and the modulated delay rebuilds the rings
+   - `dhvani_conv_set_ir()` allocates for a longer IR
+
+   **Bypass toggles** are too: leaving a bypass restarts the processor's stream in place, allocation-free (2.8.3, ADR 005), so call `set_bypass` between blocks on the render thread, as any setter
 5. **Graph plan swaps** happen between cycles on the render thread; there is no lock (the oracle's `try_lock` became a plain pending cell)
 6. **`SvfFilter`** is preferred over `BiquadFilter` for modulated parameters (no coefficient discontinuities)

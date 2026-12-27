@@ -1,0 +1,39 @@
+# shared helpers for the C-analysis probes
+fn s_(s) { print(s, strlen(s)); return 0; }
+fn nl() { print("\n", 1); return 0; }
+fn isn(x) { if (f64_eq(x, x) == 0) { return 1; } return 0; }
+fn fv(x) {
+    if (isn(x) == 1) { s_("NaN"); return 0; }
+    if (x == 0x7FF0000000000000) { s_("+Inf"); return 0; }
+    if (x == 0xFFF0000000000000) { s_("-Inf"); return 0; }
+    if (f64_gt(f64_abs(x), 1000000000000.0) == 1) {
+        s_("~1e"); var e = f64_to(f64_floor(f64_div(f64_ln(f64_abs(x)), F64_LN10))); fmt_int(e); return 0;
+    }
+    fmt_float(x, 6);
+    return 0;
+}
+fn pf(name, x) { s_(name); s_(" "); fv(x); nl(); return 0; }
+fn pi(name, x) { s_(name); s_(" "); fmt_int(x); nl(); return 0; }
+fn dbl(d) { return f64_pow(10.0, f64_div(d, 20.0)); }
+# ch-channel sine, every channel alike: amp, freq, frames at sr
+fn sinebuf(ch, sr, frames, freq, amp) {
+    var b = dhvani_buffer_silence(ch, frames, sr);
+    var d = dh_vec_data(dhvani_buffer_samples(b));
+    var w = f64_div(f64_mul(F64_TAU, freq), f64_from(sr));
+    var i = 0;
+    while (i < frames) {
+        var x = f64_mul(amp, f64_sin(f64_mul(w, f64_from(i))));
+        var c = 0;
+        while (c < ch) { store64(d + (i * ch + c) * 8, x); c = c + 1; }
+        i = i + 1;
+    }
+    return b;
+}
+fn setrlim_as(bytes) {
+    var l[16];
+    store64(&l, bytes); store64(&l + 8, bytes);
+    return syscall(160, 9, &l);
+}
+var E300 = 0x7E37E43C8800759C;   # 1e300
+var E160 = 0x6126c2d4256ffcc3;
+var E100 = 0x54B249AD2594C37D;   # 1e100

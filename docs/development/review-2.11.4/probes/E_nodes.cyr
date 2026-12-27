@@ -1,0 +1,222 @@
+include "lib/abaco.cyr"
+include "dist/dhvani.cyr"
+alloc_init();
+fn ps(s) { print(s, strlen(s)); return 0; }
+fn pi(name, x) { ps(name); ps(" "); fmt_int(x); ps("\n"); return 0; }
+var SR = 48000;
+var seed = 4242;
+fn rs() { seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF; return f64_sub(f64_div(f64_from(seed), 1073741824.0), 1.0); }
+fn mksig(n, amp) {
+    var v = dh_vec_zeros(n); var i = 0;
+    while (i < n) {
+        vec_set(v, i, f64_mul(amp, f64_add(f64_mul(0.7, f64_sin(f64_mul(0.031, f64_from(i / 2)))), f64_mul(0.3, rs()))));
+        i = i + 1;
+    }
+    return v;
+}
+var NC = 60;
+var fails = 0;
+var K = 0; var CH = 0; var BF = 0;
+fn bad(what, cyc) {
+    fails = fails + 1;
+    if (fails < 60) {
+        ps("FAIL kind "); fmt_int(K); ps(" ch "); fmt_int(CH); ps(" bf "); fmt_int(BF);
+        ps(" cycle "); fmt_int(cyc); ps(": "); ps(what); ps("\n");
+    }
+    return 0;
+}
+# source: [vec, pos]
+fn src_p(st, ins, out) {
+    var o = dhvani_buffer_samples(out); var n = vec_len(o); var v = load64(st); var p = load64(st + 8); var i = 0;
+    while (i < n) { if (p + i < vec_len(v)) { vec_set(o, i, vec_get(v, p + i)); } i = i + 1; }
+    store64(st + 8, p + n);
+    return 0;
+}
+fn src(v) { var s = alloc(16); store64(s, v); store64(s + 8, 0); return dhvani_graph_node_new(&src_p, s, 0, 1, 0, 0, 0, 0, "src"); }
+# join: copies each input's samples to state vecs at the end of the cycle
+fn join_p(st, ins, out) {
+    var k = 0;
+    while (k < vec_len(ins)) {
+        var s = dhvani_buffer_samples(vec_get(ins, k));
+        memcpy(dh_vec_data(vec_get(st, k)), dh_vec_data(s), vec_len(s) * 8);
+        k = k + 1;
+    }
+    return 0;
+}
+fn eqv(a, b, off, n) { var i = 0; while (i < n) { if (vec_get(a, i) != vec_get(b, off + i)) { return 0; } i = i + 1; } return 1; }
+
+# the processors
+var tfp = 0; var trst = 0; var tby = 0; var tlat = 0; var keyb = 0;
+fn cp() { return dhvani_compparams_new(f64_neg(30.0), 4.0, 5.0, 50.0, 2.0, 6.0, 0.9); }
+fn lat0(x) { return 0; }
+fn sat_r(x) { return 0; }
+fn os_run(st, b) { return dhvani_oversampler_process(DhOsNode_os(st), b, DhOsNode_fp(st), DhOsNode_st(st)); }
+fn os_rst(st) { dhvani_oversampler_reset(DhOsNode_os(st)); if (DhOsNode_rfp(st) != 0) { fncall1(DhOsNode_rfp(st), DhOsNode_st(st)); } return 0; }
+fn os_lat(st) { return dhvani_oversampler_latency_frames(DhOsNode_os(st)); }
+fn pit_run(st, b) { if (dhvani_stretcher_frames_in(st) == 0) { dhvani_stretcher_prime(st); } return dhvani_stretcher_process(st, b); }
+fn pit_lat(st) { if (dhvani_stretcher_frames_in(st) == 0) { return dhvani_stretcher_latency_frames(st); } return dhvani_stretcher_output_delay(st); }
+fn ck_run(st, b) { return dhvani_comp_process_keyed(st, b, keyb); }
+fn mbk_run(st, b) { return dhvani_mbcomp_process_sidechain(st, b, keyb); }
+fn dn_lat(st) { if (dhvani_denoiser_is_bypassed(st) == 1) { return 0; } return dhvani_denoiser_latency_frames(st); }
+fn mb_lat(st) { if (dhvani_mbcomp_is_bypassed(st) == 1) { return 0; } return dhvani_mbcomp_latency_frames(st); }
+var IR = mksig(1500, 0.05);
+fn mbx() { var x = vec_new(); vec_push(x, 300.0); vec_push(x, 3000.0); return x; }
+var last = 0;    # the processor built
+fn build(k, ch) {
+    var o = 0; tby = 0; tlat = &lat0;
+    if (k == 0 || k == 15) { o = dhvani_comp_new(cp(), SR); tfp = &dhvani_comp_process; trst = &dhvani_comp_reset; tby = &dhvani_comp_set_bypass; if (k == 15) { tfp = &ck_run; } }
+    elif (k == 1) { o = dhvani_lim_new(dhvani_limparams_new(f64_neg(6.0), 50.0, 3.0, 1.0), SR); tfp = &dhvani_lim_process; trst = &dhvani_lim_reset; tby = &dhvani_lim_set_bypass; }
+    elif (k == 2) { o = dhvani_saturator_new(4.0); tfp = &dhvani_saturator_process; trst = &sat_r; }
+    elif (k == 3) { o = dhvani_conv_with_block_size(IR, 128, 0.7, SR); tfp = &dhvani_conv_process; trst = &dhvani_conv_reset; tlat = &dhvani_conv_latency_frames; }
+    elif (k == 4) { o = dhvani_conv_new(IR, 0.4, SR); tfp = &dhvani_conv_process; trst = &dhvani_conv_reset; tlat = &dhvani_conv_latency_frames; }
+    elif (k == 5) { o = dhvani_denoiser_new(ch, SR, 512); tfp = &dhvani_denoiser_process; trst = &dh_dn_clear_stream; tby = &dhvani_denoiser_set_bypass; tlat = &dn_lat; }
+    elif (k >= 6 && k <= 9) {
+        var os = 0; var fp = &dhvani_saturator_process; var st = dhvani_saturator_new(6.0); var rf = 0;
+        if (k == 6) { os = dhvani_oversampler_new(2, ch, 100, DH_RESAMPLE_GOOD); }
+        if (k == 7) { os = dhvani_oversampler_new(4, ch, 100, DH_RESAMPLE_GOOD); }
+        if (k == 8) { os = dhvani_oversampler_new_min_phase(2, ch, 100, DH_RESAMPLE_GOOD); }
+        if (k == 9) { os = dhvani_oversampler_new_min_phase(4, ch, 100, DH_RESAMPLE_GOOD); fp = &dhvani_lim_process; st = dhvani_lim_new(dhvani_limparams_new(f64_neg(6.0), 50.0, 0, 1.0), 4 * SR); rf = &dhvani_lim_reset; }
+        o = alloc(sizeof(DhOsNode));
+        DhOsNode_set_os(o, os); DhOsNode_set_fp(o, fp); DhOsNode_set_st(o, st); DhOsNode_set_rfp(o, rf);
+        tfp = &os_run; trst = &os_rst; tlat = &os_lat;
+    }
+    elif (k == 10 || k == 11) {
+        o = dhvani_stretcher_new(ch, SR, 1024, 100);
+        if (k == 10) { dhvani_stretcher_set_pitch_semitones(o, 3.0); }
+        else { dhvani_stretcher_set_pitch_semitones(o, f64_neg(5.0)); dhvani_stretcher_set_transients(o, 1); dhvani_stretcher_set_formants(o, 1); dhvani_stretcher_set_channel_lock(o, 1); }
+        tfp = &pit_run; trst = &dhvani_stretcher_reset; tlat = &pit_lat;
+    }
+    elif (k >= 12) {
+        if (k == 12 || k == 16) { o = dhvani_mbcomp_new(mbx(), SR, ch); }
+        if (k == 13) { o = dhvani_mbcomp_new_linear_phase(mbx(), SR, ch, 511); }
+        if (k == 14) { o = dhvani_mbcomp_new_low_delay(mbx(), SR, ch, 1023, 127); }
+        var b = 0; while (b < 3) { dhvani_mbcomp_set_band_params(o, b, cp()); b = b + 1; }
+        tfp = &dhvani_mbcomp_process; trst = &dhvani_mbcomp_reset; tby = &dhvani_mbcomp_set_bypass; tlat = &mb_lat;
+        if (k == 16) { dhvani_mbcomp_enable_sidechain(o); tfp = &mbk_run; }
+    }
+    last = o;
+    return o;
+}
+fn node_of(k, o, ch) {
+    if (k == 0) { return dhvani_comp_graph_node(o); }
+    if (k == 15) { return dhvani_comp_graph_node_keyed(o); }
+    if (k == 1) { return dhvani_lim_graph_node(o); }
+    if (k == 2) { return dhvani_saturator_graph_node(o); }
+    if (k == 3 || k == 4) { return dhvani_conv_graph_node(o, ch); }
+    if (k == 5) { return dhvani_denoiser_graph_node(o); }
+    if (k >= 6 && k <= 9) { var n = dhvani_oversampler_graph_node(DhOsNode_os(o), DhOsNode_fp(o), DhOsNode_st(o)); dhvani_oversampler_graph_node_set_stage_reset(n, DhOsNode_rfp(o)); return n; }
+    if (k == 10 || k == 11) { return dhvani_stretcher_graph_node(o); }
+    return dhvani_mbcomp_graph_node(o);
+}
+fn keyed(k) { if (k == 15 || k == 16) { return 1; } return 0; }
+# one node form: running, the graph's bypass, its own bypass, fan-out, NaN / Inf input, plan swaps
+fn nrun(k, ch, bf, sig, ksig) {
+    K = k; CH = ch; BF = bf;
+    var pch = ch;
+    var o = build(k, ch); var tw = build(k, ch);
+    if (o == 0) { bad("not built", 0); return 0; }
+    var node = node_of(k, o, ch);
+    if (node == 0) { bad("no node", 0); return 0; }
+    var js = vec_new();
+    vec_push(js, dh_vec_zeros(ch * bf)); vec_push(js, dh_vec_zeros(ch * bf)); vec_push(js, dh_vec_zeros(ch * bf));
+    var g = dhvani_graph_new();
+    dhvani_graph_add_node(g, 1, src(sig));
+    dhvani_graph_add_node(g, 2, node);
+    dhvani_graph_add_node(g, 4, dhvani_graph_node_new(&join_p, js, 3, 1, 0, 0, 0, 0, "join"));
+    dhvani_graph_connect(g, 1, 2);
+    if (keyed(k) == 1) { dhvani_graph_add_node(g, 5, src(ksig)); dhvani_graph_connect(g, 5, 2); }
+    dhvani_graph_connect(g, 2, 4);
+    dhvani_graph_connect(g, 1, 4);
+    if (keyed(k) == 1) { dhvani_graph_connect(g, 5, 4); }
+    var pa = dhvani_graph_compile(g); var pb = dhvani_graph_compile(g);
+    var proc = dhvani_graph_proc_new(ch, SR, bf);
+    var h = dhvani_graph_proc_swap_handle(proc);
+    dhvani_swap_handle_swap(h, pa);
+    if (k != 10 && k != 11) { if (dhvani_plan_total_latency(pa) != fncall1(tlat, tw)) { bad("plan latency", 0); } }
+    var blk = dhvani_buffer_silence(ch, bf, SR);
+    keyb = dhvani_buffer_silence(ch, bf, SR);
+    var bv = dhvani_buffer_samples(blk); var kv = dhvani_buffer_samples(keyb);
+    var c = 0; var n = ch * bf; var by = 0;
+    while (c < NC) {
+        if (c == 15) { dhvani_plan_set_bypass(pa, 2, 1); by = 1; }
+        if (c == 20) { dhvani_plan_set_bypass(pa, 2, 0); by = 0; fncall1(trst, tw); }
+        if (tby != 0) {
+            if (c == 35) { fncall2(tby, o, 1); fncall2(tby, tw, 1); }
+            if (c == 40) { fncall2(tby, o, 0); fncall2(tby, tw, 0); }
+        }
+        if (c == 45) { dhvani_swap_handle_swap(h, pb); }
+        if (c == 50) { dhvani_swap_handle_swap(h, pa); }
+        var el = fncall1(tlat, tw); if (by == 1) { el = 0; }
+        if (dhvani_graph_node_latency(node) != el) { bad("latency before the cycle", c); }
+        var a0 = alloc_used();
+        dhvani_graph_proc_process(proc);
+        var a1 = alloc_used() - a0;
+        if (a1 != 0) { if (c != 0 && c != 45) { bad("allocates", c); pi("   bytes", a1); } }
+        memcpy(dh_vec_data(bv), dh_vec_data(sig) + c * n * 8, n * 8);
+        memcpy(dh_vec_data(kv), dh_vec_data(ksig) + c * n * 8, n * 8);
+        if (by == 0) { fncall2(tfp, tw, blk); }
+        if (eqv(vec_get(js, 0), bv, 0, n) == 0) { bad("output is not the processor's", c); }
+        if (eqv(vec_get(js, 1), sig, c * n, n) == 0) { bad("the source's buffer was written", c); }
+        if (keyed(k) == 1) { if (eqv(vec_get(js, 2), ksig, c * n, n) == 0) { bad("the key's buffer was written", c); } }
+        c = c + 1;
+    }
+    return 0;
+}
+fn all_forms(ch, bf, kmax) {
+    var sig = mksig(ch * bf * NC, 0.9); var ksig = mksig(ch * bf * NC, 0.5);
+    # one bad sample of each sort
+    vec_set(sig, ch * bf * 3, DH_NAN); vec_set(sig, ch * bf * 5, DH_POS_INF); vec_set(sig, ch * bf * 7, 0x7FE0000000000000);
+    vec_set(ksig, ch * bf * 4, DH_NAN); vec_set(ksig, ch * bf * 6, DH_NEG_INF);
+    var k = 0;
+    while (k <= 16) { nrun(k, ch, bf, sig, ksig); k = k + 1; }
+    return 0;
+}
+all_forms(1, 1, 16);
+pi("after 1 ch, 1-frame blocks: failures", fails);
+all_forms(2, 37, 16);
+pi("after 2 ch, 37-frame blocks: failures", fails);
+all_forms(2, 256, 16);
+pi("after 2 ch, 256-frame blocks: failures", fails);
+all_forms(3, 601, 16);
+pi("after 3 ch, 601-frame blocks (past max_block 100): failures", fails);
+
+# channel counts, 0 and several inputs
+fn run2(k, pch, gch, nin) {
+    K = k; CH = gch; BF = 64;
+    var o = build(k, pch); var tw = build(k, pch);
+    var node = node_of(k, o, pch);
+    var sig = mksig(gch * 64 * 20, 0.9);
+    var g = dhvani_graph_new();
+    dhvani_graph_add_node(g, 2, node);
+    var i = 0;
+    while (i < nin) { var s = sig; if (i > 0) { s = mksig(gch * 64 * 20, 0.3); } dhvani_graph_add_node(g, 10 + i, src(s)); dhvani_graph_connect(g, 10 + i, 2); i = i + 1; }
+    var pr = dhvani_graph_proc_new(gch, SR, 64);
+    dhvani_swap_handle_swap(dhvani_graph_proc_swap_handle(pr), dhvani_graph_compile(g));
+    var blk = dhvani_buffer_silence(gch, 64, SR); var bv = dhvani_buffer_samples(blk); var n = gch * 64;
+    keyb = blk;
+    var c = 0; var same = 1; var pass = 1; var al = 0;
+    while (c < 20) {
+        var a0 = alloc_used();
+        var out = dhvani_graph_proc_process(pr);
+        if (c > 1) { al = al + alloc_used() - a0; }
+        if (nin == 0) { memset(dh_vec_data(bv), 0, n * 8); } else { memcpy(dh_vec_data(bv), dh_vec_data(sig) + c * n * 8, n * 8); }
+        if (eqv(dhvani_buffer_samples(out), bv, 0, n) == 0) { pass = 0; }
+        if (keyed(k) == 0) { fncall2(tfp, tw, blk); }
+        elif (k == 15) { dhvani_comp_process(tw, blk); } else { dhvani_mbcomp_process(tw, blk); }
+        if (eqv(dhvani_buffer_samples(out), bv, 0, n) == 0) { same = 0; }
+        c = c + 1;
+    }
+    if (keyed(k) == 1 && nin > 1) { return 0; }
+    if (same == 0) { bad("output is not the processor's (run2)", nin); }
+    if (al != 0) { bad("allocates (run2)", nin); }
+    if (pch != gch) { ps("  kind "); fmt_int(k); ps(" processor "); fmt_int(pch); ps(" ch in a "); fmt_int(gch); ps("-ch graph: passes input 0 through "); fmt_int(pass); ps(", latency reported "); fmt_int(dhvani_graph_node_latency(node)); ps("\n"); }
+    return 0;
+}
+var k2 = 0;
+while (k2 <= 16) {
+    run2(k2, 2, 2, 0); run2(k2, 2, 2, 1); run2(k2, 2, 2, 3);
+    run2(k2, 2, 1, 1); run2(k2, 1, 2, 1);
+    k2 = k2 + 1;
+}
+pi("failures", fails);
+syscall(SYS_EXIT, 0);

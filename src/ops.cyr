@@ -19,7 +19,7 @@ var DH_FADE_LINEAR      = 0;
 var DH_FADE_EXPONENTIAL = 1;
 
 # crossfade(a, b, kind) -- `a` fades out, `b` fades in over their full length.
-# Requires equal channels/rate/frames; returns 0 on mismatch.
+# Requires equal channels/rate/frames; returns 0 on mismatch, or for a refused allocation.
 #must_use
 fn dhvani_ops_crossfade(a, b, kind) {
     var channels = DhAudioBuffer_channels(a);
@@ -32,6 +32,7 @@ fn dhvani_ops_crossfade(a, b, kind) {
     var len = dh_imin(vec_len(sa), vec_len(sb));
     if (channels < 1) { len = 0; }
     var out = dh_vec_zeros(vec_len(sa));
+    if (vec_len(out) != vec_len(sa)) { return 0; }   # 2.11.5: stored past an empty vec
     var pa = dh_vec_data(sa);
     var pb = dh_vec_data(sb);
     var po = dh_vec_data(out);
@@ -64,6 +65,7 @@ fn dhvani_ops_crossfade(a, b, kind) {
         frame = frame + 1;
     }
     var ob = alloc(sizeof(DhAudioBuffer));
+    if (ob == 0) { return 0; }
     DhAudioBuffer_set_samples(ob, out);
     DhAudioBuffer_set_channels(ob, channels);
     DhAudioBuffer_set_sample_rate(ob, DhAudioBuffer_sample_rate(a));

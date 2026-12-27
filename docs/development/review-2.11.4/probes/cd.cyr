@@ -1,0 +1,86 @@
+include "lib/abaco.cyr"
+include "dist/dhvani.cyr"
+include "probes/cu.cyr"
+alloc_init();
+fn argn(i) { return argv(i); }
+fn withs(b, i, v) { vec_set(dhvani_buffer_samples(b), i, v); return b; }
+fn v0(v, i) { if (vec_len(v) > i) { return vec_get(v, i); } return DH_NAN; }
+fn dy(name, b) {
+    var a = dhvani_analyze_dynamics(b);
+    s_(name); s_(" ch "); fmt_int(dhvani_dynamics_channel_count(a)); s_(" frames "); fmt_int(dhvani_dynamics_frame_count(a));
+    s_(" peak "); fv(dhvani_dynamics_max_peak(a)); s_(" tp "); fv(dhvani_dynamics_max_true_peak(a));
+    s_(" rms0 "); fv(v0(dhvani_dynamics_rms(a), 0)); s_(" crest0 "); fv(v0(dhvani_dynamics_crest_factor_db(a), 0));
+    s_(" lufs "); fv(dhvani_dynamics_lufs(a)); s_(" range "); fv(dhvani_dynamics_dynamic_range_db(a)); nl();
+    return 0;
+}
+args_init();
+var mode = 0;
+if (argc() > 1) { mode = load8(argv(1)) - 48; }
+if (mode == 0) {
+    dy("tone        ", sinebuf(2, 48000, 4800, 997.0, 0.5));
+    var hl = sinebuf(2, 48000, 4800, 997.0, 0.5);
+    var i = 0; while (i < 4800) { vec_set(dhvani_buffer_samples(hl), 2 * i + 1, 0); i = i + 1; }
+    dy("R silent    ", hl);
+    dy("silence     ", dhvani_buffer_silence(2, 480, 48000));
+    dy("zero frames ", dhvani_buffer_silence(2, 0, 48000));
+    dy("zero chans  ", dhvani_buffer_silence(0, 10, 48000));
+    dy("one frame   ", sinebuf(1, 48000, 1, 997.0, 0.5));
+    dy("NaN at 9    ", withs(sinebuf(1, 48000, 4800, 997.0, 0.5), 9, DH_NAN));
+    dy("Inf at 9    ", withs(sinebuf(1, 48000, 4800, 997.0, 0.5), 9, DH_POS_INF));
+    dy("1e160 at 9  ", withs(sinebuf(1, 48000, 4800, 997.0, 0.5), 9, E160));
+    var fr = sinebuf(2, 48000, 4800, 997.0, 0.5); DhAudioBuffer_set_frames(fr, 96000);
+    dy("frames x20  ", fr);
+    DhAudioBuffer_set_frames(fr, 0 - 7);
+    dy("frames -7   ", fr);
+    DhAudioBuffer_set_frames(fr, 4800); DhAudioBuffer_set_channels(fr, 0 - 2);
+    dy("channels -2 ", fr);
+    DhAudioBuffer_set_channels(fr, 1000);
+    dy("channels 1000 over 9600 samples", fr);
+    # true peak of a worst-case tone: fs/4 at 45 degrees, sample peak 0.7071, true peak 1.0
+    var q = dhvani_buffer_silence(1, 4800, 48000);
+    var k = 0;
+    while (k < 4800) { vec_set(dhvani_buffer_samples(q), k, f64_sin(f64_add(f64_mul(F64_PI_2, f64_from(k)), F64_PI_4))); k = k + 1; }
+    dy("fs/4 at 45 deg (true peak 1.0)", q);
+}
+if (mode == 1) {
+    setrlim_as(1 << 31);
+    var e = dhvani_buffer_from_interleaved(vec_new(), 0x10000001, 48000);
+    pi("from_interleaved(empty, 2^28 + 1 channels) handle", e != 0);
+    dhvani_analyze_dynamics(e);
+    s_("survived"); nl();
+}
+if (mode == 2) {
+    setrlim_as(1 << 31);
+    var e2 = sinebuf(1, 48000, 10, 997.0, 0.5);
+    DhAudioBuffer_set_channels(e2, 1 << 20);
+    var a0 = alloc_used();
+    var r = dhvani_loudness_measure_r128(e2);
+    pi("measure_r128, 10 samples, channels field 2^20: result", r != 0);
+    pi("  bytes allocated", alloc_used() - a0);
+    DhAudioBuffer_set_channels(e2, 1 << 40);
+    s_("channels field 2^40:"); nl();
+    r = dhvani_loudness_measure_r128(e2);
+    pi("survived, result", r != 0);
+}
+if (mode == 3) {
+    setrlim_as(1 << 31);
+    s_("meter_bank_new(2^40):"); nl();
+    var mb = dhvani_meter_bank_new(1 << 40);
+    pi("survived, capacity", dhvani_meter_bank_capacity(mb));
+}
+if (mode == 4) {
+    # the same header through the other analyses
+    setrlim_as(1 << 31);
+    var e4 = sinebuf(1, 48000, 100000, 997.0, 0.5);
+    DhAudioBuffer_set_channels(e4, 1 << 40);
+    pi("stft frames", dhvani_spectrogram_num_frames(dhvani_stft(e4, 1024, 256)));
+    pi("onsets", dhvani_onset_count(dhvani_detect_onsets(e4, 1024, 256, 0.3)));
+    var t4 = dhvani_detect_tempo(e4, 60.0, 200.0);
+    pi("tempo handle", t4 != 0); pf("tempo bpm", dhvani_beat_bpm(t4));
+    pi("stretch", dhvani_time_stretch(e4, 1.5) != 0);
+    pi("pitch", dhvani_pitch_shift(e4, 3.0) != 0);
+    pi("stretcher_new(2^40 ch)", dhvani_stretcher_new(1 << 40, 48000, 1024, 512) != 0);
+    pi("fft", dhvani_fft_spectrum(e4, 1024) != 0);
+    pi("key", dhvani_key_detect(e4, 1024) != 0);
+}
+syscall(SYS_EXIT, 0);

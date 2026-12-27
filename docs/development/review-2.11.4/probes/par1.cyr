@@ -1,0 +1,79 @@
+include "lib/abaco.cyr"
+include "dist/dhvani.cyr"
+alloc_init();
+fn pf(name, x) { print(name, strlen(name)); print(" ", 1); fmt_float(x, 9); print("\n", 1); return 0; }
+fn pi(name, x) { print(name, strlen(name)); print(" ", 1); fmt_int(x); print("\n", 1); return 0; }
+fn tone(sr, n, ch, hz, amp) {
+    var v = vec_new(); var i = 0;
+    while (i < n) {
+        var x = f64_mul(amp, f64_sin(f64_div(f64_mul(F64_TAU, f64_mul(hz, f64_from(i))), f64_from(sr))));
+        var c = 0; while (c < ch) { vec_push(v, x); c = c + 1; }
+        i = i + 1;
+    }
+    return dhvani_buffer_from_interleaved(v, ch, sr);
+}
+# 1. the stress test's high-pass: 80 Hz at rate f64_from(44100) against 44100
+fn hp_gain(rate, hz) {
+    var b = tone(44100, 44100, 1, hz, 0.5);
+    var before = dhvani_buffer_rms(b);
+    var f = dhvani_biquad_new(DH_BQ_HIGHPASS, 0, 80.0, 0.707, rate, 1);
+    dhvani_biquad_process(f, b);
+    return f64_div(dhvani_buffer_rms(b), before);
+}
+pf("HP 80 Hz, rate 44100 (int):   gain at 20 Hz", hp_gain(44100, 20.0));
+pf("HP 80 Hz, rate 44100.0 (f64): gain at 20 Hz", hp_gain(44100.0, 20.0));
+var c1 = dhvani_biquad_design(DH_BQ_HIGHPASS, 0, 80.0, 0.707, 44100.0);
+pf("  b0", DhBiquadCoeffs_b0(c1)); pf("  b1", DhBiquadCoeffs_b1(c1)); pf("  a1", DhBiquadCoeffs_a1(c1)); pf("  a2", DhBiquadCoeffs_a2(c1));
+# 2. which constructors take a rate given as an f64
+pi("biquad_new(44100.0) handle", dhvani_biquad_new(DH_BQ_LOWPASS, 0, 1000.0, 0.7, 44100.0, 1) > 0);
+pi("svf_new(44100.0) handle", dhvani_svf_new(DH_SVF_LOWPASS, 1000.0, 0.7, 0, 44100.0, 1) > 0);
+pi("eq_new(44100.0) handle", dhvani_eq_new(vec_new(), 44100.0, 1) > 0);
+pi("geq_new(44100.0) handle", dhvani_geq_new(44100.0, 1) > 0);
+pi("deesser_new(44100.0) handle", dhvani_deesser_new(dhvani_deesserparams_default(), 44100.0, 1) > 0);
+pi("osc_new(44100.0) handle", dhvani_osc_new(DH_WAVE_SINE, 44100.0) > 0);
+pi("lfo_new(44100.0) handle", dhvani_lfo_new(DH_LFO_SINE, 1.0, 1.0, 44100.0) > 0);
+pi("env_new(44100.0) handle", dhvani_env_new(dhvani_adsr_default(), 44100.0) > 0);
+pi("clock_new(44100.0) handle", dhvani_clock_new(44100.0) > 0);
+pi("comp_new(44100.0) handle", dhvani_comp_new(dhvani_compparams_default(), 44100.0) > 0);
+pi("lim_new(44100.0) handle", dhvani_lim_new(dhvani_limparams_default(), 44100.0) > 0);
+pi("meter_level_new(44100.0) handle", dhvani_meter_level_new(1, 44100.0) > 0);
+pi("buffer_from_interleaved(44100.0) handle", dhvani_buffer_from_interleaved(vec_new(), 1, 44100.0) > 0);
+pi("buffer_silence(44100.0) handle", dhvani_buffer_silence(1, 8, 44100.0) > 0);
+var o = dhvani_osc_new(DH_WAVE_SINE, 44100.0);
+var oi = 0; var om = 0;
+while (oi < 44100) { om = f64_max(om, f64_abs(dhvani_osc_sample(o, 440.0))); oi = oi + 1; }
+pf("  440 Hz sine, 1 s, at rate 44100.0: peak", om);
+# 3. the dB round trip the proptest port widened to 1 %
+var worst = 0; var a = 0.001; var n = 0;
+while (f64_lt(a, 10.0) == 1) {
+    var e = f64_div(f64_abs(f64_sub(db_to_amplitude(amplitude_to_db(a)), a)), a);
+    if (f64_gt(e, worst) == 1) { worst = e; }
+    a = f64_mul(a, 1.0007); n = n + 1;
+}
+pi("dB round trip, amplitudes tried", n);
+print("  worst relative error x 1e15: ", 30); fmt_float(f64_mul(worst, 1000000000000000.0), 3); print("\n", 1);
+# 4. a note lengthened through its live handle, against the clip's cached longest duration
+var clip = dhvani_midi_clip_new("c", 0, 10000);
+dhvani_midi_clip_add_note(clip, 0, 100, 60, 100, 0);
+dhvani_midi_clip_add_note(clip, 5000, 100, 62, 100, 0);
+var nt = vec_get(dhvani_midi_clip_notes(clip), 0);
+DhNoteEvent_set_duration(nt, 4000);
+pi("notes_at(2000) after set_duration(4000) on the live note at 0:", vec_len(dhvani_midi_clip_notes_at(clip, 2000)));
+pi("  the note's end:", dhvani_note_event_position(nt) + dhvani_note_event_duration(nt));
+# 5. analyze_dynamics on an empty buffer (shruti's fallback literal)
+var d = dhvani_analyze_dynamics(dhvani_buffer_silence(2, 0, 48000));
+pf("empty buffer: peak_db[0]", vec_get(dhvani_dynamics_peak_db(d), 0));
+pf("empty buffer: dynamic_range_db", dhvani_dynamics_dynamic_range_db(d));
+# 6. the Spectrum reads shruti makes
+var sp = dhvani_fft_spectrum(tone(48000, 4096, 1, 1000.0, 0.5), 4096);
+pf("DhSpectrum_peak_frequency", DhSpectrum_peak_frequency(sp));
+pf("DhSpectrum_peak_magnitude_db", DhSpectrum_peak_magnitude_db(sp));
+pi("DhSpectrum_fft_size", DhSpectrum_fft_size(sp));
+pi("DhSpectrum_sample_rate", DhSpectrum_sample_rate(sp));
+pi("vec_len(DhSpectrum_magnitude_db)", vec_len(DhSpectrum_magnitude_db(sp)));
+# 7. from_interleaved keeps the caller's vec
+var cv = vec_new(); vec_push(cv, 1.0); vec_push(cv, 1.0);
+var cb = dhvani_buffer_from_interleaved(cv, 2, 48000);
+dhvani_buffer_apply_gain(cb, 0.5);
+pf("caller's vec[0] after apply_gain(0.5) on the buffer made from it", vec_get(cv, 0));
+syscall(SYS_EXIT, 0);

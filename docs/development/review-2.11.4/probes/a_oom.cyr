@@ -1,0 +1,52 @@
+include "lib/abaco.cyr"
+include "dist/dhvani.cyr"
+alloc_init();
+fn pi(name, x) { print(name, strlen(name)); print(" ", 1); fmt_int(x); return 0; }
+fn ramp(ch, frames, rate) { var b = dhvani_buffer_silence(ch, frames, rate); var v = dhvani_buffer_samples(b); var i = 0; while (i < frames * ch) { vec_set(v, i, 0.5); i = i + 1; } return b; }
+var b1 = 0; var b2 = 0; var m1 = 0; var vv = 0;
+# 0 = returned 0, 2 = a handle whose header claims more than its vec holds, 3 = a sound handle
+fn hdr(b) { if (b == 0) { return 0; } if (dhvani_buffer_frames(b) * dhvani_buffer_channels(b) > dhvani_buffer_total_samples(b)) { return 2; } return 3; }
+fn acore_call(f) {
+    if (f == 0) { return hdr(dhvani_buffer_silence(2, 1000, 48000)); }
+    if (f == 1) { return hdr(dhvani_buffer_clone(b1)); }
+    if (f == 2) { return hdr(dhvani_buffer_mix(vv)); }
+    if (f == 3) { return hdr(dhvani_buffer_resample_linear(b1, 44100)); }
+    if (f == 4) { return hdr(dhvani_resample_sinc(b1, 44100, 0)); }
+    if (f == 5) { return hdr(dhvani_resample_sinc_scalar(b1, 44100, 0)); }
+    if (f == 6) { return hdr(dhvani_resample_multistage(b1, 44100, 0)); }
+    if (f == 7) { return hdr(dhvani_resample_multistage_min_phase(b1, 44100, 0)); }
+    if (f == 8) { return hdr(dhvani_ops_crossfade(b1, b2, 0)); }
+    if (f == 9) { return hdr(dhvani_routing_apply(m1, b1)); }
+    if (f == 10) { return hdr(dhvani_convert_stereo_to_mono(b1)); }
+    if (f == 11) { if (dhvani_resampler_new(48000, 44100, 2, 0, 64) == 0) { return 0; } return 3; }
+    if (f == 12) { if (dhvani_resampler_new_min_phase(48000, 44100, 2, 0, 64) == 0) { return 0; } return 3; }
+    if (f == 13) { if (dhvani_oversampler_new(4, 2, 64, 0) == 0) { return 0; } return 3; }
+    if (f == 14) { if (dhvani_oversampler_new_min_phase(4, 2, 64, 0) == 0) { return 0; } return 3; }
+    if (f == 15) { if (dhvani_g711_plc_new() == 0) { return 0; } return 3; }
+    if (f == 16) { if (dhvani_dop_new(2, 1, 24, 3) == 0) { return 0; } return 3; }
+    if (f == 17) { if (dhvani_waveform_compute(b1, 1000) == 0) { return 0; } return 3; }
+    if (f == 18) { var m = dhvani_routing_new(16, 16); if (m == 0) { return 0; } dhvani_routing_set_gain(m, 3, 3, 1.0); return 3; }
+    return 0;
+}
+fn acore_nm(f) { if (f == 0) { return "silence"; } if (f == 1) { return "clone"; } if (f == 2) { return "mix"; } if (f == 3) { return "resample_linear"; } if (f == 4) { return "resample_sinc"; } if (f == 5) { return "resample_sinc_scalar"; } if (f == 6) { return "resample_multistage"; } if (f == 7) { return "multistage_min_phase"; } if (f == 8) { return "crossfade"; } if (f == 9) { return "routing_apply"; } if (f == 10) { return "stereo_to_mono"; } if (f == 11) { return "resampler_new"; } if (f == 12) { return "resampler_new_min_phase"; } if (f == 13) { return "oversampler_new(4)"; } if (f == 14) { return "oversampler_new_min_phase(4)"; } if (f == 15) { return "plc_new"; } if (f == 16) { return "dop_new"; } if (f == 17) { return "waveform_compute"; } return "routing_new+set_gain"; }
+fn main(): i64 {
+    b1 = ramp(2, 1000, 48000); b2 = ramp(2, 1000, 48000); m1 = dhvani_routing_identity(2); vv = vec_new(); vec_push(vv, b1); vec_push(vv, b2);
+    var nul = syscall(2, "/dev/null", 1, 0);
+    var f = 0;
+    while (f <= 18) {
+        var zero = 0; var lie = 0; var ok = 0; var ab = 0; var sg = 0; var maxsg = 0; var maxab = 0; var hang = 0; var sz = 64;
+        while (sz < 1500000) {
+            var al = arena_allocator(sz);
+            var pid = syscall(57);
+            if (pid == 0) { syscall(37, 1); syscall(33, nul, 2); alloc_push(al); var r = acore_call(f); syscall(SYS_EXIT, 10 + r); }
+            var st[8]; store64(&st, 0); syscall(61, pid, &st, 0, 0); var w = load64(&st) & 0xFFFF; var ec = (w >> 8) & 0xFF;
+            if ((w & 0x7F) == 14) { hang = hang + 1; } elif ((w & 0x7F) != 0) { sg = sg + 1; maxsg = sz; } elif (ec == 1) { ab = ab + 1; maxab = sz; } elif (ec == 10) { zero = zero + 1; } elif (ec == 12) { lie = lie + 1; } else { ok = ok + 1; }
+            sz = sz * 8 / 5 + 8;
+        }
+        var n = acore_nm(f); print(n, strlen(n)); pi(": refused(0)", zero); pi("  false header", lie); pi("  sound", ok); pi("  exit(1)", ab); pi("  SIGNAL", sg); pi("  ALARM(1 s)", hang); pi("  largest arena: signal", maxsg); pi(" exit(1)", maxab); print("\n", 1);
+        f = f + 1;
+    }
+    return 0;
+}
+fn _entry(): i64 { var r = main(); syscall(SYS_EXIT, r); return 0; }
+_entry();

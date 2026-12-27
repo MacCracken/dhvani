@@ -1,0 +1,107 @@
+include "lib/args.cyr"
+include "lib/abaco.cyr"
+include "dist/dhvani.cyr"
+alloc_init();
+args_init();
+fn pf(name, x) { print(name, strlen(name)); print(" ", 1); fmt_float(x, 9); print("\n", 1); return 0; }
+fn pi(name, x) { print(name, strlen(name)); print(" ", 1); fmt_int(x); print("\n", 1); return 0; }
+fn ps(s) { print(s, strlen(s)); print("\n", 1); return 0; }
+var mode = load8(argv(1)) - 48;
+if (mode == 1) {
+    var ck = dhvani_clock_with_tempo(48000, 120.0);
+    DhAudioClock_set_position_samples(ck, 1);
+    var out = vec_new();
+    pi("position 1, a block of INT64_MAX - 1 frames:", dhvani_midisync_clock_ticks_into(ck, 0x7FFFFFFFFFFFFFFE, out));
+    DhAudioClock_set_position_samples(ck, 2);
+    pi("position 2, a block of INT64_MAX frames:", dhvani_midisync_clock_ticks_into(ck, 0x7FFFFFFFFFFFFFFF, out));
+    DhAudioClock_set_position_samples(ck, 1);
+    ps("position 1, a block of INT64_MAX frames: calling");
+    pi(" returned", dhvani_midisync_clock_ticks_into(ck, 0x7FFFFFFFFFFFFFFF, out));
+}
+if (mode == 2) {
+    ps("exact sixteenth boundaries where spp_from_clock is one low (k 1..2000), by tempo");
+    var ra = vec_new(); vec_push(ra, 44100); vec_push(ra, 48000); vec_push(ra, 96000);
+    var r = 0;
+    while (r < 3) {
+        pi(" rate", vec_get(ra, r));
+        var bpm = 40;
+        while (bpm <= 240) {
+            var c = dhvani_clock_with_tempo(vec_get(ra, r), f64_from(bpm));
+            var k = 1; var cnt = 0; var first = 0;
+            while (k < 2000) {
+                var num = k * vec_get(ra, r) * 15;
+                if (num % bpm == 0) {
+                    DhAudioClock_set_position_samples(c, num / bpm);
+                    if (dhvani_midisync_spp_from_clock(c) != k) { cnt = cnt + 1; if (first == 0) { first = k; } }
+                }
+                k = k + 1;
+            }
+            if (cnt > 0) { print("  bpm ", 6); fmt_int(bpm); print(": ", 2); fmt_int(cnt); print(" first k ", 9); fmt_int(first); print("\n", 1); }
+            bpm = bpm + 1;
+        }
+        r = r + 1;
+    }
+    # a slave cued by a song position, sending its own
+    var f = dhvani_clockfollow_new(44100);
+    var i = 0;
+    while (i < 60) { dhvani_clockfollow_byte(f, 0xF8, dh_msync_tick_at(i, dh_msync_tick_len(44100, 133.0))); i = i + 1; }
+    dhvani_clockfollow_byte(f, 0xFC, 50000);
+    dhvani_clockfollow_byte(f, 0xF2, 50000); dhvani_clockfollow_byte(f, 2, 50000); dhvani_clockfollow_byte(f, 0, 50000);
+    var sc = dhvani_clock_new(44100);
+    dhvani_clockfollow_apply(f, sc);
+    pi("a slave at 133 BPM cued at song position 2: sample", dhvani_clock_position_samples(sc));
+    pi(" its spp_from_clock", dhvani_midisync_spp_from_clock(sc));
+    var o2 = vec_new();
+    dhvani_midisync_clock_ticks_into(sc, 512, o2);
+    pi(" its next clock tick is at offset", vec_get(o2, 0));
+    pi(" which is tick 12 = 2 sixteenths, at sample", dh_msync_tick_at(12, dh_msync_tick_len(44100, dhvani_clock_tempo_bpm(sc))));
+    var c133 = dhvani_clock_with_tempo(44100, 133.0);
+    DhAudioClock_set_position_samples(c133, dhvani_midisync_spp_to_samples(2, 44100, 133.0));
+    pi("spp_to_samples(2, 44100, 133)", dhvani_clock_position_samples(c133));
+    pi(" spp_from_clock there", dhvani_midisync_spp_from_clock(c133));
+    pi("spp_to_samples(-5, 48000, 120)", dhvani_midisync_spp_to_samples(0 - 5, 48000, 120.0));
+    pi("spp_to_samples(20000, 48000, 120)", dhvani_midisync_spp_to_samples(20000, 48000, 120.0));
+}
+if (mode == 3) {
+    # MIDI-CI: what is NAKed
+    var rx = dhvani_mpe_rx_new(0);
+    var o = alloc(64); var l = vec_new(); var b = alloc(64);
+    var A = 1000; var B = 2000;
+    dhvani_ci_profile_report_write(b, DH_CI_PROFILE_ENABLED, 0, A, DH_CI_PROFILE_MPE, 16);
+    store8(b + 4, 0x12);
+    pi("a broadcast Enabled report with a reserved version bit: replies", dhvani_ci_mpe_respond(rx, B, b, 20, o, l));
+    dhvani_ci_nak_write(b, 0x7F, A, B, 0x20, 1, 0, 0, 0, 0);
+    store8(b + 4, 0x12);
+    pi("a NAK to it with a reserved version bit: replies", dhvani_ci_mpe_respond(rx, B, b, 23, o, l));
+    pi("  the reply's type", load8(o + 3) & 0xFF);
+    dhvani_ci_nak_write(b, 0x7F, A, B, 0x20, 1, 0, 0, 0, 0);
+    pi("a NAK cut short: replies", dhvani_ci_mpe_respond(rx, B, b, 22, o, l));
+    # the builder's cap code
+    var s = dhvani_smf_new(1, 480);
+    dhvani_smf_add_track(s);
+    DhSmf_set_nevents(s, DH_SMF_MAX_EVENTS - 1);
+    pi("add_channel at the event cap", dhvani_smf_add_channel(s, 0, 0, 0x90, 60, 1));
+    pi("add_sysex at the event cap", dhvani_smf_add_sysex(s, 0, 0, b, 1));
+    pi("add_meta at the event cap", dhvani_smf_add_meta(s, 0, 0, 1, b, 1));
+    # two overlapping responses: CC transposing clamp
+    var c = dhvani_midi_clip_new("t", 0, 10);
+    dhvani_midi_clip_add_note(c, 0, 1, 60, 1, 0);
+    dhvani_midi_clip_transpose(c, 0x7FFFFFFFFFFFFFFF);
+    pi("transpose(INT64_MAX) of key 60", dhvani_note_event_note(vec_get(dhvani_midi_clip_notes(c), 0)));
+    # quantize near the top of the range breaks the sort
+    var q = dhvani_midi_clip_new("t", 0, 10);
+    dhvani_midi_clip_add_note(q, 100, 1, 60, 1, 0);
+    dhvani_midi_clip_add_note(q, 0x7FFFFFFFFFFFFFF0, 1, 61, 1, 0);
+    dhvani_midi_clip_quantize(q, 480);
+    pi("quantize(480) of notes at 100 and INT64_MAX - 15: first", dhvani_note_event_position(vec_get(dhvani_midi_clip_notes(q), 0)));
+    pi("  second", dhvani_note_event_position(vec_get(dhvani_midi_clip_notes(q), 1)));
+    # steal quietest with a NaN level
+    var vm = dhvani_voice_manager_new(3, DH_STEAL_QUIETEST);
+    dhvani_voice_manager_note_on(vm, 60, 1, 0); dhvani_voice_manager_note_on(vm, 61, 1, 0); dhvani_voice_manager_note_on(vm, 62, 1, 0);
+    dhvani_voice_set_envelope_level(dhvani_voice_manager_voice(vm, 0), DH_NAN);
+    dhvani_voice_set_envelope_level(dhvani_voice_manager_voice(vm, 1), 0.1);
+    dhvani_voice_set_envelope_level(dhvani_voice_manager_voice(vm, 2), 0.9);
+    pi("quietest of [NaN, 0.1, 0.9] steals slot", dhvani_voice_manager_note_on(vm, 63, 1, 0));
+    # f64_from of the velocity curve against the oracle's f32 is checked elsewhere
+}
+syscall(SYS_EXIT, 0);

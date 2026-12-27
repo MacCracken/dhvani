@@ -117,13 +117,45 @@ fn dhvani_spectrum_spectral_rolloff(self, threshold) {
     return f64_mul(f64_from(n), fr);
 }
 
-# spectrum_dft(buf, window_size) -- O(n^2) DFT magnitude spectrum, or 0 on error.
+# The one channel the spectra are taken of: a mono buffer's own samples, or for more
+# channels a fresh vec with the mean of each of the first `want` frames (fewer when the
+# buffer is shorter). 0 for a refused allocation or a negative count. rust-old, and dhvani through 2.11.4, read
+# the interleaved samples as one channel, which halved every frequency of a stereo buffer
+# (2.11.5, ADR 005). Equal channels average to themselves exactly, so L = R gives the mono
+# spectrum bit for bit.
+#must_use
+fn dh_analysis_mono(buf, want) {
+    var samples = DhAudioBuffer_samples(buf);
+    var ch = DhAudioBuffer_channels(buf);
+    if (ch <= 1) { return samples; }
+    var n = dh_imin(want, dh_imin(DhAudioBuffer_frames(buf), vec_len(samples) / ch));
+    var out = dh_vec_zeros(n);
+    if (vec_len(out) != n) { return 0; }
+    var sp = dh_vec_data(samples);
+    var op = dh_vec_data(out);
+    var fch = f64_from(ch);
+    var frame = 0;
+    while (frame < n) {
+        var sum = load64(sp);
+        var c = 1;
+        while (c < ch) { sum = f64_add(sum, load64(sp + c * 8)); c = c + 1; }
+        store64(op + frame * 8, f64_div(sum, fch));
+        sp = sp + ch * 8;
+        frame = frame + 1;
+    }
+    return out;
+}
+
+# spectrum_dft(buf, window_size) -- O(n^2) DFT magnitude spectrum of the first window_size
+# frames, or 0 on error. More than one channel is averaged to one first.
 #must_use
 fn dhvani_analysis_spectrum_dft(buf, window_size) {
-    var samples = DhAudioBuffer_samples(buf);
-    var slen = vec_len(samples);
-    if (slen == 0) { return 0; }
+    if (vec_len(DhAudioBuffer_samples(buf)) == 0) { return 0; }
     if (DhAudioBuffer_channels(buf) == 0) { return 0; }
+    var samples = dh_analysis_mono(buf, window_size);
+    if (samples == 0) { return 0; }
+    var slen = vec_len(samples);
+    if (slen == 0) { return 0; }   # a frames field of 0 over stored samples
     var n = window_size;
     if (slen < window_size) { n = slen; }
     var num_bins = n / 2;

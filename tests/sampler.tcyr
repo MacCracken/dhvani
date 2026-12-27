@@ -115,5 +115,13 @@ while (k < 2048) {
 }
 assert_eq(same, 1, "render_into == render_to_buffer for identical engines");
 
+# ---- wrapped_counts_2_11_5 ----
+# As dhvani_synth_render_to_buffer: frames x channels past what a vec holds is refused, a
+# product that wraps to a small count included.
+test_group("wrapped_counts_2_11_5");
+assert_eq(dhvani_sampler_render_to_buffer(e4, 4, 0x4000000000000000, 44100), 0, "4 x 2^62 frames (0 samples) -> 0");
+assert_eq(dhvani_sampler_render_to_buffer(e4, 3, 0x5555555555555556, 44100), 0,
+  "3 x (2^64 + 2) / 3 frames (2 samples) -> 0");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

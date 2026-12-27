@@ -1,0 +1,175 @@
+include "dist/dhvani.cyr"
+alloc_init();
+fn pf(name, x) { print(name, strlen(name)); print(" = ", 3); fmt_float(x, 6); print("\n", 1); return 0; }
+fn pi(name, x) { print(name, strlen(name)); print(" = ", 3); fmt_int(x); print("\n", 1); return 0; }
+fn tone(ch, frames, hz, sr, amp) {
+    var b = dhvani_buffer_silence(ch, frames, sr);
+    var s = dhvani_buffer_samples(b);
+    var i = 0;
+    while (i < frames) {
+        var x = f64_mul(amp, f64_sin(f64_div(f64_mul(f64_mul(6.283185307179586, hz), f64_from(i)), f64_from(sr))));
+        var c = 0;
+        while (c < ch) { vec_set(s, i * ch + c, x); c = c + 1; }
+        i = i + 1;
+    }
+    return b;
+}
+fn main() {
+    # ffi.md:30,46 / getting-started
+    pi("silence(2,100,0) handle nonzero", dhvani_buffer_silence(2, 100, 0) != 0);
+    pi("silence(0,100,44100) handle nonzero", dhvani_buffer_silence(0, 100, 44100) != 0);
+    pi("silence(2,100,10000000) handle nonzero", dhvani_buffer_silence(2, 100, 10000000) != 0);
+    var ev = vec_new(); vec_push(ev, 0); vec_push(ev, 0);
+    pi("from_interleaved rate 0", dhvani_buffer_from_interleaved(ev, 2, 0));
+    # troubleshooting.md:49
+    var nb = dhvani_buffer_silence(1, 4, 48000);
+    vec_set(dhvani_buffer_samples(nb), 1, DH_NAN);
+    vec_set(dhvani_buffer_samples(nb), 2, DH_POS_INF);
+    dhvani_dsp_hard_limiter(nb, 1.0);
+    pi("hard_limiter: NaN still not finite", 1 - dhvani_is_finite(vec_get(dhvani_buffer_samples(nb), 1)));
+    pf("hard_limiter: Inf becomes", vec_get(dhvani_buffer_samples(nb), 2));
+    pi("compparams ratio 1.0 validate", dhvani_compparams_validate(dhvani_compparams_new(-18.0, 1.0, 10.0, 100.0, 0, 6.0, 1.0)));
+    # README quick start
+    var st = tone(2, 44100, 1000.0, 44100, 0.5);
+    var mo = tone(1, 44100, 1000.0, 44100, 0.5);
+    pf("fft_spectrum dominant Hz of a 1 kHz tone, mono", dhvani_spectrum_dominant_frequency(dhvani_fft_spectrum(mo, 4096)));
+    pf("fft_spectrum dominant Hz of the same tone, stereo", dhvani_spectrum_dominant_frequency(dhvani_fft_spectrum(st, 4096)));
+    pf("spectrum_dft dominant Hz, stereo (window 512)", dhvani_spectrum_dominant_frequency(dhvani_analysis_spectrum_dft(st, 512)));
+    pf("LUFS before", dhvani_r128_integrated_lufs(dhvani_loudness_measure_r128(st)));
+    var ret = dhvani_ops_normalize_to_lufs(st, -16.0);
+    pf("normalize_to_lufs returns", ret);
+    pf("LUFS after", dhvani_r128_integrated_lufs(dhvani_loudness_measure_r128(st)));
+    pi("fft window 3000 -> bins", dhvani_spectrum_bin_count(dhvani_fft_spectrum(mo, 3000)));
+    pi("fft window 4096 on 100 frames -> bins", dhvani_spectrum_bin_count(dhvani_fft_spectrum(tone(1, 100, 1000.0, 44100, 0.5), 4096)));
+    pi("dft window 1000 on 100 frames -> bins", dhvani_spectrum_bin_count(dhvani_analysis_spectrum_dft(tone(1, 100, 1000.0, 44100, 0.5), 1000)));
+    # production.md memory
+    var a0 = alloc_used();
+    var rb = dhvani_reverb_new(dhvani_reverbparams_default(), 44100);
+    pi("reverb_new(44100) bytes", alloc_used() - a0);
+    a0 = alloc_used();
+    var mb = dhvani_meter_bank_new(1000);
+    pi("meter_bank_new(1000) bytes", alloc_used() - a0);
+    a0 = alloc_used();
+    var sb = dhvani_buffer_silence(2, 48000, 48000);
+    pi("1 s stereo 48k buffer bytes", alloc_used() - a0);
+    a0 = alloc_used();
+    var plc = dhvani_g711_plc_new();
+    pi("g711_plc_new bytes", alloc_used() - a0);
+    var warm = dhvani_stretcher_new(2, 44100, 2048, 512);
+    a0 = alloc_used();
+    var sw = dhvani_stretcher_new(2, 44100, 2048, 512);
+    pi("stretcher_new(2,44100,2048,512) bytes", alloc_used() - a0);
+    # setters the guides call RT-safe
+    var bands = vec_new();
+    var k = 0;
+    while (k < 5) { vec_push(bands, dhvani_eq_band_config_new(DH_BAND_PEAKING, f64_from(200 * (k + 1)), 3.0, 1.0, 1)); k = k + 1; }
+    var eq = dhvani_eq_new(bands, 48000, 2);
+    dhvani_eq_set_params(eq, bands); dhvani_eq_set_params(eq, bands);
+    a0 = alloc_used();
+    dhvani_eq_set_params(eq, bands);
+    pi("eq_set_params (5 bands, same count) bytes per call", alloc_used() - a0);
+    a0 = alloc_used();
+    dhvani_eq_set_band(eq, 1, vec_get(bands, 1));
+    pi("eq_set_band bytes per call", alloc_used() - a0);
+    var md = dhvani_moddelay_new(dhvani_moddelayparams_default(), 48000, 2);
+    var mp2 = dhvani_moddelayparams_new(30.0, 3.0, 0.5, 0.3, 0.5);
+    a0 = alloc_used();
+    dhvani_moddelay_set_params(md, mp2);
+    pi("moddelay_set_params (longer base) bytes", alloc_used() - a0);
+    a0 = alloc_used();
+    dhvani_moddelay_set_sample_rate(md, 48000);
+    pi("moddelay_set_sample_rate bytes", alloc_used() - a0);
+    var geq = dhvani_geq_new(48000, 2);
+    dhvani_geq_load_preset(geq, "rock");
+    a0 = alloc_used();
+    dhvani_geq_load_preset(geq, "rock");
+    pi("geq_load_preset bytes", alloc_used() - a0);
+    a0 = alloc_used();
+    dhvani_geq_set_band(geq, 2, 3.0);
+    pi("geq_set_band bytes", alloc_used() - a0);
+    var gsx = dhvani_geq_settings_default();
+    a0 = alloc_used();
+    dhvani_geq_set_settings(geq, gsx);
+    pi("geq_set_settings bytes", alloc_used() - a0);
+    # stretcher lookahead
+    dhvani_stretcher_reset(sw);
+    pi("stretcher latency 2048 pitch 1", dhvani_stretcher_latency_frames(sw));
+    var s1 = dhvani_stretcher_new(1, 44100, 1024, 512);
+    pi("stretcher latency 1024 pitch 1", dhvani_stretcher_latency_frames(s1));
+    # resamplers
+    var G = DH_RESAMPLE_GOOD;
+    pi("resampler lat 48->44.1 GOOD", dhvani_resampler_latency_frames(dhvani_resampler_new(48000, 44100, 1, G, 512)));
+    pi("resampler lat 44.1->48 GOOD", dhvani_resampler_latency_frames(dhvani_resampler_new(44100, 48000, 1, G, 512)));
+    pi("resampler lat 768->44.1 GOOD", dhvani_resampler_latency_frames(dhvani_resampler_new(768000, 44100, 1, G, 512)));
+    pi("resampler lat 96->48 GOOD", dhvani_resampler_latency_frames(dhvani_resampler_new(96000, 48000, 1, G, 512)));
+    pi("resampler lat 48->44.1 BEST", dhvani_resampler_latency_frames(dhvani_resampler_new(48000, 44100, 1, DH_RESAMPLE_BEST, 512)));
+    var r1 = dhvani_resampler_new_min_phase(48000, 44100, 1, G, 512);
+    pi("mp lat 48->44.1 GOOD", dhvani_resampler_latency_frames(r1)); pf(" dc", dhvani_resampler_dc_delay(r1));
+    r1 = dhvani_resampler_new_min_phase(44100, 48000, 1, G, 512);
+    pi("mp lat 44.1->48 GOOD", dhvani_resampler_latency_frames(r1)); pf(" dc", dhvani_resampler_dc_delay(r1));
+    r1 = dhvani_resampler_new_min_phase(768000, 44100, 1, G, 512);
+    pi("mp lat 768->44.1 GOOD", dhvani_resampler_latency_frames(r1)); pf(" dc", dhvani_resampler_dc_delay(r1));
+    r1 = dhvani_resampler_new_min_phase(96000, 48000, 1, G, 512);
+    pi("mp lat 96->48 GOOD", dhvani_resampler_latency_frames(r1)); pf(" dc", dhvani_resampler_dc_delay(r1));
+    r1 = dhvani_resampler_new_min_phase(48000, 44100, 1, DH_RESAMPLE_BEST, 512);
+    pi("mp lat 48->44.1 BEST", dhvani_resampler_latency_frames(r1)); pf(" dc", dhvani_resampler_dc_delay(r1));
+    pi("hq_stages 768->44.1", dhvani_resample_hq_stages(768000, 44100));
+    pi("hq_stages 705.6->22.05", dhvani_resample_hq_stages(705600, 22050));
+    var q = 0;
+    while (q < 3) {
+        pi("oversampler lat 2x q", dhvani_oversampler_latency_frames(dhvani_oversampler_new(2, 1, 512, q)));
+        pi("oversampler lat 4x q", dhvani_oversampler_latency_frames(dhvani_oversampler_new(4, 1, 512, q)));
+        pi("oversampler mp lat 2x q", dhvani_oversampler_latency_frames(dhvani_oversampler_new_min_phase(2, 1, 512, q)));
+        pi("oversampler mp lat 4x q", dhvani_oversampler_latency_frames(dhvani_oversampler_new_min_phase(4, 1, 512, q)));
+        q = q + 1;
+    }
+    var ir = vec_new(); vec_push(ir, 1.0);
+    pi("conv_new latency", dhvani_conv_latency_frames(dhvani_conv_new(ir, 0.5, 44100)));
+    pi("denoiser default latency", dhvani_denoiser_latency_frames(dhvani_denoiser_new(2, 48000, DH_DN_WINDOW)));
+    var xo = vec_new(); vec_push(xo, 200.0); vec_push(xo, 2000.0);
+    pi("mbcomp lin 4095 latency", dhvani_mbcomp_latency_frames(dhvani_mbcomp_new_linear_phase(xo, 48000, 2, 4095)));
+    pi("mbcomp low delay 127 latency", dhvani_mbcomp_latency_frames(dhvani_mbcomp_new_low_delay(xo, 48000, 2, 1023, 127)));
+    # voice manager pool
+    pi("voice manager(5) capacity", dhvani_voice_manager_capacity(dhvani_voice_manager_new(5, DH_STEAL_OLDEST)));
+    pi("dop rate std", dhvani_dop_pcm_rate(2822400, DH_DOP_STD));
+    pi("dop rate pair", dhvani_dop_pcm_rate(2822400, DH_DOP_PAIR));
+    pi("ambi channels 7", dhvani_ambi_channels(7));
+    pi("ulaw 0x02 decode", dhvani_g711_ulaw_decode(2));
+    pi("avx2 usable", dhvani_simd_avx2_usable());
+    return 0;
+}
+# ---- README quick start, with the semicolons the compiler asks for ----
+fn mk(n, k) { var v = vec_new(); var i = 0; while (i < n) { vec_push(v, f64_mul(0.5, f64_sin(f64_mul(f64_from(i / 2), k)))); i = i + 1; } return v; }
+var samples_a = mk(88200, 0.06);
+var samples_b = mk(88200, 0.09);
+var vocals = dhvani_buffer_from_interleaved(samples_a, 2, 44100);
+var drums  = dhvani_buffer_from_interleaved(samples_b, 2, 44100);
+var sources = vec_new();
+vec_push(sources, vocals);
+vec_push(sources, drums);
+var mixed = dhvani_buffer_mix(sources);
+var params = dhvani_compparams_new(-18.0, 4.0, 10.0, 100.0, 3.0, 6.0, 1.0);
+var comp = dhvani_comp_new(params, 44100);
+dhvani_comp_process(comp, mixed);
+dhvani_dsp_normalize(mixed, 0.95);
+var spectrum = dhvani_fft_spectrum(mixed, 4096);
+var lufs = dhvani_ops_normalize_to_lufs(mixed, -16.0);
+var output = dhvani_buffer_resample_linear(mixed, 48000);
+pi("README: mixed ok", mixed != 0);
+pi("README: comp ok", comp != 0);
+pi("README: spectrum ok", spectrum != 0);
+pf("README: 'lufs'", lufs);
+pf("README: measured LUFS", dhvani_r128_integrated_lufs(dhvani_loudness_measure_r128(mixed)));
+pi("README: output frames", dhvani_buffer_frames(output));
+# ---- ffi.md / getting-started.md snippets ----
+var buf = dhvani_buffer_silence(2, 44100, 44100);
+dhvani_buffer_apply_gain(buf, 0.5);
+dhvani_buffer_clamp(buf);
+var rms = dhvani_buffer_rms(buf);
+var samples = dhvani_buffer_samples(buf);
+var len = dhvani_buffer_total_samples(buf);
+pi("ffi: len", len);
+var spec = dhvani_fft_spectrum(buf, 4096);
+pi("migration: channels", dhvani_buffer_channels(buf)); pi("migration: rate", dhvani_buffer_sample_rate(buf));
+var r = main();
+syscall(SYS_EXIT, r);

@@ -1,0 +1,20 @@
+include "lib/abaco.cyr"
+include "dist/dhvani.cyr"
+alloc_init();
+fn pi(name, x) { print(name, strlen(name)); print(" = ", 3); fmt_int(x); print("\n", 1); return 0; }
+# docs/guides/rt-safety.md:62-77, the loop bounded; the bundle alone, as the guide says
+var player = dhvani_player_new(65536, 1024, 2);   # 16-bit PCM by default
+var block = dhvani_buffer_silence(2, 1024, 48000);
+var k = 0; var lost = 0; var a0 = alloc_used();
+while (k < 20) {
+    var got = dhvani_player_push(player, block);
+    lost = lost + 1024 * 4 - got;
+    k = k + 1;
+}
+pi("20 blocks pushed, no drain: bytes not enqueued", lost);
+pi("bytes allocated by 20 pushes", alloc_used() - a0);
+pi("ring used", vani_ring_used(dhvani_player_ring(player)));
+print("opening\n", 8);
+var dev = dhvani_playback_open_default_fmt(48000, 2, 16);   # 0 if no device
+pi("dev", dev);
+syscall(SYS_EXIT, 0);

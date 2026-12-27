@@ -593,5 +593,44 @@ fn g_sweep_2_11_3() {
 }
 g_sweep_2_11_3();
 
+# ---- wrapped_counts_2_11_5 ----
+# A frame count or frames field so large that count x channels x width wraps is refused before
+# a scratch is sized by it or a kernel transfer is given it. Through 2.11.4 a capture_read of
+# 2^62 + 1024 frames asked for 2^28 frames into 4 KiB.
+fn g_wrapped_counts() {
+    test_group("wrapped_counts_2_11_5");
+    var fd = fake_dev(2, 16, vani_alsa_for(16, 1));
+    var c0 = _dh_cap_scratch_cap;
+    # x 2 channels x 2 bytes this wraps to 1 MiB, more than the scratch holds so far
+    assert_eq(dhvani_capture_read(fd, 0x4000000000000000 + 0x40000, 2, 48000), 0,
+      "capture_read: 2^62 + 2^18 frames -> 0");
+    assert_eq(_dh_cap_scratch_cap, c0, "and the scratch was not sized for the wrapped count");
+    assert_eq(dhvani_capture_read(fd, VEC_CAP_MAX / 2 + 1, 2, 48000), 0, "a frame past what a vec holds -> 0");
+    assert_eq(_dh_cap_scratch_cap, c0, "not sized for that either");
+    var q = dhvani_buffer_from_interleaved(dh_vec_zeros(64), 2, 48000);
+    var p0 = _dh_pb_scratch_cap;
+    DhAudioBuffer_set_frames(q, 33);
+    assert_eq(dhvani_playback_write(fd, q), 0 - 1, "playback_write: a frame past the storage -> -1");
+    DhAudioBuffer_set_frames(q, 0x4000000000000000 + 0x4000000);
+    assert_eq(dhvani_playback_write(fd, q), 0 - 1, "a frames field of 2^62 + 2^26 -> -1");
+    assert_eq(_dh_pb_scratch_cap, p0, "before the scratch is sized (2.11.4: 256 MiB)");
+    var pl = dhvani_player_new(4096, 256, 4);
+    var qq = dhvani_buffer_from_interleaved(dh_vec_zeros(64), 4, 48000);
+    DhAudioBuffer_set_frames(qq, 0x4000000000000000);
+    assert_eq(dhvani_player_push_from(pl, qq, 0x2000000000000000 + 0x200000000000000), 0 - 1,
+      "push_from: a start of 2^61 + 2^57 in a frames field of 2^62 -> -1 (2.11.4: a wild read)");
+    DhAudioBuffer_set_frames(qq, 16);
+    assert_eq(dhvani_player_push_from(pl, qq, 6), 10, "a real one still resumes at its frame");
+    var pcm = alloc(64);
+    memset(pcm, 0, 64);
+    assert_eq(dhvani_capture_from_pcm(pcm, 0x4000000000000000 + 1, 4, 48000, 16), 0,
+      "from_pcm: 2^62 + 1 frames of 4 channels -> 0 (2.11.4: a 1-frame buffer)");
+    assert_eq(dhvani_player_new_fmt(4096, 0x4000000000000000 + 4, 1, 32), 0,
+      "player_new: a block of 2^62 + 4 frames -> 0");
+    assert_eq(dhvani_recorder_new_fmt(4096, 0x4000000000000000 + 4, 4, 48000, 16), 0, "recorder_new: the same");
+    return 0;
+}
+g_wrapped_counts();
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

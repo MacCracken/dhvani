@@ -223,7 +223,7 @@ fn dhvani_conv_with_block_size(ir_samples, block_size, mix, sample_rate) {
     return self;
 }
 
-# new(ir, mix, sample_rate) -- default block size 512 (always valid: never null).
+# new(ir, mix, sample_rate) -- default block size 512; 0 for a NaN mix.
 #must_use
 fn dhvani_conv_new(ir_samples, mix, sample_rate) {
     return dhvani_conv_with_block_size(ir_samples, 512, mix, sample_rate);
@@ -503,8 +503,8 @@ fn dhvani_conv_render(self, buf) {
     if (ch < 1) { return DHVANI_ERR_NONE; }
     if (frames <= 0) { return DHVANI_ERR_NONE; }
     var samples = DhAudioBuffer_samples(buf);
+    if (frames > vec_len(samples) / ch) { return DHVANI_ERR_INVALID_PARAMETER; }
     var n = frames * ch;
-    if (n > vec_len(samples)) { return DHVANI_ERR_INVALID_PARAMETER; }
     var lat = DhConvolutionReverb_block_size(self);
     var total = (frames + lat) * ch;
     var pv = dh_vec_zeros(total);
