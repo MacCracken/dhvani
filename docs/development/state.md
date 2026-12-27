@@ -5,6 +5,22 @@
 
 ## Version
 
+**2.12.0** — **Mixing into the caller's buffer, ramped gains, and a delay's live settings** (ADR 023, new;
+ADR 005 amended), the first release of the 2.12.x mixer line. No existing function, output,
+dependency or toolchain changes.
+- **Seven calls on a buffer the caller owns,** at 0 bytes: `clear`, `copy_into`, `add_into`, `mix_into`, and
+  the ramps `apply_gain_ramp`, `add_into_ramp` and `mix_into_ramp`. A constant gain gives the bits of
+  `apply_gain()` then `mix()`; a ramp is exactly its target at the block's last frame. A refusal leaves
+  the destination alone.
+- **`dhvani_delay_set_feedback` / `_set_mix`,** clamped as `new()` clamps; a NaN is refused.
+- **For** aethersafta, which mixes and clones every block (16.4 KB a call), and shruti, which rebuilds its
+  delay (3.8 MB). Neither is ported yet, so neither has used them.
+- +97 assertions. 68 mutants: 65 caught, 3 equivalent. The fuzz harness checks random mixes against a
+  sum worked out one sample at a time.
+- **Speed:** all 106 rows within 0.01 % of 2.11.7. Four stereo sources mixed at a gain each take 44.6 k
+  instructions a 512-frame block, and 300.8 k while every gain is moving.
+- **Checked on x86_64 only.**
+
 **2.11.7** — **The last repairs from the review of 2.11.4: sizes, MIDI, tests and text** (ADRs 005,
 009, 013 and 014 amended). Every finding of the [ledger](review-2.11.4.md) is closed. No public
 function, dependency or toolchain change.
@@ -777,6 +793,9 @@ Direct (declared in `cyrius.cyml`):
     Of what changed it calls `dhvani_geq_new`, with a file's own rate and without testing the answer,
     which is 0 now past 768 kHz. Its own test of a refused rate crashed on the first build of this
     release. So the graphic EQ's calls take that 0 and do nothing.
+  - **Checked for 2.12.0** (2026-12-26): a copy of jalwa's sources of that day with this bundle and no change
+    passes the same four suites (53, 46, 30, 15). Nothing it calls changed, and it uses none of the new
+    calls.
   - **Before changing that surface**, grep jalwa for the symbol.
 - **shruti** (dhvani 0.21.3), **aethersafta** (1.x) and **kiran** (1.1, optional) are still Rust.
   Every call they make is mapped to the bundle in
@@ -958,7 +977,7 @@ error across 8 dhvani DSP modules. Fixed upstream (abaco 2.3.2), re-vendored;
 
 **Bundle:** `[lib].modules` = 73 modules in L0→L4 order: the 54 ports of 2.0.0, g2p, playback,
 and the 17 modules added since (the multiband compressor of 2.3.4 to the ambisonics of 2.11.1).
-`cyrius distlib` → `dist/dhvani.cyr` (30.3k lines at 2.11.6). It **externalizes abaco and the
+`cyrius distlib` → `dist/dhvani.cyr` (30.7k lines at 2.12.0). It **externalizes abaco and the
 siblings** — dhvani ships only its own auditable code; a consumer links the siblings for the
 features it uses (unused refs DCE-prune). A core consumer links it with abaco alone (checked by
 hand at 2.11.4). `tests/bundle.tcyr` calls only the core, and `tests/bundle_synth.tcyr` the
@@ -985,8 +1004,8 @@ Per-module parity ledger + conventions: [`port-audit.md`](port-audit.md).
 
 One `tests/<module>.tcyr` per ported module, each Rust `#[test]` ported one-for-one
 (serde round-trip + Display tests dropped), plus the integration / dsp-reference /
-proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **84 suites, 7,519
-assertions headless** (7,196 at 2.11.6, 7,040 at 2.11.5, 6,897 at 2.11.4, 6,853 at 2.11.3, 6,821 at 2.11.2, 6,699 at 2.11.1, 6,502 at 2.11.0, 6,342 at 2.10.3, 6,266 at 2.10.2, 6,198 at 2.10.1, 6,074 at 2.10.0, 6,031 at 2.9.5, 5,806 at 2.9.4, 5,531 at 2.9.3, 5,383 at 2.9.2, 5,307 at 2.9.1, 5,062 at 2.9.0, 4,839 at 2.8.3, 4,634 at 2.8.2, 4,523 at 2.8.1, 4,372 at 2.8.0, 4,306 at 2.7.2, 4,165 at 2.7.1, 4,153 at 2.7.0, 4,137 at 2.6.3, 4,005 at 2.6.2, 3,911 at 2.6.1, 3,809 at 2.6.0, 3,715 at 2.5.3, 3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
+proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **84 suites, 7,616
+assertions headless** (7,519 at 2.11.7, 7,196 at 2.11.6, 7,040 at 2.11.5, 6,897 at 2.11.4, 6,853 at 2.11.3, 6,821 at 2.11.2, 6,699 at 2.11.1, 6,502 at 2.11.0, 6,342 at 2.10.3, 6,266 at 2.10.2, 6,198 at 2.10.1, 6,074 at 2.10.0, 6,031 at 2.9.5, 5,806 at 2.9.4, 5,531 at 2.9.3, 5,383 at 2.9.2, 5,307 at 2.9.1, 5,062 at 2.9.0, 4,839 at 2.8.3, 4,634 at 2.8.2, 4,523 at 2.8.1, 4,372 at 2.8.0, 4,306 at 2.7.2, 4,165 at 2.7.1, 4,153 at 2.7.0, 4,137 at 2.6.3, 4,005 at 2.6.2, 3,911 at 2.6.1, 3,809 at 2.6.0, 3,715 at 2.5.3, 3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
 tests, dropped while only the scalar path existed, are ported since 2.3.2.
 
 ## Next
@@ -996,9 +1015,9 @@ done, and the review and gap analysis scheduled on 2026-12-04 has reported.
 
 The review's repairs are done with 2.11.7 ([`review-2.11.4.md`](review-2.11.4.md), Part 3).
 
-**Next: mixer building blocks,** which the gap analysis puts first (proposed as 2.12.x, and waiting
-for the maintainer's word): what aethersafta's and shruti's ports would otherwise write
-themselves, or leak memory without.
+**The 2.12.x line is open:** the mixer building blocks, which the gap analysis puts first. 2.12.0
+shipped the mixing calls and the delay's setters. Next is 2.12.1, the graph-node forms; then the gate,
+the applied latency compensation, and the closing sweep.
 
 Waiting on something outside dhvani (2.x.x), each rechecked on 2026-12-26:
 - packed min/max/compare verbs for `peak_abs` / `clamp` / `noise_gate`;

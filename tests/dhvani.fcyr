@@ -12,6 +12,8 @@
 #   - settings    any values: refused, or a processor whose output is finite on real audio;
 #   - headers     any frames, channels and rate over a small vec: a refusal, or a buffer that
 #                 holds what its header claims.
+#   - mix         any inputs, gains and ramps into a caller's buffer (2.12.0): its sum, bit for
+#                 bit, or a refusal that leaves it alone.
 # Rounds take their memory from one arena, given back after each, so any count runs in the
 # same memory, and what dhvani keeps in globals has to survive that (2.11.4).
 
@@ -287,8 +289,16 @@ fn fz_make(kind, ch, w) {
     }
     if (kind == 4) {
         fz_fp = &dhvani_delay_process;
-        return dhvani_delay_new(fz_val(w, 20.0, 5.0), 20.0, fz_val(w, 1.0, 0.5),
+        var dl = dhvani_delay_new(fz_val(w, 20.0, 5.0), 20.0, fz_val(w, 1.0, 0.5),
           fz_val(w, 1.0, 0.5), 48000, ch);
+        if (dl != 0) {
+            # the live setters (2.12.0): any value leaves both in range
+            dhvani_delay_set_feedback(dl, fz_val(w, 1.0, 0.4));
+            dhvani_delay_set_mix(dl, fz_val(w, 1.0, 0.6));
+            fz_ok(dh_in_range(DhDelayLine_feedback(dl), 0, 0.99), "a delay's feedback is 0 .. 0.99");
+            fz_ok(dh_in_range(DhDelayLine_mix(dl), 0, 1.0), "and its mix 0 .. 1");
+        }
+        return dl;
     }
     if (kind == 5) {
         fz_fp = &dhvani_moddelay_process;
@@ -498,6 +508,134 @@ fn fz_headers() {
     return 0;
 }
 
+# ---- mixing into a caller's buffer (2.12.0) ----
+
+# frames of b its header claims and its samples hold
+fn fz_held(b) {
+    var ch = dhvani_buffer_channels(b);
+    if (ch < 1) { return 0; }
+    var f = vec_len(dhvani_buffer_samples(b)) / ch;
+    if (dhvani_buffer_frames(b) < f) { f = dhvani_buffer_frames(b); }
+    if (f < 0) { return 0; }
+    return f;
+}
+# a gain: mostly sound, one in eight from the edges
+fn fz_gain() {
+    if (fz_u(8) == 0) { return fz_setting(2.0); }
+    if (fz_u(6) == 0) { return 1.0; }
+    return fz_f();
+}
+# a buffer for a mix: usually of the format asked for, sometimes another, with a header that
+# lies, or none at all
+fn fz_input(ch, rate) {
+    var k = fz_u(40);
+    if (k == 0) { return 0; }
+    if (k == 1) { ch = ch + 1; }
+    if (k == 2) { rate = 44100; }
+    var b = fz_buf(ch, fz_u(700), rate, fz_u(6) == 0);
+    if (k == 3) { DhAudioBuffer_set_frames(b, fz_int()); }
+    return b;
+}
+# Every form against a sum worked out here, one sample at a time and in the same order, so the
+# bits must be the same. A refusal leaves the destination alone, and nothing is written past it.
+fn fz_mix() {
+    fz_part = "mix";
+    var ch = 1 + fz_u(4);
+    var dst = fz_buf(ch, 1 + fz_u(700), 48000, 0);
+    var v = dhvani_buffer_samples(dst);
+    var n = vec_len(v);
+    var spare = fz_u(6);
+    if (spare < n) { vec_truncate(v, n - spare); n = n - spare; }   # slots past the end, to watch
+    if (fz_u(3) == 0) { DhAudioBuffer_set_frames(dst, fz_int()); }
+    var old = dh_vec_zeros(n + spare);
+    var i = 0;
+    while (i < n + spare) { vec_set(old, i, load64(dh_vec_data(v) + i * 8)); i = i + 1; }
+    var form = fz_u(4);   # copy_into, add_into(_ramp), mix_into(_ramp), apply_gain_ramp
+    var l = vec_new();
+    var from = vec_new();
+    var to = vec_new();
+    var k = 1;
+    if (form == 2) { k = fz_u(5); }
+    var ramp = fz_u(2);
+    i = 0;
+    while (i < k) {
+        vec_push(l, fz_input(ch, 48000));
+        vec_push(from, fz_gain());
+        if (ramp == 1) { vec_push(to, fz_gain()); } else { vec_push(to, vec_get(from, i)); }
+        i = i + 1;
+    }
+    if (form == 2) { if (k > 0) { if (fz_u(12) == 0) { vec_set(l, fz_u(k), dst); } } }
+    var u = alloc_used();
+    var rc = 0;
+    if (form == 0) { rc = dhvani_buffer_copy_into(dst, vec_get(l, 0)); }
+    elif (form == 1) {
+        if (ramp == 1) { rc = dhvani_buffer_add_into_ramp(dst, vec_get(l, 0), vec_get(from, 0), vec_get(to, 0)); }
+        else { rc = dhvani_buffer_add_into(dst, vec_get(l, 0), vec_get(from, 0)); }
+    }
+    elif (form == 2) {
+        if (ramp == 1) { rc = dhvani_buffer_mix_into_ramp(dst, l, from, to); }
+        else { rc = dhvani_buffer_mix_into(dst, l, from); }
+    }
+    else { rc = dhvani_buffer_apply_gain_ramp(dst, vec_get(from, 0), vec_get(to, 0)); }
+    fz_ok(alloc_used() == u, "a mix allocates nothing");
+    var frames = fz_held(dst);
+    i = 0;
+    while (i < n + spare) {
+        var want = vec_get(old, i);
+        if (rc == DHVANI_ERR_NONE && i < frames * ch) {
+            if (form == 0 || form == 2) { want = 0; }
+            var j = 0;
+            while (j < k) {
+                var g0 = vec_get(from, j);
+                var g1 = vec_get(to, j);
+                var g = g0;
+                if (f64_eq(g0, g1) == 0) {
+                    var t = f64_div(f64_from(i / ch + 1), f64_from(frames));
+                    g = f64_add(f64_mul(f64_sub(1.0, t), g0), f64_mul(t, g1));
+                }
+                if (form == 3) { want = f64_mul(want, g); }
+                else {
+                    var b = vec_get(l, j);
+                    if (i < fz_held(b) * ch) {
+                        var x = vec_get(dhvani_buffer_samples(b), i);
+                        if (form == 0) { want = x; }
+                        elif (f64_eq(g0, 0) == 0 || f64_eq(g1, 0) == 0) { want = f64_add(want, f64_mul(x, g)); }
+                    }
+                }
+                j = j + 1;
+            }
+        }
+        var got = load64(dh_vec_data(v) + i * 8);
+        if (got != want) {
+            fz_ok(dh_is_nan(got) == 1 && dh_is_nan(want) == 1, "a mix is its sum, or the destination as it was");
+        }
+        i = i + 1;
+    }
+    # what must be refused was
+    if (form < 3) {
+        i = 0;
+        while (i < k) {
+            var q = vec_get(l, i);
+            if (q == 0) { fz_ok(rc != DHVANI_ERR_NONE, "no buffer is refused"); }
+            elif (dhvani_buffer_channels(q) != ch || dhvani_buffer_sample_rate(q) != 48000) {
+                fz_ok(rc != DHVANI_ERR_NONE, "another format is refused");
+            }
+            if (q == dst) { fz_ok(rc != DHVANI_ERR_NONE, "the destination is not its own input"); }
+            i = i + 1;
+        }
+    }
+    if (form > 0) {
+        i = 0;
+        while (i < k) {
+            if (dhvani_is_finite(vec_get(from, i)) == 0 || dhvani_is_finite(vec_get(to, i)) == 0) {
+                fz_ok(rc != DHVANI_ERR_NONE, "a gain that is not finite is refused");
+            }
+            i = i + 1;
+        }
+    }
+    return 0;
+}
+
 # ---- the run ----
 
 fn fz_main() {
@@ -510,6 +648,8 @@ fn fz_main() {
         fz_parsers();
         fz_processors();
         fz_headers();
+        var m = 0;
+        while (m < 25) { fz_mix(); m = m + 1; }
         alloc_pop();
         reset_via(al);
         fz_round = fz_round + 1;

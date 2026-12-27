@@ -7,6 +7,75 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.12.0] — mixing into a buffer you own, gains that ramp, and a delay's live settings
+
+The first release of the 2.12.x line, the mixer building blocks. aethersafta mixes with
+`dhvani_buffer_mix()` and shruti rebuilds its delay on every block; ported as they are, that would
+leak 16.4 KB a mix and 3.8 MB a delay, since the allocator never frees. Both have an answer that
+allocates nothing now. Nothing that existed changes: no function is removed, no signature or output
+moves. No dependency or toolchain change (cyrius 6.7.24, and 6.7.23 or newer for a consumer).
+
+### Added — into a buffer the caller owns (`src/buffer.cyr`, ADR 023)
+
+- **`dhvani_buffer_mix_into(dst, buffers, gains)`** sums a `vec` of buffers, each times its own gain.
+  `gains` is a `vec` of f64, or 0 for 1.0 throughout. No buffers gives silence.
+- **`dhvani_buffer_add_into(dst, src, gain)`** adds one buffer at a gain: a send onto a bus.
+- **`dhvani_buffer_copy_into(dst, src)`** and **`dhvani_buffer_clear(buf)`.**
+- **Gains that ramp:** `dhvani_buffer_apply_gain_ramp(buf, from, to)`,
+  `dhvani_buffer_add_into_ramp(dst, src, from, to)` and
+  `dhvani_buffer_mix_into_ramp(dst, buffers, from, to)`. The gain moves in a line across the block and is
+  exactly `to` at its last frame. Start each block at the gain the last one ended on, and a fader
+  moves without a click.
+- **In all of them:**
+  - the destination decides the length. A longer input is cut at its end; a shorter one is followed by
+    silence, or in an add by what was there;
+  - everything is checked first, so a refusal leaves the destination as it was. They answer
+    `DHVANI_ERR_NONE`, or an error for another channel count or rate, a null buffer, a gain that is not
+    finite, too few gains, or a mix whose destination is among its inputs;
+  - a constant gain gives the bits of `dhvani_buffer_apply_gain()` and then `dhvani_buffer_mix()`;
+  - a gain of 0 adds nothing, so a muted input's NaN stays out of the mix.
+- **`dhvani_simd_add_scaled(dst, src, gain)`,** the packed kernel under them, and its `_scalar` form.
+
+### Added — a delay's live settings (`src/delay.cyr`, ADR 005)
+
+- **`dhvani_delay_set_feedback(self, feedback)`** and **`dhvani_delay_set_mix(self, mix)`,** clamped as
+  `dhvani_delay_new()` clamps them (0 .. 0.99 and 0 .. 1). A NaN is refused and the setting kept. With
+  `dhvani_delay_set_delay_ms()` every setting of a playing delay can move, and its echoes play on.
+
+### Docs
+
+- ADR 023 is new; ADR 005 is amended. The live-path guide says which calls to use in a render loop.
+- The roadmap has the rest of the line: graph nodes (2.12.1), a gate with attack, hold and release
+  (2.12.2), applied latency compensation (2.12.3) and the closing sweep (2.12.4).
+
+### Tests
+
+**84 suites, 7,616 assertions, all green headless** (2.11.7: 84 / 7,519), +97: `buffer` 64 → 141,
+`simd` 106 → 111, `delay` 113 → 126, `bundle` +2.
+
+- **The fuzz harness has a mix part:** random forms, formats, lengths, gains and headers against a sum
+  worked out one sample at a time, bit for bit, 1,000 mixes a run. The delay takes any feedback and mix
+  through the new setters. It also ran 200 rounds from each of two other seeds, and a ramp planted one frame
+  off fails it in the first round.
+- **68 mutants of the new lines: 65 caught, 3 equivalent** (a check that a later one repeats, and two
+  that change only the speed). The first run left 6 more; each got a test.
+
+### Benchmarks
+
+All 106 rows are within 0.01 % of 2.11.7, in instructions. Six are new:
+
+| row (stereo, 512 frames) | instructions | cycles, best |
+|---|---:|---:|
+| `copy into st 512` | 21.8 k | 7.0 k |
+| `add into st 512` (a gain) | 6.5 k | 3.5 k |
+| `mix 4 into st 512` (a gain each) | 44.6 k | 20.9 k |
+| `mix 4 ramp st 512` (every gain moving) | 300.8 k | 113.2 k |
+| `gain ramp st 512` | 62.2 k | 22.6 k |
+| `mix 4 new buf st 512` (`dhvani_buffer_mix`, no gains, 8.2 KB a call) | 30.7 k | 10.6 k |
+
+A ramp costs about 7 times a constant gain in a mix, and only while a gain is moving. Four stereo sources,
+all moving, take about 0.3 % of a 512-frame block's time at 48 kHz.
+
 ## [2.11.7] — the review's last repairs: sizes, MIDI, fast speed-ups, and a fuzz harness
 
 What was left of the review of 2.11.4 (`docs/development/review-2.11.4.md`): one maximum for

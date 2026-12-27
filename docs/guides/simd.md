@@ -30,6 +30,7 @@ runs; see `BENCHMARKS.md`):
 |--------|-----|-------------:|-------------------|
 | `add_buffers` | packed add, 256-bit from 64 elements | **58×** | identical |
 | `apply_gain` | packed scale, 256-bit from 64 elements | **61×** | identical |
+| `add_scaled` (2.12.0) | packed scale into a 256-sample row, then packed add | 20× | identical |
 | `sum_of_squares` | packed dot (128-bit) | **14.7×** | lane order (see below) |
 | `weighted_sum` | packed dot ×2 (128-bit) | **12.7×** | lane order |
 | `biquad_stereo` | one interleaved L/R frame = one 2-lane vector | **4.3×** | identical |
@@ -66,7 +67,7 @@ the default path:
   in a third order, and the answer must not depend on whether the CPU has AVX2.
 
 `tests/simd.tcyr` holds the five oracle parity tests (dropped through 2.3.1), plus a
-sweep. The sweep covers every kernel at sizes 0–20, 63–67, 511–513 and 1025, with NaN,
+sweep. The sweep covers every kernel at sizes 0–20, 63–67, 255–257, 511–513 and 1025, with NaN,
 ±Inf and −0.0 inputs. It checks two things: the exact bits `_scalar` gives, and no
 write past `vec_len`, using six canary slots inside the vec's capacity. It runs once
 on the widest path and once forced onto 128-bit lanes (`dh_simd_wide = 0`).
@@ -79,7 +80,7 @@ that is no multiple of the lanes is exact. Before, it was rounded up:
 exactly that heap overrun through 2.4.8.
 
 Go through the row helpers in `src/simd.cyr` all the same (`dh_simd_row_add`, `_scale`,
-`_dot`, `_sum`). They pass whole lanes only, so no toolchain writes past the row: the
+`_add_scaled`, `_dot`, `_sum`). They pass whole lanes only, so no toolchain writes past the row: the
 256-bit prefix, then the 128-bit middle, then the odd last element in scalar code with
 the same rounding. They also hold the runtime gate below, and the reductions' order of
 addition, which decides the last bits.

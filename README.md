@@ -18,7 +18,7 @@ dhvani is the **audio processing core** — it owns the audio math so nobody els
 | Capability | Details |
 |------------|---------|
 | **Audio buffers** | `AudioBuffer` — f64 interleaved, channel-aware, sample-rate-aware, buffer pool |
-| **Mixing** | Sum N sources with channel/rate validation |
+| **Mixing** | Sum N sources with channel/rate validation, into a new buffer or, for a live mixer, into the caller's with a gain per source that can ramp across the block, at no allocation |
 | **Resampling** | Linear + sinc (Blackman-Harris window, Draft/Good/Best quality); multi-stage up to 768 kHz with a stated 60 / 100 / 130 dB spec, offline or streamed (`DhResampler`, alloc-free, the offline output bit for bit), in a linear-phase or a low-latency (IIR halfband) plan; streaming 2× / 4× oversampling for nonlinear stages, linear or minimum phase |
 | **Format conversion** | i16, i24, i32, f32, f64, u8, i8, G.711 A-law / µ-law with roundtrip fidelity, µ-law ↔ A-law transcoding (Tables 3 / 4) and Appendix I packet-loss concealment; dithering (TPDF + noise-shaped); DSD over PCM (DoP 1.1: pack, unpack, detect, idle) for DSD DACs |
 | **DSP effects** | Biquad EQ, SVF filter, parametric/graphic EQ, compressor, multiband compressor, limiter, reverb, convolution reverb, delay, de-esser, panner, noise gate, streaming noise suppression, time stretch and pitch shift (offline and real-time; opt-in stereo phase lock, transient handling and formant preservation), automation curves, routing matrix |
@@ -57,6 +57,7 @@ var sources = vec_new();
 vec_push(sources, vocals);
 vec_push(sources, drums);
 var mixed = dhvani_buffer_mix(sources);
+# (in a render loop, dhvani_buffer_mix_into(out, sources, gains) allocates nothing)
 
 # Compress: (threshold_db, ratio, attack_ms, release_ms, makeup_db, knee_db, mix).
 var params = dhvani_compparams_new(-18.0, 4.0, 10.0, 100.0, 3.0, 6.0, 1.0);

@@ -115,6 +115,20 @@ assert_eq(dhvani_resampler_process(rm_o, rr_in, dhvani_buffer_silence(2, 480, 48
 assert_eq(dhvani_oversampler_latency_frames(dhvani_oversampler_new_min_phase(2, 1, 64, DH_RESAMPLE_GOOD)), 4,
   "minimum-phase 2x oversampler: 4 frames (2.8.1)");
 
+var mx_d = dhvani_buffer_silence(1, 4, 48000);
+var mx_s = dhvani_buffer_silence(1, 4, 48000);
+vec_set(dhvani_buffer_samples(mx_s), 3, 0.5);
+var mx_l = vec_new();
+vec_push(mx_l, mx_s);
+vec_push(mx_l, mx_s);
+var mx_g = vec_new();
+vec_push(mx_g, 0.5);
+vec_push(mx_g, 1.0);
+dhvani_buffer_mix_into(mx_d, mx_l, mx_g);
+assert_eq(vec_get(dhvani_buffer_samples(mx_d), 3), 0.75, "a mix into the caller's buffer (2.12.0)");
+var dl_o = dhvani_delay_new(5.0, 5.0, 0, 0, 48000, 1);
+assert_eq(dhvani_delay_set_feedback(dl_o, DH_NAN), DHVANI_ERR_INVALID_PARAMETER, "a delay's feedback, live (2.12.0)");
+
 # ---- ops::normalize (L2, needs loudness -- cross-layer within the bundle) ----
 test_group("bundle_ops");
 var ob = dhvani_buffer_silence(1, 4410, 44100);

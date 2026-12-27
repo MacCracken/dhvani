@@ -203,5 +203,309 @@ assert_eq(dhvani_buffer_resample_linear(sh_b, 48000), 0, "a source rate of 1 MHz
 DhAudioBuffer_set_sample_rate(sh_b, 44100);
 assert_eq(dhvani_buffer_frames(dhvani_buffer_resample_linear(sh_b, 48000)), 11, "a sound one is resampled");
 
+# ---- into a buffer the caller owns (2.12.0, ADR 023) ----
+# The reference is what these stand in for: clone(), apply_gain() and mix(), bit for bit.
+
+# ch x frames of a repeatable signal in about [-1, 1]
+fn bi_sig(ch, frames, seed) {
+    var v = dh_vec_zeros(ch * frames);
+    var i = 0;
+    while (i < ch * frames) {
+        vec_set(v, i, f64_sin(f64_mul(f64_from(i * 37 + seed * 1009), 0.7311)));
+        i = i + 1;
+    }
+    return dhvani_buffer_from_interleaved(v, ch, 48000);
+}
+# 1 iff the two hold the same bits, every sample of the storage
+fn bi_same(a, b) {
+    var u = dhvani_buffer_samples(a);
+    var v = dhvani_buffer_samples(b);
+    if (vec_len(u) != vec_len(v)) { return 0; }
+    var i = 0;
+    while (i < vec_len(u)) { if (vec_get(u, i) != vec_get(v, i)) { return 0; } i = i + 1; }
+    return 1;
+}
+fn bi_list(a, b, c) {
+    var l = vec_new();
+    vec_push(l, a);
+    if (b != 0) { vec_push(l, b); }
+    if (c != 0) { vec_push(l, c); }
+    return l;
+}
+fn bi_at(b, i) { return vec_get(dhvani_buffer_samples(b), i); }
+
+test_group("copy_into_2_12_0");
+var ci_d = bi_sig(2, 100, 1);
+var ci_s = bi_sig(2, 100, 2);
+assert_eq(dhvani_buffer_copy_into(ci_d, ci_s), DHVANI_ERR_NONE, "taken");
+assert_eq(bi_same(ci_d, ci_s), 1, "the same bits as the source");
+dhvani_buffer_copy_into(ci_d, bi_sig(2, 60, 3));
+assert_eq(bi_at(ci_d, 119), bi_at(bi_sig(2, 60, 3), 119), "a shorter source: its last sample");
+var ci_n = 0;
+var ci_i = 120;
+while (ci_i < 200) { if (bi_at(ci_d, ci_i) != 0) { ci_n = ci_n + 1; } ci_i = ci_i + 1; }
+assert_eq(ci_n, 0, "and silence after it, not what was there");
+dhvani_buffer_copy_into(ci_d, bi_sig(2, 140, 4));
+assert_eq(bi_at(ci_d, 199), bi_at(bi_sig(2, 140, 4), 199), "a longer one is cut at the destination's end");
+assert_eq(dhvani_buffer_frames(ci_d), 100, "which keeps its length");
+var ci_w = bi_sig(2, 100, 1);
+DhAudioBuffer_set_frames(ci_w, 40);
+dhvani_buffer_copy_into(ci_w, bi_sig(2, 100, 5));
+assert_eq(bi_at(ci_w, 79), bi_at(bi_sig(2, 100, 5), 79), "40 frames over room for 100: the 40th");
+assert_eq(bi_at(ci_w, 80), bi_at(bi_sig(2, 100, 1), 80), "nothing past the destination's own frames");
+dhvani_buffer_copy_into(ci_s, ci_s);
+assert_eq(bi_same(ci_s, bi_sig(2, 100, 2)), 1, "a copy onto itself changes nothing");
+
+test_group("clear_2_12_0");
+var cl_b = bi_sig(3, 50, 1);
+DhAudioBuffer_set_frames(cl_b, 20);
+assert_eq(dhvani_buffer_clear(cl_b), DHVANI_ERR_NONE, "taken");
+var cl_n = 0;
+var cl_i = 0;
+while (cl_i < 60) { if (bi_at(cl_b, cl_i) != 0) { cl_n = cl_n + 1; } cl_i = cl_i + 1; }
+assert_eq(cl_n, 0, "its frames are silent");
+assert_eq(bi_at(cl_b, 60), bi_at(bi_sig(3, 50, 1), 60), "what is past them is not");
+assert_eq(dhvani_buffer_clear(0), DHVANI_ERR_INVALID_PARAMETER, "null refused");
+
+# mix_into against mix(), and against apply_gain() on each clone and then mix(), at every size
+# around a lane boundary and past the 256 samples the scaled sum takes at a time
+test_group("mix_into_is_mix_2_12_0");
+fn bi_mix_bad(ch, frames) {
+    var a = bi_sig(ch, frames, 1);
+    var b = bi_sig(ch, frames - frames / 3, 2);
+    var c = bi_sig(ch, frames, 3);
+    var l = bi_list(a, b, c);
+    var dst = bi_sig(ch, frames, 9);
+    var bad = 0;
+    if (dhvani_buffer_mix_into(dst, l, 0) != DHVANI_ERR_NONE) { return 1; }
+    if (bi_same(dst, dhvani_buffer_mix(l)) == 0) { bad = bad + 2; }
+    var g = vec_new();
+    vec_push(g, 0.3);
+    vec_push(g, f64_neg(1.7));
+    vec_push(g, 1.0);
+    if (dhvani_buffer_mix_into(dst, l, g) != DHVANI_ERR_NONE) { return 1; }
+    var a2 = dhvani_buffer_clone(a);
+    var b2 = dhvani_buffer_clone(b);
+    dhvani_buffer_apply_gain(a2, 0.3);
+    dhvani_buffer_apply_gain(b2, f64_neg(1.7));
+    if (bi_same(dst, dhvani_buffer_mix(bi_list(a2, b2, c))) == 0) { bad = bad + 4; }
+    return bad;
+}
+var mi_ch = 1;
+while (mi_ch <= 6) {
+    var mi_bad = 0;
+    var mi_f = 1;
+    while (mi_f < 40) { mi_bad = mi_bad | bi_mix_bad(mi_ch, mi_f); mi_f = mi_f + 1; }
+    mi_bad = mi_bad | bi_mix_bad(mi_ch, 128) | bi_mix_bad(mi_ch, 129) | bi_mix_bad(mi_ch, 512) | bi_mix_bad(mi_ch, 1000);
+    assert_eq(mi_bad, 0, "the bits of mix(), and of apply_gain() then mix()");
+    mi_ch = mi_ch + 1;
+}
+
+test_group("mix_into_shapes_2_12_0");
+var ms_d = bi_sig(2, 64, 9);
+assert_eq(dhvani_buffer_mix_into(ms_d, vec_new(), 0), DHVANI_ERR_NONE, "no buffers: taken");
+assert_eq(dhvani_buffer_peak(ms_d), 0, "and the destination is silent");
+dhvani_buffer_mix_into(ms_d, bi_list(bi_sig(2, 200, 1), bi_sig(2, 10, 2), 0), 0);
+assert_eq(bi_at(ms_d, 19), f64_add(bi_at(bi_sig(2, 200, 1), 19), bi_at(bi_sig(2, 10, 2), 19)), "both inputs");
+assert_eq(bi_at(ms_d, 127), bi_at(bi_sig(2, 200, 1), 127), "then the longer alone, cut at 64 frames");
+var ms_n = bi_sig(2, 64, 3);
+vec_set(dhvani_buffer_samples(ms_n), 5, DH_NAN);
+vec_set(dhvani_buffer_samples(ms_n), 6, DH_POS_INF);
+var ms_g = vec_new(); vec_push(ms_g, 1.0); vec_push(ms_g, 0);
+dhvani_buffer_mix_into(ms_d, bi_list(bi_sig(2, 64, 1), ms_n, 0), ms_g);
+assert_eq(bi_same(ms_d, bi_sig(2, 64, 1)), 1, "a muted input's NaN and Inf stay out");
+vec_set(ms_g, 1, 0x8000000000000000);
+dhvani_buffer_mix_into(ms_d, bi_list(bi_sig(2, 64, 1), ms_n, 0), ms_g);
+assert_eq(bi_same(ms_d, bi_sig(2, 64, 1)), 1, "muted by -0.0 too");
+var ms_h = vec_new(); vec_push(ms_h, 1.0); vec_push(ms_h, 0);
+dhvani_buffer_mix_into_ramp(ms_d, bi_list(bi_sig(2, 64, 1), ms_n, 0), ms_g, ms_h);
+assert_eq(bi_same(ms_d, bi_sig(2, 64, 1)), 1, "and by a ramp from -0.0 to 0");
+vec_push(ms_g, DH_NAN);
+assert_eq(dhvani_buffer_mix_into(ms_d, bi_list(bi_sig(2, 64, 1), ms_n, 0), ms_g), DHVANI_ERR_NONE,
+  "more gains than buffers: the rest are not read");
+
+test_group("add_into_2_12_0");
+var ad_d = bi_sig(2, 300, 1);
+var ad_s = bi_sig(2, 200, 2);
+assert_eq(dhvani_buffer_add_into(ad_d, ad_s, 0.37), DHVANI_ERR_NONE, "taken");
+var ad_c = dhvani_buffer_clone(ad_s);
+dhvani_buffer_apply_gain(ad_c, 0.37);
+assert_eq(bi_same(ad_d, dhvani_buffer_mix(bi_list(bi_sig(2, 300, 1), ad_c, 0))), 1, "the bits of apply_gain() then mix()");
+assert_eq(bi_at(ad_d, 400), bi_at(bi_sig(2, 300, 1), 400), "what the source does not reach is kept");
+var ad_o = bi_sig(2, 300, 4);
+dhvani_buffer_add_into(ad_o, ad_o, 0.5);
+assert(near(bi_at(ad_o, 599), f64_mul(bi_at(bi_sig(2, 300, 4), 599), 1.5), 0.000000000000001) == 1,
+  "a buffer added to itself at 0.5 is itself times 1.5");
+
+# ---- a gain that ramps (2.12.0, ADR 023) ----
+test_group("gain_ramp_2_12_0");
+fn bi_ones(ch, frames) {
+    var b = dhvani_buffer_silence(ch, frames, 48000);
+    var i = 0;
+    while (i < ch * frames) { vec_set(dhvani_buffer_samples(b), i, 1.0); i = i + 1; }
+    return b;
+}
+var gr_b = bi_ones(2, 4);
+assert_eq(dhvani_buffer_apply_gain_ramp(gr_b, 0, 1.0), DHVANI_ERR_NONE, "taken");
+assert_eq(bi_at(gr_b, 0), 0.25, "0 to 1 over 4 frames: 1/4 first");
+assert_eq(bi_at(gr_b, 1), 0.25, "on both channels");
+assert_eq(bi_at(gr_b, 2), 0.5, "then 1/2");
+assert_eq(bi_at(gr_b, 5), 0.75, "3/4");
+assert_eq(bi_at(gr_b, 7), 1.0, "and 1 at the last frame");
+# exactly the target at the last frame, whatever the length, in all three forms
+var gr_bad = 0;
+var gr_f = 1;
+while (gr_f < 200) {
+    var gr_x = bi_ones(1, gr_f);
+    dhvani_buffer_apply_gain_ramp(gr_x, 0.9, 0.1);
+    if (bi_at(gr_x, gr_f - 1) != 0.1) { gr_bad = gr_bad + 1; }
+    var gr_y = dhvani_buffer_silence(1, gr_f, 48000);
+    dhvani_buffer_add_into_ramp(gr_y, bi_ones(1, gr_f), 0.9, 0.1);
+    if (bi_same(gr_x, gr_y) == 0) { gr_bad = gr_bad + 1; }
+    var gr_p = vec_new(); vec_push(gr_p, 0.9);
+    var gr_q = vec_new(); vec_push(gr_q, 0.1);
+    dhvani_buffer_mix_into_ramp(gr_y, bi_list(bi_ones(1, gr_f), 0, 0), gr_p, gr_q);
+    if (bi_same(gr_x, gr_y) == 0) { gr_bad = gr_bad + 1; }
+    gr_f = gr_f + 1;
+}
+assert_eq(gr_bad, 0, "1 .. 199 frames: the last is exactly the target, and all three forms agree");
+# from == to is the constant gain
+var gr_k = bi_sig(2, 300, 1);
+var gr_l = bi_sig(2, 300, 1);
+dhvani_buffer_apply_gain_ramp(gr_k, 0.3, 0.3);
+dhvani_buffer_apply_gain(gr_l, 0.3);
+assert_eq(bi_same(gr_k, gr_l), 1, "0.3 to 0.3: apply_gain()'s bits");
+# one line in two blocks is the line in one
+var gr_w = bi_ones(1, 512);
+dhvani_buffer_apply_gain_ramp(gr_w, 0.2, 0.8);
+var gr_1 = bi_ones(1, 256);
+var gr_2 = bi_ones(1, 256);
+dhvani_buffer_apply_gain_ramp(gr_1, 0.2, 0.5);
+dhvani_buffer_apply_gain_ramp(gr_2, 0.5, 0.8);
+var gr_e = 0;
+var gr_i = 0;
+while (gr_i < 256) {
+    gr_e = f64_max(gr_e, f64_abs(f64_sub(bi_at(gr_w, gr_i), bi_at(gr_1, gr_i))));
+    gr_e = f64_max(gr_e, f64_abs(f64_sub(bi_at(gr_w, gr_i + 256), bi_at(gr_2, gr_i))));
+    gr_i = gr_i + 1;
+}
+assert(f64_lt(gr_e, 0.000000000000001) == 1, "two blocks that meet at 0.5 are the one ramp from 0.2 to 0.8");
+# a crossfade of a signal with itself is the signal
+var gr_s = bi_sig(2, 512, 7);
+var gr_o = vec_new(); vec_push(gr_o, 1.0); vec_push(gr_o, 0);
+var gr_n = vec_new(); vec_push(gr_n, 0); vec_push(gr_n, 1.0);
+var gr_m = dhvani_buffer_silence(2, 512, 48000);
+dhvani_buffer_mix_into_ramp(gr_m, bi_list(gr_s, bi_sig(2, 512, 7), 0), gr_o, gr_n);
+gr_e = 0;
+gr_i = 0;
+while (gr_i < 1024) { gr_e = f64_max(gr_e, f64_abs(f64_sub(bi_at(gr_m, gr_i), bi_at(gr_s, gr_i)))); gr_i = gr_i + 1; }
+assert(f64_lt(gr_e, 0.000000000000001) == 1, "1 to 0 and 0 to 1 of one signal add up to it");
+# a short input takes its part of the block's ramp, not the whole of it
+var gr_h = dhvani_buffer_silence(1, 8, 48000);
+dhvani_buffer_add_into_ramp(gr_h, bi_ones(1, 4), 0, 1.0);
+assert_eq(bi_at(gr_h, 3), 0.5, "4 frames of 8: up to the ramp's middle");
+assert_eq(bi_at(gr_h, 4), 0, "and nothing after them");
+# a 0 for either gains is 1.0
+var gr_z = vec_new(); vec_push(gr_z, 0);
+var gr_u = dhvani_buffer_silence(1, 4, 48000);
+dhvani_buffer_mix_into_ramp(gr_u, bi_list(bi_ones(1, 4), 0, 0), 0, gr_z);
+assert_eq(bi_at(gr_u, 0), 0.75, "0 for `from`: from 1.0");
+assert_eq(bi_at(gr_u, 3), 0, "to 0");
+dhvani_buffer_mix_into_ramp(gr_u, bi_list(bi_ones(1, 4), 0, 0), gr_z, 0);
+assert_eq(bi_at(gr_u, 0), 0.25, "0 for `to`: up to 1.0");
+
+# ---- what they refuse, and that a refusal changes nothing ----
+test_group("into_refusals_2_12_0");
+var rf_d = bi_sig(2, 64, 9);
+var rf_s = bi_sig(2, 64, 1);
+var rf_m = bi_sig(1, 64, 1);
+var rf_r = dhvani_buffer_from_interleaved(dh_vec_zeros(128), 2, 44100);
+var rf_e = DHVANI_ERR_INVALID_PARAMETER;
+var rf_f = DHVANI_ERR_FORMAT_MISMATCH;
+assert(dhvani_buffer_copy_into(0, rf_s) == rf_e && dhvani_buffer_copy_into(rf_d, 0) == rf_e, "copy_into: null");
+assert(dhvani_buffer_copy_into(rf_d, rf_m) == rf_f && dhvani_buffer_copy_into(rf_d, rf_r) == rf_f,
+  "copy_into: another channel count, another rate");
+assert(dhvani_buffer_add_into(0, rf_s, 1.0) == rf_e && dhvani_buffer_add_into(rf_d, 0, 1.0) == rf_e, "add_into: null");
+assert(dhvani_buffer_add_into(rf_d, rf_m, 1.0) == rf_f && dhvani_buffer_add_into(rf_d, rf_r, 1.0) == rf_f, "add_into: format");
+assert(dhvani_buffer_add_into(rf_d, rf_s, DH_NAN) == rf_e && dhvani_buffer_add_into(rf_d, rf_s, DH_POS_INF) == rf_e, "add_into: gain");
+assert(dhvani_buffer_add_into_ramp(rf_d, rf_s, DH_NAN, 1.0) == rf_e && dhvani_buffer_add_into_ramp(rf_d, rf_s, 1.0, DH_NEG_INF) == rf_e,
+  "add_into_ramp: either gain");
+assert(dhvani_buffer_apply_gain_ramp(0, 1.0, 1.0) == rf_e && dhvani_buffer_apply_gain_ramp(rf_d, DH_NAN, 1.0) == rf_e, "apply_gain_ramp");
+assert_eq(dhvani_buffer_apply_gain_ramp(rf_d, 1.0, DH_NAN), rf_e, "its target too");
+assert(dhvani_buffer_mix_into(0, bi_list(rf_s, 0, 0), 0) == rf_e && dhvani_buffer_mix_into(rf_d, 0, 0) == rf_e, "mix_into: null");
+assert_eq(dhvani_buffer_mix_into(0, vec_new(), 0), rf_e, "a null destination with nothing to mix");
+var rf_l = bi_list(rf_s, rf_s, 0);
+vec_push(rf_l, 0);
+assert_eq(dhvani_buffer_mix_into(rf_d, rf_l, 0), rf_e, "a null among the buffers");
+assert_eq(dhvani_buffer_mix_into(rf_d, bi_list(rf_s, rf_s, rf_m), 0), rf_f, "the last one mono");
+assert_eq(dhvani_buffer_mix_into(rf_d, bi_list(rf_s, rf_r, 0), 0), rf_f, "one at another rate");
+assert_eq(dhvani_buffer_mix_into(rf_d, bi_list(rf_s, rf_d, 0), 0), rf_e, "the destination among them");
+var rf_o = dhvani_buffer_from_interleaved(dhvani_buffer_samples(rf_d), 2, 48000);
+assert_eq(dhvani_buffer_mix_into(rf_d, bi_list(rf_o, 0, 0), 0), rf_e, "or another header over its samples");
+var rf_g = vec_new(); vec_push(rf_g, 1.0);
+var rf_h = vec_new(); vec_push(rf_h, 1.0); vec_push(rf_h, DH_NAN);
+var rf_2 = bi_list(rf_s, rf_s, 0);
+assert_eq(dhvani_buffer_mix_into(rf_d, rf_2, rf_g), DHVANI_ERR_LENGTH_MISMATCH, "one gain for two buffers");
+assert_eq(dhvani_buffer_mix_into_ramp(rf_d, rf_2, 0, rf_g), DHVANI_ERR_LENGTH_MISMATCH, "one target for two");
+assert_eq(dhvani_buffer_mix_into_ramp(rf_d, rf_2, rf_g, 0), DHVANI_ERR_LENGTH_MISMATCH, "one start for two");
+assert_eq(dhvani_buffer_mix_into(rf_d, rf_2, rf_h), rf_e, "a gain that is NaN");
+assert_eq(dhvani_buffer_mix_into_ramp(rf_d, rf_2, 0, rf_h), rf_e, "a target that is NaN");
+assert_eq(dhvani_buffer_mix_into_ramp(rf_d, rf_2, rf_h, 0), rf_e, "a start that is NaN");
+vec_set(rf_h, 1, DH_NEG_INF);
+assert_eq(dhvani_buffer_mix_into(rf_d, rf_2, rf_h), rf_e, "a gain of -Inf");
+assert_eq(bi_same(rf_d, bi_sig(2, 64, 9)), 1, "after all of them the destination is as it was");
+
+# headers that lie stay inside their storage, and one with no channels has no frames
+test_group("into_headers_2_12_0");
+var hd_d = bi_sig(1, 64, 1);
+var hd_s = bi_sig(1, 64, 2);
+DhAudioBuffer_set_frames(hd_d, 1 << 40);
+DhAudioBuffer_set_frames(hd_s, 1 << 40);
+dhvani_buffer_copy_into(hd_d, hd_s);
+assert_eq(bi_same(hd_d, hd_s), 1, "2^40 frames claimed by both: the 64 there are");
+assert_eq(dhvani_buffer_mix_into(hd_d, bi_list(hd_s, 0, 0), 0), DHVANI_ERR_NONE, "mix_into the same");
+assert_eq(bi_same(hd_d, hd_s), 1, "again the 64");
+DhAudioBuffer_set_frames(hd_s, 0 - 0x7FFFFFFFFFFFFFFF);
+dhvani_buffer_add_into(hd_d, hd_s, 1.0);
+assert_eq(bi_same(hd_d, bi_sig(1, 64, 2)), 1, "a negative count adds nothing");
+DhAudioBuffer_set_frames(hd_d, 0 - 5);
+dhvani_buffer_apply_gain_ramp(hd_d, 0, 0);
+dhvani_buffer_clear(hd_d);
+assert_eq(bi_same(hd_d, bi_sig(1, 64, 2)), 1, "nor is a buffer of -5 frames written");
+# a count so negative that times 8 bytes it wraps to one sample
+DhAudioBuffer_set_frames(hd_d, 0 - 0x7FFFFFFFFFFFFFFF);
+dhvani_buffer_clear(hd_d);
+dhvani_buffer_copy_into(hd_d, bi_sig(1, 64, 5));
+dhvani_buffer_add_into(hd_d, bi_sig(1, 64, 5), 0.5);
+dhvani_buffer_mix_into(hd_d, bi_list(bi_sig(1, 64, 5), 0, 0), 0);
+dhvani_buffer_apply_gain_ramp(hd_d, 0.5, 0.5);
+assert_eq(bi_same(hd_d, bi_sig(1, 64, 2)), 1, "nor one of -(2^63 - 1)");
+DhAudioBuffer_set_frames(hd_d, 64);
+DhAudioBuffer_set_channels(hd_d, 0 - 1);
+dhvani_buffer_clear(hd_d);
+DhAudioBuffer_set_channels(hd_d, 1 << 40);
+dhvani_buffer_clear(hd_d);
+assert_eq(bi_same(hd_d, bi_sig(1, 64, 2)), 1, "nor one of -1, or 2^40, channels");
+
+# a mixer's block: a copy, two sends, a mix of three and the ramps
+test_group("into_alloc_free_2_12_0");
+var af_d = bi_sig(2, 1024, 1);
+var af_l = bi_list(bi_sig(2, 1024, 2), bi_sig(2, 1024, 3), bi_sig(2, 1000, 4));
+var af_g = vec_new(); vec_push(af_g, 0.5); vec_push(af_g, 0.25); vec_push(af_g, 1.0);
+var af_h = vec_new(); vec_push(af_h, 0.6); vec_push(af_h, 0.25); vec_push(af_h, 0);
+var af_u = alloc_used();
+var af_i = 0;
+while (af_i < 100) {
+    dhvani_buffer_mix_into(af_d, af_l, af_g);
+    dhvani_buffer_mix_into_ramp(af_d, af_l, af_g, af_h);
+    dhvani_buffer_add_into(af_d, vec_get(af_l, 0), 0.1);
+    dhvani_buffer_add_into_ramp(af_d, vec_get(af_l, 0), 0.1, 0.2);
+    dhvani_buffer_apply_gain_ramp(af_d, 1.0, 0.5);
+    dhvani_buffer_copy_into(af_d, vec_get(af_l, 2));
+    dhvani_buffer_clear(af_d);
+    af_i = af_i + 1;
+}
+assert_eq(alloc_used() - af_u, 0, "0 bytes over 100 blocks");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

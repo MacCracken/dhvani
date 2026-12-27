@@ -21,8 +21,9 @@
 # channel-locked vocoder rows added in 2.10.0, the two transient vocoder rows added in
 # 2.10.1, the two formant-preserving vocoder rows added in 2.10.2, the two DoP rows added in
 # 2.11.0, the three ambisonics rows added in 2.11.1, and the transcoding and two
-# packet-loss concealment rows added in 2.11.2: drop those to run the file on an older
-# tree. Inputs
+# packet-loss concealment rows added in 2.11.2, and the five rows that mix into a caller's
+# buffer added in 2.12.0 (the sixth, `mix 4 new buf`, runs on any tree): drop those to run
+# the file on an older tree. Inputs
 # are in-band sines so the in-place, repeated processing stays bounded. Links abaco +
 # the assembled bundle, as a consumer does.
 
@@ -143,6 +144,10 @@ var _gl = 0;
 var _go = 0;
 var _gs = 0;
 var _gd = 0;
+var _mxl = 0;       # four stereo sources of 512 frames (2.12.0)
+var _mxg = 0;       # a gain for each
+var _mxh = 0;       # and the gain each ramps to
+var _mxd = 0;       # the caller's buffer
 
 # row: svf lowpass, 512 stereo
 fn b_svf()  { return dhvani_svf_process(_svf, _st512); }
@@ -412,6 +417,15 @@ fn gsrc_process(state, inputs, output) {
     while (s < end) { store64(d, load64(s)); s = s + 8; d = d + 8; }
     return 0;
 }
+# rows: into a caller's buffer, 512 stereo (2.12.0): a copy, one source at a gain, four sources
+# at a gain each, the same with every gain moving, and a ramp in place. Then four sources at 1.0
+# through dhvani_buffer_mix, which makes a new 8.2 KB buffer a call.
+fn b_cpin() { return dhvani_buffer_copy_into(_mxd, _st512); }
+fn b_adin() { return dhvani_buffer_add_into(_mxd, _st512, 0.000001); }
+fn b_mxin() { return dhvani_buffer_mix_into(_mxd, _mxl, _mxg); }
+fn b_mxrm() { return dhvani_buffer_mix_into_ramp(_mxd, _mxl, _mxg, _mxh); }
+fn b_grmp() { return dhvani_buffer_apply_gain_ramp(_mxd, 1.0, 0.9999999); }
+fn b_mxnw() { return dhvani_buffer_mix(_mxl); }
 # row: one graph cycle, source and four processor nodes, 512 stereo (2.8.2)
 fn b_gr4() { return dhvani_graph_proc_process(_gproc); }
 # row: the same work without the graph: the source's copy, then the four processors
@@ -672,6 +686,17 @@ fn main() {
     _go = dhvani_oversampler_new_min_phase(2, 2, 512, DH_RESAMPLE_GOOD);
     _gs = dhvani_saturator_new(4.0);
     _gd = dhvani_denoiser_new(2, 48000, 1024);
+    _mxl = vec_new();
+    _mxg = vec_new();
+    _mxh = vec_new();
+    var mxi = 0;
+    while (mxi < 4) {
+        vec_push(_mxl, stereo_sine(512, 44100));
+        vec_push(_mxg, f64_div(f64_from(mxi + 1), 10.0));
+        vec_push(_mxh, f64_div(f64_from(mxi + 2), 10.0));
+        mxi = mxi + 1;
+    }
+    _mxd = dhvani_buffer_silence(2, 512, 44100);
     var g7i = 0;
     while (g7i < 4096) {
         vec_push(_g7f, f64_mul(0.8, f64_sin(f64_div(f64_mul(F64_TAU, f64_from(g7i * 440)), 8000.0))));
@@ -775,6 +800,12 @@ fn main() {
     bench_block("sat 4x mp stereo 512 ", &b_satm4, 2000);
     bench_block("graph 4 nodes st 512 ", &b_gr4, 2000);
     bench_block("direct 4 procs st 512", &b_gd4, 2000);
+    bench_block("copy into st 512     ", &b_cpin, 20000);
+    bench_block("add into st 512      ", &b_adin, 20000);
+    bench_block("mix 4 into st 512    ", &b_mxin, 20000);
+    bench_block("mix 4 ramp st 512    ", &b_mxrm, 5000);
+    bench_block("gain ramp st 512     ", &b_grmp, 20000);
+    bench_block("mix 4 new buf st 512 ", &b_mxnw, 5000);
     return 0;
 }
 

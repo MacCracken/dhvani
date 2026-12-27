@@ -16,7 +16,7 @@
 # vec_get/vec_set call (two bounds checks each) replaced by a walk over the element storage.
 #
 # PARITY.
-#   - Element-wise kernels (add_buffers, apply_gain, biquad_stereo, and every walked
+#   - Element-wise kernels (add_buffers, add_scaled, apply_gain, biquad_stereo, and every walked
 #     kernel) do the same IEEE op per element as the scalar form: BIT-IDENTICAL to it, on
 #     either lane width. biquad_stereo keeps the scalar grouping, mul then add, never fused.
 #   - The two reductions (sum_of_squares, weighted_sum) add in lane order -- two partial
@@ -147,6 +147,23 @@ fn dh_simd_row_scale(out, a, s, n) {
     return 0;
 }
 
+# out[i] = out[i] + a[i] * s, i < n: the product rounded, then the sum, as apply_gain and
+# then add_buffers give it. Never fused, so the bits are the scalar form's on every target
+# (f64v_fmadd rounds once). A few products at a time, in a row on the stack.
+fn dh_simd_row_add_scaled(out, a, s, n) {
+    var row[2048];   # 256 samples
+    while (n > 0) {
+        var k = n;
+        if (k > 256) { k = 256; }
+        dh_simd_row_scale(&row, a, s, k);
+        dh_simd_row_add(out, out, &row, k);
+        out = out + k * 8;
+        a = a + k * 8;
+        n = n - k;
+    }
+    return 0;
+}
+
 # sum(a[i] * b[i]), i < n: the 128-bit kernel's two partial sums, then the odd last
 # product. 128-bit only, so the bits do not depend on the CPU (see PARITY above).
 #must_use
@@ -203,6 +220,23 @@ fn dhvani_simd_add_buffers_scalar(dst, src) {
     var i = 0;
     while (i < len) {
         vec_set(dst, i, f64_add(vec_get(dst, i), vec_get(src, i)));
+        i = i + 1;
+    }
+    return 0;
+}
+
+# add_scaled(dst, src, gain) -- dst[i] += src[i] * gain over min length (2.12.0).
+fn dhvani_simd_add_scaled(dst, src, gain) {
+    dh_simd_row_add_scaled(dh_vec_data(dst), dh_vec_data(src), gain, dh_imin(vec_len(dst), vec_len(src)));
+    return 0;
+}
+
+# the scalar parity oracle of dhvani_simd_add_scaled.
+fn dhvani_simd_add_scaled_scalar(dst, src, gain) {
+    var len = dh_imin(vec_len(dst), vec_len(src));
+    var i = 0;
+    while (i < len) {
+        vec_set(dst, i, f64_add(vec_get(dst, i), f64_mul(vec_get(src, i), gain)));
         i = i + 1;
     }
     return 0;

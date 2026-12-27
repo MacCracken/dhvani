@@ -2,8 +2,8 @@
 
 > Open work only. What shipped is in [`CHANGELOG.md`](../../CHANGELOG.md): every line from
 > 2.4.x through 2.11.x is done, and 2.11.3 closed the last with its sweep. The review and
-> gap analysis of 2.11.4 has reported, and 2.11.5 to 2.11.7 shipped its repairs: **next are the
-> mixer building blocks,** once the maintainer says so. Live state is
+> gap analysis of 2.11.4 has reported, and 2.11.5 to 2.11.7 shipped its repairs. **The 2.12.x line,
+> the mixer building blocks, is open** since 2.12.0. Live state is
 > in [`state.md`](state.md), per-module parity in
 > [`port-audit.md`](port-audit.md), and each module's decisions in
 > [`docs/decisions/`](../decisions/).
@@ -26,23 +26,37 @@
 > - **Shipped work leaves this file.** When a release ships, its entry goes to the
 >   CHANGELOG and comes out of here.
 
+## 2.12.x — mixer building blocks
+
+For aethersafta's pipeline and shruti's effects, in the order the maintainer settled on 2026-12-26.
+2.12.0 shipped the mixing calls, the gain ramps and the delay's setters (ADRs 023 and 005).
+
+- **2.12.1: graph-node forms** of gain, pan, the parametric and the graphic EQ, de-esser, delay, reverb,
+  a mixer and a meter, in ADR 019's pattern.
+  - Gain and mixer build on 2.12.0's ramps: a change moves across the next block.
+  - The delay node reports latency 0. `dhvani_delay_latency_frames()` is the echo's time, and
+    compensating for it would hold every other path back by it.
+  - To settle when it starts: an input node, which hands a captured buffer to the graph.
+    aethersafta's graph begins with one, and the gap analysis did not list it.
+- **2.12.2: a gate with attack, hold and release,** and its node. Today's `noise_gate` stays as it is, for
+  parity. It zeroes samples at every zero crossing: 201 holes a second in a 100 Hz tone 14 dB over the
+  threshold, 13 % of the samples.
+- **2.12.3: a delay that applies the compensation a plan reports,** off by default.
+  - `dhvani_plan_compensation_delay()` holds one delay a node, which is wrong for a node that feeds two
+    paths: with 100 frames needed into one and 40 into the other, it says 40. So the delay has to be
+    worked out for each connection, beside that call, which stays as rust-old has it.
+- **2.12.4: the closing sweep.**
+
 ## Later, demand-gated
 
 These are unscheduled until a consumer asks. The gap analysis re-ranked them on 2026-12-26 by who
 would use each: first what a consumer's code already does without dhvani, then what a consumer's
-roadmap names, then the rest ([`review-2.11.4.md`](review-2.11.4.md), Part 2). **The first is
-proposed as the 2.12.x line,** and waits for the maintainer's word.
+roadmap names, then the rest ([`review-2.11.4.md`](review-2.11.4.md), Part 2). The first is
+the 2.12.x line above.
 
 What a consumer's code needs today:
 
-1. **Mixer building blocks,** for aethersafta's pipeline and shruti's effects. Ported as they are,
-   both would leak memory on every block (16.4 KB a mix, 3.8 MB a rebuilt delay):
-   - mix and copy into a buffer the caller owns, with a gain per input and a gain that ramps;
-   - `dhvani_delay_set_feedback` and `_set_mix`, clamped;
-   - graph-node forms of gain, pan, EQ, gate, de-esser, delay, reverb, a mixer and a meter
-     (ADR 019 has eight processors);
-   - a gate with attack, hold and release: today's zeroes samples at every zero crossing;
-   - a delay that applies the compensation a plan reports.
+1. **Mixer building blocks:** the 2.12.x line above.
 2. **Live loudness,** for aethersafta's master bus, shruti's meters and jalwa's normalizer:
    - a streaming EBU R128 meter: momentary, short-term, integrated, range. The level meter's
      `lufs` has no K-weighting;

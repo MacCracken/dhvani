@@ -51,5 +51,24 @@ var buf = dhvani_buffer_from_interleaved(samples, 2, 48000);
 if (buf == 0) { return 0 - 1; }   # 0 for channels, a rate or a length it cannot use
 ```
 
+Mixing in a render loop (2.12.0). `dhvani_buffer_mix` and `dhvani_buffer_clone` make a new buffer, which
+nothing frees, so a loop mixes into one it made before it started:
+
+```cyr
+# before the loop: the output, the sources' buffers, and two gains for each
+var out = dhvani_buffer_silence(2, 512, 48000);
+var sources = vec_new();   # a buffer handle for each source
+var last = vec_new();      # the gain each ended the last block on
+var next = vec_new();      # the gain each moves to in this one
+
+# every block: 0 bytes, and a fader that moves does not click
+if (dhvani_buffer_mix_into_ramp(out, sources, last, next) != DHVANI_ERR_NONE) { return 0 - 1; }
+var i = 0;
+while (i < vec_len(last)) { vec_set(last, i, vec_get(next, i)); i = i + 1; }
+```
+
+One send onto a bus is `dhvani_buffer_add_into(bus, track, level)`, after `dhvani_buffer_clear(bus)` at the
+start of the block.
+
 When a non-trivial design choice deserves an ADR, add it to [`docs/decisions/`](../decisions/);
 [`../adr/template.md`](../adr/template.md) lists the sections.

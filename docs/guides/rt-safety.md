@@ -10,14 +10,14 @@ Cyrius runs a **free-less bump allocator**: an allocation is never reclaimed, so
 
 | Type | Module | Notes |
 |------|--------|-------|
-| `AudioBuffer` | `buffer` | Pre-allocated. `apply_gain()`, `clamp()`, `peak()`, `rms()` are allocation-free |
+| `AudioBuffer` | `buffer` | Pre-allocated. `apply_gain()`, `clamp()`, `peak()`, `rms()` are allocation-free. So is mixing into a buffer you own (2.12.0): `clear()`, `copy_into()`, `add_into()`, `mix_into()`, `apply_gain_ramp()`, `add_into_ramp()`, `mix_into_ramp()` |
 | `AudioClock` | `clock` | Pure arithmetic — `advance()`, `position_ms()`, `position_beats()` |
 | `BiquadFilter` | `dsp::biquad` | `process()` and `process_sample()` — no allocation, fixed state. Use one or the other: a block with fewer channels resets the ones it does not carry (2.11.6), and `process_sample()` does not tell it about them |
 | `SvfFilter` | `dsp::svf` | `process()` — allocation-free, safe for modulation |
 | `Compressor` | `dsp::compressor` | `process()` — fixed state per channel |
 | `MultibandCompressor` | `multiband` (2.3.4) | `process()` / `process_sidechain()`: 0 bytes per call at any block size (fixed 256-frame internal chunks over scratch made in the constructor; `enable_sidechain()` is a setup call). The setters redesign in place. IIR: no latency; `new_linear_phase()`: `dhvani_mbcomp_latency_frames()` = 256 + (taps − 1) / 2; `new_low_delay()` (2.8.1): 256 + delay, the bands still summing exactly |
 | `EnvelopeLimiter` | `dsp::limiter` | `process()` — fixed state |
-| `DelayLine` | `dsp::delay` | `process()` — pre-allocated ring buffer |
+| `DelayLine` | `dsp::delay` | `process()` — pre-allocated ring buffer. Move a playing delay with `set_delay_ms()`, `set_feedback()` and `set_mix()` (the last two 2.12.0): a rebuilt one loses its echoes and leaks its ring, 3.8 MB for 5 s of stereo |
 | `Reverb` | `dsp::reverb` | `process()` — pre-allocated delay lines |
 | `ConvolutionReverb` | `dsp::convolution` | `process()`: struct-owned buffers, 0 bytes per block. It streams with one block of latency (`dhvani_conv_latency_frames`), so report it to compensation |
 | `StereoPanner` | `dsp::pan` | `process()` — stateless |
@@ -43,7 +43,7 @@ Cyrius runs a **free-less bump allocator**: an allocation is never reclaimed, so
 |------|--------|-------------------|
 | `dhvani_buffer_from_interleaved()` | `buffer` | Allocates the 32-byte header. It keeps the caller's vec and copies nothing, so the buffer and the vec share their samples |
 | `dhvani_buffer_silence()` | `buffer` | Constructor allocates |
-| `mix()` | `buffer` | Creates new output buffer |
+| `mix()`, `clone()` | `buffer` | A new buffer per call, for good. In a render loop use `mix_into()` and `copy_into()` (2.12.0) |
 | `resample_linear()` / `resample_sinc()` / `resample_multistage()` | `buffer::resample`, `resample_hq` | Allocates output buffer; use `DhResampler` (`resample_rt`, 2.8.0) on the RT thread |
 | `dhvani_time_stretch()` / `dhvani_pitch_shift()` | `stretch` (2.4.0) | Offline: allocates the output and O(window) scratch per call (2.7.0). The real-time form is `Stretcher` (2.4.1) |
 | `Graph::compile()` | `graph` | Allocates the plan: the sorted order, a copy of the node table, and the vecs that hold each node's inputs and latency |

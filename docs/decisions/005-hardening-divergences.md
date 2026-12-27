@@ -555,6 +555,15 @@ claims 2^40 channels over no samples is a valid buffer there too.
   storage, so channels past the EQ's came back rounded in the last bit.
 - `is_bypassed` on a graph node answers 1 or 0.
 
+### Added in 2.12.0 (a delay's live settings)
+
+- **`dhvani_delay_set_feedback` and `dhvani_delay_set_mix`.** rust-old's `DelayLine` has neither, so
+  shruti rebuilds the line to move them, on every block. They clamp as `new()` does, to 0 .. 0.99 and
+  0 .. 1, and refuse a NaN with `DHVANI_ERR_INVALID_PARAMETER`, the setting kept (the 2.7.2 rule). The
+  ring is not touched. After them the delay gives the bits of one made with those settings.
+- **The derived `DhDelayLine_set_feedback` / `_set_mix`** still store what they are given: 1.5 ran away
+  to 2e37 in 20 blocks. They are the struct's accessors, not the interface.
+
 ### Convolution streams with one block of latency (user decision, 2026-11-18)
 
 - **The oracle's timing.** It writes a block's output only when that block completes,

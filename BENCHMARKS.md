@@ -132,6 +132,29 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.12.0 — mixing into the caller's buffer (six new rows, and an A/B in instructions)
+
+2.11.7 against 2.12.0 on cyrius 6.7.24, measured as in the 2.11.5 section below. All 106 rows are within
+0.01 %: no existing path changed. The new rows, in `tests/bench_dsp.bcyr`:
+
+| row (stereo, 512 frames) | instructions | cycles, best |
+|---|---:|---:|
+| `copy into st 512` | 21.8 k | 7.0 k |
+| `add into st 512` (a gain) | 6.5 k | 3.5 k |
+| `mix 4 into st 512` (a gain each) | 44.6 k | 20.9 k |
+| `mix 4 ramp st 512` (every gain moving) | 300.8 k | 113.2 k |
+| `gain ramp st 512` | 62.2 k | 22.6 k |
+| `mix 4 new buf st 512` (`dhvani_buffer_mix`, no gains, 8.2 KB a call) | 30.7 k | 10.6 k |
+
+- **A constant gain is packed,** a product and then a sum. `simd_add_scaled` on 512 samples takes 3,158
+  instructions against its scalar form's 69,745, and a 20th of the cycles (1.65 k against 33.9 k).
+- **A ramp is not:** it works out one gain a frame, then walks the frame. It costs about 7 times a constant
+  gain in a mix, and only while the gain moves, since from == to takes the packed path. 113 k cycles is about
+  0.3 % of a 512-frame block at 48 kHz on a 3.2 GHz core.
+- **The copy and the clear** walk the samples. The stdlib's `memcpy` and `memset` were tried: 27.0 k
+  instructions for the copy, against 21.8 k.
+- **`mix 4 new buf`** is cheaper because it has no gains to multiply by, and each call keeps its 8.2 KB.
+
 ## 2.11.7 — the review's last repairs, and the three releases together (A/B in instructions, no new rows)
 
 2.11.6 against 2.11.7 on cyrius 6.7.24, all 106 rows, measured as in the 2.11.5 section below. 101

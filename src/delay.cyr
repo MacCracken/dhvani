@@ -232,6 +232,23 @@ fn dhvani_delay_set_delay_ms(self, delay_ms, sample_rate) {
     DhDelayLine_set_delay_samples(self, samples);
     return 0;
 }
+# set_feedback(feedback) -- how much of the delayed signal goes back into the ring, clamped to
+# 0..0.99 as new() clamps it (2.12.0). It applies from the next sample; the ring is kept, so a
+# setting can move while the echoes play, where a rebuilt delay loses them and leaks its ring. A
+# NaN is refused: DHVANI_ERR_INVALID_PARAMETER, the feedback kept. The derived
+# DhDelayLine_set_feedback stores what it is given: 1.5 runs away.
+fn dhvani_delay_set_feedback(self, feedback) {
+    if (dh_is_nan(feedback) == 1) { return DHVANI_ERR_INVALID_PARAMETER; }
+    DhDelayLine_set_feedback(self, f64_clamp(feedback, 0, 0.99));
+    return DHVANI_ERR_NONE;
+}
+# set_mix(mix) -- the wet share of the output, 0 (dry) to 1, clamped as new() clamps it
+# (2.12.0). A NaN is refused: DHVANI_ERR_INVALID_PARAMETER, the mix kept.
+fn dhvani_delay_set_mix(self, mix) {
+    if (dh_is_nan(mix) == 1) { return DHVANI_ERR_INVALID_PARAMETER; }
+    DhDelayLine_set_mix(self, f64_clamp(mix, 0, 1.0));
+    return DHVANI_ERR_NONE;
+}
 # reset() -- silence every channel's ring and restart write_pos at 0.
 fn dhvani_delay_reset(self) {
     var buffers = DhDelayLine_buffers(self);

@@ -811,5 +811,64 @@ var lim_ml = DhModulatedDelay_delay(lim_m);
 assert_eq(dhvani_moddelay_set_sample_rate(lim_m, 44100.0), DHVANI_ERR_INVALID_SAMPLE_RATE, "set_sample_rate(44100.0) refused");
 assert(DhModulatedDelay_sample_rate(lim_m) == 44100 && DhModulatedDelay_delay(lim_m) == lim_ml, "the line and rate are kept");
 
+# ---- live_setters_2_12_0 ----
+# The feedback and the mix of a delay that is playing. shruti rebuilt the line for them on every
+# block: its echoes went with it, and 3.8 MB of ring stayed behind.
+test_group("live_setters_2_12_0");
+# the setters give the delay new() gives, at every setting, over the clamps' ends too
+fn ls_as_new(fb, mix) {
+    var a = dhvani_delay_new(5.0, 20.0, 0.2, 0.9, 48000, 2);
+    var b = dhvani_delay_new(5.0, 20.0, fb, mix, 48000, 2);
+    if (dhvani_delay_set_feedback(a, fb) != DHVANI_ERR_NONE) { return 0; }
+    if (dhvani_delay_set_mix(a, mix) != DHVANI_ERR_NONE) { return 0; }
+    if (DhDelayLine_feedback(a) != DhDelayLine_feedback(b)) { return 0; }
+    if (DhDelayLine_mix(a) != DhDelayLine_mix(b)) { return 0; }
+    var x = sw83_tone(1200, 2, 440.0, 0.8);
+    var y = sw83_tone(1200, 2, 440.0, 0.8);
+    dhvani_delay_process(a, x);
+    dhvani_delay_process(b, y);
+    var i = 0;
+    while (i < 2400) {
+        if (vec_get(dhvani_buffer_samples(x), i) != vec_get(dhvani_buffer_samples(y), i)) { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+assert_eq(ls_as_new(0.5, 0.25), 1, "0.5 and 0.25: the bits of a delay made with them");
+assert_eq(ls_as_new(0, 0), 1, "0 and 0");
+assert_eq(ls_as_new(1.5, 2.0), 1, "1.5 and 2 are clamped as new() clamps them");
+assert_eq(ls_as_new(f64_neg(0.5), f64_neg(1.0)), 1, "negative ones too");
+assert_eq(ls_as_new(DH_POS_INF, DH_NEG_INF), 1, "and infinite ones");
+var ls_d = dhvani_delay_new(5.0, 20.0, 0.5, 0.25, 48000, 1);
+dhvani_delay_set_feedback(ls_d, 1.5);
+dhvani_delay_set_mix(ls_d, 1.5);
+assert_eq(DhDelayLine_feedback(ls_d), 0.99, "a feedback of 1.5 is 0.99");
+assert_eq(DhDelayLine_mix(ls_d), 1.0, "a mix of 1.5 is 1");
+assert_eq(dhvani_delay_set_feedback(ls_d, DH_NAN), DHVANI_ERR_INVALID_PARAMETER, "a NaN feedback refused");
+assert_eq(dhvani_delay_set_mix(ls_d, DH_NAN), DHVANI_ERR_INVALID_PARAMETER, "a NaN mix refused");
+assert(DhDelayLine_feedback(ls_d) == 0.99 && DhDelayLine_mix(ls_d) == 1.0, "both are kept");
+# the echoes play on across a change: an impulse, 240 frames of delay, then a new mix
+var ls_e = dhvani_delay_new(5.0, 20.0, 0.5, 1.0, 48000, 1);
+var ls_b = dhvani_buffer_silence(1, 200, 48000);
+vec_set(dhvani_buffer_samples(ls_b), 0, 1.0);
+dhvani_delay_process(ls_e, ls_b);
+dhvani_delay_set_mix(ls_e, 0.5);
+dhvani_delay_set_feedback(ls_e, 0.8);
+var ls_c = dhvani_buffer_silence(1, 400, 48000);
+dhvani_delay_process(ls_e, ls_c);
+assert_eq(vec_get(dhvani_buffer_samples(ls_c), 40), 0.5, "the echo of before the change, at the new mix");
+assert_eq(vec_get(dhvani_buffer_samples(ls_c), 280), 0.4, "and its repeat, at the new feedback");
+# a block of shruti's: time, feedback and mix set, then process
+var ls_u = alloc_used();
+var ls_i = 0;
+while (ls_i < 100) {
+    dhvani_delay_set_delay_ms(ls_e, f64_from(ls_i % 20), 48000);
+    dhvani_delay_set_feedback(ls_e, f64_div(f64_from(ls_i), 100.0));
+    dhvani_delay_set_mix(ls_e, f64_div(f64_from(ls_i), 100.0));
+    dhvani_delay_process(ls_e, ls_c);
+    ls_i = ls_i + 1;
+}
+assert_eq(alloc_used() - ls_u, 0, "0 bytes over 100 blocks, all three moving");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

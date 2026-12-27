@@ -457,6 +457,7 @@ fn vector_vs_scalar_mismatches() {
     var k = 0;
     while (k < 21) { vec_push(szl, k); k = k + 1; }
     vec_push(szl, 63); vec_push(szl, 64); vec_push(szl, 65); vec_push(szl, 66); vec_push(szl, 67);
+    vec_push(szl, 255); vec_push(szl, 256); vec_push(szl, 257);
     vec_push(szl, 511); vec_push(szl, 512); vec_push(szl, 513); vec_push(szl, 1025);
     var bc = vec_new();
     vec_push(bc, 0.004836739652368523); vec_push(bc, 0.009673479304737046);
@@ -473,6 +474,11 @@ fn vector_vs_scalar_mismatches() {
         var b = vgen(n, 3, 1);
         dhvani_simd_add_buffers(a, src);
         dhvani_simd_add_buffers_scalar(b, src);
+        if (vsame(a, b) == 0) { bad = bad + 1; }
+        a = vgen(n, 3, 1);
+        b = vgen(n, 3, 1);
+        dhvani_simd_add_scaled(a, src, 0.3);
+        dhvani_simd_add_scaled_scalar(b, src, 0.3);
         if (vsame(a, b) == 0) { bad = bad + 1; }
         a = vgen(n, 5, 1);
         b = vgen(n, 5, 1);
@@ -550,10 +556,25 @@ fn vector_vs_scalar_mismatches() {
 }
 
 test_group("vector_matches_scalar_bitwise");
-assert_eq(vector_vs_scalar_mismatches(), 0, "every kernel, sizes 0-20 / 63-67 / 511-513 / 1025, widest path");
+assert_eq(vector_vs_scalar_mismatches(), 0, "every kernel, sizes 0-20 / 63-67 / 255-257 / 511-513 / 1025, widest path");
 var cw = vgen(65, 3, 0);
 dhvani_simd_add_buffers(cw, vgen(65, 4, 0));
 assert_eq(vcanary(cw), 1, "an odd row past the 256-bit cutoff leaves the slot after len alone");
+
+# add_scaled: the values by hand, and the shorter of the two lengths
+test_group("add_scaled_2_12_0");
+var as_d = vec_new(); vec_push(as_d, 1.0); vec_push(as_d, 2.0); vec_push(as_d, 3.0);
+var as_s = vec_new(); vec_push(as_s, 4.0); vec_push(as_s, f64_neg(8.0));
+dhvani_simd_add_scaled(as_d, as_s, 0.25);
+assert_eq(vec_get(as_d, 0), 2.0, "1 + 4 / 4");
+assert_eq(vec_get(as_d, 1), 0, "2 - 8 / 4");
+assert_eq(vec_get(as_d, 2), 3.0, "past the source: kept");
+var as_l = vgen(9, 3, 0);
+dhvani_simd_add_scaled(as_l, vgen(5, 4, 0), 0.5);
+assert_eq(vec_get(as_l, 5), vec_get(vgen(9, 3, 0), 5), "a source of 5 is read no further than 5");
+var as_m = vgen(5, 3, 0);
+dhvani_simd_add_scaled(as_m, vgen(9, 4, 0), 0.5);
+assert_eq(vcanary(as_m), 1, "nor a destination of 5 written past it");
 
 test_group("vector_matches_scalar_bitwise_128");
 dh_simd_wide = 0;
@@ -570,6 +591,7 @@ var fst = vzeros(4);
 dhvani_simd_weighted_sum(fa, fb, fo, fo + 8);   # warm: fills the ones table once
 var fused_before = alloc_used();
 dhvani_simd_add_buffers(fa, fb);
+dhvani_simd_add_scaled(fa, fb, 0.5);
 dhvani_simd_apply_gain(fa, 0.5);
 dhvani_simd_clamp(fa, f64_neg(1.0), 1.0);
 dhvani_simd_noise_gate(fa, 0.001);
