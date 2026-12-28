@@ -59,6 +59,7 @@ modules = [
     "src/dsp.cyr",
     "src/compressor.cyr",
     "src/limiter.cyr",
+    "src/gate.cyr",             # 2.12.2: noise gate with attack, hold and release (buffer)
     "src/delay.cyr",
     "src/reverb.cyr",
     "src/analysis.cyr",

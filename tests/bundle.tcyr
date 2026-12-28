@@ -35,6 +35,11 @@ dhvani_stretcher_prime(rts);
 assert_eq(dhvani_stretcher_process(rts, dhvani_buffer_silence(2, 256, 48000)), 256, "real-time stretcher (L2, 2.4.1)");
 var dns = dhvani_denoiser_new(2, 48000, 1024);
 assert_eq(dhvani_denoiser_process(dns, dhvani_buffer_silence(2, 256, 48000)), 0, "noise suppressor (L2, 2.4.2)");
+var ngt = dhvani_gate_new(dhvani_gateparams_default(), 48000);
+var ngt_b = dhvani_buffer_silence(2, 100, 48000);
+vec_set(dhvani_buffer_samples(ngt_b), 9, 0.5);
+dhvani_gate_process(ngt, ngt_b);
+assert_eq(dhvani_gate_is_open(ngt), 1, "noise gate (L1, 2.12.2)");
 
 # ---- analysis: spectrum_dft (L1/L2) ----
 test_group("bundle_analysis");
@@ -60,6 +65,7 @@ var dsk_m = dhvani_meter_peak_new();
 dhvani_graph_add_node(dsk, 1, dsk_in);
 dhvani_graph_add_node(dsk, 2, dhvani_geq_graph_node(dhvani_geq_new(48000, 2)));
 dhvani_graph_add_node(dsk, 3, dhvani_gain_graph_node(0.5));
+assert(dhvani_gate_graph_node(ngt) != 0, "a gate has a node (2.12.2)");
 dhvani_graph_add_node(dsk, 4, dhvani_pan_graph_node(dhvani_pan_new(1.0)));
 dhvani_graph_add_node(dsk, 5, dsk_mix);
 dhvani_graph_add_node(dsk, 6, dhvani_meter_peak_graph_node(dsk_m));

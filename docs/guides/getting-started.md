@@ -99,5 +99,14 @@ dhvani_pan_set_pan(pan, 0.3);
 var out = dhvani_graph_proc_process(proc);    # the processor's own buffer, good until the next call
 ```
 
+A microphone usually wants a gate (2.12.2), early in its chain, so that the room is not heard between the
+words. This one opens at −45 dB, closes at −51 after 200 ms of quiet, and turns down by 30 dB:
+
+```cyr
+var params = dhvani_gateparams_new(f64_neg(45.0), 6.0, 30.0, 2.0, 200.0, 150.0);
+var gate = dhvani_gate_new(params, 48000);
+dhvani_graph_add_node(g, 6, dhvani_gate_graph_node(gate));   # or dhvani_gate_process(gate, buf)
+```
+
 When a non-trivial design choice deserves an ADR, add it to [`docs/decisions/`](../decisions/);
 [`../adr/template.md`](../adr/template.md) lists the sections.

@@ -22,7 +22,8 @@
 # 2.10.1, the two formant-preserving vocoder rows added in 2.10.2, the two DoP rows added in
 # 2.11.0, the three ambisonics rows added in 2.11.1, and the transcoding and two
 # packet-loss concealment rows added in 2.11.2, and the five rows that mix into a caller's
-# buffer added in 2.12.0 (the sixth, `mix 4 new buf`, runs on any tree): drop those to run
+# buffer added in 2.12.0 (the sixth, `mix 4 new buf`, runs on any tree), the four desk rows
+# added in 2.12.1, and the two gate rows added in 2.12.2: drop those to run
 # the file on an older tree. Inputs
 # are in-band sines so the in-place, repeated processing stays bounded. Links abaco +
 # the assembled bundle, as a consumer does.
@@ -160,6 +161,9 @@ var _mxl = 0;       # four stereo sources of 512 frames (2.12.0)
 var _mxg = 0;       # a gain for each
 var _mxh = 0;       # and the gain each ramps to
 var _mxd = 0;       # the caller's buffer
+var _gts = 0;       # a loud 512-frame stereo sine for the gates (2.12.2)
+var _gto = 0;       # a gate that is open
+var _gtm = 0;       # one whose gain is on its way for as long as the row runs
 
 # row: svf lowpass, 512 stereo
 fn b_svf()  { return dhvani_svf_process(_svf, _st512); }
@@ -438,6 +442,11 @@ fn b_mxin() { return dhvani_buffer_mix_into(_mxd, _mxl, _mxg); }
 fn b_mxrm() { return dhvani_buffer_mix_into_ramp(_mxd, _mxl, _mxg, _mxh); }
 fn b_grmp() { return dhvani_buffer_apply_gain_ramp(_mxd, 1.0, 0.9999999); }
 fn b_mxnw() { return dhvani_buffer_mix(_mxl); }
+# row: a gate that is open, 512 stereo (2.12.2)
+fn b_gto() { return dhvani_gate_process(_gto, _gts); }
+# row: one whose gain is still on its way up (2.12.2). Its range is a hair, so that the block it
+# goes over again and again stays as loud
+fn b_gtm() { return dhvani_gate_process(_gtm, _gts); }
 # row: a mixing desk's cycle, 512 stereo (2.12.1): four sources pushed, each through gain, EQ,
 # compressor, de-esser, delay, reverb, pan and peak meter nodes, then the mixer, a limiter and a
 # level meter: 39 nodes
@@ -812,6 +821,10 @@ fn main() {
     dhvani_swap_handle_swap(dhvani_graph_proc_swap_handle(_dkp), dhvani_graph_compile(dkg));
     _fdp = dhvani_graph_proc_new(2, 48000, 512);
     dhvani_swap_handle_swap(dhvani_graph_proc_swap_handle(_fdp), dhvani_graph_compile(fdg));
+    _gts = stereo_sine(512, 44100);
+    _gto = dhvani_gate_new(dhvani_gateparams_default(), 44100);
+    _gtm = dhvani_gate_new(dhvani_gateparams_new(f64_neg(40.0), 6.0, 0.000000001, 1000000000000000000.0, 50.0,
+        100.0), 44100);
     _mxl = vec_new();
     _mxg = vec_new();
     _mxh = vec_new();
@@ -936,6 +949,8 @@ fn main() {
     bench_block("desk direct st 512   ", &b_dskd, 500);
     bench_block("mixer nodes 4 st 512 ", &b_fade, 5000);
     bench_block("mixer moving 4 st 512", &b_fadm, 5000);
+    bench_block("gate open st 512     ", &b_gto, 20000);
+    bench_block("gate moving st 512   ", &b_gtm, 20000);
     return 0;
 }
 

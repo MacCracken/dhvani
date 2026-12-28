@@ -53,6 +53,7 @@ src/
 ├── stretch_rt.cyr     Stretcher: the vocoder streamed, push / pull, alloc-free (2.4.1, ADR 009)
 ├── denoise.cyr        Denoiser: streaming noise suppression, min statistics + Wiener (2.4.2, ADR 010)
 ├── limiter.cyr        EnvelopeLimiter (brick-wall)
+├── gate.cyr           Noise gate: attack, hold, release, hysteresis, range (2.12.2, ADR 025)
 ├── reverb.cyr         Reverb (Schroeder/Freeverb, 4 combs + 2 allpasses)
 ├── delay.cyr          DelayLine + ModulatedDelay (chorus/flanger)
 ├── deesser.cyr        DeEsser (biquad sidechain)
@@ -92,7 +93,7 @@ src/
 ├── midi_ci.cyr      MIDI-CI: discovery, profile configuration, the MPE Profile (2.9.4, ADR 020)
 │   graph / meter
 ├── graph.cyr          AudioNode, Graph, ExecutionPlan, GraphProcessor; live node state, stale plans (2.8.2)
-├── graph_nodes.cyr    Graph-node forms of the streaming processors (2.8.2, ADR 019) and of a mixer's parts: input, gain, pan, EQs, de-esser, delay, reverb, mixer, meters (2.12.1, ADR 024)
+├── graph_nodes.cyr    Graph-node forms of the streaming processors (2.8.2, ADR 019) and of a mixer's parts: input, gain, pan, EQs, gate, de-esser, delay, reverb, mixer, meters (2.12.1, ADR 024; the gate 2.12.2)
 ├── meter.cyr          PeakMeter, MeterBank, LevelMeter
 │   device I/O layer  (vani/ALSA, no PipeWire)
 ├── capture.cyr        CaptureConfig, OutputConfig, AudioDevice descriptors

@@ -16,6 +16,8 @@
 #                 bit, or a refusal that leaves it alone.
 #   - desk        a graph of input, gain, pan or effect, mixer and meter nodes (2.12.1), with
 #                 pushes, gains, pans and bypasses at any moment: what the same calls give.
+#   - gate        a noise gate (2.12.2) on levels that come and go, its settings, resets and
+#                 bypasses at any moment: a model that finds each frame's gain from the line it is on.
 # Rounds take their memory from one arena, given back after each, so any count runs in the
 # same memory, and what dhvani keeps in globals has to survive that (2.11.4).
 
@@ -256,7 +258,7 @@ fn fz_parsers() {
 # processor `kind` for ch channels at 48 kHz, from fz_setting()s when wild is 1, else sound
 # ones; its process function in fz_fp. 0 when it was refused, or for a kind past the last.
 var fz_fp = 0;
-var FZ_KINDS = 17;
+var FZ_KINDS = 18;
 fn fz_val(wild, scale, sound) { if (wild == 1) { return fz_setting(scale); } return sound; }
 fn fz_make(kind, ch, w) {
     if (kind == 0) {
@@ -360,6 +362,11 @@ fn fz_make(kind, ch, w) {
         return st;
     }
     if (kind == 16) { fz_fp = &fz_os_process; return dhvani_oversampler_new_min_phase(2, ch, 512, fz_u(3)); }
+    if (kind == 17) {
+        fz_fp = &dhvani_gate_process;
+        return dhvani_gate_new(dhvani_gateparams_new(f64_neg(fz_val(w, 60.0, 6.0)), fz_val(w, 12.0, 3.0),
+            fz_val(w, 80.0, 20.0), fz_val(w, 5.0, 0.5), fz_val(w, 10.0, 0.1), fz_val(w, 20.0, 1.0)), 48000);
+    }
     return 0;
 }
 # an oversampler with a saturator in the middle, as a process function
@@ -646,7 +653,7 @@ fn fz_ramped(x, g0, g1, f, frames) {
     var t = f64_div(f64_from(f + 1), f64_from(frames));
     return f64_mul(x, f64_add(f64_mul(f64_sub(1.0, t), g0), f64_mul(t, g1)));
 }
-# An effect of kind 0 .. 9 (panner first) for the desk, or 0; its node's constructor in
+# An effect of kind 0 .. 8 (panners at 0, 7 and 8) for the desk, or 0; its node's constructor in
 # fz_node_fp and its reset in fz_reset_fp.
 var fz_node_fp = 0;
 var fz_reset_fp = 0;
@@ -668,6 +675,11 @@ fn fz_effect(kind, ch) {
         fz_node_fp = &dhvani_deesser_graph_node;
         fz_reset_fp = &dhvani_deesser_reset;
         return fz_make(9, ch, w);
+    }
+    if (kind == 6) {
+        fz_node_fp = &dhvani_gate_graph_node;
+        fz_reset_fp = &dhvani_gate_reset;
+        return fz_make(17, ch, w);
     }
     fz_node_fp = &dhvani_pan_graph_node;
     fz_reset_fp = 0;
@@ -905,6 +917,161 @@ fn fz_desk() {
     return 0;
 }
 
+# ---- a noise gate (2.12.2) ----
+
+# the model's settings, worked out from the dB and the milliseconds apart from the gate's own
+var fz_gt_open = 0;     # the level that opens it
+var fz_gt_shut = 0;     # the level it closes under
+var fz_gt_rest = 0;     # the closed gain
+var fz_gt_up = 0;       # a frame's step up, and down
+var fz_gt_down = 0;
+var fz_gt_hold = 0;     # frames
+# a dB figure as an amplitude
+fn fz_amp(db) {
+    if (db == DH_NEG_INF) { return 0; }
+    return f64_pow(10.0, f64_div(db, 20.0));
+}
+# A time: up to `most` ms, and one in four 0. The factor keeps it off a whole number and a half of
+# frames, where the last bit of a sum decides which of two frames is the nearest.
+fn fz_time(most) { if (fz_u(4) == 0) { return 0; } return f64_mul(f64_mul(most, 1.0000123), f64_abs(fz_f())); }
+# frames in ms
+fn fz_in_frames(ms, rate) { return f64_div(f64_mul(ms, f64_from(rate)), 1000.0); }
+# random settings into p, and what they mean into the model
+fn fz_gate_settings(p, rate) {
+    DhGateParams_set_threshold_db(p, f64_mul(f64_neg(40.0), f64_abs(fz_f())));
+    DhGateParams_set_hysteresis_db(p, fz_time(12.0));
+    DhGateParams_set_range_db(p, fz_time(60.0));
+    if (fz_u(3) == 0) { DhGateParams_set_range_db(p, DH_POS_INF); }
+    if (fz_u(12) == 0) { DhGateParams_set_threshold_db(p, DH_NEG_INF); }
+    DhGateParams_set_attack_ms(p, fz_time(4.0));
+    DhGateParams_set_hold_ms(p, fz_time(3.0));
+    DhGateParams_set_release_ms(p, fz_time(8.0));
+    var t = DhGateParams_threshold_db(p);
+    fz_gt_open = fz_amp(t);
+    fz_gt_shut = fz_amp(f64_sub(t, DhGateParams_hysteresis_db(p)));
+    fz_gt_rest = fz_amp(f64_neg(DhGateParams_range_db(p)));
+    fz_gt_up = f64_min(1.0, f64_div(1.0, fz_in_frames(DhGateParams_attack_ms(p), rate)));
+    fz_gt_down = f64_min(1.0, f64_div(1.0, fz_in_frames(DhGateParams_release_ms(p), rate)));
+    fz_gt_hold = f64_to(f64_floor(f64_add(fz_in_frames(DhGateParams_hold_ms(p), rate), 0.5)));
+    return 0;
+}
+# 1 when a gate is open after the last of the frames kept: walk on from the last one that was
+# loud enough to open it, and see whether a quiet stretch outlasted the hold on the way.
+# kinds: 2 at the threshold, 1 over the closing level, 0 under it. holds: the hold at each.
+fn fz_gate_open(kinds, holds) {
+    var i = vec_len(kinds) - 1;
+    while (i >= 0) { if (vec_get(kinds, i) == 2) { break; } i = i - 1; }
+    if (i < 0) { return 0; }
+    var quiet = 0;
+    while (i < vec_len(kinds)) {
+        quiet = quiet + 1;
+        if (vec_get(kinds, i) != 0) { quiet = 0; }
+        if (quiet > vec_get(holds, i)) { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+# A gate on blocks of any size and channel count against the model: which line the gain is on, how
+# many frames ago it began, and from where.
+fn fz_gate() {
+    fz_part = "gate";
+    var rates = vec_new();
+    vec_push(rates, 8000); vec_push(rates, 44100); vec_push(rates, 48000); vec_push(rates, 96000);
+    var rate = vec_get(rates, fz_u(4));
+    var p = dhvani_gateparams_default();
+    fz_gate_settings(p, rate);
+    var g = dhvani_gate_new(p, rate);
+    var kinds = vec_new();
+    var holds = vec_new();
+    var cur = fz_gt_rest;       # the gain now
+    var from = cur;             # where its line began
+    var steps = 0;              # and how many frames ago
+    var goal = cur;
+    var slope = 0;
+    var off = 0;
+    var blocks = 0;
+    while (blocks < 10) {
+        var afresh = 0;
+        if (fz_u(4) == 0) {
+            fz_gate_settings(p, rate);
+            fz_ok(dhvani_gate_set_params(g, p) == DHVANI_ERR_NONE, "the settings are sound");
+        }
+        if (fz_u(12) == 0) { dhvani_gate_reset(g); afresh = 1; }
+        if (fz_u(8) == 0) {
+            if (off == 1) { afresh = 1; }
+            off = 1 - off;
+            dhvani_gate_set_bypass(g, off);
+        }
+        if (afresh == 1) {
+            vec_truncate(kinds, 0);
+            vec_truncate(holds, 0);
+            cur = fz_gt_rest;
+            goal = cur;
+            slope = 0;
+        }
+        var ch = 1 + fz_u(3);
+        var frames = fz_u(120);
+        var b = fz_buf(ch, frames, rate, fz_u(4) == 0);
+        var v = dhvani_buffer_samples(b);
+        var level = f64_div(f64_from(fz_u(4)), 3.0);
+        level = f64_mul(level, level);
+        var i = 0;
+        while (i < ch * frames) { vec_set(v, i, f64_mul(vec_get(v, i), level)); i = i + 1; }
+        var x = dh_vec_copy(v);
+        dhvani_gate_process(g, b);
+        var f = 0;
+        while (f < frames) {
+            if (off == 0) {
+                var loud = 0;
+                i = 0;
+                while (i < ch) {
+                    var mag = f64_abs(vec_get(x, f * ch + i));
+                    if (dhvani_is_finite(mag) == 1) { loud = f64_max(loud, mag); }
+                    i = i + 1;
+                }
+                var kind = 0;
+                if (f64_ge(loud, fz_gt_shut) == 1) { kind = 1; }
+                if (f64_ge(loud, fz_gt_open) == 1) { kind = 2; }
+                vec_push(kinds, kind);
+                vec_push(holds, fz_gt_hold);
+                var to = fz_gt_rest;
+                var by = fz_gt_down;
+                if (fz_gate_open(kinds, holds) == 1) { to = 1.0; by = fz_gt_up; }
+                elif (f64_lt(cur, fz_gt_rest) == 1) { by = fz_gt_up; }
+                if (to != goal || by != slope) { goal = to; slope = by; from = cur; steps = 0; }
+                steps = steps + 1;
+                var way = f64_sub(goal, from);
+                if (f64_gt(f64_from(steps), f64_sub(f64_div(f64_abs(way), slope), 0.5)) == 1) { cur = goal; }
+                elif (f64_gt(way, 0) == 1) { cur = f64_add(from, f64_mul(f64_from(steps), slope)); }
+                else { cur = f64_sub(from, f64_mul(f64_from(steps), slope)); }
+            }
+            i = 0;
+            while (i < ch) {
+                var dry = vec_get(x, f * ch + i);
+                var out = vec_get(v, f * ch + i);
+                if (off == 1) { fz_ok(dry == out, "a bypassed gate changes nothing"); }
+                elif (dhvani_is_finite(dry) == 0) { fz_ok(out == 0, "a bad sample is 0"); }
+                elif (cur == 1.0) { fz_ok(dry == out, "an open gate keeps the bits"); }
+                elif (cur == 0) { fz_ok(out == 0, "a gate closed to silence gives 0"); }
+                else {
+                    fz_ok(f64_le(f64_abs(f64_sub(out, f64_mul(dry, cur))), f64_mul(f64_abs(dry), 0.000000001)),
+                      "a sample is the model's gain times what went in");
+                }
+                i = i + 1;
+            }
+            f = f + 1;
+        }
+        if (off == 0) {
+            fz_ok(f64_le(f64_abs(f64_sub(dhvani_gate_gain(g), cur)), 0.000000001), "the gain is the model's");
+            if (vec_len(kinds) > 0) {
+                fz_ok(dhvani_gate_is_open(g) == fz_gate_open(kinds, holds), "and so is whether it is open");
+            }
+        }
+        blocks = blocks + 1;
+    }
+    return 0;
+}
+
 # ---- the run ----
 
 fn fz_main() {
@@ -921,6 +1088,8 @@ fn fz_main() {
         while (m < 25) { fz_mix(); m = m + 1; }
         m = 0;
         while (m < 5) { fz_desk(); m = m + 1; }
+        m = 0;
+        while (m < 10) { fz_gate(); m = m + 1; }
         alloc_pop();
         reset_via(al);
         fz_round = fz_round + 1;

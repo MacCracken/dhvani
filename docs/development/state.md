@@ -5,6 +5,17 @@
 
 ## Version
 
+**2.12.2** — **A noise gate with attack, hold and release, and its node** (ADR 025, new), the third release of the
+2.12.x mixer line. No existing function, output, dependency or toolchain changes.
+- **`dhvani_gate_*`:** a tone over the threshold comes through whole, where `dhvani_dsp_noise_gate()` cuts it at
+  every zero crossing. Hysteresis, a range, one gain for all channels, exactly 1 when open. The old
+  call stays, for parity.
+- **For** aethersafta, which gates every source. It is not ported yet, so it has not used it.
+- +191 assertions. 193 mutants: 183 caught, 10 equivalent. The fuzz harness checks random gates against a model.
+- **Speed:** all 116 rows execute 2.12.1's instructions. The gate takes a third of the compressor's when open,
+  and half while its gain moves.
+- **Checked on x86_64,** and the gate's and the nodes' suites as aarch64 code under qemu.
+
 **2.12.1** — **A mixing desk out of graph nodes** (ADR 024, new), the second release of the 2.12.x mixer line. No
 signature, dependency or toolchain changes.
 - **Nodes for a mixer's parts:** input (a queue that takes blocks of any length), gain, pan, both EQs, de-esser,
@@ -811,6 +822,8 @@ Direct (declared in `cyrius.cyml`):
     calls.
   - **Checked for 2.12.1** (2026-12-26): a copy of jalwa 1.6.0 with this bundle and no change passes the same
     four suites (53, 46, 30, 15). Nothing it calls changed.
+  - **Checked for 2.12.2** (2026-12-27): the same suites pass on a copy with this bundle and no change (53,
+    46, 30, 15). The release only adds functions.
   - **Before changing that surface**, grep jalwa for the symbol.
 - **shruti** (dhvani 0.21.3), **aethersafta** (1.x) and **kiran** (1.1, optional) are still Rust.
   Every call they make is mapped to the bundle in
@@ -990,9 +1003,9 @@ constants (`DB_SCALE`/`DB_EXP`/`DB_GAIN_EXP`) encoding a wrong `ln(10)` — ~0.0
 error across 8 dhvani DSP modules. Fixed upstream (abaco 2.3.2), re-vendored;
 `dsp_reference` now tests the real shipped dB path.
 
-**Bundle:** `[lib].modules` = 73 modules in L0→L4 order: the 54 ports of 2.0.0, g2p, playback,
-and the 17 modules added since (the multiband compressor of 2.3.4 to the ambisonics of 2.11.1).
-`cyrius distlib` → `dist/dhvani.cyr` (31.2k lines at 2.12.1). It **externalizes abaco and the
+**Bundle:** `[lib].modules` = 74 modules in L0→L4 order: the 54 ports of 2.0.0, g2p, playback,
+and the 18 modules added since (the multiband compressor of 2.3.4 to the noise gate of 2.12.2).
+`cyrius distlib` → `dist/dhvani.cyr` (31.4k lines at 2.12.2). It **externalizes abaco and the
 siblings** — dhvani ships only its own auditable code; a consumer links the siblings for the
 features it uses (unused refs DCE-prune). A core consumer links it with abaco alone (checked by
 hand at 2.11.4). `tests/bundle.tcyr` calls only the core, and `tests/bundle_synth.tcyr` the
@@ -1019,8 +1032,8 @@ Per-module parity ledger + conventions: [`port-audit.md`](port-audit.md).
 
 One `tests/<module>.tcyr` per ported module, each Rust `#[test]` ported one-for-one
 (serde round-trip + Display tests dropped), plus the integration / dsp-reference /
-proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **84 suites, 7,616
-assertions headless** (7,519 at 2.11.7, 7,196 at 2.11.6, 7,040 at 2.11.5, 6,897 at 2.11.4, 6,853 at 2.11.3, 6,821 at 2.11.2, 6,699 at 2.11.1, 6,502 at 2.11.0, 6,342 at 2.10.3, 6,266 at 2.10.2, 6,198 at 2.10.1, 6,074 at 2.10.0, 6,031 at 2.9.5, 5,806 at 2.9.4, 5,531 at 2.9.3, 5,383 at 2.9.2, 5,307 at 2.9.1, 5,062 at 2.9.0, 4,839 at 2.8.3, 4,634 at 2.8.2, 4,523 at 2.8.1, 4,372 at 2.8.0, 4,306 at 2.7.2, 4,165 at 2.7.1, 4,153 at 2.7.0, 4,137 at 2.6.3, 4,005 at 2.6.2, 3,911 at 2.6.1, 3,809 at 2.6.0, 3,715 at 2.5.3, 3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
+proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **85 suites, 8,004
+assertions headless** (7,813 at 2.12.1, 7,616 at 2.12.0, 7,519 at 2.11.7, 7,196 at 2.11.6, 7,040 at 2.11.5, 6,897 at 2.11.4, 6,853 at 2.11.3, 6,821 at 2.11.2, 6,699 at 2.11.1, 6,502 at 2.11.0, 6,342 at 2.10.3, 6,266 at 2.10.2, 6,198 at 2.10.1, 6,074 at 2.10.0, 6,031 at 2.9.5, 5,806 at 2.9.4, 5,531 at 2.9.3, 5,383 at 2.9.2, 5,307 at 2.9.1, 5,062 at 2.9.0, 4,839 at 2.8.3, 4,634 at 2.8.2, 4,523 at 2.8.1, 4,372 at 2.8.0, 4,306 at 2.7.2, 4,165 at 2.7.1, 4,153 at 2.7.0, 4,137 at 2.6.3, 4,005 at 2.6.2, 3,911 at 2.6.1, 3,809 at 2.6.0, 3,715 at 2.5.3, 3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
 tests, dropped while only the scalar path existed, are ported since 2.3.2.
 
 ## Next
@@ -1031,8 +1044,8 @@ done, and the review and gap analysis scheduled on 2026-12-04 has reported.
 The review's repairs are done with 2.11.7 ([`review-2.11.4.md`](review-2.11.4.md), Part 3).
 
 **The 2.12.x line is open:** the mixer building blocks, which the gap analysis puts first. 2.12.0
-shipped the mixing calls and the delay's setters, 2.12.1 the graph nodes. Next is 2.12.2, the gate; then
-the applied latency compensation, and the closing sweep.
+shipped the mixing calls and the delay's setters, 2.12.1 the graph nodes, 2.12.2 the noise gate. Next is
+2.12.3, the applied latency compensation; then the closing sweep.
 
 Waiting on something outside dhvani (2.x.x), each rechecked on 2026-12-26:
 - packed min/max/compare verbs for `peak_abs` / `clamp` / `noise_gate`;

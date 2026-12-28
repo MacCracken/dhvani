@@ -12,6 +12,7 @@ include "src/dsp.cyr"
 include "src/biquad.cyr"
 include "src/compressor.cyr"
 include "src/limiter.cyr"
+include "src/gate.cyr"
 include "src/analysis.cyr"
 include "src/fft.cyr"
 include "src/resample.cyr"
@@ -1125,11 +1126,14 @@ fn mk_eq() {
     return e;
 }
 fn mk_geq() { var e = dhvani_geq_new(SR, 2); dhvani_geq_load_preset(e, "rock"); return e; }
+# a gate that opens and closes on the test signal
+fn mk_gt() { return dhvani_gate_new(dhvani_gateparams_new(f64_neg(7.0), 2.0, 40.0, 0.5, 0.2, 3.0), SR); }
 fn mk_ds() { return dhvani_deesser_new(dhvani_deesserparams_new(3000.0, f64_neg(40.0), 9.0, 1.0), SR, 2); }
 fn mk_dl() { return dhvani_delay_new(5.0, 20.0, 0.6, 0.4, SR, 2); }
 fn mk_rv() { return dhvani_reverb_new(dhvani_reverbparams_new(0.7, 0.3, 0.5), SR); }
 assert_eq(dhvani_eq_graph_node(0), 0, "a null EQ refused");
 assert_eq(dhvani_geq_graph_node(0), 0, "a null graphic EQ refused");
+assert_eq(dhvani_gate_graph_node(0), 0, "a null gate refused");
 assert_eq(dhvani_deesser_graph_node(0), 0, "a null de-esser refused");
 assert_eq(dhvani_delay_graph_node(0), 0, "a null delay refused");
 assert_eq(dhvani_reverb_graph_node(0), 0, "a null reverb refused");
@@ -1147,6 +1151,7 @@ assert_eq(dhvani_delay_latency_frames(dly), 240, "(the echo is 240 frames late)"
 effect_is(dhvani_eq_graph_node(mk_eq()), &dhvani_eq_process, mk_eq(), mk_eq(),
   "parametric EQ node = the EQ, bit for bit");
 effect_is(dhvani_geq_graph_node(mk_geq()), &dhvani_geq_process, mk_geq(), mk_geq(), "graphic EQ node = the EQ");
+effect_is(dhvani_gate_graph_node(mk_gt()), &dhvani_gate_process, mk_gt(), mk_gt(), "gate node = the gate");
 effect_is(dhvani_deesser_graph_node(mk_ds()), &dhvani_deesser_process, mk_ds(), mk_ds(),
   "de-esser node = the de-esser");
 effect_is(dhvani_delay_graph_node(dly), &dhvani_delay_process, mk_dl(), mk_dl(), "delay node = the delay");
@@ -1222,7 +1227,7 @@ node_on(pm_n, 0, pm_o);
 assert_eq(dhvani_meter_peak_left(pm), 0, "no input reads silence");
 
 # ---- mixing_desk ----
-# aethersafta's graph: each source through gain, EQ, compressor, de-esser, delay, reverb, pan
+# aethersafta's graph: each source through gain, EQ, gate, compressor, de-esser, delay, reverb, pan
 # and a peak meter into a mixer, then a limiter and a level meter. Against the same calls made
 # directly on the same blocks, while gains and pans move.
 test_group("mixing_desk");
@@ -1232,7 +1237,8 @@ var dk_in = vec_new();
 var dk_gn = vec_new();
 var dk_pan = vec_new();
 var dk_pm = vec_new();
-var dk_t = vec_new();        # the twins: 5 processors a source
+var dk_gt = vec_new();
+var dk_t = vec_new();        # the twins: 6 processors a source
 var dk_tpm = vec_new();
 var dk_mix = dhvani_mixer_graph_node(DK);
 var dk_lm = dhvani_meter_level_new(2, SR);
@@ -1248,19 +1254,22 @@ while (dk_i < DK) {
     vec_push(dk_gn, dhvani_gain_graph_node(0.5));
     vec_push(dk_pan, dhvani_pan_new(0));
     vec_push(dk_pm, dhvani_meter_peak_new());
+    vec_push(dk_gt, mk_gt());
     dhvani_graph_add_node(dk_g, id, vec_get(dk_in, dk_i));
     dhvani_graph_add_node(dk_g, id + 1, vec_get(dk_gn, dk_i));
     dhvani_graph_add_node(dk_g, id + 2, dhvani_eq_graph_node(mk_eq()));
-    dhvani_graph_add_node(dk_g, id + 3, dhvani_comp_graph_node(dhvani_comp_new(cparams(), SR)));
-    dhvani_graph_add_node(dk_g, id + 4, dhvani_deesser_graph_node(mk_ds()));
-    dhvani_graph_add_node(dk_g, id + 5, dhvani_delay_graph_node(mk_dl()));
-    dhvani_graph_add_node(dk_g, id + 6, dhvani_reverb_graph_node(mk_rv()));
-    dhvani_graph_add_node(dk_g, id + 7, dhvani_pan_graph_node(vec_get(dk_pan, dk_i)));
-    dhvani_graph_add_node(dk_g, id + 8, dhvani_meter_peak_graph_node(vec_get(dk_pm, dk_i)));
+    dhvani_graph_add_node(dk_g, id + 3, dhvani_gate_graph_node(vec_get(dk_gt, dk_i)));
+    dhvani_graph_add_node(dk_g, id + 4, dhvani_comp_graph_node(dhvani_comp_new(cparams(), SR)));
+    dhvani_graph_add_node(dk_g, id + 5, dhvani_deesser_graph_node(mk_ds()));
+    dhvani_graph_add_node(dk_g, id + 6, dhvani_delay_graph_node(mk_dl()));
+    dhvani_graph_add_node(dk_g, id + 7, dhvani_reverb_graph_node(mk_rv()));
+    dhvani_graph_add_node(dk_g, id + 8, dhvani_pan_graph_node(vec_get(dk_pan, dk_i)));
+    dhvani_graph_add_node(dk_g, id + 9, dhvani_meter_peak_graph_node(vec_get(dk_pm, dk_i)));
     var dk_k = 0;
-    while (dk_k < 8) { dhvani_graph_connect(dk_g, id + dk_k, id + dk_k + 1); dk_k = dk_k + 1; }
-    dhvani_graph_connect(dk_g, id + 8, 900);
+    while (dk_k < 9) { dhvani_graph_connect(dk_g, id + dk_k, id + dk_k + 1); dk_k = dk_k + 1; }
+    dhvani_graph_connect(dk_g, id + 9, 900);
     vec_push(dk_t, mk_eq());
+    vec_push(dk_t, mk_gt());
     vec_push(dk_t, dhvani_comp_new(cparams(), SR));
     vec_push(dk_t, mk_ds());
     vec_push(dk_t, mk_dl());
@@ -1270,7 +1279,7 @@ while (dk_i < DK) {
 }
 var dk_plan = dhvani_graph_compile(dk_g);
 assert_eq(dhvani_plan_total_latency(dk_plan), 0, "the desk adds no latency");
-assert_eq(vec_len(dhvani_plan_order(dk_plan)), 30, "30 nodes");
+assert_eq(vec_len(dhvani_plan_order(dk_plan)), 33, "33 nodes");
 var dk_p = dhvani_graph_proc_new(2, SR, 128);
 dhvani_swap_handle_swap(dhvani_graph_proc_swap_handle(dk_p), dk_plan);
 var dk_lim = dhvani_lim_new(lparams(), SR);
@@ -1289,11 +1298,12 @@ fn dk_strip(c, s, g1, mg1) {
     if (c == 0) { vec_set(dk_g0, s, g1); vec_set(dk_l0, s, gl); vec_set(dk_r0, s, gr); vec_set(dk_m0, s, mg1); }
     fill_blk(dk_blk, SIG, (c * 128 + s * 777) * 2);
     dhvani_buffer_apply_gain_ramp(dk_blk, vec_get(dk_g0, s), g1);
-    dhvani_eq_process(vec_get(dk_t, s * 5), dk_blk);
-    dhvani_comp_process(vec_get(dk_t, s * 5 + 1), dk_blk);
-    dhvani_deesser_process(vec_get(dk_t, s * 5 + 2), dk_blk);
-    dhvani_delay_process(vec_get(dk_t, s * 5 + 3), dk_blk);
-    dhvani_reverb_process(vec_get(dk_t, s * 5 + 4), dk_blk);
+    dhvani_eq_process(vec_get(dk_t, s * 6), dk_blk);
+    dhvani_gate_process(vec_get(dk_t, s * 6 + 1), dk_blk);
+    dhvani_comp_process(vec_get(dk_t, s * 6 + 2), dk_blk);
+    dhvani_deesser_process(vec_get(dk_t, s * 6 + 3), dk_blk);
+    dhvani_delay_process(vec_get(dk_t, s * 6 + 4), dk_blk);
+    dhvani_reverb_process(vec_get(dk_t, s * 6 + 5), dk_blk);
     if (gl == vec_get(dk_l0, s)) { dhvani_pan_process(pan, dk_blk); }
     else {
         var v = dhvani_buffer_samples(dk_blk);
@@ -1312,6 +1322,7 @@ fn dk_strip(c, s, g1, mg1) {
     return 0;
 }
 var dk_ok = 1;
+var dk_op = 0;      # the cycles that left the first source's gate open
 var dk_c = 0;
 var dk_u = 0;
 while (dk_c < 60) {
@@ -1333,6 +1344,7 @@ while (dk_c < 60) {
     dhvani_lim_process(dk_lim, dk_bus);
     dhvani_meter_level_process(dk_tlm, dk_bus);
     if (same_bits(dk_o, dk_bus) == 0) { dk_ok = 0; }
+    dk_op = dk_op + dhvani_gate_is_open(vec_get(dk_gt, 0));
     dk_c = dk_c + 1;
 }
 assert_eq(dk_ok, 1, "60 cycles of the desk = the calls it stands for, bit for bit");
@@ -1340,6 +1352,8 @@ assert_eq(alloc_used() - dk_u, 0, "0 bytes from the third cycle on");
 assert_eq(dhvani_meter_level_rms_db(dk_lm, 0), dhvani_meter_level_rms_db(dk_tlm, 0), "and its meter reads the same");
 assert(f64_gt(dhvani_meter_level_rms_db(dk_lm, 0), f64_neg(30.0)), "(the desk is not silent)");
 assert(f64_gt(dhvani_meter_peak_left(vec_get(dk_pm, 1)), 0.01), "each source has its own peak");
+assert(dk_op > 5, "(the first source's gate was open in some cycles)");
+assert(dk_op < 55, "(and closed in others)");
 assert_eq(dhvani_plan_is_stale(dk_plan), 0, "nothing on it moves a latency");
 
 var rc = assert_summary();

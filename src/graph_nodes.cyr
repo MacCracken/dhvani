@@ -1,15 +1,15 @@
 # graph_nodes.cyr -- graph-node forms of the streaming processors (2.8.2, ADR 019) and of a
-# mixer's parts (2.12.1, ADR 024).
+# mixer's parts (2.12.1, ADR 024; the gate 2.12.2, ADR 025).
 # rust-old has no node forms of these. The reference for each node is its processor run
 # directly on the same blocks, which the node must equal bit for bit.
 # L3: deps graph + the processors it wraps (pan, delay, reverb, eq, graphic_eq, deesser,
-# meter, compressor, limiter, oversample, convolution, denoise, stretch_rt). The multiband
+# meter, compressor, limiter, gate, oversample, convolution, denoise, stretch_rt). The multiband
 # compressor's node stays in multiband.cyr (2.4.3).
 #
 # A node around a processor holds a pointer to one the caller built and keeps, and owns
 # nothing else but what it needs to glide, so settings changed on the processor apply at the
 # next cycle.
-#   - Compressor (plain, or keyed by input 1), limiter, saturator, panner, both EQs,
+#   - Compressor (plain, or keyed by input 1), limiter, gate, saturator, panner, both EQs,
 #     de-esser, delay, reverb, both meters: no latency.
 #   - Convolution and denoiser: latency asked live (graph.cyr's latency query), so an IR
 #     loaded or emptied, or the denoiser's own bypass, shows at once.
@@ -608,7 +608,7 @@ fn dhvani_mixer_graph_node_gain(node, input) {
     return vec_get(DhGnMix_to(st), input);
 }
 
-# ---- EQs, de-esser, delay, reverb ----
+# ---- EQs, gate, de-esser, delay, reverb ----
 
 # the parametric EQ node's process: input 0 equalized in place
 fn dh_gn_eq_process(state, inputs, output) {
@@ -620,6 +620,12 @@ fn dh_gn_eq_process(state, inputs, output) {
 fn dh_gn_geq_process(state, inputs, output) {
     dh_gn_input(inputs, output);
     return dhvani_geq_process(state, output);
+}
+
+# the gate node's process: input 0 gated in place
+fn dh_gn_gate_process(state, inputs, output) {
+    dh_gn_input(inputs, output);
+    return dhvani_gate_process(state, output);
 }
 
 # the de-esser node's process: input 0 de-essed in place
@@ -658,6 +664,11 @@ fn dhvani_eq_graph_node(eq) { return dh_gn_wrap(&dh_gn_eq_process, eq, &dhvani_e
 # dhvani_geq_new answers for a format it refuses.
 #must_use
 fn dhvani_geq_graph_node(geq) { return dh_gn_wrap(&dh_gn_geq_process, geq, &dhvani_geq_reset, "graphic eq"); }
+
+# gate_graph_node(gate) -- a node around a noise gate. Leaving the graph's bypass closes it.
+# Latency 0. 0 for a null gate, as dhvani_gate_new answers for what it refuses.
+#must_use
+fn dhvani_gate_graph_node(gate) { return dh_gn_wrap(&dh_gn_gate_process, gate, &dhvani_gate_reset, "gate"); }
 
 # deesser_graph_node(ds) -- a node around a de-esser. Latency 0. 0 for a null de-esser.
 #must_use

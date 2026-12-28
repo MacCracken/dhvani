@@ -3,6 +3,7 @@
 ## Status
 **Accepted** (2026-12-26, 2.12.1). The second of the mixer building blocks (`roadmap.md`, the 2.12.x
 line). It extends ADR 019's node forms (`src/graph_nodes.cyr`) and builds on the ramps of ADR 023.
+ADR 025 (2.12.2) adds the noise gate's node.
 
 rust-old has no node forms. The reference for each node is what it stands in for, run directly on the
 same blocks: the output must be the same bits.

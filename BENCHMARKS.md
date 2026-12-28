@@ -132,6 +132,21 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.12.2 — a noise gate (two new rows, and an A/B in instructions)
+
+2.12.1 against 2.12.2 on cyrius 6.7.24, measured as in the 2.11.5 section below. All 116 rows execute the same
+number of instructions. The new rows, in `tests/bench_dsp.bcyr`, beside two for scale:
+
+| row (stereo, 512 frames) | instructions | cycles, best |
+|---|---:|---:|
+| `gate open st 512` | 79.1 k | 18.0 k |
+| `gate moving st 512` | 121.1 k | 29.8 k |
+| `comp stereo 512` | 241.4 k | 133.2 k |
+| `gain ramp st 512` | 62.2 k | 13.2 k |
+
+- **Open,** the gate looks for each frame's peak and leaves the samples alone. Moving, it steps its gain and
+  multiplies too. 29.8 k cycles is under 0.1 % of the block's time at 48 kHz on a 3.2 GHz core.
+
 ## 2.12.1 — a mixing desk of graph nodes (four new rows, and an A/B in instructions)
 
 2.12.0 against 2.12.1 on cyrius 6.7.24, measured as in the 2.11.5 section below. 110 of the 112 rows are within

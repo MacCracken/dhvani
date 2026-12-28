@@ -31,7 +31,7 @@ their tests: `ffi`, `capture/pw` and `voice_synth/bhava_bridge`. Cross-check beh
 | Bundle tests | `tests/bundle.tcyr`, `tests/bundle_synth.tcyr`, `tests/bundle_g2p.tcyr` | The `dist/dhvani.cyr` consumer surface |
 | Property tests | `tests/proptest.tcyr` | Each invariant, on fixed representative inputs. The `smf` and `sysex` suites add seeded random input |
 | Reference/parity | `tests/dsp_reference.tcyr` | Parity against `rust-old/` oracle values |
-| Fuzz | `tests/dhvani.fcyr` | Parsers on malformed bytes, processors on bad samples and settings, buffer functions on headers that lie (2.11.7), mixes against a sum worked out one sample at a time (2.12.0), random mixing desks of graph nodes against a model of them (2.12.1) |
+| Fuzz | `tests/dhvani.fcyr` | Parsers on malformed bytes, processors on bad samples and settings, buffer functions on headers that lie (2.11.7), mixes against a sum worked out one sample at a time (2.12.0), random mixing desks of graph nodes against a model of them (2.12.1), random noise gates against a model (2.12.2) |
 | Benchmarks | `tests/*.bcyr` | Performance regression detection |
 | Hardware | `tests/hw/*.tcyr` | Enumeration of the machine's real PCM endpoints |
 

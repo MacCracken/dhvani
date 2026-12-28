@@ -29,12 +29,9 @@
 ## 2.12.x — mixer building blocks
 
 For aethersafta's pipeline and shruti's effects, in the order the maintainer settled on 2026-12-26.
-2.12.0 shipped the mixing calls, the gain ramps and the delay's setters (ADRs 023 and 005), and 2.12.1 the
-graph nodes of a mixer (ADR 024).
+2.12.0 shipped the mixing calls, the gain ramps and the delay's setters (ADRs 023 and 005), 2.12.1 the
+graph nodes of a mixer (ADR 024), and 2.12.2 the gate and its node (ADR 025).
 
-- **2.12.2: a gate with attack, hold and release,** and its node. Today's `noise_gate` stays as it is, for
-  parity. It zeroes samples at every zero crossing: 201 holes a second in a 100 Hz tone 14 dB over the
-  threshold, 13 % of the samples.
 - **2.12.3: a delay that applies the compensation a plan reports,** off by default.
   - `dhvani_plan_compensation_delay()` holds one delay a node, which is wrong for a node that feeds two
     paths: with 100 frames needed into one and 40 into the other, it says 40. So the delay has to be

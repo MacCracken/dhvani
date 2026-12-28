@@ -7,6 +7,67 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.12.2] — a noise gate that lets a tone through whole
+
+The third release of the 2.12.x line. `dhvani_dsp_noise_gate()` zeroes every sample under its threshold, as
+rust-old does, so a tone well over it still loses the samples around each zero crossing: 201 holes a second in
+a 100 Hz tone 14 dB over, 13 % of the samples. The new gate has an attack, a hold and a release, and passes
+that tone bit for bit once it is open. No function is removed, and no signature or output changes. No
+dependency or toolchain change (cyrius 6.7.24, and 6.7.23 or newer for a consumer).
+
+### Added — a noise gate (`src/gate.cyr`, ADR 025)
+
+- **`dhvani_gateparams_new(threshold_db, hysteresis_db, range_db, attack_ms, hold_ms, release_ms)`,** with
+  `_default()` and `_validate()`. The defaults open at −40 dB, close at −46 dB to silence, and take 1, 50 and
+  100 ms.
+- **`dhvani_gate_new(params, sample_rate)`** and **`dhvani_gate_process(gate, buf)`,** in place, for any channel
+  count:
+  - the peak of the loudest channel opens it, and all channels get one gain, so a stereo image stays
+    where it is;
+  - it closes when the peak has been under the closing level for longer than the hold. 10 ms carries it
+    over the zero crossings of anything from 50 Hz up;
+  - the gain moves in a line and arrives: at exactly 1 when open, which keeps the samples' bits, and
+    at exact silence when closed with a range of +Inf.
+- **`dhvani_gate_set_params(gate, params)`** while it plays: the gain goes on from where it is, with no jump.
+- **`dhvani_gate_is_open(gate)`** and **`dhvani_gate_gain(gate)`** for a display, and `_reset`, `_set_bypass`,
+  `_is_bypassed` and `_set_sample_rate` as on the other dynamics.
+- **`dhvani_gate_graph_node(gate)`,** its node: latency 0, and closed again after a bypass.
+- **For aethersafta,** which gates each source with the old call: a gate is kept for each source, and its
+  threshold is in dB (`amplitude_to_db()` of the one it has).
+
+`dhvani_dsp_noise_gate()` stays as it is, for parity. A gate whose times and hysteresis are 0 gives its bits on a
+mono buffer.
+
+### Docs
+
+- ADR 025 is new, and ADR 024 points to it. The getting-started guide has a microphone's gate, and the
+  live-path guides list it.
+
+### Tests
+
+**85 suites, 8,004 assertions, all green headless** (2.12.1: 84 / 7,813), +191: `gate` 181 (new), `graph_nodes`
+287 → 295, `bundle` +2.
+
+- **aethersafta's graph** has a gate in each source now, 33 nodes, and still gives the bits of the same calls
+  made directly.
+- **The fuzz harness has a gate part:** random gates with settings, resets and bypasses at any moment, against a
+  model that finds each gain from the line it is on. 40,000 gates agreed, and the whole harness ran 200
+  rounds from each of six seeds.
+- **193 mutants of the new lines: 183 caught, 10 equivalent.** The first run left 15 more, and each got a
+  test. Another showed a needless limit, which is gone.
+- The gate's and the nodes' suites also pass as aarch64 code, under qemu.
+
+### Benchmarks
+
+All 116 rows execute the same number of instructions as in 2.12.1. Two are new:
+
+| row (stereo, 512 frames) | instructions | cycles, best |
+|---|---:|---:|
+| `gate open st 512` | 79.1 k | 18.0 k |
+| `gate moving st 512` (its gain on the way) | 121.1 k | 29.8 k |
+
+That is a third and a half of the compressor's 241 k.
+
 ## [2.12.1] — a mixing desk out of graph nodes
 
 The second release of the 2.12.x line. aethersafta's audio graph clones its input at every node and builds the

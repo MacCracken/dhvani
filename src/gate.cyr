@@ -1,0 +1,225 @@
+# gate.cyr -- noise gate with attack, hold and release (2.12.2, ADR 025).
+# Not a port: rust-old has only dsp::noise_gate, which zeroes each sample under the
+# threshold, and so cuts holes at every zero crossing of a tone over it. That one stays as
+# it is (dsp.cyr). With every time and the hysteresis at 0 and the range at +Inf, this gate
+# gives its bits on a mono buffer.
+# L1: deps error + buffer + abaco (db_to_amplitude).
+#
+# One gain for all channels, so a stereo image does not move:
+#   - detector: each frame's peak over its channels. At the threshold or over it the gate
+#     opens. Under threshold - hysteresis for more than hold_ms, without a break, it closes.
+#     The hold bridges the zero crossings: half a period of the lowest tone (10 ms at 50 Hz)
+#     is enough;
+#   - gain: a line up to 1 while open, and down to the range's gain while closed. attack_ms
+#     and release_ms are the times between silence and 1, so a shorter way takes less. The
+#     gain starts from where it is, so no change of level or setting makes it jump.
+# Open, it is exactly 1 and the samples keep their bits. Latency 0: there is no lookahead, so
+# an onset comes in over the attack.
+#
+# As in the compressor: the params are COPIED into storage the gate owns, every bound rejects
+# NaN, and a non-finite sample is left out of the detector and comes out as 0.
+
+#derive(accessors)
+struct DhGateParams { threshold_db; hysteresis_db; range_db; attack_ms; hold_ms; release_ms; }
+
+# gain = the last frame's; open = 1 or 0; under = the frames since the last one that was not
+# under the closing level.
+#derive(accessors)
+struct DhGate { params; sample_rate; gain; open; under; bypassed; }
+
+# ---- GateParams ----
+
+# gateparams_new(threshold_db, hysteresis_db, range_db, attack_ms, hold_ms, release_ms)
+#   - threshold_db: the peak that opens the gate, in dB re 1.0. -Inf keeps it open.
+#   - hysteresis_db: how far under the threshold the peak has to fall to close it.
+#   - range_db: how far a closed gate turns the signal down. +Inf is silence.
+#   - attack_ms, hold_ms, release_ms: see the top of this file. 0 is within one frame.
+#must_use
+fn dhvani_gateparams_new(threshold_db, hysteresis_db, range_db, attack_ms, hold_ms, release_ms) {
+    var p = alloc(sizeof(DhGateParams));
+    if (p == 0) { return 0; }
+    DhGateParams_set_threshold_db(p, threshold_db);
+    DhGateParams_set_hysteresis_db(p, hysteresis_db);
+    DhGateParams_set_range_db(p, range_db);
+    DhGateParams_set_attack_ms(p, attack_ms);
+    DhGateParams_set_hold_ms(p, hold_ms);
+    DhGateParams_set_release_ms(p, release_ms);
+    return p;
+}
+
+# default() -- opens at -40 dB, closes at -46 dB, to silence; attack 1 ms, hold 50 ms,
+# release 100 ms.
+#must_use
+fn dhvani_gateparams_default() {
+    return dhvani_gateparams_new(f64_neg(40.0), 6.0, DH_POS_INF, 1.0, 50.0, 100.0);
+}
+
+# copy src's fields into dst (a gate's own params); returns dst.
+fn dh_gateparams_copy(dst, src) {
+    DhGateParams_set_threshold_db(dst, DhGateParams_threshold_db(src));
+    DhGateParams_set_hysteresis_db(dst, DhGateParams_hysteresis_db(src));
+    DhGateParams_set_range_db(dst, DhGateParams_range_db(src));
+    DhGateParams_set_attack_ms(dst, DhGateParams_attack_ms(src));
+    DhGateParams_set_hold_ms(dst, DhGateParams_hold_ms(src));
+    DhGateParams_set_release_ms(dst, DhGateParams_release_ms(src));
+    return dst;
+}
+
+# validate -- the threshold under +Inf; the hysteresis and the times finite and >= 0; the
+# range >= 0, +Inf allowed. NaN is rejected everywhere, and so are null params.
+#must_use
+fn dhvani_gateparams_validate(p) {
+    if (p == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (dh_in_range(DhGateParams_threshold_db(p), DH_NEG_INF, DH_MAX_F64) == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (dh_in_range(DhGateParams_hysteresis_db(p), 0, DH_MAX_F64) == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (dh_in_range(DhGateParams_range_db(p), 0, DH_POS_INF) == 0)      { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (dh_in_range(DhGateParams_attack_ms(p), 0, DH_MAX_F64) == 0)     { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (dh_in_range(DhGateParams_hold_ms(p), 0, DH_MAX_F64) == 0)       { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (dh_in_range(DhGateParams_release_ms(p), 0, DH_MAX_F64) == 0)    { return DHVANI_ERR_INVALID_PARAMETER; }
+    return DHVANI_ERR_NONE;
+}
+
+# ---- Gate ----
+
+# gate_new(params, sample_rate) -- a closed gate, or 0 for params that do not validate or a
+# rate outside 1 .. DH_MAX_SAMPLE_RATE. The params are copied. Any channel count.
+#must_use
+fn dhvani_gate_new(params, sample_rate) {
+    if (dhvani_is_err(dhvani_gateparams_validate(params)) == 1) { return 0; }
+    if (dh_rate_ok(sample_rate) == 0) { return 0; }
+    var own = alloc(sizeof(DhGateParams));
+    var self = alloc(sizeof(DhGate));
+    if (own == 0 || self == 0) { return 0; }
+    DhGate_set_params(self, dh_gateparams_copy(own, params));
+    DhGate_set_sample_rate(self, sample_rate);
+    DhGate_set_bypassed(self, 0);
+    dhvani_gate_reset(self);
+    return self;
+}
+
+# reset() -- closed, with the gain at the range's: what a new gate has. Returns 0.
+fn dhvani_gate_reset(self) {
+    DhGate_set_gain(self, db_to_amplitude(f64_neg(DhGateParams_range_db(DhGate_params(self)))));
+    DhGate_set_open(self, 0);
+    DhGate_set_under(self, 0);
+    return 0;
+}
+
+# how much of the way between silence and 1 the gain goes in a frame, for a time of ms: all of
+# it for a time under one frame.
+#must_use
+fn dh_gate_step(ms, rate) { return f64_div(1.0, f64_max(1.0, f64_div(f64_mul(ms, rate), 1000.0))); }
+
+# process(buf) -- gate in place, all channels alike. Returns 0. Allocation-free.
+fn dhvani_gate_process(self, buf) {
+    if (DhGate_bypassed(self) == 1) { return 0; }
+    var frames = dh_buffer_frames_held(buf);
+    if (frames < 1) { return 0; }
+    var p = DhGate_params(self);
+    var rate = f64_from(DhGate_sample_rate(self));
+    var threshold = DhGateParams_threshold_db(p);
+    var open_at = db_to_amplitude(threshold);
+    var close_at = db_to_amplitude(f64_sub(threshold, DhGateParams_hysteresis_db(p)));
+    var rest = db_to_amplitude(f64_neg(DhGateParams_range_db(p)));
+    var up = dh_gate_step(DhGateParams_attack_ms(p), rate);
+    var down = dh_gate_step(DhGateParams_release_ms(p), rate);
+    # the hold, to the nearest frame (f64_to saturates, so a time too long to count never ends)
+    var hold = f64_to(f64_add(f64_div(f64_mul(DhGateParams_hold_ms(p), rate), 1000.0), 0.5));
+    # Within half a step of its end a line is there: the steps' rounding never adds a frame.
+    var up_end = f64_sub(1.0, f64_mul(up, 0.5));
+    var down_end = f64_add(rest, f64_mul(down, 0.5));
+    var rise_end = f64_sub(rest, f64_mul(up, 0.5));
+    var gain = DhGate_gain(self);
+    var open = DhGate_open(self);
+    var under = DhGate_under(self);
+    var stride = DhAudioBuffer_channels(buf) * 8;
+    var fp = dh_vec_data(DhAudioBuffer_samples(buf));
+    var end = fp + frames * stride;
+    while (fp < end) {
+        var fe = fp + stride;
+        # frame peak over the finite samples; the others become 0
+        var peak = 0;
+        var q = fp;
+        while (q < fe) {
+            var a = f64_abs(load64(q));
+            if (f64_lt(a, DH_POS_INF) == 1) {
+                if (f64_gt(a, peak) == 1) { peak = a; }
+            } else { store64(q, 0); }
+            q = q + 8;
+        }
+        if (f64_lt(peak, open_at) == 0) { open = 1; under = 0; }
+        elif (f64_lt(peak, close_at) == 0) { under = 0; }
+        else {
+            under = under + 1;
+            if (under > hold) { open = 0; }
+        }
+        if (open == 1) {
+            if (f64_lt(gain, 1.0) == 1) {
+                gain = f64_add(gain, up);
+                if (f64_gt(gain, up_end) == 1) { gain = 1.0; }
+            }
+        } elif (f64_gt(gain, rest) == 1) {
+            gain = f64_sub(gain, down);
+            if (f64_lt(gain, down_end) == 1) { gain = rest; }
+        } elif (f64_lt(gain, rest) == 1) {
+            # the range was made smaller while closed
+            gain = f64_add(gain, up);
+            if (f64_gt(gain, rise_end) == 1) { gain = rest; }
+        }
+        if (f64_lt(gain, 1.0) == 1) {
+            q = fp;
+            if (f64_gt(gain, 0) == 1) {
+                while (q < fe) { store64(q, f64_mul(load64(q), gain)); q = q + 8; }
+            } else {
+                while (q < fe) { store64(q, 0); q = q + 8; }
+            }
+        }
+        fp = fe;
+    }
+    DhGate_set_gain(self, gain);
+    DhGate_set_open(self, open);
+    DhGate_set_under(self, under);
+    return 0;
+}
+
+# is_open() -- 1 while the gate is open, the hold included, as of the last frame; else 0.
+#inline
+#must_use
+fn dhvani_gate_is_open(self) { return DhGate_open(self); }
+
+# gain() -- the last frame's gain, from the range's to 1.0.
+#inline
+#must_use
+fn dhvani_gate_gain(self) { return DhGate_gain(self); }
+
+# set_params(params) -- validate and copy, or an error with nothing changed. The gate stays as
+# open as it was, and its gain goes on from where it is. Allocation-free.
+fn dhvani_gate_set_params(self, params) {
+    var rc = dhvani_gateparams_validate(params);
+    if (dhvani_is_err(rc) == 1) { return rc; }
+    dh_gateparams_copy(DhGate_params(self), params);
+    return DHVANI_ERR_NONE;
+}
+
+# set_sample_rate(sample_rate) -- the rate the times are taken at. DHVANI_ERR_INVALID_SAMPLE_RATE,
+# nothing changed, outside 1 .. DH_MAX_SAMPLE_RATE.
+fn dhvani_gate_set_sample_rate(self, sample_rate) {
+    if (dh_rate_ok(sample_rate) == 0) { return DHVANI_ERR_INVALID_SAMPLE_RATE; }
+    DhGate_set_sample_rate(self, sample_rate);
+    return DHVANI_ERR_NONE;
+}
+
+# set_bypass(bypassed) -- 1: process() leaves buffers untouched; any other value: process.
+# Leaving the bypass closes the gate, as reset() does: what plays then opens it over the attack.
+# Returns 0.
+fn dhvani_gate_set_bypass(self, bypassed) {
+    if (DhGate_bypassed(self) == 1) {
+        if (bypassed != 1) { dhvani_gate_reset(self); }
+    }
+    DhGate_set_bypassed(self, bypassed);
+    return 0;
+}
+
+# is_bypassed() -- 1 / 0.
+#must_use
+fn dhvani_gate_is_bypassed(self) { if (DhGate_bypassed(self) == 1) { return 1; } return 0; }
