@@ -99,6 +99,22 @@ dhvani_pan_set_pan(pan, 0.3);
 var out = dhvani_graph_proc_process(proc);    # the processor's own buffer, good until the next call
 ```
 
+A node that is late, such as the denoiser, puts its path behind the others. One call lines them up (2.12.3), at
+the price of an output as late as the latest path:
+
+```cyr
+var swap = dhvani_graph_proc_swap_handle(proc);
+var plan = dhvani_graph_compile(g);           # keep hold of the plan that plays
+dhvani_graph_proc_set_compensation(proc, 1);
+dhvani_swap_handle_swap(swap, plan);
+
+# now and then, off the render path: a setting may have moved a latency since
+if (dhvani_plan_is_stale(plan) == 1) {
+    plan = dhvani_graph_compile(g);
+    dhvani_swap_handle_swap(swap, plan);
+}
+```
+
 A microphone usually wants a gate (2.12.2), early in its chain, so that the room is not heard between the
 words. This one opens at −45 dB, closes at −51 after 200 ms of quiet, and turns down by 30 dB:
 

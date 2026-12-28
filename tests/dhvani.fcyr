@@ -18,6 +18,8 @@
 #                 pushes, gains, pans and bypasses at any moment: what the same calls give.
 #   - gate        a noise gate (2.12.2) on levels that come and go, its settings, resets and
 #                 bypasses at any moment: a model that finds each frame's gain from the line it is on.
+#   - waits       a compensated graph (2.12.3) whose latencies, connections and bypasses change while it
+#                 plays: each node checks each input against all that its source has put out.
 # Rounds take their memory from one arena, given back after each, so any count runs in the
 # same memory, and what dhvani keeps in globals has to survive that (2.11.4).
 
@@ -1072,6 +1074,252 @@ fn fz_gate() {
     return 0;
 }
 
+# ---- latency compensation (2.12.3) ----
+
+# The model. Node j has given out fz_w_out[j] (every sample since it was made), its latency now is
+# fz_w_lat[j], and for the plan that plays: fz_w_in[j] = its inputs, fz_w_wait[j] = how long
+# each waits. What a node's line holds: nothing from before sample fz_w_lo[j] (silence), all
+# from fz_w_sure[j] on, and either between the two; fz_w_need[j] = the most frames it was made to
+# hold, or 0 without one.
+var fz_w_n = 0;
+var fz_w_ch = 0;
+var fz_w_bf = 0;
+var fz_w_on = 0;
+var fz_w_node = 0;
+var fz_w_out = 0;
+var fz_w_lat = 0;
+var fz_w_in = 0;
+var fz_w_wait = 0;
+var fz_w_lo = 0;
+var fz_w_sure = 0;
+var fz_w_need = 0;
+var fz_w_order = 0;     # the plan's order, as node numbers
+var fz_w_at = 0;        # how far down it this cycle is
+var fz_w_proc = 0;
+
+# sample i of the block that node j's input k gets, against what it should be
+fn fz_w_check(j, k, i, x) {
+    var from = vec_get(vec_get(fz_w_in, j), k);
+    var out = vec_get(fz_w_out, from);
+    var wait = 0;
+    if (fz_w_on == 1) { wait = vec_get(vec_get(fz_w_wait, j), k); }
+    var at = vec_len(out) - (fz_w_bf + wait) * fz_w_ch + i;
+    if (wait == 0) { return fz_ok(x == vec_get(out, at), "an input that waits for nothing is its source's block"); }
+    if (at < vec_get(fz_w_lo, from)) { return fz_ok(x == 0, "silence from before the line"); }
+    if (x == vec_get(out, at)) { return 0; }
+    fz_ok(at < vec_get(fz_w_sure, from), "an input is its source's output, as late as it has to be");
+    return fz_ok(x == 0, "or silence, where a longer line begins");
+}
+# the nodes the graph passed over because they are bypassed, up to the one that runs now
+fn fz_w_catch_up(j) {
+    while (fz_w_at < vec_len(fz_w_order)) {
+        var b = vec_get(fz_w_order, fz_w_at);
+        if (b == j) { return 0; }
+        fz_ok(dhvani_graph_node_is_bypassed(vec_get(fz_w_node, b)) == 1, "every node runs, in order");
+        var v = dhvani_buffer_samples(vec_get(DhGraphProc_node_outputs(fz_w_proc), fz_w_at));
+        var i = 0;
+        while (i < fz_w_bf * fz_w_ch) {
+            var x = vec_get(v, i);
+            if (vec_len(vec_get(fz_w_in, b)) == 0) { fz_ok(x == 0, "a bypassed node with no input is silent"); }
+            else { fz_w_check(b, 0, i, x); }
+            vec_push(vec_get(fz_w_out, b), x);
+            i = i + 1;
+        }
+        fz_w_at = fz_w_at + 1;
+    }
+    return fz_ok(j < 0, "a node runs once a cycle");
+}
+# a node: look at the inputs, then give out noise
+fn fz_w_process(st, inputs, output) {
+    var j = load64(st);
+    fz_w_catch_up(j);
+    fz_w_at = fz_w_at + 1;
+    fz_ok(vec_len(inputs) == vec_len(vec_get(fz_w_in, j)), "a node gets all its inputs");
+    var k = 0;
+    while (k < vec_len(inputs)) {
+        var v = dhvani_buffer_samples(vec_get(inputs, k));
+        var i = 0;
+        while (i < fz_w_bf * fz_w_ch) { fz_w_check(j, k, i, vec_get(v, i)); i = i + 1; }
+        k = k + 1;
+    }
+    var o = dhvani_buffer_samples(output);
+    k = 0;
+    while (k < fz_w_bf * fz_w_ch) {
+        var y = f64_add(2.0, fz_f());       # never 0
+        vec_set(o, k, y);
+        vec_push(vec_get(fz_w_out, j), y);
+        k = k + 1;
+    }
+    return 0;
+}
+# a node's latency now
+fn fz_w_latency(st) { return vec_get(fz_w_lat, load64(st)); }
+
+# a random graph of some of the nodes, in fz_w_in for the model; its plan
+fn fz_w_graph() {
+    var g = dhvani_graph_new();
+    fz_w_in = vec_new();
+    var here = vec_new();
+    var j = 0;
+    while (j < fz_w_n) {
+        var inp = vec_new();
+        if (fz_u(6) != 0) {
+            dhvani_graph_add_node(g, 100 - j * 7, vec_get(fz_w_node, j));
+            var k = fz_u(4);
+            while (k > 0 && vec_len(here) > 0) {
+                var from = vec_get(here, fz_u(vec_len(here)));
+                dhvani_graph_connect(g, 100 - from * 7, 100 - j * 7);
+                vec_push(inp, from);
+                k = k - 1;
+            }
+            vec_push(here, j);
+        }
+        vec_push(fz_w_in, inp);
+        j = j + 1;
+    }
+    return dhvani_graph_compile(g);
+}
+# the same connections again, so that only the latencies have moved
+fn fz_w_again(plan) {
+    var g = dhvani_graph_new();
+    var o = dhvani_plan_order(plan);
+    var i = 0;
+    while (i < vec_len(o)) {
+        var j = (100 - vec_get(o, i)) / 7;
+        dhvani_graph_add_node(g, vec_get(o, i), vec_get(fz_w_node, j));
+        var k = 0;
+        while (k < vec_len(vec_get(fz_w_in, j))) {
+            dhvani_graph_connect(g, 100 - vec_get(vec_get(fz_w_in, j), k) * 7, vec_get(o, i));
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    return dhvani_graph_compile(g);
+}
+# what a new plan makes each connection wait, from the latencies as they are now: against the plan's
+# own answers
+fn fz_w_learn(plan) {
+    fz_w_order = vec_new();
+    fz_w_wait = vec_new();
+    var late = vec_new();       # how late each node's output is
+    var j = 0;
+    while (j < fz_w_n) { vec_push(fz_w_wait, 0); vec_push(late, 0); j = j + 1; }
+    var o = dhvani_plan_order(plan);
+    var i = 0;
+    while (i < vec_len(o)) {
+        j = (100 - vec_get(o, i)) / 7;
+        vec_push(fz_w_order, j);
+        var inp = vec_get(fz_w_in, j);
+        var latest = 0;
+        var k = 0;
+        while (k < vec_len(inp)) {
+            if (vec_get(late, vec_get(inp, k)) > latest) { latest = vec_get(late, vec_get(inp, k)); }
+            k = k + 1;
+        }
+        var waits = vec_new();
+        k = 0;
+        while (k < vec_len(inp)) {
+            var from = vec_get(inp, k);
+            vec_push(waits, latest - vec_get(late, from));
+            fz_ok(dhvani_plan_connection_delay(plan, 100 - from * 7, vec_get(o, i)) == vec_get(waits, k),
+              "a connection waits for the latest input");
+            k = k + 1;
+        }
+        vec_set(fz_w_wait, j, waits);
+        var own = vec_get(fz_w_lat, j);
+        if (dhvani_graph_node_is_bypassed(vec_get(fz_w_node, j)) == 1) { own = 0; }
+        vec_set(late, j, latest + own);
+        i = i + 1;
+    }
+    return 0;
+}
+# the lines, when the processor sets them up for the plan that plays
+fn fz_w_lines() {
+    var needs = dh_vec_zeros(fz_w_n);
+    var j = 0;
+    while (j < fz_w_n) {
+        var waits = vec_get(fz_w_wait, j);
+        var k = 0;
+        while (waits != 0) {
+            if (k >= vec_len(waits)) { break; }
+            var from = vec_get(vec_get(fz_w_in, j), k);
+            var need = vec_get(waits, k) + fz_w_bf;
+            if (vec_get(waits, k) > 0) { if (need > vec_get(needs, from)) { vec_set(needs, from, need); } }
+            k = k + 1;
+        }
+        j = j + 1;
+    }
+    j = 0;
+    while (j < fz_w_n) {
+        var need = vec_get(needs, j);
+        var had = vec_get(fz_w_need, j);
+        var now = vec_len(vec_get(fz_w_out, j));
+        if (need == 0) { vec_set(fz_w_need, j, 0); }
+        elif (had == 0) { vec_set(fz_w_need, j, need); vec_set(fz_w_lo, j, now); vec_set(fz_w_sure, j, now); }
+        elif (need > had) {
+            vec_set(fz_w_need, j, need);
+            if (now - had * fz_w_ch > vec_get(fz_w_sure, j)) { vec_set(fz_w_sure, j, now - had * fz_w_ch); }
+        }
+        j = j + 1;
+    }
+    return 0;
+}
+# 30 cycles of a graph that changes under way, compensated or not from one to the next
+fn fz_waits() {
+    fz_part = "waits";
+    fz_w_n = 2 + fz_u(8);
+    fz_w_ch = 1 + fz_u(3);
+    fz_w_bf = 1 + fz_u(40);
+    fz_w_on = fz_u(2);
+    fz_w_node = vec_new(); fz_w_out = vec_new(); fz_w_lat = vec_new();
+    fz_w_lo = vec_new(); fz_w_sure = vec_new(); fz_w_need = vec_new();
+    var j = 0;
+    while (j < fz_w_n) {
+        var st = alloc(8);
+        store64(st, j);
+        var node = dhvani_graph_node_new(&fz_w_process, st, 3, 1, 0, 0, 1, 0, "waits");
+        dhvani_graph_node_set_latency_query(node, &fz_w_latency);
+        vec_push(fz_w_node, node);
+        vec_push(fz_w_out, vec_new());
+        vec_push(fz_w_lat, fz_u(3) * fz_u(60));
+        vec_push(fz_w_lo, 0); vec_push(fz_w_sure, 0); vec_push(fz_w_need, 0);
+        j = j + 1;
+    }
+    fz_w_proc = dhvani_graph_proc_new(fz_w_ch, 48000, fz_w_bf);
+    dhvani_graph_proc_set_compensation(fz_w_proc, fz_w_on);
+    var h = dhvani_graph_proc_swap_handle(fz_w_proc);
+    var plan = 0;
+    var cycle = 0;
+    while (cycle < 30) {
+        var set_up = 0;
+        if (fz_u(3) == 0) { vec_set(fz_w_lat, fz_u(fz_w_n), fz_u(3) * fz_u(90)); }
+        if (fz_u(5) == 0) { dhvani_graph_node_set_bypass(vec_get(fz_w_node, fz_u(fz_w_n)), fz_u(2)); }
+        if (plan == 0 || fz_u(4) == 0) {
+            if (plan == 0 || fz_u(3) == 0) { plan = fz_w_graph(); }
+            else { plan = fz_w_again(plan); }
+            fz_ok(plan != 0, "it compiles");
+            fz_w_learn(plan);
+            dhvani_swap_handle_swap(h, plan);
+            set_up = 1;
+        }
+        if (fz_u(9) == 0) {
+            fz_w_on = 1 - fz_w_on;
+            dhvani_graph_proc_set_compensation(fz_w_proc, fz_w_on);
+            fz_ok(dhvani_graph_proc_is_compensated(fz_w_proc) == fz_w_on, "on or off as it was set");
+            j = 0;
+            while (j < fz_w_n) { vec_set(fz_w_need, j, 0); j = j + 1; }
+            set_up = 1;
+        }
+        if (set_up == 1 && fz_w_on == 1) { fz_w_lines(); }
+        fz_w_at = 0;
+        var out = dhvani_graph_proc_process(fz_w_proc);
+        fz_w_catch_up(0 - 1);
+        fz_ok((out == 0) == (vec_len(fz_w_order) == 0), "a graph with nodes gives a block");
+        cycle = cycle + 1;
+    }
+    return 0;
+}
+
 # ---- the run ----
 
 fn fz_main() {
@@ -1090,6 +1338,8 @@ fn fz_main() {
         while (m < 5) { fz_desk(); m = m + 1; }
         m = 0;
         while (m < 10) { fz_gate(); m = m + 1; }
+        m = 0;
+        while (m < 10) { fz_waits(); m = m + 1; }
         alloc_pop();
         reset_via(al);
         fz_round = fz_round + 1;

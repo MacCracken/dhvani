@@ -914,5 +914,523 @@ assert_eq(dhvani_graph_node_is_bypassed(pf_n), 0, "a flag of 2 does not bypass, 
 DhGraphNode_set_bypassed(pf_n, 1);
 assert_eq(dhvani_graph_node_is_bypassed(pf_n), 1, "1 does");
 
+# ================================================================
+# Latency compensation (2.12.3, ADR 026). The nodes here are delays that keep all they were
+# given, so what a graph should give has a closed form: with every path into every node held
+# back to the latest, the output is the source times the number of paths to it, once, late by
+# the plan's total.
+# ================================================================
+
+# state of both nodes: [0] frames so far, [1] the latency, [2] all that came in, [3] its reset count
+fn pdc_state(latency) {
+    var st = alloc(32);
+    store64(st, 0);
+    store64(st + 8, latency);
+    store64(st + 16, vec_new());
+    store64(st + 24, 0);
+    return st;
+}
+# the source's sample i, counted over channels: never 0
+fn pdc_x(i) { if (i < 0) { return 0; } return f64_from(i % 9973 + 1); }
+# the source: pdc_x from where it left off
+fn pdc_src(st, inputs, output) {
+    var v = dhvani_buffer_samples(output);
+    var i = 0;
+    while (i < vec_len(v)) { vec_set(v, i, pdc_x(load64(st) + i)); i = i + 1; }
+    store64(st, load64(st) + vec_len(v));
+    return 0;
+}
+# the sum of the inputs, late by the state's latency
+fn pdc_late(st, inputs, output) {
+    var v = dhvani_buffer_samples(output);
+    var all = load64(st + 16);
+    var back = load64(st + 8) * dhvani_buffer_channels(output);
+    var i = 0;
+    while (i < vec_len(v)) {
+        var y = 0;
+        var k = 0;
+        while (k < vec_len(inputs)) {
+            y = f64_add(y, vec_get(dhvani_buffer_samples(vec_get(inputs, k)), i));
+            k = k + 1;
+        }
+        vec_push(all, y);
+        var at = vec_len(all) - 1 - back;
+        if (at >= 0) { vec_set(v, i, vec_get(all, at)); }
+        i = i + 1;
+    }
+    return 0;
+}
+# the latency in the state, for a node's query
+fn pdc_lat(st) { return load64(st + 8); }
+# a source node
+fn pdc_source() { return dhvani_graph_node_new(&pdc_src, pdc_state(0), 0, 1, 0, 0, 0, 0, "source"); }
+# a node of n inputs, `latency` frames late
+fn pdc_node(n, latency) {
+    var node = dhvani_graph_node_new(&pdc_late, pdc_state(latency), n, 1, 0, 0, 1, 0, "late");
+    dhvani_graph_node_set_latency_query(node, &pdc_lat);
+    return node;
+}
+# a new latency for such a node
+fn pdc_set(node, latency) { return store64(DhGraphNode_state(node) + 8, latency); }
+# a processor on a plan, compensated or not
+fn pdc_proc(ch, frames, plan, on) {
+    var pr = dhvani_graph_proc_new(ch, 48000, frames);
+    dhvani_graph_proc_set_compensation(pr, on);
+    dhvani_swap_handle_swap(dhvani_graph_proc_swap_handle(pr), plan);
+    return pr;
+}
+# the plan a processor picks up at its next cycle
+fn pdc_swap(pr, plan) { return dhvani_swap_handle_swap(dhvani_graph_proc_swap_handle(pr), plan); }
+# `cycles` cycles' output, all in one vec
+fn pdc_run(pr, cycles) {
+    var out = vec_new();
+    while (cycles > 0) {
+        var v = dhvani_buffer_samples(dhvani_graph_proc_process(pr));
+        var i = 0;
+        while (i < vec_len(v)) { vec_push(out, vec_get(v, i)); i = i + 1; }
+        cycles = cycles - 1;
+    }
+    return out;
+}
+# the first sample of `out` that is not `times` the source, `late` samples late, when out's first
+# is the source's sample `from`; -1 when all are
+fn pdc_wrong(out, times, from, late) {
+    var i = 0;
+    while (i < vec_len(out)) {
+        if (vec_get(out, i) != f64_mul(times, pdc_x(from + i - late))) { return i; }
+        i = i + 1;
+    }
+    return 0 - 1;
+}
+# source 1 -> wet 2 (late) -> sum 3, and the source straight into the sum
+fn pdc_dry_wet(latency) {
+    var g = dhvani_graph_new();
+    dhvani_graph_add_node(g, 1, pdc_source());
+    dhvani_graph_add_node(g, 2, pdc_node(1, latency));
+    dhvani_graph_add_node(g, 3, pdc_node(2, 0));
+    dhvani_graph_connect(g, 1, 2);
+    dhvani_graph_connect(g, 2, 3);
+    dhvani_graph_connect(g, 1, 3);
+    return g;
+}
+# the node a graph has under an id
+fn pdc_at(g, id) { return vec_get(DhGraph_node_ptrs(g), dh_graph_find(DhGraph_node_ids(g), id)); }
+
+# ---- connection_delays ----
+# node 1 feeds two sums, beside a path 100 late into one and 40 into the other
+test_group("connection_delays");
+var cd_g = dhvani_graph_new();
+dhvani_graph_add_node(cd_g, 1, pdc_source());
+dhvani_graph_add_node(cd_g, 2, pdc_node(1, 100));
+dhvani_graph_add_node(cd_g, 3, pdc_node(1, 40));
+dhvani_graph_add_node(cd_g, 4, pdc_node(2, 0));
+dhvani_graph_add_node(cd_g, 5, pdc_node(3, 0));
+dhvani_graph_add_node(cd_g, 6, pdc_node(2, 7));
+dhvani_graph_connect(cd_g, 1, 2);
+dhvani_graph_connect(cd_g, 1, 3);
+dhvani_graph_connect(cd_g, 1, 4);
+dhvani_graph_connect(cd_g, 2, 4);
+dhvani_graph_connect(cd_g, 3, 5);
+dhvani_graph_connect(cd_g, 1, 5);
+dhvani_graph_connect(cd_g, 1, 5);
+dhvani_graph_connect(cd_g, 4, 6);
+dhvani_graph_connect(cd_g, 5, 6);
+var cd_p = dhvani_graph_compile(cd_g);
+assert_eq(dhvani_plan_connection_delay(cd_p, 1, 4), 100, "into the sum with the path 100 late: 100");
+assert_eq(dhvani_plan_connection_delay(cd_p, 1, 5), 40, "into the one with the path 40 late: 40");
+var cd_old = dhvani_plan_compensation_delay(cd_p, 1);
+assert_eq(cd_old == 100 || cd_old == 40, 1, "(rust-old's one delay for the node is one of the two)");
+assert_eq(dhvani_plan_connection_delay(cd_p, 2, 4), 0, "the latest path waits for nothing");
+assert_eq(dhvani_plan_connection_delay(cd_p, 5, 6), 60, "and further on, what is left: 100 - 40");
+assert_eq(dhvani_plan_connection_delay(cd_p, 4, 6), 0, "(from the later sum none)");
+assert_eq(dhvani_plan_connection_delay(cd_p, 1, 2), 0, "a node's only input waits for nothing");
+assert_eq(dhvani_plan_connection_delay(cd_p, 2, 5), 0, "two nodes not connected");
+assert_eq(dhvani_plan_connection_delay(cd_p, 4, 1), 0, "a connection the other way round");
+assert_eq(dhvani_plan_connection_delay(cd_p, 9, 4), 0, "from no node");
+assert_eq(dhvani_plan_connection_delay(cd_p, 1, 9), 0, "into no node");
+assert_eq(dhvani_plan_connection_delay(0, 1, 4), 0, "a 0 plan");
+assert_eq(dhvani_plan_total_latency(cd_p), 107, "the total, as before");
+assert_eq(DhExecPlan_taps(cd_p), 4, "four connections wait");
+
+# ---- compensation_off_by_default ----
+test_group("compensation_off_by_default");
+var od_pr = pdc_proc(2, 64, dhvani_graph_compile(pdc_dry_wet(100)), 0);
+assert_eq(dhvani_graph_proc_is_compensated(dhvani_graph_proc_new(2, 48000, 64)), 0, "a new processor: off");
+var od_o = pdc_run(od_pr, 5);
+assert_eq(vec_get(od_o, 0), 1.0, "off: the dry path is heard at once");
+assert_eq(vec_get(od_o, 250), f64_add(pdc_x(250), pdc_x(50)), "and the wet one 100 frames after it");
+assert_eq(vec_len(DhGraphProc_tap_bufs(od_pr)) + vec_len(DhGraphProc_lines(od_pr)), 0, "nothing is kept for it");
+assert_eq(dhvani_graph_proc_set_compensation(0, 1), DHVANI_ERR_INVALID_PARAMETER, "a null processor refused");
+assert_eq(dhvani_graph_proc_is_compensated(0), 0, "and not compensated");
+# a processor in memory that held something else
+var od_al = arena_allocator(4096);
+alloc_push(od_al);
+var od_d = alloc(3200);
+var od_i = 0;
+while (od_i < 400) { store64(od_d + od_i * 8, 1); od_i = od_i + 1; }
+reset_via(od_al);
+var od_n = dhvani_graph_proc_new(2, 48000, 64);
+alloc_pop();
+assert_eq(dhvani_graph_proc_is_compensated(od_n), 0, "off in used memory too");
+
+# ---- compensation_aligns ----
+test_group("compensation_aligns");
+# one wet path, at latencies round the block's length and the ring's end
+fn pdc_one(ch, frames, latency) {
+    var pr = pdc_proc(ch, frames, dhvani_graph_compile(pdc_dry_wet(latency)), 1);
+    return pdc_wrong(pdc_run(pr, 12 + 3 * latency / frames), 2.0, 0, latency * ch);
+}
+assert_eq(pdc_one(2, 64, 0), 0 - 1, "no latency");
+assert_eq(pdc_one(2, 64, 1), 0 - 1, "1 frame");
+assert_eq(pdc_one(2, 64, 63), 0 - 1, "a frame under the block");
+assert_eq(pdc_one(2, 64, 64), 0 - 1, "the block: block and delay fill the ring");
+assert_eq(pdc_one(2, 64, 65), 0 - 1, "a frame over it");
+assert_eq(pdc_one(1, 64, 500), 0 - 1, "many blocks, mono");
+assert_eq(pdc_one(3, 48, 100), 0 - 1, "three channels, a block that is no power of two");
+assert_eq(pdc_one(2, 1, 5), 0 - 1, "blocks of one frame");
+assert_eq(pdc_one(5, 7, 1), 0 - 1, "and of seven");
+# both delays of one node, at once
+var ca_pr = pdc_proc(2, 32, cd_p, 1);
+assert_eq(dhvani_graph_proc_is_compensated(ca_pr), 1, "on");
+assert_eq(pdc_wrong(pdc_run(ca_pr, 30), 5.0, 0, 214), 0 - 1, "a node held back 100 into one and 40 into another");
+assert_eq(vec_len(DhGraphProc_tap_bufs(ca_pr)), 4, "a block for each connection that waits, and no more");
+
+# random graphs of 4 to 11 nodes, any of them late, against the closed form
+var pdc_seed = 7;
+# 0 .. m - 1
+fn pdc_rnd(m) {
+    pdc_seed = pdc_seed * 6364136223846793005 + 1442695040888963407;
+    return ((pdc_seed >> 20) & 0xFFFFFFFF) % m;
+}
+# a random graph's first wrong sample, or -1
+fn pdc_random() {
+    var g = dhvani_graph_new();
+    var n = 3 + pdc_rnd(8);
+    var paths = vec_new();
+    var fed = vec_new();        # 1 when a node has somewhere to go
+    dhvani_graph_add_node(g, 1, pdc_source());
+    vec_push(paths, 0); vec_push(paths, 1);
+    vec_push(fed, 0); vec_push(fed, 0);
+    var i = 2;
+    while (i <= n) {
+        var late = 0;
+        if (pdc_rnd(2) == 0) { late = pdc_rnd(90); }
+        dhvani_graph_add_node(g, i, pdc_node(3, late));
+        var k = 1 + pdc_rnd(3);
+        var sum = 0;
+        while (k > 0) {
+            var from = 1 + pdc_rnd(i - 1);
+            dhvani_graph_connect(g, from, i);
+            vec_set(fed, from, 1);
+            sum = sum + vec_get(paths, from);
+            k = k - 1;
+        }
+        vec_push(paths, sum);
+        vec_push(fed, 0);
+        i = i + 1;
+    }
+    # the last node takes what goes nowhere else, so it is the only end
+    dhvani_graph_add_node(g, n + 1, pdc_node(3, pdc_rnd(20)));
+    var all = 0;
+    i = 1;
+    while (i <= n) {
+        if (vec_get(fed, i) == 0) { dhvani_graph_connect(g, i, n + 1); all = all + vec_get(paths, i); }
+        i = i + 1;
+    }
+    var ch = 1 + pdc_rnd(3);
+    var frames = 1 + pdc_rnd(70);
+    var plan = dhvani_graph_compile(g);
+    var total = dhvani_plan_total_latency(plan);
+    var pr = pdc_proc(ch, frames, plan, 1);
+    return pdc_wrong(pdc_run(pr, 4 + 2 * total / frames), f64_from(all), 0, total * ch);
+}
+var ca_bad = 0;
+var ca_i = 0;
+while (ca_i < 150) { if (pdc_random() >= 0) { ca_bad = ca_bad + 1; } ca_i = ca_i + 1; }
+assert_eq(ca_bad, 0, "150 random graphs: the source times its paths, late by the total");
+
+# ---- compensation_over_swaps ----
+test_group("compensation_over_swaps");
+# a recompile that moves nothing, in the middle of it all
+var sw_g = pdc_dry_wet(100);
+var sw_pr = pdc_proc(2, 64, dhvani_graph_compile(sw_g), 1);
+assert_eq(pdc_wrong(pdc_run(sw_pr, 7), 2.0, 0, 200), 0 - 1, "(aligned)");
+pdc_swap(sw_pr, dhvani_graph_compile(sw_g));
+assert_eq(pdc_wrong(pdc_run(sw_pr, 7), 2.0, 7 * 128, 200), 0 - 1, "the same graph compiled again is not heard");
+# the sum's wet path goes later: the source's line has to grow, and brings what it holds
+fn sw_later(g, pr, latency, from_block) {
+    pdc_set(pdc_at(g, 2), latency);
+    pdc_swap(pr, dhvani_graph_compile(g));
+    return pdc_wrong(pdc_run(pr, 7), 2.0, from_block * 128, latency * 2);
+}
+assert_eq(sw_later(sw_g, sw_pr, 190, 14), 0 - 1, "100 -> 190 frames: from the line's own past");
+assert_eq(sw_later(sw_g, sw_pr, 30, 21), 0 - 1, "190 -> 30");
+assert_eq(sw_later(sw_g, sw_pr, 192, 28), 0 - 1, "30 -> 192, which the longer line still holds");
+assert_eq(vec_len(DhGraphProc_line_pool(sw_pr)), 0, "(all of it in one line, long enough from the start)");
+# past what the line holds, what is older than it is silence
+pdc_set(pdc_at(sw_g, 2), 300);
+pdc_swap(sw_pr, dhvani_graph_compile(sw_g));
+var sw_o = pdc_run(sw_pr, 8);
+# frames up to 35 * 64 went by; the line held 256 of them
+assert_eq(vec_get(sw_o, 0), pdc_x(35 * 128 - 600), "192 -> 300: 300 frames back is past the line's 256");
+assert_eq(vec_get(sw_o, 43 * 2), pdc_x((35 * 64 + 43 - 300) * 2), "to the last of the frames it had lost");
+assert_eq(vec_get(sw_o, 44 * 2), f64_mul(2.0, pdc_x((35 * 64 + 44 - 300) * 2)), "and whole from the first it had");
+assert_eq(vec_get(sw_o, 1023), f64_mul(2.0, pdc_x(35 * 128 + 1023 - 600)), "to the end");
+# a longer line from its middle: the ring's end falls inside what is copied
+var sw_m = pdc_dry_wet(50);
+var sw_mp = pdc_proc(1, 48, dhvani_graph_compile(sw_m), 1);
+pdc_run(sw_mp, 5);
+pdc_set(pdc_at(sw_m, 2), 80);
+pdc_swap(sw_mp, dhvani_graph_compile(sw_m));
+assert_eq(pdc_wrong(pdc_run(sw_mp, 9), 2.0, 240, 80), 0 - 1, "128 frames of ring into 128");
+pdc_set(pdc_at(sw_m, 2), 81);
+pdc_swap(sw_mp, dhvani_graph_compile(sw_m));
+assert_eq(pdc_wrong(pdc_run(sw_mp, 9), 2.0, 672, 81), 0 - 1, "and into 256");
+# a path that stops waiting, and later waits again: silence, not what it held then
+var sw_z = pdc_dry_wet(100);
+var sw_zp = pdc_proc(1, 64, dhvani_graph_compile(sw_z), 1);
+pdc_run(sw_zp, 6);
+pdc_set(pdc_at(sw_z, 2), 0);
+pdc_swap(sw_zp, dhvani_graph_compile(sw_z));
+assert_eq(pdc_wrong(pdc_run(sw_zp, 6), 2.0, 384, 0), 0 - 1, "no latency left: no delay");
+assert_eq(vec_len(DhGraphProc_line_pool(sw_zp)), 1, "the line is spare");
+pdc_set(pdc_at(sw_z, 2), 100);
+pdc_swap(sw_zp, dhvani_graph_compile(sw_z));
+var sw_zo = pdc_run(sw_zp, 6);
+assert_eq(vec_get(sw_zo, 0), pdc_x(768 - 100), "100 again: the wet path alone");
+assert_eq(vec_get(sw_zo, 99), pdc_x(768 - 1), "for 100 frames");
+assert_eq(vec_get(sw_zo, 100), f64_mul(2.0, pdc_x(768)), "then both");
+assert_eq(vec_len(DhGraphProc_line_pool(sw_zp)), 0, "from the spare line");
+# a bypassed node has no latency: recompiled, the dry path is not held back
+dhvani_graph_node_set_bypass(pdc_at(sw_z, 2), 1);
+pdc_swap(sw_zp, dhvani_graph_compile(sw_z));
+assert_eq(pdc_wrong(pdc_run(sw_zp, 4), 2.0, 768 + 384, 0), 0 - 1, "the late node bypassed: both at once");
+
+# ---- compensation_on_and_off ----
+test_group("compensation_on_and_off");
+var oo_pr = pdc_proc(1, 64, dhvani_graph_compile(pdc_dry_wet(100)), 0);
+pdc_run(oo_pr, 4);
+assert_eq(dhvani_graph_proc_set_compensation(oo_pr, 1), DHVANI_ERR_NONE, "on, while it plays");
+assert_eq(dhvani_graph_proc_is_compensated(oo_pr), 1, "(on)");
+var oo_o = pdc_run(oo_pr, 4);
+assert_eq(vec_get(oo_o, 99), pdc_x(256 - 1), "the dry path is silent for its delay");
+assert_eq(vec_get(oo_o, 100), f64_mul(2.0, pdc_x(256)), "then in step");
+dhvani_graph_proc_set_compensation(oo_pr, 1);
+assert_eq(pdc_wrong(pdc_run(oo_pr, 4), 2.0, 512, 100), 0 - 1, "on twice changes nothing");
+assert_eq(dhvani_graph_proc_set_compensation(oo_pr, 0), DHVANI_ERR_NONE, "off");
+assert_eq(dhvani_graph_proc_is_compensated(oo_pr), 0, "(off)");
+oo_o = pdc_run(oo_pr, 4);
+assert_eq(vec_get(oo_o, 0), f64_add(pdc_x(768), pdc_x(668)), "the dry path is ahead again, at once");
+dhvani_graph_proc_set_compensation(oo_pr, 1);
+oo_o = pdc_run(oo_pr, 4);
+assert_eq(vec_get(oo_o, 0), pdc_x(1024 - 100), "on again: silence first, not what it held before");
+assert_eq(vec_get(oo_o, 100), f64_mul(2.0, pdc_x(1024)), "then in step");
+dhvani_graph_proc_set_compensation(oo_pr, 2);
+assert_eq(dhvani_graph_proc_is_compensated(oo_pr), 0, "any value but 1 is off");
+# on and off before the first plan
+var oo_e = dhvani_graph_proc_new(1, 48000, 64);
+dhvani_graph_proc_set_compensation(oo_e, 1);
+assert_eq(dhvani_graph_proc_process(oo_e), 0, "no plan: 0 as before");
+pdc_swap(oo_e, dhvani_graph_compile(pdc_dry_wet(100)));
+assert_eq(pdc_wrong(pdc_run(oo_e, 6), 2.0, 0, 100), 0 - 1, "and the first plan is compensated");
+
+# ---- compensation_memory ----
+test_group("compensation_memory");
+var cm_a = pdc_dry_wet(100);
+var cm_pa = dhvani_graph_compile(cm_a);
+var cm_g = pdc_dry_wet(300);
+var cm_pb = dhvani_graph_compile(cm_g);
+# the sources and delays above keep all they are given: here ones that keep nothing
+fn cm_plain(g) {
+    var i = 0;
+    while (i < 3) { DhGraphNode_set_process_fp(vec_get(DhGraph_node_ptrs(g), i), &noop_process); i = i + 1; }
+    return 0;
+}
+cm_plain(cm_a);
+cm_plain(cm_g);
+var cm_pr = pdc_proc(2, 64, cm_pa, 1);
+var cm_h = dhvani_graph_proc_swap_handle(cm_pr);
+var cm_i = 0;
+while (cm_i < 4) {
+    dhvani_swap_handle_swap(cm_h, cm_pb); dhvani_graph_proc_process(cm_pr);
+    dhvani_swap_handle_swap(cm_h, cm_pa); dhvani_graph_proc_process(cm_pr);
+    cm_i = cm_i + 1;
+}
+var cm_u = alloc_used();
+cm_i = 0;
+while (cm_i < 50) { dhvani_graph_proc_process(cm_pr); cm_i = cm_i + 1; }
+assert_eq(alloc_used() - cm_u, 0, "50 cycles: 0 bytes");
+cm_i = 0;
+while (cm_i < 50) {
+    dhvani_swap_handle_swap(cm_h, cm_pb); dhvani_graph_proc_process(cm_pr);
+    dhvani_swap_handle_swap(cm_h, cm_pa); dhvani_graph_proc_process(cm_pr);
+    dhvani_graph_proc_set_compensation(cm_pr, 0); dhvani_graph_proc_process(cm_pr);
+    dhvani_graph_proc_set_compensation(cm_pr, 1); dhvani_graph_proc_process(cm_pr);
+    cm_i = cm_i + 1;
+}
+assert_eq(alloc_used() - cm_u, 0, "100 swaps between two plans, and 100 times off and on: 0 bytes");
+# the spare lines are taken by length: the shortest that will do
+var cm_l = dhvani_graph_proc_new(1, 48000, 8);
+var cm_l1 = dh_graph_line_take(cm_l, 100);
+var cm_l2 = dh_graph_line_take(cm_l, 500);
+var cm_l3 = dh_graph_line_take(cm_l, 30);
+assert_eq(DhGraphLine_cap(cm_l1) + DhGraphLine_cap(cm_l2) + DhGraphLine_cap(cm_l3), 128 + 512 + 32, "powers of two");
+assert_eq(DhGraphLine_cap(dh_graph_line_take(cm_l, 64)), 64, "64 is one");
+vec_push(DhGraphProc_line_pool(cm_l), cm_l1);
+vec_push(DhGraphProc_line_pool(cm_l), cm_l2);
+vec_push(DhGraphProc_line_pool(cm_l), cm_l3);
+vec_set(DhGraphLine_ring(cm_l1), 0, 0.5);
+vec_set(DhGraphLine_ring(cm_l1), 127, 0.5);
+assert_eq(dh_graph_line_take(cm_l, 33), cm_l1, "33 frames: the line of 128, not that of 512");
+assert_eq(vec_get(DhGraphLine_ring(cm_l1), 0) + vec_get(DhGraphLine_ring(cm_l1), 127), 0, "silent again, end to end");
+assert_eq(dh_graph_line_take(cm_l, 32), cm_l3, "32: that of 32");
+assert_eq(vec_len(DhGraphProc_line_pool(cm_l)), 1, "the third is left");
+assert_eq(dh_graph_line_take(cm_l, 512), cm_l2, "and is the one of 512");
+assert(DhGraphLine_cap(dh_graph_line_take(cm_l, 1)) == 1, "none left: a new one");
+vec_push(DhGraphProc_line_pool(cm_l), cm_l2);
+vec_push(DhGraphProc_line_pool(cm_l), cm_l3);
+assert_eq(dh_graph_line_take(cm_l, 10), cm_l3, "the last of the spare ones is looked at as well");
+# any little memory: a whole line of 8 frames or none, also where the ring fits and the line does not
+var cm_none = 0;
+var cm_whole = 0;
+var cm_s = 0;
+while (cm_s < 256) {
+    var cm_q = dhvani_graph_proc_new(1, 48000, 8);
+    var cm_al = arena_allocator(cm_s);
+    alloc_push(cm_al);
+    var cm_n8 = dh_graph_line_take(cm_q, 8);
+    alloc_pop();
+    if (cm_n8 == 0) { cm_none = cm_none + 1; }
+    elif (DhGraphLine_cap(cm_n8) == 8) { cm_whole = cm_whole + 1; }
+    cm_s = cm_s + 8;
+}
+assert_eq(cm_none + cm_whole, 32, "0 to 248 bytes: a whole line or 0");
+assert_eq(cm_none > 8 && cm_whole > 8, 1, "(both came up)");
+
+# ---- compensation_refused_memory ----
+test_group("compensation_refused_memory");
+var rm_g = pdc_dry_wet(3000);
+var rm_pr = pdc_proc(2, 64, dhvani_graph_compile(rm_g), 1);
+var rm_al = arena_allocator(8192);
+alloc_push(rm_al);
+var rm_o = dhvani_graph_proc_process(rm_pr);
+alloc_pop();
+assert_eq(rm_o, 0, "8 KB for 64 KB of line: 0");
+assert_eq(load64(DhGraphNode_state(pdc_at(rm_g, 1))), 0, "and no node has run");
+assert_eq(dhvani_graph_proc_is_compensated(rm_pr), 1, "still on");
+assert_eq(pdc_wrong(pdc_run(rm_pr, 100), 2.0, 0, 6000), 0 - 1, "the next cycle, with room, starts it whole");
+# enough for the line, not for the blocks
+rm_g = pdc_dry_wet(20);
+rm_pr = pdc_proc(2, 4096, dhvani_graph_compile(rm_g), 1);
+rm_al = arena_allocator(8192 * 16 + 4096);
+alloc_push(rm_al);
+rm_o = dhvani_graph_proc_process(rm_pr);
+alloc_pop();
+assert_eq(rm_o, 0, "none for the block held back: 0");
+assert_eq(vec_get(DhGraphProc_lines(rm_pr), 0) != 0, 1, "(the line was made)");
+assert_eq(vec_len(DhGraphProc_tap_bufs(rm_pr)), 0, "(the block was not)");
+assert_eq(pdc_wrong(pdc_run(rm_pr, 3), 2.0, 0, 40), 0 - 1, "the next cycle, with room, starts whole here too");
+# a latency no line can hold
+var rm_h = pdc_dry_wet(0x4000000000000000);
+rm_pr = pdc_proc(2, 64, dhvani_graph_compile(rm_h), 1);
+assert_eq(dhvani_graph_proc_process(rm_pr), 0, "2^28 frames in stereo: 0");
+assert_eq(dhvani_graph_proc_process(rm_pr), 0, "and 0 again");
+pdc_set(pdc_at(rm_h, 2), 10);
+dhvani_graph_proc_set_compensation(rm_pr, 0);
+assert_eq(vec_get(dhvani_buffer_samples(dhvani_graph_proc_process(rm_pr)), 0), 1.0, "without it the graph runs");
+
+# ---- compensation_odd_graphs ----
+test_group("compensation_odd_graphs");
+# one node under two ids, each with a delay of its own to wait
+var og_n = pdc_source();
+var og_g = dhvani_graph_new();
+dhvani_graph_add_node(og_g, 1, og_n);
+dhvani_graph_add_node(og_g, 2, og_n);
+dhvani_graph_add_node(og_g, 3, pdc_node(1, 10));
+dhvani_graph_add_node(og_g, 4, pdc_node(3, 0));
+dhvani_graph_connect(og_g, 1, 3);
+dhvani_graph_connect(og_g, 1, 4);
+dhvani_graph_connect(og_g, 2, 4);
+dhvani_graph_connect(og_g, 3, 4);
+var og_pr = pdc_proc(1, 16, dhvani_graph_compile(og_g), 1);
+pdc_run(og_pr, 3);
+pdc_swap(og_pr, dhvani_graph_compile(og_g));
+var og_o = pdc_run(og_pr, 3);
+# the source runs twice a cycle: node 2 first (the larger id), then node 1
+fn og_x(id, i) {
+    var b = i / 16;
+    return pdc_x(b * 32 + (2 - id) * 16 + i % 16);
+}
+var og_ok = 1;
+var og_i = 0;
+while (og_i < 48) {
+    var og_t = 48 + og_i - 10;
+    var og_w = f64_add(f64_mul(2.0, og_x(1, og_t)), og_x(2, og_t));
+    if (vec_get(og_o, og_i) != og_w) { og_ok = 0; }
+    og_i = og_i + 1;
+}
+assert_eq(og_ok, 1, "a node under two ids has a line for each, and keeps both over a swap");
+# a node that puts shorter storage in its output: silence after it, in the delayed copy too
+var os_v = dh_vec_zeros(5);
+var os_g = dhvani_graph_new();
+dhvani_graph_add_node(os_g, 1, dhvani_graph_node_new(&shrink_process, os_v, 0, 1, 0, 0, 0, 0, "shrink"));
+dhvani_graph_add_node(os_g, 2, pdc_source());
+dhvani_graph_add_node(os_g, 3, pdc_node(1, 8));
+dhvani_graph_add_node(os_g, 4, pdc_node(2, 0));
+dhvani_graph_connect(os_g, 2, 3);
+dhvani_graph_connect(os_g, 1, 4);
+dhvani_graph_connect(os_g, 3, 4);
+var os_pr = pdc_proc(1, 8, dhvani_graph_compile(os_g), 1);
+pdc_run(os_pr, 1);
+var os_o = pdc_run(os_pr, 4);
+var os_ok = 1;
+var os_i = 0;
+while (os_i < 32) {
+    var os_w = pdc_x(os_i);
+    if (os_i % 8 < 5) { os_w = f64_add(os_w, 0.25); }
+    if (vec_get(os_o, os_i) != os_w) { os_ok = 0; }
+    os_i = os_i + 1;
+}
+assert_eq(os_ok, 1, "five samples of the block, then silence, a block late");
+# one that does so in every third block: what the line held there before is not heard again.
+# state: [0] a count, [1] the whole storage, [2] the short one, [3] the value
+fn os_turns(state, inputs, output) {
+    var t = load64(state);
+    store64(state, t + 1);
+    if (t % 3 == 0) { return shrink_process(load64(state + 16), inputs, output); }
+    DhAudioBuffer_set_samples(output, load64(state + 8));
+    return gen_process(state + 24, inputs, output);
+}
+var ot_s = alloc(32);
+store64(ot_s, 1);
+store64(ot_s + 8, dh_vec_zeros(7));
+store64(ot_s + 16, dh_vec_zeros(3));
+store64(ot_s + 24, 0.75);
+var ot_g = dhvani_graph_new();
+dhvani_graph_add_node(ot_g, 1, dhvani_graph_node_new(&os_turns, ot_s, 0, 1, 0, 0, 0, 0, "turns"));
+dhvani_graph_add_node(ot_g, 2, pdc_source());
+dhvani_graph_add_node(ot_g, 3, pdc_node(1, 5));
+dhvani_graph_add_node(ot_g, 4, pdc_node(2, 0));
+dhvani_graph_connect(ot_g, 2, 3);
+dhvani_graph_connect(ot_g, 1, 4);
+dhvani_graph_connect(ot_g, 3, 4);
+var ot_pr = pdc_proc(1, 7, dhvani_graph_compile(ot_g), 1);
+var ot_o = pdc_run(ot_pr, 20);
+var ot_ok = 1;
+var ot_i = 5;
+while (ot_i < 140) {
+    # blocks 2, 5, .. are three samples of 0.25 and silence, the others seven of 0.75
+    var ot_t = ot_i - 5;
+    var ot_w = 0.75;
+    if ((ot_t / 7) % 3 == 2) { ot_w = 0; if (ot_t % 7 < 3) { ot_w = 0.25; } }
+    if (vec_get(ot_o, ot_i) != f64_add(ot_w, pdc_x(ot_t))) { ot_ok = 0; }
+    ot_i = ot_i + 1;
+}
+assert_eq(ot_ok, 1, "a short block is silent to its end, whatever the ring had there");
+# formats with nothing in them
+assert(dhvani_graph_proc_process(pdc_proc(0, 64, dhvani_graph_compile(pdc_dry_wet(10)), 1)) != 0, "no channels");
+assert(dhvani_graph_proc_process(pdc_proc(2, 0, dhvani_graph_compile(pdc_dry_wet(1)), 1)) != 0, "no frames");
+assert_eq(dhvani_graph_proc_process(pdc_proc(2, 64, dhvani_graph_compile(dhvani_graph_new()), 1)), 0, "no nodes");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

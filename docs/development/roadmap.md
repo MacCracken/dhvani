@@ -30,12 +30,9 @@
 
 For aethersafta's pipeline and shruti's effects, in the order the maintainer settled on 2026-12-26.
 2.12.0 shipped the mixing calls, the gain ramps and the delay's setters (ADRs 023 and 005), 2.12.1 the
-graph nodes of a mixer (ADR 024), and 2.12.2 the gate and its node (ADR 025).
+graph nodes of a mixer (ADR 024), 2.12.2 the gate and its node (ADR 025), and 2.12.3 the latency compensation
+(ADR 026).
 
-- **2.12.3: a delay that applies the compensation a plan reports,** off by default.
-  - `dhvani_plan_compensation_delay()` holds one delay a node, which is wrong for a node that feeds two
-    paths: with 100 frames needed into one and 40 into the other, it says 40. So the delay has to be
-    worked out for each connection, beside that call, which stays as rust-old has it.
 - **2.12.4: the closing sweep.** Noted for it so far:
   - `dhvani_buffer_mix()` takes a channel count past `DH_MAX_CHANNELS` from headers that lie, as `crossfade` did
     until 2.12.1. It holds no frames then, so nothing is read past its samples.

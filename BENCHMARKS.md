@@ -132,6 +132,20 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.12.3 — latency compensation (two new rows, and an A/B in instructions)
+
+2.12.2 against 2.12.3 on cyrius 6.7.24, measured as in the 2.11.5 section below. 114 of the 118 rows are within
+0.0001 %. The four that run a graph pay about 12 instructions a node for a setting that is off, 0.05 % at the
+most (`mixer nodes 4 st 512`, 220.3 k → 220.4 k). The new rows, in `tests/bench_dsp.bcyr`:
+
+| row (stereo, 512 frames) | instructions | cycles, best |
+|---|---:|---:|
+| `late path st 512` | 85.1 k | 37.7 k |
+| `late path held st 512` | 90.8 k | 41.0 k |
+
+- **The graph** is a source into a gain node that says it is 639 frames late, and past it into a mixer. The second row
+  is the same with compensation on: the source's block into a ring, and out of it 639 frames later.
+
 ## 2.12.2 — a noise gate (two new rows, and an A/B in instructions)
 
 2.12.1 against 2.12.2 on cyrius 6.7.24, measured as in the 2.11.5 section below. All 116 rows execute the same

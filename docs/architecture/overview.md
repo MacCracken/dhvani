@@ -92,7 +92,7 @@ src/
 ├── mpe.cyr          MPE: zones (MCM / RPN), per-note bend / pressure / timbre into voices, channel allocator (2.5.3, ADR 015)
 ├── midi_ci.cyr      MIDI-CI: discovery, profile configuration, the MPE Profile (2.9.4, ADR 020)
 │   graph / meter
-├── graph.cyr          AudioNode, Graph, ExecutionPlan, GraphProcessor; live node state, stale plans (2.8.2)
+├── graph.cyr          AudioNode, Graph, ExecutionPlan, GraphProcessor; live node state, stale plans (2.8.2), latency compensation (2.12.3, ADR 026)
 ├── graph_nodes.cyr    Graph-node forms of the streaming processors (2.8.2, ADR 019) and of a mixer's parts: input, gain, pan, EQs, gate, de-esser, delay, reverb, mixer, meters (2.12.1, ADR 024; the gate 2.12.2)
 ├── meter.cyr          PeakMeter, MeterBank, LevelMeter
 │   device I/O layer  (vani/ALSA, no PipeWire)

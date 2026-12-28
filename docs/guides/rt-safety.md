@@ -94,7 +94,9 @@ moves: an IR loaded or emptied, the denoiser's or the multiband compressor's own
 pitch change or a re-primed pitch shift, or a node bypassed in the graph (which then
 reports 0). Poll `dhvani_plan_is_stale(plan)` at control rate (it allocates nothing), and
 when it says 1, compile again off the RT path and swap (2.8.2, ADR 019). The plan reports
-`dhvani_plan_compensation_delay()` per path; applying it is the host's, as in rust-old.
+`dhvani_plan_connection_delay()` per connection, and `dhvani_graph_proc_set_compensation(proc, 1)` has the
+processor apply it (2.12.3, ADR 026). It is off in a new processor, as in rust-old. The first cycle after it is
+turned on, or after a swap to a plan that needs more delay than any before, allocates.
 Recompiling allocates, so do not follow every step of a pitch automation lane with one
 (2.8.3).
 

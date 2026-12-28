@@ -7,7 +7,8 @@ each wrapped processor's ADR: 009 (the real-time pitch shift), 010 (the denoiser
 (the multiband compressor's node, tested in its low-delay mode) and 018 (the oversampler
 and the saturator).
 
-Extended by ADR 024 (2.12.1): the nodes of a mixer.
+Extended by ADR 024 (2.12.1): the nodes of a mixer. ADR 026 (2.12.3) has the processor apply the
+compensation, when it is asked to.
 
 There is no oracle. rust-old's `AudioNode` methods are the model for live state, and it
 has no node forms of these processors. The reference for each node is its processor run
@@ -185,7 +186,8 @@ regression test that fails on the 2.8.2 sources.
 - **Compensation is reported, not applied.** As in rust-old, the processor delays no path.
   `compensation_delay()` gives the delay each path needs, for the host to apply. The
   Consequences above say a host "realigns its parallel paths by recompiling". Recompiling
-  only brings the reported delays up to date, and the host still applies them.
+  only brings the reported delays up to date, and the host still applies them. (Since 2.12.3 the
+  processor can: ADR 026.)
 - **Preconditions now stated.**
   - A node's latency is its processor's even when a wrong channel count makes the node
     pass input 0 through.

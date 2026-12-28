@@ -7,6 +7,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.12.3] — paths that arrive together
+
+The fourth release of the 2.12.x line. A late node beside a dry path smears the sum of the two: the denoiser is
+1,023 frames late at its default window, 21 ms, which is heard as an echo. A graph's plan has always said how
+long the other paths should wait. Now the processor can make them. It is off unless it is asked for, and then
+every output has the bits it had. No function is removed and no signature changes. No dependency or
+toolchain change (cyrius 6.7.24, and 6.7.23 or newer for a consumer).
+
+### Added — latency compensation (`src/graph.cyr`, ADR 026)
+
+- **`dhvani_graph_proc_set_compensation(proc, 1)`** holds back every path that is ahead of another where they
+  meet, so all of a node's inputs are equally late. Any other value turns it off.
+  `dhvani_graph_proc_is_compensated(proc)` tells.
+  - The output is then as late as its latest path. That is the price, and why it is off in a new processor.
+  - It can be turned on and off while it plays. A path starts to wait in silence, for as long as it waits.
+  - A swap to a plan that moves no latency is not heard: a node that is in both keeps its past output.
+  - A compressor's key waits with the signal it goes with.
+- **`dhvani_plan_connection_delay(plan, from, to)`:** how long what goes from one node into another has to wait.
+  `dhvani_plan_compensation_delay()` holds one delay a node, which is wrong for a node that feeds two paths: with 100
+  frames needed into one and 40 into the other, it answers with one of the two. It stays as rust-old has
+  it.
+- **The delays are the plan's.** Compile and swap when `dhvani_plan_is_stale()` says so, as before.
+- **Memory:** 0 bytes a cycle. The first cycle after it is turned on, or after a swap to a plan that needs more
+  delay than any before, allocates. If there is no memory for a delay, that cycle answers 0 and runs no node,
+  and the next one tries again.
+
+### Docs
+
+- ADR 026 is new; ADRs 003, 005 and 019 point to it. The getting-started guide lines up a graph with a late
+  node, and the live-path guides say when it allocates.
+
+### Tests
+
+**85 suites, 8,111 assertions, all green headless** (2.12.2: 85 / 8,004), +107: `graph` 179 → 275, `graph_nodes`
+295 → 305, `bundle` +1.
+
+- **150 random graphs of late nodes** against what they must give: the source times the number of paths, once,
+  late by the plan's total.
+- **A tone through the convolution, less the same tone past it,** leaves under 1e-12. Uncompensated it leaves over 0.4.
+- **The fuzz harness has a part for it:** graphs whose latencies, connections, bypasses and setting change while
+  they play, every node checking its inputs against all that their sources ever put out. 40,000 graphs
+  agreed, and ten faults planted in the code were each found in the first round.
+- **135 mutants of the new lines: 127 caught.** Of the other 8, five are equivalent, two change an answer that
+  nothing reads, and one moves a limit that only a delay of 2 GB would reach.
+- Both graph suites also pass as aarch64 code, under qemu.
+
+### Benchmarks
+
+114 of the 118 rows are within 0.0001 % of 2.12.2, in instructions. The four that run a graph take about 12 more
+a node, 0.05 % at the most. Two are new:
+
+| row (stereo, 512 frames) | instructions | cycles, best |
+|---|---:|---:|
+| `late path st 512` (a source into a late gain node and past it into a mixer) | 85.1 k | 37.7 k |
+| `late path held st 512` (the same, compensated) | 90.8 k | 41.0 k |
+
 ## [2.12.2] — a noise gate that lets a tone through whole
 
 The third release of the 2.12.x line. `dhvani_dsp_noise_gate()` zeroes every sample under its threshold, as

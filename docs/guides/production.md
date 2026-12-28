@@ -41,7 +41,8 @@ at runtime from CPUID, so there is nothing to toggle (`simd.md`). Capture hot-pa
   `dhvani_meter_bank_left/right()` and the `*_into` forms (2.3.3). `dhvani_meter_peak_load()` /
   `bank_load()` / `read_all()` return a fresh vec, so poll with the readers instead.
 - The graph `process()`, and a plan swap, which since 2.3.3 reuses the processor's buffers
-  (a plan larger than any before allocates, and the first swap away from it can once more)
+  (a plan larger than any before allocates, and the first swap away from it can once more). The same
+  holds with latency compensation on (2.12.3): a plan with more delay than any before allocates
 - `dhvani_gate_set_params()` (2.12.2), which copies the settings into the gate; its gain goes on
   from where it is
 - `dhvani_input_graph_node_push()`, and the gain and mixer nodes' `_set_gain()` (2.12.1), on the

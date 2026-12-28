@@ -147,7 +147,7 @@ the CHANGELOG `[2.3.3]` section.
     delays are computed from each node's latency as compile read it, and
     `dhvani_plan_is_stale()` says when a node's latency has moved since. As in the
     oracle, the plan reports compensation delays for the host to apply. The processor
-    delays no path.
+    delays no path, unless `dhvani_graph_proc_set_compensation()` turns that on (2.12.3, ADR 026).
   - A bypassed node reports latency 0 (2.8.2). The oracle reports its latency while the
     processor copies input 0 through it undelayed, so it compensated the other paths for
     a delay that was not there.

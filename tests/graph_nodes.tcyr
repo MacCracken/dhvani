@@ -1356,5 +1356,117 @@ assert(dk_op > 5, "(the first source's gate was open in some cycles)");
 assert(dk_op < 55, "(and closed in others)");
 assert_eq(dhvani_plan_is_stale(dk_plan), 0, "nothing on it moves a latency");
 
+# ---- compensated_paths ----
+# 2.12.3 (ADR 026): dhvani's own late nodes beside a dry path. What went through one and changed
+# nothing, less what went past it, is silence once the dry path waits for it.
+test_group("compensated_paths");
+# a 300 Hz tone, stereo: every filter below passes it whole
+var cp_sig = vec_new();
+var cp_i = 0;
+while (cp_i < 24000) {
+    var cp_y = f64_mul(0.5, f64_sin(f64_div(f64_mul(F64_TAU, f64_from(cp_i * 300)), 48000.0)));
+    vec_push(cp_sig, cp_y);
+    vec_push(cp_sig, f64_neg(cp_y));
+    cp_i = cp_i + 1;
+}
+# source 1 -> the late node 2 -> mixer 3, and the source turned over into the mixer
+fn cp_graph(late) {
+    var g = dhvani_graph_new();
+    var mix = dhvani_mixer_graph_node(2);
+    dhvani_mixer_graph_node_set_gain(mix, 1, f64_neg(1.0));
+    dhvani_graph_add_node(g, 1, src_node(cp_sig));
+    dhvani_graph_add_node(g, 2, late);
+    dhvani_graph_add_node(g, 3, mix);
+    dhvani_graph_connect(g, 1, 2);
+    dhvani_graph_connect(g, 2, 3);
+    dhvani_graph_connect(g, 1, 3);
+    return g;
+}
+# a processor on that graph, compensated or not
+fn cp_proc(g, on) {
+    var pr = dhvani_graph_proc_new(2, SR, 256);
+    dhvani_graph_proc_set_compensation(pr, on);
+    dhvani_swap_handle_swap(dhvani_graph_proc_swap_handle(pr), dhvani_graph_compile(g));
+    return pr;
+}
+# the output's peak over `to` cycles, but for the first `from`
+fn cp_peak(pr, from, to) {
+    var peak = 0;
+    var c = 0;
+    while (c < to) {
+        var p = dhvani_buffer_peak(dhvani_graph_proc_process(pr));
+        if (c >= from) { peak = f64_max(peak, p); }
+        c = c + 1;
+    }
+    return peak;
+}
+# a convolution with an impulse gives its input, one block late
+fn cp_conv() {
+    var ir = dh_vec_zeros(300);
+    vec_set(ir, 0, 1.0);
+    return dhvani_conv_with_block_size(ir, 128, 1.0, SR);
+}
+var cp_g = cp_graph(dhvani_conv_graph_node(cp_conv(), 2));
+assert_eq(dhvani_plan_connection_delay(dhvani_graph_compile(cp_g), 1, 3), 128,
+  "the dry path waits a block for the convolution");
+assert(f64_lt(cp_peak(cp_proc(cp_g, 1), 0, 40), 0.000000000001), "and then the two cancel, from the first block");
+cp_g = cp_graph(dhvani_conv_graph_node(cp_conv(), 2));
+assert(f64_gt(cp_peak(cp_proc(cp_g, 0), 0, 40), 0.4), "(they do not without it)");
+# an oversampler round nothing: its filters pass the tone
+var cp_os = dhvani_oversampler_new(2, 2, 256, DH_RESAMPLE_GOOD);
+cp_g = cp_graph(dhvani_oversampler_graph_node(cp_os, 0, 0));
+assert_eq(dhvani_plan_connection_delay(dhvani_graph_compile(cp_g), 1, 3), dhvani_oversampler_latency_frames(cp_os),
+  "an oversampler's latency");
+assert(f64_lt(cp_peak(cp_proc(cp_g, 1), 5, 40), 0.0001), "the tone through it cancels too");
+# a latency that moves: the denoiser's own bypass, a stale plan, a recompile, a swap
+var cp_dn = dhvani_denoiser_new(2, SR, 512);
+dhvani_denoiser_set_bypass(cp_dn, 1);
+cp_g = cp_graph(dhvani_denoiser_graph_node(cp_dn));
+var cp_p = dhvani_graph_compile(cp_g);
+var cp_pr = dhvani_graph_proc_new(2, SR, 256);
+dhvani_graph_proc_set_compensation(cp_pr, 1);
+dhvani_swap_handle_swap(dhvani_graph_proc_swap_handle(cp_pr), cp_p);
+assert_eq(cp_peak(cp_pr, 0, 10), 0, "the denoiser bypassed: no delay, and nothing left");
+dhvani_denoiser_set_bypass(cp_dn, 0);
+assert_eq(dhvani_plan_is_stale(cp_p), 1, "its bypass left: the plan is stale");
+dhvani_swap_handle_swap(dhvani_graph_proc_swap_handle(cp_pr), dhvani_graph_compile(cp_g));
+dhvani_graph_proc_process(cp_pr);
+var cp_line = vec_get(DhGraphProc_lines(cp_pr), 0);
+assert(DhGraphLine_cap(cp_line) >= 256 + 511, "recompiled: the dry path waits the window less one");
+# 0 bytes a cycle with real nodes and a line in play
+var cp_u = alloc_used();
+cp_peak(cp_pr, 0, 20);
+assert_eq(alloc_used() - cp_u, 0, "0 bytes in 20 cycles");
+# a key is held back with the signal it goes with
+var cp_kg = dhvani_graph_new();
+dhvani_graph_add_node(cp_kg, 1, src_node(SIG));
+dhvani_graph_add_node(cp_kg, 2, dhvani_conv_graph_node(cp_conv(), 2));
+dhvani_graph_add_node(cp_kg, 3, dhvani_comp_graph_node_keyed(dhvani_comp_new(cparams(), SR)));
+dhvani_graph_connect(cp_kg, 1, 2);
+dhvani_graph_connect(cp_kg, 2, 3);
+dhvani_graph_connect(cp_kg, 1, 3);
+var cp_kp = dhvani_graph_proc_new(2, SR, 256);
+dhvani_graph_proc_set_compensation(cp_kp, 1);
+dhvani_swap_handle_swap(dhvani_graph_proc_swap_handle(cp_kp), dhvani_graph_compile(cp_kg));
+# the same by hand: the convolution, keyed by the source a block late
+var cp_tc = cp_conv();
+var cp_tk = dhvani_comp_new(cparams(), SR);
+var cp_late = dh_vec_zeros(256);
+cp_i = 0;
+while (cp_i < vec_len(SIG)) { vec_push(cp_late, vec_get(SIG, cp_i)); cp_i = cp_i + 1; }
+var cp_b = dhvani_buffer_silence(2, 256, SR);
+var cp_k = dhvani_buffer_silence(2, 256, SR);
+var cp_ok = 1;
+cp_i = 0;
+while (cp_i < 20) {
+    fill_blk(cp_b, SIG, cp_i * 512);
+    fill_blk(cp_k, cp_late, cp_i * 512);
+    dhvani_conv_process(cp_tc, cp_b);
+    dhvani_comp_process_keyed(cp_tk, cp_b, cp_k);
+    if (same_bits(dhvani_graph_proc_process(cp_kp), cp_b) == 0) { cp_ok = 0; }
+    cp_i = cp_i + 1;
+}
+assert_eq(cp_ok, 1, "a keyed compressor hears its key as late as its signal, bit for bit");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

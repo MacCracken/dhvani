@@ -55,6 +55,14 @@ ADR 019 and ADR 005 have the detail.
 
 ---
 
+## Amended in 2.12.3 (latency compensation)
+
+ADR 026 has the detail. `dhvani_graph_proc_set_compensation(proc, 1)` has the processor hold back every path that is
+ahead of another where they meet. Off, as a new processor is, it delays no path. A node that is in both plans
+keeps its past output over a swap.
+
+---
+
 ## Historical (Rust 1.x)
 
 ### Context
