@@ -890,6 +890,7 @@ fn rfa_try(bytes, factor, mp) {
     dhvani_oversampler_process(o, dhvani_buffer_silence(2, 16, 48000), 0, 0);
     return 2;
 }
+# the answers of rfa_try, or-ed, over arenas of 64 bytes to `top`
 fn rfa_sweep(factor, mp, top) {
     var seen = 0;
     var bytes = 64;

@@ -164,5 +164,36 @@ DhAudioBuffer_set_channels(ssh, 0 - 1);
 assert_eq(dhvani_analysis_spectrum_dft(ssh, 64), 0, "-1 channels -> 0");
 assert_eq(dhvani_fft_spectrum(ssh, 64), 0, "from the FFT too");
 
+# ---- frames_claimed_2_12_4 ----
+# A measurement goes over the frames the header claims, in mono as in stereo.
+test_group("frames_claimed_2_12_4");
+# 512 frames of ch channels: 64 of a slow sine at 0.25, then a fast one at 1.0
+fn fk_buf(ch) {
+    var b = dhvani_buffer_silence(ch, 512, 48000);
+    var i = 0;
+    while (i < 512 * ch) {
+        var f = i / ch;
+        var x = f64_mul(0.25, f64_sin(f64_div(f64_mul(F64_TAU, f64_from(f)), 32.0)));
+        if (f >= 64) { x = f64_sin(f64_div(f64_mul(F64_TAU, f64_from(f)), 4.0)); }
+        vec_set(dhvani_buffer_samples(b), i, x);
+        i = i + 1;
+    }
+    return b;
+}
+var fk_m = fk_buf(1);
+var fk_all = dhvani_analysis_loudness_lufs(fk_m);
+DhAudioBuffer_set_frames(fk_m, 64);
+assert(f64_lt(dhvani_analysis_loudness_lufs(fk_m), f64_sub(fk_all, 9.0)), "loudness of 64 quiet frames of 512");
+assert_eq(dhvani_analysis_is_silent(fk_m, f64_neg(11.0)), 1, "their peak is -12 dB");
+assert(near(dhvani_analysis_suggest_gain(fk_m, 0.5), 2.828427, 0.0001), "and their RMS a quarter over root 2");
+assert(near(DhSpectrum_peak_frequency(dhvani_fft_spectrum(fk_m, 128)), 1500.0, 1.0), "fft_spectrum: 1,500 Hz");
+assert(near(DhSpectrum_peak_frequency(dhvani_analysis_spectrum_dft(fk_m, 128)), 1500.0, 1.0), "spectrum_dft: the same");
+var fk_s = fk_buf(2);
+DhAudioBuffer_set_frames(fk_s, 64);
+assert(near(DhSpectrum_peak_frequency(dhvani_fft_spectrum(fk_s, 128)), 1500.0, 1.0), "as in stereo");
+DhAudioBuffer_set_frames(fk_m, 0);
+assert_eq(dhvani_analysis_loudness_lufs(fk_m), DH_NEG_INF, "no frames claimed: -inf");
+assert_eq(dhvani_fft_spectrum(fk_m, 128), 0, "and no spectrum");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

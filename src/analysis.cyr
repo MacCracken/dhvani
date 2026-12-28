@@ -20,11 +20,13 @@ struct DhSpectrum {
 #must_use
 fn dh_log10(x) { return f64_div(f64_ln(x), F64_LN10); }
 
-# from_magnitudes(magnitudes, freq_resolution, sample_rate, fft_size) -> Spectrum.
+# from_magnitudes(magnitudes, freq_resolution, sample_rate, fft_size) -> Spectrum, or 0 for a refused
+# allocation (2.12.4: the process ended).
 #must_use
 fn dhvani_spectrum_from_magnitudes(magnitudes, freq_resolution, sample_rate, fft_size) {
     var n = vec_len(magnitudes);
     var magnitude_db = dh_vec_zeros(n);
+    if (vec_len(magnitude_db) != n) { return 0; }
     # Peak bin as the oracle's `max_by(partial_cmp().unwrap_or(Equal))`: the fold
     # starts from bin 0 and moves to bin i unless the running peak is strictly
     # greater, so the LAST of equal maxima wins (silence -> bin n-1), and a NaN
@@ -45,6 +47,7 @@ fn dhvani_spectrum_from_magnitudes(magnitudes, freq_resolution, sample_rate, fft
     var peak_magnitude_db = f64_neg(200.0);
     if (f64_gt(peak_mag, 0.0000000001) == 1) { peak_magnitude_db = f64_mul(20.0, dh_log10(peak_mag)); }
     var self = alloc(sizeof(DhSpectrum));
+    if (self == 0) { return 0; }
     DhSpectrum_set_magnitudes(self, magnitudes);
     DhSpectrum_set_magnitude_db(self, magnitude_db);
     DhSpectrum_set_freq_resolution(self, freq_resolution);
@@ -118,16 +121,17 @@ fn dhvani_spectrum_spectral_rolloff(self, threshold) {
 }
 
 # The one channel the spectra are taken of: a mono buffer's own samples, or for more
-# channels a fresh vec with the mean of each of the first `want` frames (fewer when the
-# buffer is shorter). 0 for a refused allocation or a negative count. rust-old, and dhvani through 2.11.4, read
-# the interleaved samples as one channel, which halved every frequency of a stereo buffer
-# (2.11.5, ADR 005). Equal channels average to themselves exactly, so L = R gives the mono
-# spectrum bit for bit.
+# channels, or a mono buffer whose header claims fewer frames than it holds (2.12.4: it was read whole), a
+# fresh vec with the mean of each of the first `want` frames (fewer when the buffer is shorter). 0 for a
+# refused allocation or a negative count. rust-old, and dhvani through 2.11.4, read the interleaved samples
+# as one channel, which halved every frequency of a stereo buffer (2.11.5, ADR 005). Equal channels average
+# to themselves exactly, so L = R gives the mono spectrum bit for bit.
 #must_use
 fn dh_analysis_mono(buf, want) {
     var samples = DhAudioBuffer_samples(buf);
     var ch = DhAudioBuffer_channels(buf);
-    if (ch <= 1) { return samples; }
+    if (ch < 1) { return samples; }
+    if (ch == 1) { if (dh_buffer_frames_held(buf) == vec_len(samples)) { return samples; } }
     var n = dh_imin(want, dh_imin(DhAudioBuffer_frames(buf), vec_len(samples) / ch));
     var out = dh_vec_zeros(n);
     if (vec_len(out) != n) { return 0; }
@@ -173,6 +177,7 @@ fn dhvani_analysis_spectrum_dft(buf, window_size) {
     if (slen < window_size) { n = slen; }
     var num_bins = n / 2;
     var magnitudes = dh_vec_zeros(num_bins);
+    if (vec_len(magnitudes) != num_bins) { return 0; }
     var k = 0;
     while (k < num_bins) {
         var re = 0;
@@ -205,11 +210,12 @@ fn dhvani_analysis_normalize(magnitudes, num_bins) {
     return 0;
 }
 
-# loudness_lufs(buf) -- simplified EBU R128; -inf for empty/silence.
+# loudness_lufs(buf) -- simplified EBU R128 over the frames the header claims (2.12.4: over all of the
+# storage); -inf for empty/silence.
 #must_use
 fn dhvani_analysis_loudness_lufs(buf) {
     var samples = DhAudioBuffer_samples(buf);
-    var len = vec_len(samples);
+    var len = dh_buffer_samples_held(buf);
     if (len == 0) { return DH_NEG_INF; }
     var sum = 0;
     var i = 0;

@@ -115,7 +115,8 @@ assert_eq(dhvani_mech_render_into(&ghurni_motor_process_block, bad_motor, mbuf2)
 test_group("rate_first_2_11_7");
 var rtf_u = alloc_used();
 assert_eq(dhvani_mech_render_engine(engine, 2000.0, 0.5, 0, 0.1), 0, "render_engine at 0 Hz -> 0");
-assert_eq(dhvani_mech_render(&ghurni_engine_process_block, engine, 256, DH_MAX_SAMPLE_RATE + 1), 0, "render at 768,001 -> 0");
+assert_eq(dhvani_mech_render(&ghurni_engine_process_block, engine, 256, DH_MAX_SAMPLE_RATE + 1), 0,
+  "render at 768,001 -> 0");
 assert_eq(alloc_used() - rtf_u, 0, "nothing rendered");
 
 var rc = assert_summary();

@@ -1583,6 +1583,7 @@ fn sss_peak(ratio, p, trans) {
 # the least and the most over p = 0, 256 .. 1792
 var sss_lo = 0;
 var sss_hi = 0;
+# the least and the greatest sss_peak over 8 places of the burst, into sss_lo and sss_hi
 fn sss_range(ratio, trans) {
     sss_lo = 9.0;
     sss_hi = 0;
@@ -1599,7 +1600,8 @@ test_group("short_sounds_at_a_speed_up_2_11_7");
 sss_range(0.25, 2);
 assert(f64_gt(sss_lo, 0.5), "4x, transients on: a burst of 0.8 comes out over 0.5 wherever it falls (0.012 before)");
 sss_range(0.25, 0);
-assert(f64_gt(f64_div(sss_lo, sss_hi), 0.2), "off: the worst place is within 14 dB of the best (0.000003 of 0.53 before)");
+assert(f64_gt(f64_div(sss_lo, sss_hi), 0.2),
+  "off: the worst place is within 14 dB of the best (0.000003 of 0.53 before)");
 assert_eq(dh_str_hop_for(2048, 0.5), 512, "from a ratio of 0.5 up the hop is a quarter window, as it was");
 assert_eq(dh_str_hop_for(2048, 0.49), 256, "below it an eighth");
 # the hop changes with the settings mid-stream: a tone goes through without a dip
@@ -1615,7 +1617,8 @@ fn sss_hop_change(r0, r1) {
         var b = dhvani_buffer_silence(1, 256, 44100);
         var i = 0;
         while (i < 256) {
-            vec_set(dhvani_buffer_samples(b), i, f64_mul(0.5, f64_sin(f64_div(f64_mul(f64_mul(F64_TAU, 441.0), f64_from(pos)), 44100.0))));
+            vec_set(dhvani_buffer_samples(b), i,
+              f64_mul(0.5, f64_sin(f64_div(f64_mul(f64_mul(F64_TAU, 441.0), f64_from(pos)), 44100.0))));
             pos = pos + 1;
             i = i + 1;
         }

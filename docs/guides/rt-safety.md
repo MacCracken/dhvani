@@ -19,8 +19,8 @@ Cyrius runs a **free-less bump allocator**: an allocation is never reclaimed, so
 | `EnvelopeLimiter` | `dsp::limiter` | `process()` — fixed state |
 | Noise gate | `gate` (2.12.2) | `dhvani_gate_process()`, fixed state; `dhvani_gate_set_params()` copies into the gate: 0 bytes, and the gain goes on from where it is |
 | `DelayLine` | `dsp::delay` | `process()` — pre-allocated ring buffer. Move a playing delay with `set_delay_ms()`, `set_feedback()` and `set_mix()` (the last two 2.12.0): a rebuilt one loses its echoes and leaks its ring, 3.8 MB for 5 s of stereo |
-| `Reverb` | `dsp::reverb` | `process()` — pre-allocated delay lines |
-| `ConvolutionReverb` | `dsp::convolution` | `process()`: struct-owned buffers, 0 bytes per block. It streams with one block of latency (`dhvani_conv_latency_frames`), so report it to compensation |
+| `Reverb` | `dsp::reverb` | `process()` — pre-allocated delay lines. It makes a scratch row on its first block, and on one longer than any before. So do the de-esser, and a parametric EQ on the first block that it mixes with its dry signal: run one block of the largest size at setup |
+| `ConvolutionReverb` | `dsp::convolution` | `process()`: struct-owned buffers, 0 bytes per block, once its channels are made. The first block makes them (222 KB for a 3,000-sample IR in stereo): call `dhvani_conv_ensure_channels(conv, channels)` at setup, or use the graph node, which does. It streams with one block of latency (`dhvani_conv_latency_frames`), so report it to compensation |
 | `StereoPanner` | `dsp::pan` | `process()` — stateless |
 | `Denoiser` | `denoise` (2.4.2) | `process()`, `set_reduction_db()` and `reset()`: 0 bytes per call (history, queue, spectra and per-bin state are made in `new()`). In place at any block size; latency `dhvani_denoiser_latency_frames()` = N − 1 |
 | `Resampler`, low-latency | `resample_rt` (2.8.1) | `dhvani_resampler_new_min_phase()`: the same calls and the same 0 bytes per call, over IIR halfbands and a short fractional stage. Lookahead of a few frames (5 at 48 → 44.1 kHz GOOD, against 85); the signal comes out `dhvani_resampler_dc_delay()` output frames late at low frequencies |
@@ -32,9 +32,9 @@ Cyrius runs a **free-less bump allocator**: an allocation is never reclaimed, so
 | `Oscillator` | `dsp::oscillator` | `sample()` — pure arithmetic |
 | `GainSmoother` | `dsp::gain_smoother` | `smooth()` — pure arithmetic |
 | `GraphProcessor` | `graph` | `process()`; a plan swap reuses the processor's buffers (2.3.3). `process_parallel` was not ported |
-| `GraphSwapHandle` | `graph` | `swap()` stores the plan in the processor's pending cell: 0 bytes, no lock. The next `process()` takes it and reuses the processor's buffers; it allocates for a plan larger than any before, and can once more at the first swap away from that one. Swap between cycles, on the thread that calls `process()` |
+| `GraphSwapHandle` | `graph` | `swap()` stores the plan in the processor's pending cell: 0 bytes, no lock. The next `process()` takes it and reuses the processor's buffers; it allocates for a plan with more nodes, or more inputs into one, than any before (and for compensation, below). Swap between cycles, on the thread that calls `process()` |
 | Graph nodes | `graph_nodes` (2.8.2) | Compressor (plain, keyed), limiter, saturator, convolution, denoiser, oversampler and pitch-shift nodes: 0 bytes per cycle. Build them off the RT thread; `dhvani_conv_graph_node(conv, channels)` makes the reverb's channel state up front |
-| A mixer's nodes | `graph_nodes` (2.12.1) | Input (`push()` copies into its own queue), gain, pan, both EQs, gate (2.12.2), de-esser, delay, reverb, mixer and meters: 0 bytes per cycle, once the de-esser, the reverb and an EQ with a dry mix have made a scratch row on their first block. Set gains on the nodes and everything else on the processors, between cycles: nothing needs a recompile |
+| A mixer's nodes | `graph_nodes` (2.12.1) | Input (`push()` copies into its own queue), gain, pan, both EQs, gate (2.12.2), de-esser, delay, reverb, mixer and meters: 0 bytes per cycle, once the de-esser, the reverb and an EQ with a dry mix have made a scratch row, as above. Set gains on the nodes and everything else on the processors, between cycles: nothing needs a recompile |
 | `LevelMeter` | `meter` | `process()`, fixed state; read it with the scalar getters or `*_into` forms |
 | `Player` | `playback` | `dhvani_player_push()` / `dhvani_player_drain()` — packs into a reusable scratch, writes to a lock-free vani ring, zero bytes/block |
 | `Recorder` | `playback` | `dhvani_recorder_fill()` reads the device into a lock-free vani ring; `dhvani_recorder_read()` / `_read_into()` decode into reused storage (2.3.3). Zero bytes/block on both sides |
@@ -96,7 +96,10 @@ reports 0). Poll `dhvani_plan_is_stale(plan)` at control rate (it allocates noth
 when it says 1, compile again off the RT path and swap (2.8.2, ADR 019). The plan reports
 `dhvani_plan_connection_delay()` per connection, and `dhvani_graph_proc_set_compensation(proc, 1)` has the
 processor apply it (2.12.3, ADR 026). It is off in a new processor, as in rust-old. The first cycle after it is
-turned on, or after a swap to a plan that needs more delay than any before, allocates.
+turned on, or after a swap, allocates when a node has to wait longer than its own line and every spare one are
+long, when the nodes and the connections that wait need more blocks together than were ever made, or when more
+connections wait than there was room for. A plan with a longer delay than any before does, and so can one with a shorter. With or without it, so does a swap to a plan with
+more nodes, or more inputs into one node, than any before.
 Recompiling allocates, so do not follow every step of a pitch automation lane with one
 (2.8.3).
 

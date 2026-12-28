@@ -85,13 +85,13 @@ struct DhPvScratch {
 #must_use
 fn dh_pv_factor_ok(x) { return dh_in_range(x, 0.25, 4.0); }
 
-# 1 iff `buf` is a buffer the vocoder can read: at least one channel, a positive rate,
-# and a frame count its storage really holds.
+# 1 iff `buf` is a buffer the vocoder can read: 1 .. DH_MAX_CHANNELS channels (2.12.4: any number), a
+# positive rate, and a frame count its storage really holds.
 #must_use
 fn dh_pv_buf_ok(buf) {
     if (buf == 0) { return 0; }
     var ch = DhAudioBuffer_channels(buf);
-    if (ch < 1) { return 0; }
+    if (ch < 1 || ch > DH_MAX_CHANNELS) { return 0; }
     if (DhAudioBuffer_sample_rate(buf) < 1) { return 0; }
     var frames = DhAudioBuffer_frames(buf);
     if (frames < 0) { return 0; }
@@ -119,6 +119,7 @@ fn dh_pv_wrap(x) {
 fn dh_pv_scratch_new(n, ch) {
     var sc = alloc(sizeof(DhPvScratch));
     var w = dh_vec_zeros(n);
+    if (sc == 0 || vec_len(w) != n) { return 0; }
     var i = 0;
     while (i < n) {
         vec_set(w, i, f64_mul(F64_HALF, f64_sub(1.0, f64_cos(f64_div(f64_mul(F64_TAU, f64_from(i)), f64_from(n))))));
@@ -139,6 +140,12 @@ fn dh_pv_scratch_new(n, ch) {
     DhPvScratch_set_mprev(sc, dh_vec_zeros(ch * (n / 2 + 1)));
     DhPvScratch_set_peak_w(sc, dh_vec_zeros(n / 2 + 1));
     DhPvScratch_set_rw(sc, 1);
+    # the 14 rows are the struct's first fields: one that was refused is empty
+    var row = 0;
+    while (row < 14) {
+        if (vec_len(load64(sc + row * 8)) == 0) { return 0; }
+        row = row + 1;
+    }
     return sc;
 }
 

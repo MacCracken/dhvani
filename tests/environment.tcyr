@@ -132,7 +132,8 @@ assert_eq(dhvani_env_render_block_into(&rain_process_block, rain3, st2), DHVANI_
 test_group("rate_first_2_11_7");
 var rtf_u = alloc_used();
 assert_eq(dhvani_env_render_environment(&rain_synthesize, rain, 0, 0.1), 0, "render_environment at 0 Hz -> 0");
-assert_eq(dhvani_env_render_block(&rain_process_block, rain, 256, DH_MAX_SAMPLE_RATE + 1), 0, "render_block at 768,001 -> 0");
+assert_eq(dhvani_env_render_block(&rain_process_block, rain, 256, DH_MAX_SAMPLE_RATE + 1), 0,
+  "render_block at 768,001 -> 0");
 assert_eq(dhvani_env_render_impact(impact, IMPACT_STRIKE, 44100.0), 0, "render_impact at 44100.0 -> 0");
 assert_eq(alloc_used() - rtf_u, 0, "nothing rendered");
 

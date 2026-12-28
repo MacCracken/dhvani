@@ -276,7 +276,8 @@ assert_eq(brs_same(f64_pow(10.0, 160.0)), 1, "1e160, whose square is infinite");
 
 # ---- dynamic_range_of_silence_2_11_6 ----
 test_group("dynamic_range_of_silence_2_11_6");
-assert_eq(dhvani_dynamics_dynamic_range_db(dhvani_analyze_dynamics(dhvani_buffer_silence(2, 480, 48000))), 0, "silence: 0 (it was NaN)");
+assert_eq(dhvani_dynamics_dynamic_range_db(dhvani_analyze_dynamics(dhvani_buffer_silence(2, 480, 48000))), 0,
+  "silence: 0 (it was NaN)");
 var drs_v = dyn_filled(960, 0);
 var drs_m = dyn_filled(480, 0);
 var drs_i = 0;

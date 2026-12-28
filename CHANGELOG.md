@@ -7,6 +7,106 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.12.4] — the sweep that closes the mixer line
+
+The last release of the 2.12.x line: an audit of everything 2.12.0 to 2.12.3 added, and its repairs. Three rounds of
+review read the new code, attacked it with programs of their own, and then attacked the repairs. No function is
+removed and no signature changes. Sound buffers and ordinary settings give the bits they gave, but where an entry
+below says so. No dependency or toolchain change (cyrius 6.7.24, and 6.7.23 or newer for a consumer).
+
+### Fixed — what could be heard
+
+- **A source that joined a playing mixer was heard at nearly full level for a block,** muted or not: its place ramped
+  from the 1.0 it was made with. It starts at the gain set for the place. So do the gain and pan nodes after a block in
+  which nothing was heard, and all three when a swap brings back a node that it had left out (ADR 024).
+- **A graph built again from new nodes lost what its compensated paths held:** beside a denoiser at its default
+  window every other path fell silent for 1,023 frames. aethersafta builds its graph that way at each change. A path
+  goes on by its node, or by its id when the node is gone (ADR 026). A node is told apart by a number of its own, so
+  a graph built again in the arena of the last one is right too.
+- **One node under two ids** could be given the other id's past over a swap, so a source just taken out was heard
+  again.
+- **`dhvani_buffer_mix()` played the samples behind a short block's frames,** and `dhvani_convert_mono_to_stereo()`
+  copied them. So did every graph node but the mixer, and the PCM conversions, and the peak, RMS, loudness and mono
+  spectra measured them. All go by the frames the header claims.
+- **The multiband compressor's node stopped when its source was gone,** and played what it held, up to 383 frames, when
+  another came. It goes on with silence, as the other nodes do.
+- **The de-esser took every channel past those it was made for as sibilance.** One made for mono turned a stereo signal
+  down by its full reduction.
+- **A cycle that was refused memory for a buffer had run the nodes before it,** and ran them again in the next, so sources
+  in step came apart for good. No node runs in a cycle that answers 0.
+
+### Fixed — memory
+
+- **With none left on the render path,** the reverb wrote its block over whatever was behind an empty vec, the de-esser
+  and a graph of more than 16 nodes ended the process, and the convolver crashed. The effects leave the block as it is,
+  and the graph answers 0. The next block tries again, and a refused try wastes no memory.
+- **Off it,** 34 calls that make or measure a buffer, or make a processor or change one, went wrong on one refused
+  allocation or another, most of them by a crash. One refused row of the offline stretch gave a buffer of wrong
+  samples and wrote past another. They answer 0 or an error, with what they work on as it was (ADR 005).
+  `dhvani_graph_compile()` can still end the process, but does not answer a plan that lacks a table.
+- **`dhvani_buffer_mix()` took 134 MB** for two buffers of 100 samples whose headers claimed −3 channels. A header with
+  channels outside 0 .. 1,024 or a rate outside 0 .. 768,000 is refused, there and in `crossfade`, `resample_linear`,
+  `resample_sinc` and the multistage resamplers. The channel maps, `routing_apply`, `crossfade` and `capture_from_pcm`
+  refuse before they allocate.
+- **A node that put storage of its own into its output** cost the processor a buffer at every swap, for good.
+- **`dhvani_conv_ensure_channels()`, for a channel more,** makes one allocation, so a node made for fewer channels than its
+  graph takes no memory where there is none to spare. It threw away what it had got, block after block.
+
+### Changed
+
+- **`dhvani_mixer_graph_node`, the gain and the pan node:** when a gain set takes effect without a glide, as above.
+- **`dhvani_graph_proc_set_compensation`:** whose past a path has over a swap. An id has to stay with its source, or the
+  nodes have to be kept. A graph that is to start with nothing of the last one's: turn it off and on.
+- **A node's output comes with the graph's header and the processor's own samples on it, every cycle.** Storage that a
+  node of yours puts there counts for that cycle, so put it there in each, and do not keep what you found.
+- **Nodes and processors take a number each from one counter,** so make them all on one thread, or under a lock. A gain,
+  pan or mixer node belongs to one processor at a time: swapped into another, it starts at the gains set.
+- **New answers for a refused allocation:** `dhvani_graph_add_node`, `dhvani_graph_connect`, `dhvani_eq_add_band`,
+  `dhvani_eq_set_params`, `dhvani_pool_release`, `dhvani_conv_ensure_channels` and `dhvani_conv_set_ir` can answer
+  `DHVANI_ERR_OTHER`, where they answered 0 or ended the process. `dhvani_loudness_compute_lra` answers −1.0.
+- **`dhvani_buffer_mix()` and `dhvani_ops_crossfade()`** no longer take a buffer whose rate is past 768,000, which the
+  offline stretch and pitch shift do keep.
+
+### Corrections to earlier entries
+
+- **2.12.3:** a swap can allocate for less delay than before, when another node is the one that waits. "A node that is
+  in both keeps its past output" held only for a host that keeps its nodes. A node waiting for the first time starts in
+  silence, which a taken-out insert makes happen too.
+- **2.12.2:** the old noise gate cuts 200 holes a second into that tone, not 201. "Its bits on a mono buffer" needs a range
+  of +Inf and finite samples.
+- **2.12.1:** an input node needs its silence right before a live source's first block, one graph block of it. The guide
+  had none. When a source leaves a mixer, setting the later ones' gains again is not enough: use a gain node for each.
+- **2.12.0 to 2.12.3:** the cycle figures were taken on a busy machine, some of them at nearly twice their value. Four
+  moving stereo inputs take 0.2 % of a block's time, not 0.3 %. `BENCHMARKS.md` has them again.
+
+### Docs
+
+- ADRs 003, 005, 019, 023, 024, 025 and 026 are amended, and the guides, the threat model and some 50 comments that
+  the audit found untrue are corrected. `tests/refused_memory.tcyr` is in the testing guide.
+
+### Tests
+
+**86 suites, 8,758 assertions, all green headless** (2.12.3: 85 / 8,111), +647: `graph` 275 → 453, `graph_nodes`
+305 → 467, `buffer` 141 → 223, `gate` 181 → 244, `refused_memory` 40 (new), and 122 more in 14 other suites.
+
+- **Every fix has a test that fails on the code before it.** `tests/refused_memory.tcyr` is new: it refuses 34 calls each
+  allocation they make, that one alone and with all after it. On 2.12.3 every one of them goes wrong.
+- **The fuzz harness** drives what it could not tell apart before: sources that join, leave and come back, nodes made
+  anew or moved from id to id, blocks marked with other formats, and memory refused at any point. Of 22 faults planted in
+  the graph and its nodes it finds 21, and a suite the other.
+- **502 mutants of the changed lines** of the graph, its nodes and the convolver, and of every new memory check: 408 caught.
+  The other 94 were read one by one. They are memory checks that one suite misses and another covers, and changes that
+  nothing can observe or that only cost time or memory.
+- **The test files are clean:** 73 lines were too long and 44 helpers had no comment, and `cyrius audit` exits 1 for either.
+  It did for 2.12.2 and 2.12.3, with every test green. It exits 0 now.
+- jalwa's four suites pass with this bundle and no change. The changed suites also pass as aarch64 code, under qemu.
+
+### Benchmarks
+
+108 of 120 rows are within 0.002 % of 2.12.3, in instructions. `dhvani_buffer_mix()` takes 2.9 % more on four stereo
+buffers, a mixer node and a held path 1 %, and every other row stays within 0.4 %. The cycle that swaps in a graph of
+100 waiting sources, built again from new nodes, takes 2.0 M instructions where it took 4.8 M.
+
 ## [2.12.3] — paths that arrive together
 
 The fourth release of the 2.12.x line. A late node beside a dry path smears the sum of the two: the denoiser is

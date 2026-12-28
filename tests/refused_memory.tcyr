@@ -1,0 +1,349 @@
+# refused_memory.tcyr -- what each call answers when the allocator refuses it (2.12.4).
+#
+# Every call here documents 0, or an error, for a refused allocation. Each is refused in turn every allocation it
+# makes: that one alone, with the next ones served, and that one with all after it. It has to answer 0 or its
+# error, with what it was given left as it was, or do the whole of its work. Through 2.12.3 many ended the process,
+# and one refused row of the offline stretch gave a buffer of wrong samples and wrote past another.
+#
+# The graph and its nodes have the same in their own suites.
+
+include "lib/abaco.cyr"
+include "dist/dhvani.cyr"
+
+alloc_init();
+
+# ---- the allocator ----
+
+# refuses the request that its state [0] counts down to, and with [1] set every one after it
+fn rf_alloc(state, size) {
+    var left = load64(state);
+    store64(state, left - 1);
+    if (left == 0) { return 0; }
+    if (left < 0 && load64(state + 8) == 1) { return 0; }
+    return alloc(size);
+}
+# the same for a block that is to grow
+fn rf_realloc(state, old, old_size, size) {
+    var p = rf_alloc(state, size);
+    var i = 0;
+    while (p != 0 && i < old_size && i < size) { store64(p + i, load64(old + i)); i = i + 8; }
+    return p;
+}
+# nothing to do for a block given back, or for a reset
+fn rf_none(state, p) { return 0; }
+var rf_state = alloc(16);
+var rf_al = allocator_new(&rf_alloc, &rf_realloc, &rf_none, &rf_none, rf_state);
+
+# ---- signals and prints ----
+
+# `frames` frames of ch channels that never repeat
+fn rf_sig(frames, ch) {
+    var b = dhvani_buffer_silence(ch, frames, 48000);
+    var i = 0;
+    while (i < frames * ch) {
+        vec_set(dhvani_buffer_samples(b), i, f64_mul(0.5, f64_sin(f64_div(f64_from(i * (i % 7 + 3)), 23.0))));
+        i = i + 1;
+    }
+    return b;
+}
+# v's bits, folded into h
+fn rf_fold(h, v) {
+    var i = 0;
+    h = h * 1099511628211 + vec_len(v) + 1;
+    while (i < vec_len(v)) { h = (h ^ (vec_get(v, i) >> 7)) * 1099511628211 + vec_get(v, i); i = i + 1; }
+    return h;
+}
+# a buffer's header and bits
+fn rf_buf(b) {
+    var h = dhvani_buffer_channels(b) * 7919 + dhvani_buffer_frames(b) * 104729 + dhvani_buffer_sample_rate(b);
+    return rf_fold(h, dhvani_buffer_samples(b));
+}
+# what fp(handle, block) makes of three blocks of the signal
+fn rf_run(fp, handle, ch) {
+    var h = 0;
+    var i = 0;
+    while (i < 3) {
+        var b = rf_sig(300 + i, ch);
+        fncall2(fp, handle, b);
+        h = rf_fold(h, dhvani_buffer_samples(b));
+        i = i + 1;
+    }
+    return h;
+}
+# what a streaming resampler or stretcher makes of the signal
+fn rf_stream(push, pull, finish, handle) {
+    var h = 0;
+    var i = 0;
+    var o = dhvani_buffer_silence(2, 256, 96000);
+    if (push == &dhvani_stretcher_push) { o = dhvani_buffer_silence(2, 256, 48000); }
+    while (i < 8) {
+        if (i == 5) { fncall1(finish, handle); }
+        if (i < 5) { fncall2(push, handle, rf_sig(200, 2)); }
+        h = h * 31 + fncall2(pull, handle, o);
+        h = rf_fold(h, dhvani_buffer_samples(o));
+        i = i + 1;
+    }
+    return h;
+}
+
+# ---- the calls ----
+
+var rf_in = rf_sig(700, 2);
+var rf_mono = rf_sig(300, 1);
+var rf_wide = rf_sig(5, 20);
+var rf_back = rf_sig(8, 1);
+var rf_long = rf_sig(170000, 1);
+var rf_xs = vec_new();
+vec_push(rf_xs, 200.0);
+vec_push(rf_xs, 1000.0);
+vec_push(rf_xs, 5000.0);
+# seven crossovers: 21 allpasses, more than their table starts with
+var rf_xs7 = vec_new();
+var rf_i = 0;
+while (rf_i < 7) { vec_push(rf_xs7, f64_from(100 << rf_i)); rf_i = rf_i + 1; }
+# n bands for an EQ
+fn rf_bands(n) {
+    var v = vec_new();
+    while (n > 0) {
+        vec_push(v, dhvani_eq_band_config_new(DH_BAND_PEAKING, f64_from(n * 180), 6.0, 1.0, 1));
+        n = n - 1;
+    }
+    return v;
+}
+var rf_b17 = rf_bands(17);
+var rf_b16 = rf_bands(16);
+var rf_one = vec_get(rf_bands(1), 0);
+var rf_cp = dhvani_compparams_new(f64_neg(30.0), 4.0, 1.0, 50.0, 0, 0, 1.0);
+var rf_dp = dhvani_deesserparams_new(3000.0, f64_neg(30.0), 6.0, 1.0);
+var rf_point = dhvani_breakpoint_new(99, 0.5, 0, 1.0);
+
+var rf_ir = dhvani_buffer_samples(rf_sig(300, 1));
+var rf_ir2 = dhvani_buffer_samples(rf_sig(2400, 1));
+
+var rf_h = 0;       # what a call works on or answers
+var rf_out = 0;     # and the block that render() works on
+
+# what the call needs, made with memory to spare
+fn rf_before(what) {
+    rf_h = 0;
+    if (what == 20) { rf_h = dhvani_eq_new(rf_b16, 48000, 2); }
+    if (what == 21) { rf_h = dhvani_eq_new(rf_b16, 48000, 2); }
+    if (what == 22) { rf_h = dhvani_mbcomp_new(rf_xs, 48000, 2); }
+    if (what == 23) { rf_h = dhvani_mbcomp_new_low_delay(rf_xs, 48000, 2, 255, 40); }
+    if (what == 24) { rf_h = dhvani_auto_new(0); }
+    if (what == 25) { rf_h = dhvani_pool_new(16, 1, 8, 48000); rf_back = rf_sig(8, 1); }
+    if (what == 26) { rf_h = dhvani_buffer_clone(rf_long); }
+    if (what > 30) { rf_h = dhvani_conv_with_block_size(rf_ir, 64, 0.5, 48000); }
+    if (what == 31) { dhvani_conv_ensure_channels(rf_h, 15); }
+    if (what == 32) { dhvani_conv_ensure_channels(rf_h, 2); }
+    if (what == 33) { rf_out = dhvani_buffer_clone(rf_in); }
+    var i = 0;
+    while (what == 24 && i < 16) { dhvani_auto_add(rf_h, dhvani_breakpoint_new(i, 0.25, 0, 1.0)); i = i + 1; }
+    return 0;
+}
+# the call: 1 when it did its work, 0 when it was refused, -1 for any other answer
+fn rf_call(what) {
+    if (what == 0) { rf_h = dhvani_convert_interleaved_to_planar(rf_wide); }
+    if (what == 1) { rf_h = dhvani_pool_new(17, 1, 8, 48000); }
+    if (what == 2) { rf_h = dhvani_time_stretch_win(rf_in, 1.3, 256); }
+    if (what == 3) { rf_h = dhvani_pitch_shift_ratio_win(rf_in, 1.2, 256); }
+    if (what == 4) { rf_h = dhvani_resample_multistage(rf_mono, 11025, DH_RESAMPLE_GOOD); }
+    if (what == 5) { rf_h = dhvani_resample_multistage_min_phase(rf_mono, 96000, DH_RESAMPLE_GOOD); }
+    if (what == 6) { rf_h = dhvani_resample_multistage_min_phase(rf_mono, 12000, DH_RESAMPLE_GOOD); }
+    if (what == 7) { rf_h = dhvani_loudness_measure_r128(rf_long); }
+    if (what == 8) { rf_h = dhvani_fft_spectrum(rf_in, 256); }
+    if (what == 9) { rf_h = dhvani_analysis_spectrum_dft(rf_in, 32); }
+    if (what == 10) { rf_h = dhvani_biquad_new(DH_BQ_PEAKING, 6.0, 900.0, 1.0, 48000, 20); }
+    if (what == 11) { rf_h = dhvani_comp_new(rf_cp, 48000); }
+    if (what == 12) { rf_h = dhvani_eq_new(rf_b17, 48000, 2); }
+    if (what == 13) { rf_h = dhvani_geq_new(48000, 2); }
+    if (what == 14) { rf_h = dhvani_deesser_new(rf_dp, 48000, 2); }
+    if (what == 15) { rf_h = dhvani_mbcomp_new(rf_xs7, 48000, 2); }
+    if (what == 16) { rf_h = dhvani_mbcomp_new_linear_phase(rf_xs, 48000, 2, 255); }
+    if (what == 17) { rf_h = dhvani_resampler_new(48000, 96000, 2, DH_RESAMPLE_GOOD, 256); }
+    if (what == 18) { rf_h = dhvani_resampler_new_min_phase(44100, 96000, 2, DH_RESAMPLE_GOOD, 256); }
+    if (what == 19) { rf_h = dhvani_stretcher_new(2, 48000, 256, 256); }
+    if (what == 27) { rf_h = dhvani_geq_settings_preset("rock"); }
+    if (what == 28) { rf_h = dhvani_auto_new(0.5); }
+    if (what == 29) { rf_h = dhvani_conv_with_block_size(rf_ir2, 64, 0.5, 48000); }
+    if (what == 30) { rf_h = dhvani_conv_partition_ir(rf_ir2, 64, 128); }
+    if (what < 20 || (what > 26 && what < 31)) {
+        if (rf_h == 0) { return 0; }
+        return 1;
+    }
+    var rc = 0;
+    if (what == 20) { rc = dhvani_eq_add_band(rf_h, rf_one); }
+    if (what == 21) { rc = dhvani_eq_set_params(rf_h, rf_b17); }
+    if (what == 22 || what == 23) { rc = dhvani_mbcomp_enable_sidechain(rf_h); }
+    if (what == 24) { rc = dhvani_auto_add(rf_h, rf_point); }
+    if (what == 25) { rc = dhvani_pool_release(rf_h, rf_back); }
+    if (what == 26) {
+        rc = dhvani_ops_normalize_to_lufs(rf_h, f64_neg(18.0));
+        if (dhvani_is_finite(rc) == 1) { return 1; }
+        return 0;
+    }
+    if (what == 31) { rc = dhvani_conv_ensure_channels(rf_h, 18); }
+    if (what == 32) { rc = dhvani_conv_set_ir(rf_h, rf_ir2); }
+    if (what == 33) {
+        rc = dhvani_conv_render(rf_h, rf_out);
+        if (rc == DHVANI_ERR_INVALID_PARAMETER) { return 0; }
+    }
+    if (rc == DHVANI_ERR_NONE) { return 1; }
+    if (rc == DHVANI_ERR_OTHER) { return 0; }
+    return 0 - 1;
+}
+# what a multiband compressor makes of the signal, by its sidechain when it has one
+fn rf_mb(self, b) {
+    if (DhMultibandCompressor_key_split(self) == 0) { return dhvani_mbcomp_process(self, b); }
+    return dhvani_mbcomp_process_sidechain(self, b, rf_sig(dhvani_buffer_frames(b), 2));
+}
+# what the call left, as a number that is another for any other bit
+fn rf_print(what) {
+    var h = 0;
+    if (what == 0) {
+        var c = 0;
+        while (c < vec_len(rf_h)) { h = rf_fold(h, vec_get(rf_h, c)); c = c + 1; }
+        return h;
+    }
+    if (what == 1 || what == 25) {
+        h = dhvani_pool_available(rf_h);
+        return rf_buf(dhvani_pool_acquire(rf_h)) + h + rf_buf(rf_back) * 3;
+    }
+    if (what < 7 || what == 26) { return rf_buf(rf_h); }
+    if (what == 7) {
+        h = dhvani_r128_integrated_lufs(rf_h) * 3 + dhvani_r128_range_lu(rf_h) * 5;
+        return h + dhvani_r128_short_term_lufs(rf_h) * 7 + dhvani_r128_momentary_lufs(rf_h) * 11;
+    }
+    if (what < 10) { return rf_fold(rf_fold(0, DhSpectrum_magnitudes(rf_h)), DhSpectrum_magnitude_db(rf_h)); }
+    if (what == 10) { return rf_run(&dhvani_biquad_process, rf_h, 20); }
+    if (what == 11) { return rf_run(&dhvani_comp_process, rf_h, 2); }
+    if (what == 12 || what == 20 || what == 21) {
+        dhvani_eq_set_mix(rf_h, 0.5);
+        return rf_run(&dhvani_eq_process, rf_h, 2) + vec_len(DhParametricEq_filts(rf_h)) * 3
+        + vec_len(DhParametricEq_configs(rf_h)) * 5 + vec_len(DhParametricEq_band_on(rf_h));
+    }
+    if (what == 13) {
+        dhvani_geq_load_preset(rf_h, "rock");
+        return rf_run(&dhvani_geq_process, rf_h, 2);
+    }
+    if (what == 14) { return rf_run(&dhvani_deesser_process, rf_h, 2); }
+    if (what == 15 || what == 16 || what == 22 || what == 23) { return rf_run(&rf_mb, rf_h, 2); }
+    if (what == 17 || what == 18) {
+        return rf_stream(&dhvani_resampler_push, &dhvani_resampler_pull, &dhvani_resampler_finish, rf_h);
+    }
+    if (what == 19) {
+        return rf_stream(&dhvani_stretcher_push, &dhvani_stretcher_pull, &dhvani_stretcher_finish, rf_h);
+    }
+    if (what == 29) { return rf_run(&dhvani_conv_process, rf_h, 2); }
+    if (what == 30) {
+        while (h < vec_len(rf_h)) { h = h + 1; }
+        return rf_fold(rf_fold(h, DhComplexBuf_real(vec_get(rf_h, 0))), DhComplexBuf_imag(vec_get(rf_h, h - 1)));
+    }
+    if (what == 31) { return rf_run(&dhvani_conv_process, rf_h, DhConvolutionReverb_channels(rf_h)); }
+    if (what == 32) { return rf_run(&dhvani_conv_process, rf_h, 2); }
+    if (what == 33) { return rf_buf(rf_out); }
+    if (what == 28) {
+        dhvani_auto_add(rf_h, rf_point);
+        return dhvani_auto_value_at(rf_h, 0) + dhvani_auto_len(rf_h);
+    }
+    if (what == 24) { return dhvani_auto_len(rf_h) * 1000 + f64_to(f64_mul(dhvani_auto_value_at(rf_h, 60), 1000.0)); }
+    return rf_fold(0, dhvani_geq_settings_bands(rf_h));
+}
+
+# Call `what` refused each of its allocations in turn: how many it makes when every one of them was refused at
+# least once and it always answered 0 or its error, with what it had left alone, or did all its work; or -1
+fn rf_all(what) {
+    rf_before(what);
+    var first = 0;
+    var on = (what > 19 && what < 27) || what > 30;     # a call on what is there
+    if (on == 1) { first = rf_print(what); }
+    rf_before(what);
+    if (rf_call(what) != 1) { return 0 - 1; }
+    var whole = rf_print(what);
+    var most = 0;
+    var rest = 0;
+    while (rest < 2) {
+        var k = 0;
+        var refused = 1;
+        while (refused == 1) {
+            rf_before(what);
+            store64(rf_state, k);
+            store64(rf_state + 8, rest);
+            alloc_push(rf_al);
+            var did = rf_call(what);
+            alloc_pop();
+            refused = load64(rf_state) < 0;
+            if (did < 0) { return 0 - 1; }
+            if (did == 0 && refused == 0) { return 0 - 1; }
+            if (did == 1) { if (rf_print(what) != whole) { return 0 - 1; } }
+            if (did == 0 && on == 1) { if (rf_print(what) != first) { return 0 - 1; } }
+            k = k + 1;
+        }
+        most = k - 1;
+        rest = rest + 1;
+    }
+    return most;
+}
+
+test_group("calls_that_make_a_buffer");
+assert(rf_all(0) > 20, "interleaved_to_planar, 20 channels");
+assert(rf_all(1) > 50, "pool_new, 17 buffers");
+assert(rf_all(2) > 30, "time_stretch");
+assert(rf_all(3) > 30, "pitch_shift");
+assert(rf_all(4) > 3, "resample_multistage");
+assert(rf_all(5) > 8, "resample_multistage_min_phase, up");
+assert(rf_all(6) > 8, "and down");
+
+test_group("measurements");
+assert(rf_all(7) > 15, "measure_r128");
+assert(rf_all(26) > 15, "normalize_to_lufs: a NaN, and the buffer as it was");
+assert(rf_all(8) > 5, "fft_spectrum");
+assert(rf_all(9) > 5, "spectrum_dft");
+
+test_group("constructors");
+assert(rf_all(10) > 20, "biquad_new, 20 channels");
+assert_eq(rf_all(11), 2, "comp_new");
+assert(rf_all(12) > 60, "eq_new, 17 bands");
+assert(rf_all(13) > 40, "geq_new");
+assert_eq(rf_all(27), 3, "geq_settings_preset");
+assert(rf_all(14) > 8, "deesser_new");
+assert(rf_all(15) > 200, "mbcomp_new, 8 bands");
+assert(rf_all(16) > 60, "mbcomp_new_linear_phase");
+assert(rf_all(17) > 10, "resampler_new");
+assert(rf_all(18) > 20, "resampler_new_min_phase");
+assert(rf_all(19) > 30, "stretcher_new");
+assert_eq(rf_all(28), 3, "auto_new");
+assert(rf_all(29) > 100, "conv_with_block_size");
+assert(rf_all(30) > 100, "conv_partition_ir");
+
+test_group("calls_on_what_is_there");
+assert(rf_all(20) > 5, "eq_add_band: an error, and the 16 bands as they were");
+assert(rf_all(21) > 60, "eq_set_params, another count: the same");
+assert(rf_all(22) > 40, "mbcomp_enable_sidechain: an error, and it compresses on as it did");
+assert(rf_all(23) > 40, "and with the FIR crossover");
+assert_eq(rf_all(24), 2, "auto_add, a 17th point: an error, and the 16 as they were");
+assert(rf_all(31) > 4, "conv_ensure_channels, 15 to 18: an error, and it plays the 15 it had");
+assert(rf_all(32) > 60, "conv_set_ir, a longer one: an error, and it plays the one it had");
+assert(rf_all(33) > 3, "conv_render: an error, and the block as it was");
+assert_eq(rf_all(25), 1, "pool_release, a 17th buffer: an error, the pool and the buffer as they were");
+
+test_group("parameters_that_were_refused");
+# a params handle that was refused goes on into the constructor as 0
+assert_eq(dhvani_comp_new(0, 48000), 0, "comp_new of no params: 0");
+assert_eq(dhvani_deesser_new(0, 48000, 2), 0, "deesser_new: 0");
+var pr_eq = dhvani_eq_new(rf_b16, 48000, 2);
+assert_eq(dhvani_eq_add_band(pr_eq, 0), DHVANI_ERR_OTHER, "eq_add_band of no config: refused");
+assert_eq(vec_len(DhParametricEq_configs(pr_eq)), 16, "nothing added");
+store64(rf_state, 0);
+store64(rf_state + 8, 1);
+alloc_push(rf_al);
+var pr_sum = dhvani_compparams_default() + dhvani_deesserparams_default() + dhvani_geq_settings_default();
+pr_sum = pr_sum + dhvani_eq_band_config_new(DH_BAND_PEAKING, 100.0, 0, 1.0, 1);
+pr_sum = pr_sum + dhvani_biquad_coeffs_unity() + dhvani_biquad_design(DH_BQ_LOWPASS, 0, 100.0, 1.0, 48000);
+var pr_lra = dhvani_loudness_compute_lra(dhvani_buffer_samples(rf_mono));
+alloc_pop();
+assert_eq(pr_sum, 0, "params, settings, a config and coefficients: 0");
+assert_eq(pr_lra, f64_neg(1.0), "compute_lra: -1.0, which no range is");
+
+var rc = assert_summary();
+syscall(SYS_EXIT, rc);

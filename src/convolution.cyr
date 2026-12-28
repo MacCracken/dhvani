@@ -30,13 +30,28 @@
 #derive(accessors)
 struct DhComplexBuf { real; imag; }
 
-# new(fft_size) -- a ComplexBuf whose real and imag vecs each hold fft_size zeros.
+# new(fft_size) -- a ComplexBuf whose real and imag vecs each hold fft_size zeros; 0 for a refused
+# allocation.
 #must_use
 fn dhvani_cbuf_new(fft_size) {
     var self = alloc(sizeof(DhComplexBuf));
-    DhComplexBuf_set_real(self, dh_vec_zeros(fft_size));
-    DhComplexBuf_set_imag(self, dh_vec_zeros(fft_size));
+    var real = dh_vec_try_zeros(fft_size);
+    var imag = dh_vec_try_zeros(fft_size);
+    if (self == 0 || real == 0 || imag == 0) { return 0; }
+    DhComplexBuf_set_real(self, real);
+    DhComplexBuf_set_imag(self, imag);
     return self;
+}
+
+# n ComplexBufs in v, the ones it lacks new: DHVANI_ERR_NONE, or DHVANI_ERR_OTHER when one is refused
+# (2.12.4). What was made stays in v.
+fn dh_conv_fill_up(v, n, fft_size) {
+    while (vec_len(v) < n) {
+        var cb = dhvani_cbuf_new(fft_size);
+        if (cb == 0) { return DHVANI_ERR_OTHER; }
+        if (vec_push_a(default_alloc(), v, cb) != 0) { return DHVANI_ERR_OTHER; }
+    }
+    return DHVANI_ERR_NONE;
 }
 
 # zero the first n f64 slots of a vec's storage.
@@ -108,20 +123,20 @@ fn dh_conv_fill_partition(cb, ir, start, end, fft_size) {
     return 0;
 }
 
-# partition_ir(ir, block_size, fft_size) -> a NEW `vec` of DhComplexBuf handles.
-# Empty IR -> an empty vec. Each partition is a zero-padded, FFT'd block.
+# partition_ir(ir, block_size, fft_size) -> a NEW `vec` of DhComplexBuf handles, or 0 for a refused
+# allocation. Empty IR -> an empty vec. Each partition is a zero-padded, FFT'd block.
 #must_use
 fn dhvani_conv_partition_ir(ir, block_size, fft_size) {
     var parts = vec_new();
+    if (parts == 0) { return 0; }
     var ir_len = vec_len(ir);
     var num_partitions = dh_conv_num_partitions(ir_len, block_size);
+    if (dh_conv_fill_up(parts, num_partitions, fft_size) != 0) { return 0; }
     var p = 0;
     while (p < num_partitions) {
         var start = p * block_size;
         var end = dh_imin(start + block_size, ir_len);
-        var cb = dhvani_cbuf_new(fft_size);
-        dh_conv_fill_partition(cb, ir, start, end, fft_size);
-        vec_push(parts, cb);
+        dh_conv_fill_partition(vec_get(parts, p), ir, start, end, fft_size);
         p = p + 1;
     }
     return parts;
@@ -129,7 +144,7 @@ fn dhvani_conv_partition_ir(ir, block_size, fft_size) {
 
 # Partition `ir` into the reverb's own storage: reuse the pooled partition buffers
 # (allocating only past the largest partition count seen) and rebuild the active
-# ir_partitions list in place.
+# ir_partitions list in place. DHVANI_ERR_OTHER for a refused allocation, the partitions as they were.
 fn dh_conv_partition_into(self, ir) {
     var block_size = DhConvolutionReverb_block_size(self);
     var fft_size = DhConvolutionReverb_fft_size(self);
@@ -137,7 +152,8 @@ fn dh_conv_partition_into(self, ir) {
     var parts = DhConvolutionReverb_ir_partitions(self);
     var ir_len = vec_len(ir);
     var np = dh_conv_num_partitions(ir_len, block_size);
-    while (vec_len(pool) < np) { vec_push(pool, dhvani_cbuf_new(fft_size)); }
+    if (dh_conv_fill_up(pool, np, fft_size) != 0) { return DHVANI_ERR_OTHER; }
+    if (dh_vec_room(parts, np) == 0) { return DHVANI_ERR_OTHER; }
     vec_truncate(parts, 0);
     var p = 0;
     while (p < np) {
@@ -147,11 +163,68 @@ fn dh_conv_partition_into(self, ir) {
         vec_push(parts, cb);
         p = p + 1;
     }
-    return np;
+    return DHVANI_ERR_NONE;
+}
+
+# a vec header of 24 bytes at v, over the n full slots at data (lib/vec.cyr's layout); returns v
+fn dh_conv_vec_at(v, data, n) {
+    store64(v, data);
+    store64(v + 8, n);
+    store64(v + 16, n);
+    return v;
+}
+
+# A new channel in one allocation, so that a refusal takes no memory: a node made for fewer channels than its
+# graph asks for one in every block, and the rows made before the refused one were lost each time (2.12.4). at[0]
+# and at[1] = the vecs of its input block and its overlap; returns the vec of its `slots` ComplexBufs, or 0.
+# None of these vecs may grow: their storage is no block of its own.
+fn dh_conv_new_channel(at, block_size, fft_size, slots) {
+    var samples = block_size + fft_size + slots * 2 * fft_size;
+    var p = alloc((samples + slots) * 8 + 72 + slots * (sizeof(DhComplexBuf) + 48));
+    if (p == 0) { return 0; }
+    # the samples, three vec headers, the table of the ComplexBufs, then each with its two headers
+    var d = p;
+    var end = p + samples * 8;
+    while (d < end) { store64(d, 0); d = d + 8; }
+    store64(at, dh_conv_vec_at(end, p, block_size));
+    store64(at + 8, dh_conv_vec_at(end + 24, p + block_size * 8, fft_size));
+    var table = end + 72;
+    var row = p + (block_size + fft_size) * 8;
+    var cb = table + slots * 8;
+    var i = 0;
+    while (i < slots) {
+        var heads = cb + sizeof(DhComplexBuf);
+        DhComplexBuf_set_real(cb, dh_conv_vec_at(heads, row, fft_size));
+        DhComplexBuf_set_imag(cb, dh_conv_vec_at(heads + 24, row + fft_size * 8, fft_size));
+        store64(table + i * 8, cb);
+        row = row + 2 * fft_size * 8;
+        cb = heads + 48;
+        i = i + 1;
+    }
+    return dh_conv_vec_at(end + 48, table, slots);
+}
+
+# Channel c's FDL with at least `need` slots, new ones zeroed: DHVANI_ERR_NONE, or DHVANI_ERR_OTHER for a refused
+# allocation, what was made kept. The table is replaced where it is too short, not grown.
+fn dh_conv_widen_fdl(self, c, need) {
+    var fdl = DhConvolutionReverb_fdl(self);
+    var rows = vec_get(fdl, c);
+    if (vec_cap(rows) < need) {
+        var cap = 2 * vec_cap(rows);        # so that an IR that grows a partition at a time makes few of them
+        if (cap < need) { cap = need; }
+        var wider = vec_with_capacity(cap);
+        if (wider == 0) { return DHVANI_ERR_OTHER; }
+        var i = 0;
+        while (i < vec_len(rows)) { vec_push(wider, vec_get(rows, i)); i = i + 1; }
+        vec_set(fdl, c, wider);
+        rows = wider;
+    }
+    return dh_conv_fill_up(rows, need, DhConvolutionReverb_fft_size(self));
 }
 
 # Grow-only per-channel storage: at least `ch` allocated channels, each with at
-# least `slots` FDL slots. New storage is zeroed; existing contents are kept.
+# least `slots` FDL slots. New storage is zeroed; existing contents are kept. DHVANI_ERR_OTHER for a
+# refused allocation (2.12.4: a crash): fdl_slots as it was, and every channel whole.
 fn dh_conv_grow(self, ch, slots) {
     var block_size = DhConvolutionReverb_block_size(self);
     var fft_size = DhConvolutionReverb_fft_size(self);
@@ -163,31 +236,30 @@ fn dh_conv_grow(self, ch, slots) {
     var have = vec_len(input_buffers);
     var c = 0;
     while (c < have) {
-        var ch_fdl = vec_get(fdl, c);
-        while (vec_len(ch_fdl) < need) { vec_push(ch_fdl, dhvani_cbuf_new(fft_size)); }
+        if (dh_conv_widen_fdl(self, c, need) != 0) { return DHVANI_ERR_OTHER; }
         c = c + 1;
     }
     while (have < ch) {
-        vec_push(input_buffers, dh_vec_zeros(block_size));
-        vec_push(overlap, dh_vec_zeros(fft_size));
-        var nf = vec_new();
-        var p = 0;
-        while (p < need) { vec_push(nf, dhvani_cbuf_new(fft_size)); p = p + 1; }
-        vec_push(fdl, nf);
+        # a place in all three tables first, so that a channel is in all of them or in none
+        if (dh_vec_room(fdl, ch) == 0 || dh_vec_room(overlap, ch) == 0) { return DHVANI_ERR_OTHER; }
+        if (dh_vec_room(input_buffers, ch) == 0) { return DHVANI_ERR_OTHER; }
+        var at: i64[2];
+        var rows = dh_conv_new_channel(&at, block_size, fft_size, need);
+        if (rows == 0) { return DHVANI_ERR_OTHER; }
+        vec_push(fdl, rows);
+        vec_push(overlap, at[1]);
+        vec_push(input_buffers, at[0]);
         have = have + 1;
     }
     DhConvolutionReverb_set_fdl_slots(self, need);
-    return 0;
+    return DHVANI_ERR_NONE;
 }
 
-# with_block_size(ir, block_size, mix, sample_rate) -> handle, or 0 (null) for an
-# unusable block size: block_size <= 0, or one whose next power of two is 0
-# (block_size > 2^62) or above DH_MAX_FFT / 2 (the fft_size = 2 * block would
-# exceed the FFT limit). The oracle clamps 0 up to 1 (`block_size.max(1)`); here
-# 0 and negatives are rejected like the other out-of-range sizes, so a bad size
-# can never reach partition_ir. sample_rate is for the caller's bookkeeping only
-# (the IR is assumed to match), as in the oracle. A NaN mix is refused too (0, 2.7.2);
-# the oracle's clamp keeps it, and every output is NaN.
+# with_block_size(ir, block_size, mix, sample_rate) -> handle. The block is the next power of
+# two; a size under 1 counts as 1, as in the oracle (`block_size.max(1)`). 0 (null) for one whose power
+# of two is above DH_MAX_FFT / 2, as the fft_size = 2 * block would exceed the FFT limit. sample_rate is for
+# the caller's bookkeeping only (the IR is assumed to match), as in the oracle. A NaN mix is refused too (0,
+# 2.7.2); the oracle's clamp keeps it, and every output is NaN. 0 too for a refused allocation (2.12.4).
 #must_use
 fn dhvani_conv_with_block_size(ir_samples, block_size, mix, sample_rate) {
     if (dh_is_nan(mix) == 1) { return 0; }
@@ -200,6 +272,7 @@ fn dhvani_conv_with_block_size(ir_samples, block_size, mix, sample_rate) {
     if (bs > DH_MAX_FFT / 2) { return 0; }
     var fft_size = bs * 2;
     var self = alloc(sizeof(DhConvolutionReverb));
+    if (self == 0) { return 0; }
     DhConvolutionReverb_set_fft_size(self, fft_size);
     DhConvolutionReverb_set_block_size(self, bs);
     DhConvolutionReverb_set_ir_partitions(self, vec_new());
@@ -220,7 +293,14 @@ fn dhvani_conv_with_block_size(ir_samples, block_size, mix, sample_rate) {
     DhConvolutionReverb_set_fdl(self, vec_new());
     DhConvolutionReverb_set_fdl_pos(self, 0);
     DhConvolutionReverb_set_fdl_slots(self, 0);
-    dh_conv_partition_into(self, ir_samples);
+    if (DhConvolutionReverb_ir_partitions(self) == 0 || DhConvolutionReverb_ir_pool(self) == 0) { return 0; }
+    if (DhConvolutionReverb_input_buffers(self) == 0 || DhConvolutionReverb_overlap(self) == 0) { return 0; }
+    if (DhConvolutionReverb_fdl(self) == 0) { return 0; }
+    if (vec_len(DhConvolutionReverb_scratch_real(self)) != fft_size) { return 0; }
+    if (vec_len(DhConvolutionReverb_scratch_imag(self)) != fft_size) { return 0; }
+    if (vec_len(DhConvolutionReverb_acc_real(self)) != fft_size) { return 0; }
+    if (vec_len(DhConvolutionReverb_acc_imag(self)) != fft_size) { return 0; }
+    if (dh_conv_partition_into(self, ir_samples) != 0) { return 0; }
     return self;
 }
 
@@ -249,12 +329,14 @@ fn dhvani_conv_mix(self) { return DhConvolutionReverb_mix(self); }
 # process_block indexes ch_fdl[0..num_partitions), and through 2.2.2 a longer IR
 # ran off its end (vec_get -> _vec_die -> exit 1). Every allocated channel's FDL is
 # grown here when the new IR needs more slots; a same-size or shorter IR reuses
-# all storage (0 bytes). set_ir is a configuration call, not a hot path.
+# all storage (0 bytes). set_ir is a configuration call, not a hot path. DHVANI_ERR_NONE, or
+# DHVANI_ERR_OTHER for a refused allocation, the old IR still loaded (2.12.4).
 fn dhvani_conv_set_ir(self, ir_samples) {
-    var np = dh_conv_partition_into(self, ir_samples);
-    dh_conv_grow(self, 0, np);
+    var np = dh_conv_num_partitions(vec_len(ir_samples), DhConvolutionReverb_block_size(self));
+    if (dh_conv_grow(self, 0, np) != 0) { return DHVANI_ERR_OTHER; }
+    if (dh_conv_partition_into(self, ir_samples) != 0) { return DHVANI_ERR_OTHER; }
     dhvani_conv_reset(self);
-    return 0;
+    return DHVANI_ERR_NONE;
 }
 
 # zero channel c's input block, overlap and every FDL slot.
@@ -288,14 +370,15 @@ fn dhvani_conv_reset(self) {
 # fresh (zeroed) buffers and restart the block/FDL positions, as the oracle's
 # reallocation does. Storage is grow-only: only a count above the largest seen,
 # or a partition count above the FDL slots, allocates. DHVANI_ERR_INVALID_CHANNELS, nothing
-# changed, past DH_MAX_CHANNELS (2.11.7).
+# changed, past DH_MAX_CHANNELS (2.11.7); DHVANI_ERR_OTHER for a refused allocation, the stream as it
+# was (2.12.4).
 fn dhvani_conv_ensure_channels(self, ch) {
     if (DhConvolutionReverb_channels(self) == ch) { return 0; }
     if (ch > DH_MAX_CHANNELS) { return DHVANI_ERR_INVALID_CHANNELS; }
-    DhConvolutionReverb_set_channels(self, ch);
     var num_partitions = vec_len(DhConvolutionReverb_ir_partitions(self));
     if (num_partitions < 1) { num_partitions = 1; }
-    dh_conv_grow(self, ch, num_partitions);
+    if (dh_conv_grow(self, ch, num_partitions) != 0) { return DHVANI_ERR_OTHER; }
+    DhConvolutionReverb_set_channels(self, ch);
     var c = 0;
     while (c < ch) { dh_conv_zero_channel(self, c); c = c + 1; }
     DhConvolutionReverb_set_write_pos(self, 0);
@@ -500,7 +583,8 @@ fn dhvani_conv_process(self, buf) {
 # The IR tail past the end of `buf` is not emitted. Allocates the padded copy per
 # call: not for the RT path (use process() there and compensate its latency). Returns
 # DHVANI_ERR_NONE, or DHVANI_ERR_INVALID_PARAMETER for a buffer whose samples do not
-# cover frames * channels or whose padded copy cannot be allocated.
+# cover frames * channels, with more than DH_MAX_CHANNELS channels, or whose padded copy or
+# channel state cannot be allocated.
 fn dhvani_conv_render(self, buf) {
     if (vec_len(DhConvolutionReverb_ir_partitions(self)) == 0) { return DHVANI_ERR_NONE; }
     var ch = DhAudioBuffer_channels(buf);
@@ -521,6 +605,8 @@ fn dhvani_conv_render(self, buf) {
     var t = dst;
     while (s < end) { store64(t, load64(s)); s = s + 8; t = t + 8; }
     var tmp = alloc(sizeof(DhAudioBuffer));
+    if (tmp == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
+    if (dhvani_conv_ensure_channels(self, ch) != 0) { return DHVANI_ERR_INVALID_PARAMETER; }
     DhAudioBuffer_set_samples(tmp, pv);
     DhAudioBuffer_set_channels(tmp, ch);
     DhAudioBuffer_set_sample_rate(tmp, DhAudioBuffer_sample_rate(buf));

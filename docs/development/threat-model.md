@@ -31,14 +31,14 @@ C callers. Device I/O uses vani's raw ioctl ALSA backend, not libpipewire/libaso
 | Extreme amplitudes | `dhvani_dsp_hard_limiter(buf, ceiling)` bounds output |
 | Buffer length mismatch | `dhvani_buffer_mix` validates channels/rate before processing |
 | Zero channels/rate | `dhvani_buffer_from_interleaved` returns 0 (sentinel), not a handle |
-| A header that claims more than it holds | Every constructor refuses more than 1,024 channels or a rate past 768,000 (2.11.7), and every loop runs on min(frames, samples / channels) |
+| A header that claims more than it holds | Every constructor refuses more than 1,024 channels or a rate past 768,000 (2.11.7), and so does all that makes a buffer from others' headers (2.12.4), but for `clone()` and the offline stretch and pitch shift, which keep it. The processors, the mixing calls, the graph, the measurements and the PCM conversions run on min(frames, samples / channels). `dhvani_buffer_apply_gain`, `_clamp` and the `dhvani_dsp_*` calls go over every sample there is, and none past them |
 
 ### Numerics / memory model
 | Threat | Mitigation |
 |--------|-----------|
 | Buffer overrun | Explicit length checks; block loops handle non-aligned tails |
 | Hot-path allocation | Free-less bump allocator ⇒ process loops are alloc-free; RT player/recorder reuse struct-owned scratch (0 bytes/block) |
-| No SIMD tail overruns | Every packed verb is called through `dh_simd_row_*`, which pass whole lanes only and finish the odd element in scalar code (below cyrius 6.7.19 a verb given an odd `n` wrote one past `dst`). `tests/simd.tcyr` sweeps sizes 0–20 / 63–67 / 511–513 / 1025 with canary slots past `len`, on both lane widths. The 256-bit path is CPUID-gated (SIGILL otherwise) |
+| No SIMD tail overruns | Every packed verb is called through `dh_simd_row_*`, which pass whole lanes only and finish the odd element in scalar code (below cyrius 6.7.19 a verb given an odd `n` wrote one past `dst`). `tests/simd.tcyr` sweeps sizes 0–20 / 63–67 / 255–257 / 511–513 / 1025 with canary slots past `len`, on both lane widths. The 256-bit path is CPUID-gated (SIGILL otherwise) |
 
 ### Device I/O (ALSA via vani)
 | Threat | Mitigation |
@@ -68,6 +68,10 @@ Cyrius has **no panic or unwinding**, and dhvani's own API returns sentinels rat
 check. What can still end the process is the stdlib's own guard on a vec: an index out of its
 range, or a push that finds no memory. The known ways to reach either from bad input are
 closed (2.11.5 to 2.11.7), and the fuzz harness (`tests/dhvani.fcyr`) looks for more.
+
+**With no memory left,** a call on the render path answers 0 or an error, or leaves the block as it is, and goes on when
+there is memory again. So does a call or a constructor whose comment says what it answers for a refused allocation
+(2.12.4, `tests/refused_memory.tcyr`). `dhvani_graph_compile()` answers 0 or ends the process, and so may the constructors that say nothing.
 
 ## Unsafe / sensitive surface inventory
 

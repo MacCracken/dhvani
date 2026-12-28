@@ -291,14 +291,14 @@ fn dhvani_simd_clamp_scalar(samples, min, max) {
     return 0;
 }
 
-# peak_abs(samples) -- max |sample|, 0.0 for empty, NaN ignored. Walked, with
+# max |a[i]|, i < n; 0.0 for none, NaN ignored. Walked, with
 # dh_max_ignore_nan's fold inline: a sample replaces the peak only when it compares
 # GREATER, and f64_gt is 0 for a NaN, so a NaN never enters. The answer is the same bits:
 # the peak is never NaN, and |x| is never -0.0, so an equal sample is the same value.
 #must_use
-fn dhvani_simd_peak_abs(samples) {
-    var p = dh_vec_data(samples);
-    var end = p + vec_len(samples) * 8;
+fn dh_simd_row_peak(a, n) {
+    var p = a;
+    var end = p + n * 8;
     var peak = 0;              # +0.0
     while (p < end) {
         var x = f64_abs(load64(p));
@@ -307,6 +307,10 @@ fn dhvani_simd_peak_abs(samples) {
     }
     return peak;
 }
+
+# peak_abs(samples) -- max |sample|, 0.0 for empty, NaN ignored.
+#must_use
+fn dhvani_simd_peak_abs(samples) { return dh_simd_row_peak(dh_vec_data(samples), vec_len(samples)); }
 
 # the scalar parity oracle of dhvani_simd_peak_abs.
 #must_use

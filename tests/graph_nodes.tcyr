@@ -699,7 +699,10 @@ assert(DhGraphNode_rst_fp(dhvani_comp_graph_node_keyed(s3_ct)) == &dhvani_comp_r
 test_group("pitch_node_returns_2_11_6");
 var pnr_sig = dh_vec_zeros(8000);
 var pnr_i = 0;
-while (pnr_i < 2560) { vec_set(pnr_sig, pnr_i, f64_mul(0.8, f64_sin(f64_div(f64_from(pnr_i), 12.0)))); pnr_i = pnr_i + 1; }
+while (pnr_i < 2560) {
+    vec_set(pnr_sig, pnr_i, f64_mul(0.8, f64_sin(f64_div(f64_from(pnr_i), 12.0))));
+    pnr_i = pnr_i + 1;
+}
 var pnr_st = dhvani_stretcher_new(1, SR, 1024, 64);
 dhvani_stretcher_set_pitch(pnr_st, 0.75);
 var pnr_node = dhvani_stretcher_graph_node(pnr_st);
@@ -730,8 +733,8 @@ fn sig_buf(sig, at, frames, ch) {
     fill_blk(b, sig, at * ch);
     return b;
 }
-# run node once on one input (0: none connected) into a cleared buffer of its own format
 var _ins = vec_new();
+# run node once on one input (0: none connected) into a cleared buffer of its own format
 fn node_on(node, b, out) {
     vec_truncate(_ins, 0);
     if (b != 0) { vec_push(_ins, b); }
@@ -739,6 +742,7 @@ fn node_on(node, b, out) {
     dhvani_graph_node_process(node, _ins, out);
     return out;
 }
+# sample i of the buffer b
 fn smp(b, i) { return vec_get(dhvani_buffer_samples(b), i); }
 # 1 if every sample of b is +0.0 or -0.0
 fn silent(b) {
@@ -863,6 +867,7 @@ assert_eq(dhvani_input_graph_node_frames(in1), 30, "nothing was taken");
 test_group("gain_node");
 assert_eq(dhvani_gain_graph_node(NAN), 0, "a NaN gain refused");
 assert_eq(dhvani_gain_graph_node(INF), 0, "an infinite gain refused");
+# the reference for a gain node: apply_gain
 fn gain_twin(g, b) { return dhvani_buffer_apply_gain(b, g); }
 assert_eq(cmp_node(dhvani_gain_graph_node(0.37), &gain_twin, 0.37, SIG, 2, 256, 10), 1,
   "steady: apply_gain, bit for bit");
@@ -1032,6 +1037,7 @@ var mo = dhvani_buffer_silence(2, 300, SR);
 var mw = dhvani_buffer_silence(2, 300, SR);
 var m0 = dh_vec_zeros(3);
 var m1 = dh_vec_zeros(3);
+# the vec v = a, b, c
 fn set3(v, a, b, c) { vec_set(v, 0, a); vec_set(v, 1, b); vec_set(v, 2, c); return 0; }
 # 1 if the mixer's block on the inputs l is mix_into_ramp's, m0 to m1
 fn mix_is(l) {
@@ -1117,6 +1123,7 @@ assert_eq(same_bits(mg_o, mw), 1, "input 0 is the first connected");
 
 # ---- effect_nodes ----
 test_group("effect_nodes");
+# a two-band EQ, mixed 0.7 with its dry signal
 fn mk_eq() {
     var b = vec_new();
     vec_push(b, dhvani_eq_band_config_new(DH_BAND_PEAKING, 900.0, 7.0, 1.2, 1));
@@ -1125,11 +1132,15 @@ fn mk_eq() {
     dhvani_eq_set_mix(e, 0.7);
     return e;
 }
+# a graphic EQ with a preset loaded
 fn mk_geq() { var e = dhvani_geq_new(SR, 2); dhvani_geq_load_preset(e, "rock"); return e; }
 # a gate that opens and closes on the test signal
 fn mk_gt() { return dhvani_gate_new(dhvani_gateparams_new(f64_neg(7.0), 2.0, 40.0, 0.5, 0.2, 3.0), SR); }
+# a de-esser that acts on the test signal
 fn mk_ds() { return dhvani_deesser_new(dhvani_deesserparams_new(3000.0, f64_neg(40.0), 9.0, 1.0), SR, 2); }
+# a stereo delay, its echoes 5 ms apart
 fn mk_dl() { return dhvani_delay_new(5.0, 20.0, 0.6, 0.4, SR, 2); }
+# a reverb, half wet
 fn mk_rv() { return dhvani_reverb_new(dhvani_reverbparams_new(0.7, 0.3, 0.5), SR); }
 assert_eq(dhvani_eq_graph_node(0), 0, "a null EQ refused");
 assert_eq(dhvani_geq_graph_node(0), 0, "a null graphic EQ refused");
@@ -1185,6 +1196,7 @@ assert_eq(same_bits(live_o, live_b), 1, "a new feedback and mix apply at the nex
 test_group("meter_nodes");
 assert_eq(dhvani_meter_level_graph_node(0), 0, "a null level meter refused");
 assert_eq(dhvani_meter_peak_graph_node(0), 0, "a null peak meter refused");
+# the reference for a node that changes nothing
 fn pass_twin(self, b) { return 0; }
 var lm = dhvani_meter_level_new(2, SR);
 var lm_n = dhvani_meter_level_graph_node(lm);
@@ -1429,10 +1441,17 @@ dhvani_swap_handle_swap(dhvani_graph_proc_swap_handle(cp_pr), cp_p);
 assert_eq(cp_peak(cp_pr, 0, 10), 0, "the denoiser bypassed: no delay, and nothing left");
 dhvani_denoiser_set_bypass(cp_dn, 0);
 assert_eq(dhvani_plan_is_stale(cp_p), 1, "its bypass left: the plan is stale");
-dhvani_swap_handle_swap(dhvani_graph_proc_swap_handle(cp_pr), dhvani_graph_compile(cp_g));
+cp_p = dhvani_graph_compile(cp_g);
+assert_eq(dhvani_plan_connection_delay(cp_p, 1, 3), 511, "recompiled: the dry path waits the window less one");
+dhvani_swap_handle_swap(dhvani_graph_proc_swap_handle(cp_pr), cp_p);
 dhvani_graph_proc_process(cp_pr);
 var cp_line = vec_get(DhGraphProc_lines(cp_pr), 0);
-assert(DhGraphLine_cap(cp_line) >= 256 + 511, "recompiled: the dry path waits the window less one");
+assert(DhGraphLine_cap(cp_line) >= 256 + 511, "its line has room for that and a block");
+# at 0 dB of reduction a denoiser only delays, so what is left tells the wait to the frame
+var cp_d0 = dhvani_denoiser_new(2, SR, 512);
+dhvani_denoiser_set_reduction_db(cp_d0, 0);
+cp_g = cp_graph(dhvani_denoiser_graph_node(cp_d0));
+assert(f64_lt(cp_peak(cp_proc(cp_g, 1), 0, 40), 0.000000000001), "a denoiser at 0 dB cancels, from the first block");
 # 0 bytes a cycle with real nodes and a line in play
 var cp_u = alloc_used();
 cp_peak(cp_pr, 0, 20);
@@ -1467,6 +1486,672 @@ while (cp_i < 20) {
     cp_i = cp_i + 1;
 }
 assert_eq(cp_ok, 1, "a keyed compressor hears its key as late as its signal, bit for bit");
+
+# ---- joining_a_mixer_2_12_4 ----
+# A source that joins a mixer already playing starts at the gain set for its place. The place kept a gain
+# of 1.0 from before anything was connected to it, so a muted source was heard for a block.
+test_group("joining_a_mixer_2_12_4");
+# two buffers of a constant
+var jm_a = dhvani_buffer_silence(1, 8, SR);
+var jm_b = dhvani_buffer_silence(1, 8, SR);
+var jm_i = 0;
+while (jm_i < 8) {
+    vec_set(dhvani_buffer_samples(jm_a), jm_i, 1.0);
+    vec_set(dhvani_buffer_samples(jm_b), jm_i, 100.0);
+    jm_i = jm_i + 1;
+}
+var jm_o = dhvani_buffer_silence(1, 8, SR);
+# the mixer's answer to the first `n` of them
+fn jm_mix(node, n) {
+    var v = vec_new();
+    if (n > 0) { vec_push(v, jm_a); }
+    if (n > 1) { vec_push(v, jm_b); }
+    dhvani_buffer_clear(jm_o);
+    dhvani_graph_node_process(node, v, jm_o);
+    return jm_o;
+}
+var jm_n = dhvani_mixer_graph_node(4);
+jm_mix(jm_n, 1);
+jm_mix(jm_n, 1);
+dhvani_mixer_graph_node_set_gain(jm_n, 1, 0);
+jm_mix(jm_n, 2);
+assert_eq(smp(jm_o, 0), 1.0, "muted before it joined: silent from its first frame");
+assert_eq(smp(jm_o, 7), 1.0, "to the block's last");
+dhvani_mixer_graph_node_set_gain(jm_n, 1, 0.5);
+jm_mix(jm_n, 2);
+assert_eq(smp(jm_o, 0), f64_add(1.0, 6.25), "then its gain moves as any other: an eighth of the way");
+assert_eq(smp(jm_o, 7), 51.0, "and all of it");
+jm_mix(jm_n, 1);
+dhvani_mixer_graph_node_set_gain(jm_n, 1, 0.25);
+jm_mix(jm_n, 2);
+assert_eq(smp(jm_o, 0), 26.0, "away for a block and back: at the gain set");
+jm_mix(jm_n, 0);
+dhvani_mixer_graph_node_set_gain(jm_n, 0, 0.5);
+jm_mix(jm_n, 1);
+assert_eq(smp(jm_o, 0), 0.5, "so with nothing connected in between");
+# a gain and a pan node that had nothing connected
+var jm_g = dhvani_gain_graph_node(1.0);
+node_on(jm_g, jm_a, dhvani_buffer_silence(1, 8, SR));
+node_on(jm_g, 0, dhvani_buffer_silence(1, 8, SR));
+dhvani_gain_graph_node_set_gain(jm_g, 0.25);
+var jm_go = dhvani_buffer_silence(1, 8, SR);
+node_on(jm_g, jm_a, jm_go);
+assert_eq(smp(jm_go, 0), 0.25, "a gain node that had nothing connected starts at its gain");
+var jm_p = dhvani_pan_new(f64_neg(1.0));
+var jm_pn = dhvani_pan_graph_node(jm_p);
+var jm_s = dhvani_buffer_silence(2, 4, SR);
+jm_i = 0;
+while (jm_i < 8) { vec_set(dhvani_buffer_samples(jm_s), jm_i, 1.0); jm_i = jm_i + 1; }
+var jm_po = dhvani_buffer_silence(2, 4, SR);
+node_on(jm_pn, jm_s, jm_po);
+node_on(jm_pn, 0, jm_po);
+dhvani_pan_set_pan(jm_p, 1.0);
+node_on(jm_pn, jm_s, jm_po);
+assert(f64_lt(f64_abs(smp(jm_po, 0)), 0.000001), "and a pan node where its panner is: hard right, nothing left");
+
+# ---- marked_blocks_2_12_4 ----
+# A block counts for the frames its header claims, in the graph's format, in every node alike.
+test_group("marked_blocks_2_12_4");
+# 8 frames of 1.0 in stereo, marked, through a node: how many samples of the output are not 0
+fn mb_heard(node, frames, ch, rate) {
+    var b = dhvani_buffer_silence(2, 8, SR);
+    var i = 0;
+    while (i < 16) { vec_set(dhvani_buffer_samples(b), i, 1.0); i = i + 1; }
+    DhAudioBuffer_set_frames(b, frames);
+    DhAudioBuffer_set_channels(b, ch);
+    DhAudioBuffer_set_sample_rate(b, rate);
+    var o = dhvani_buffer_silence(2, 8, SR);
+    node_on(node, b, o);
+    var n = 0;
+    i = 0;
+    while (i < 16) { if (f64_gt(f64_abs(smp(o, i)), 0) == 1) { n = n + 1; } i = i + 1; }
+    return n;
+}
+# what mb_heard says for a node that passes its input on: all the header claims, and no more
+fn mb_is(node, what) {
+    assert_eq(mb_heard(node, 8, 2, SR), 16, what);
+    assert_eq(mb_heard(node, 3, 2, SR), 6, "3 frames claimed: 3");
+    assert_eq(mb_heard(node, 1 << 40, 2, SR), 16, "2^40 claimed: the 8 there are");
+    assert_eq(mb_heard(node, 0 - 4, 2, SR), 0, "under 0: none");
+    assert_eq(mb_heard(node, 8, 1, SR), 0, "marked mono: left out");
+    return assert_eq(mb_heard(node, 8, 2, 44100), 0, "marked with another rate: left out");
+}
+mb_is(dhvani_gain_graph_node(0.5), "gain: a whole block");
+mb_is(dhvani_mixer_graph_node(1), "mixer: a whole block");
+mb_is(dhvani_pan_graph_node(dhvani_pan_new(0)), "pan: a whole block");
+mb_is(dhvani_comp_graph_node(dhvani_comp_new(cparams(), SR)), "compressor: a whole block");
+mb_is(dhvani_meter_peak_graph_node(dhvani_meter_peak_new()), "peak meter: a whole block");
+# the multiband compressor's own bypass leaves what its node took
+var mb_mb = mkmb(mbx);
+dhvani_mbcomp_set_bypass(mb_mb, 1);
+mb_is(dhvani_mbcomp_graph_node(mb_mb), "multiband compressor: a whole block");
+
+# ---- nodes_and_memory_2_12_4 ----
+test_group("nodes_and_memory_2_12_4");
+var nm_al = test_allocator();
+var nm_eq = mk_eq();
+var nm_gt = mk_gt();
+var nm_cv = dhvani_conv_with_block_size(dh_vec_zeros(100), 128, 0.5, SR);
+# constructor `what`, refused after k allocations: 0 for a 0, 1 for a node
+fn nm_make(what, k) {
+    test_allocator_fail_after(nm_al, test_allocator_alloc_count(nm_al) + k);
+    alloc_push(nm_al);
+    var n = 0;
+    if (what == 0) { n = dhvani_input_graph_node(2, SR, 64); }
+    if (what == 1) { n = dhvani_gain_graph_node(0.5); }
+    if (what == 2) { n = dhvani_pan_graph_node(jm_p); }
+    if (what == 3) { n = dhvani_mixer_graph_node(4); }
+    if (what == 4) { n = dhvani_eq_graph_node(nm_eq); }
+    if (what == 5) { n = dhvani_gate_graph_node(nm_gt); }
+    if (what == 6) { n = dhvani_conv_graph_node(nm_cv, 3); }
+    if (what == 7) { n = dhvani_oversampler_graph_node(x_os, 0, 0); }
+    alloc_pop();
+    if (n == 0) { return 0; }
+    node_on(n, 0, dhvani_buffer_silence(2, 16, SR));
+    return 1;
+}
+# 1 if constructor `what` answers 0 or a whole node, however many allocations it is given
+fn nm_sweep(what) {
+    var none = 0;
+    var k = 0;
+    while (k < 60) { if (nm_make(what, k) == 0) { none = none + 1; } k = k + 1; }
+    if (none > 0) { if (none < 60) { return 1; } }
+    return 0;
+}
+assert_eq(nm_sweep(0), 1, "input: refused, or whole");
+assert_eq(nm_sweep(1), 1, "gain");
+assert_eq(nm_sweep(2), 1, "pan");
+assert_eq(nm_sweep(3), 1, "mixer");
+assert_eq(nm_sweep(4), 1, "a wrapped processor");
+assert_eq(nm_sweep(5), 1, "the gate");
+assert_eq(nm_sweep(6), 1, "the convolution, with channels to make");
+assert_eq(nm_sweep(7), 1, "the oversampler");
+# nodes made in memory that held something else
+var nm_ar = arena_allocator(65536);
+alloc_push(nm_ar);
+var nm_d = alloc(60000);
+var nm_i = 0;
+while (nm_i < 7500) { store64(nm_d + nm_i * 8, 1); nm_i = nm_i + 1; }
+reset_via(nm_ar);
+var nm_in = dhvani_input_graph_node(2, SR, 64);
+var nm_gn = dhvani_gain_graph_node(0.5);
+var nm_mx = dhvani_mixer_graph_node(2);
+var nm_pn = dhvani_pan_graph_node(jm_p);
+alloc_pop();
+assert_eq(dhvani_input_graph_node_frames(nm_in), 0, "used memory: an input node holds nothing");
+var nm_o = dhvani_buffer_silence(2, 64, SR);
+dhvani_graph_node_process(nm_in, vec_new(), nm_o);
+assert_eq(silent(nm_o), 1, "and plays nothing");
+nm_o = dhvani_buffer_silence(1, 8, SR);
+dhvani_gain_graph_node_set_gain(nm_gn, 0.25);
+node_on(nm_gn, jm_a, nm_o);
+assert_eq(smp(nm_o, 0), 0.25, "a gain node starts at its gain");
+dhvani_mixer_graph_node_set_gain(nm_mx, 0, 0.5);
+jm_mix(nm_mx, 1);
+assert_eq(smp(jm_o, 0), 0.5, "a mixer at its gains");
+nm_o = dhvani_buffer_silence(2, 4, SR);
+node_on(nm_pn, jm_s, nm_o);
+assert(f64_lt(f64_abs(smp(nm_o, 0)), 0.000001), "and a pan node where its panner is");
+assert(f64_gt(smp(nm_o, 1), 0.999), "on both sides");
+
+# ---- negative_gain_2_12_4 ----
+# A gain node can be made with a gain under 0: it turns the signal over from the first block.
+test_group("negative_gain_2_12_4");
+# a buffer with x in every sample
+fn flat_buf(x, frames, ch) {
+    var b = dhvani_buffer_silence(ch, frames, SR);
+    var i = 0;
+    while (i < frames * ch) { vec_set(dhvani_buffer_samples(b), i, x); i = i + 1; }
+    return b;
+}
+# 1 if the first channel of the 4 frames of b is w0, w1, w2, w3
+fn four_are(b, w0, w1, w2, w3) {
+    var ch = dhvani_buffer_channels(b);
+    return smp(b, 0) == w0 && smp(b, ch) == w1 && smp(b, 2 * ch) == w2 && smp(b, 3 * ch) == w3;
+}
+var ng_n = dhvani_gain_graph_node(f64_neg(0.5));
+assert(ng_n != 0, "a gain of -0.5 is taken");
+if (ng_n == 0) { ng_n = dhvani_gain_graph_node(0.5); }
+assert_eq(dhvani_gain_graph_node_gain(ng_n), f64_neg(0.5), "and reads back");
+var ng_o = dhvani_buffer_silence(2, 4, SR);
+node_on(ng_n, flat_buf(0.5, 4, 2), ng_o);
+assert_eq(four_are(ng_o, f64_neg(0.25), f64_neg(0.25), f64_neg(0.25), f64_neg(0.25)), 1, "0.5 comes out as -0.25");
+
+# ---- set_after_a_bypass_2_12_4 ----
+# The first block after a bypass has no ramp, though the gain or the pan is set only once the bypass is left.
+test_group("set_after_a_bypass_2_12_4");
+var ab_one = flat_buf(1.0, 4, 2);
+var ab_o = dhvani_buffer_silence(2, 4, SR);
+var ab_g = dhvani_gain_graph_node(1.0);
+node_on(ab_g, ab_one, ab_o);
+dhvani_graph_node_set_bypass(ab_g, 1);
+dhvani_graph_node_set_bypass(ab_g, 0);
+dhvani_gain_graph_node_set_gain(ab_g, 0.5);
+node_on(ab_g, ab_one, ab_o);
+assert_eq(four_are(ab_o, 0.5, 0.5, 0.5, 0.5), 1, "gain: bypass left, then 0.5 set: 0.5 from the first frame");
+dhvani_gain_graph_node_set_gain(ab_g, 1.0);
+node_on(ab_g, ab_one, ab_o);
+assert_eq(four_are(ab_o, 0.625, 0.75, 0.875, 1.0), 1, "the next one set ramps again");
+var ab_pan = dhvani_pan_new(f64_neg(1.0));
+var ab_p = dhvani_pan_graph_node(ab_pan);
+node_on(ab_p, ab_one, ab_o);
+assert_eq(smp(ab_o, 0), 1.0, "(hard left: the left side whole)");
+dhvani_graph_node_set_bypass(ab_p, 1);
+dhvani_graph_node_set_bypass(ab_p, 0);
+dhvani_pan_set_pan(ab_pan, 1.0);
+node_on(ab_p, ab_one, ab_o);
+assert(f64_lt(f64_abs(smp(ab_o, 0)), 0.000001), "pan: bypass left, then hard right: no left in the first frame");
+assert(f64_lt(f64_abs(f64_sub(smp(ab_o, 1), 1.0)), 0.000001), "and the right side whole");
+
+# ---- unmuted_2_12_4 ----
+# A gain that leaves 0 climbs across the block, as any other does. Two set between blocks count as the last.
+test_group("unmuted_2_12_4");
+var un_one = flat_buf(1.0, 4, 2);
+var un_o = dhvani_buffer_silence(2, 4, SR);
+var un_g = dhvani_gain_graph_node(0);
+assert_eq(silent(node_on(un_g, un_one, un_o)), 1, "a gain node made at 0 is silent");
+dhvani_gain_graph_node_set_gain(un_g, 1.0);
+node_on(un_g, un_one, un_o);
+assert_eq(four_are(un_o, 0.25, 0.5, 0.75, 1.0), 1, "0 to 1.0 over 4 frames: a quarter each");
+dhvani_gain_graph_node_set_gain(un_g, 0.5);
+dhvani_gain_graph_node_set_gain(un_g, 0);
+node_on(un_g, un_one, un_o);
+assert_eq(four_are(un_o, 0.75, 0.5, 0.25, 0), 1, "0.5 and then 0 set: down from the 1.0 last played");
+var un_m = dhvani_mixer_graph_node(1);
+dhvani_mixer_graph_node_set_gain(un_m, 0, 0);
+assert_eq(silent(node_on(un_m, un_one, un_o)), 1, "a mixer input muted");
+dhvani_mixer_graph_node_set_gain(un_m, 0, 1.0);
+node_on(un_m, un_one, un_o);
+assert_eq(four_are(un_o, 0.25, 0.5, 0.75, 1.0), 1, "and unmuted: a quarter each");
+dhvani_mixer_graph_node_set_gain(un_m, 0, 0.5);
+dhvani_mixer_graph_node_set_gain(un_m, 0, 0);
+node_on(un_m, un_one, un_o);
+assert_eq(four_are(un_o, 0.75, 0.5, 0.25, 0), 1, "0.5 and then 0 set: down from 1.0 too");
+
+# ---- nothing_connected_2_12_4 ----
+# A node whose source is gone goes on with silence, as its processor does on silent blocks: a filter rings
+# on, a late block comes out, a gate closes, an envelope falls. With the source back it plays on from there.
+test_group("nothing_connected_2_12_4");
+var nc_tail = 0;    # the loudest sample in the last run's blocks with nothing connected
+# a node in a graph for 16 blocks of the signal, 5 with nothing connected and 4 with the source back: 1 if
+# each is, bit for bit, what fp(twin, block) makes of the signal and of silence
+fn nc_same(node, fp, twin) {
+    var on = dhvani_graph_new();
+    dhvani_graph_add_node(on, 1, src_node(SIG));
+    dhvani_graph_add_node(on, 2, node);
+    dhvani_graph_connect(on, 1, 2);
+    var off = dhvani_graph_new();
+    dhvani_graph_add_node(off, 2, node);
+    var pr = dhvani_graph_proc_new(2, SR, 128);
+    var h = dhvani_graph_proc_swap_handle(pr);
+    var blk = dhvani_buffer_silence(2, 128, SR);
+    var at = 0;
+    var ok = 1;
+    var c = 0;
+    nc_tail = 0;
+    while (c < 25) {
+        var gone = c >= 16 && c < 21;
+        if (c == 0 || c == 21) { dhvani_swap_handle_swap(h, dhvani_graph_compile(on)); }
+        if (c == 16) { dhvani_swap_handle_swap(h, dhvani_graph_compile(off)); }
+        var o = dhvani_graph_proc_process(pr);
+        if (gone == 1) { dhvani_buffer_clear(blk); } else { fill_blk(blk, SIG, at); at = at + 256; }
+        fncall2(fp, twin, blk);
+        if (same_bits(o, blk) == 0) { ok = 0; }
+        if (gone == 1) { nc_tail = f64_max(nc_tail, dhvani_buffer_peak(o)); }
+        c = c + 1;
+    }
+    return ok;
+}
+# nc_same holds, and something is heard with nothing connected
+fn nc_rings(node, fp, twin, what) {
+    assert_eq(nc_same(node, fp, twin), 1, what);
+    return assert(f64_gt(nc_tail, 0.001), "and is heard after its source is gone");
+}
+# nc_same holds, and nothing is heard: only the blocks after it tell
+fn nc_quiet(node, fp, twin, what) {
+    assert_eq(nc_same(node, fp, twin), 1, what);
+    return assert_eq(nc_tail, 0, "and is silent while its source is gone");
+}
+nc_rings(dhvani_eq_graph_node(mk_eq()), &dhvani_eq_process, mk_eq(), "the parametric EQ goes on with silence");
+nc_rings(dhvani_geq_graph_node(mk_geq()), &dhvani_geq_process, mk_geq(), "so does the graphic EQ");
+nc_rings(dhvani_delay_graph_node(mk_dl()), &dhvani_delay_process, mk_dl(), "so does the delay");
+nc_rings(dhvani_reverb_graph_node(mk_rv()), &dhvani_reverb_process, mk_rv(), "so does the reverb");
+nc_quiet(dhvani_gate_graph_node(mk_gt()), &dhvani_gate_process, mk_gt(), "so does the gate");
+nc_quiet(dhvani_deesser_graph_node(mk_ds()), &dhvani_deesser_process, mk_ds(), "so does the de-esser");
+nc_quiet(dhvani_comp_graph_node(dhvani_comp_new(cparams(), SR)), &dhvani_comp_process,
+  dhvani_comp_new(cparams(), SR), "so does the compressor");
+nc_quiet(dhvani_comp_graph_node_keyed(dhvani_comp_new(cparams(), SR)), &dhvani_comp_process,
+  dhvani_comp_new(cparams(), SR), "so does the keyed compressor");
+nc_quiet(dhvani_lim_graph_node(dhvani_lim_new(lparams(), SR)), &dhvani_lim_process, dhvani_lim_new(lparams(), SR),
+  "so does the limiter");
+nc_rings(dhvani_conv_graph_node(dhvani_conv_with_block_size(IR, 128, 0.7, SR), 2), &dhvani_conv_process,
+  dhvani_conv_with_block_size(IR, 128, 0.7, SR), "so does the convolution: its last block and its tail");
+nc_rings(dhvani_denoiser_graph_node(dhvani_denoiser_new(2, SR, 512)), &dhvani_denoiser_process,
+  dhvani_denoiser_new(2, SR, 512), "so does the denoiser: its last window");
+nc_rings(dhvani_oversampler_graph_node(mkos(0, 2), &dhvani_saturator_process, dhvani_saturator_new(6.0)), &os_twin,
+  os_state(mkos(0, 2), &dhvani_saturator_process, dhvani_saturator_new(6.0)), "so does the oversampler: its filters");
+var nc_st = dhvani_stretcher_new(2, SR, 1024, 128);
+dhvani_stretcher_prime(nc_st);
+nc_rings(dhvani_stretcher_graph_node(dhvani_stretcher_new(2, SR, 1024, 128)), &pitch_twin, nc_st,
+  "so does the pitch shift: what it held");
+nc_rings(dhvani_mbcomp_graph_node(mkmb(mbx)), &dhvani_mbcomp_process, mkmb(mbx),
+  "so does the multiband compressor: its last 383 frames");
+# the gate and the level meter by their own readings
+var nc_o = dhvani_buffer_silence(2, 128, SR);
+var nc_gt = mk_gt();
+var nc_gn = dhvani_gate_graph_node(nc_gt);
+node_on(nc_gn, flat_buf(0.9, 128, 2), nc_o);
+assert_eq(dhvani_gate_is_open(nc_gt), 1, "(a loud block opens the gate)");
+node_on(nc_gn, 0, nc_o);
+assert_eq(dhvani_gate_is_open(nc_gt), 0, "a block with nothing connected closes it");
+var nc_lm = dhvani_meter_level_new(2, SR);
+var nc_ln = dhvani_meter_level_graph_node(nc_lm);
+node_on(nc_ln, flat_buf(0.5, 128, 2), nc_o);
+assert_eq(vec_get(dhvani_meter_level_peak(nc_lm), 0), 0.5, "(the meter reads a peak of 0.5)");
+assert_eq(vec_get(dhvani_meter_level_rms(nc_lm), 0), 0.5, "(and an RMS of 0.5)");
+node_on(nc_ln, 0, nc_o);
+assert_eq(vec_get(dhvani_meter_level_peak(nc_lm), 0), 0, "with nothing connected its peak is 0");
+assert_eq(vec_get(dhvani_meter_level_rms(nc_lm), 0), f64_sqrt(0.125), "and half of what its RMS covers is silent");
+
+# ---- queue_round_its_end_2_12_4 ----
+# Every channel of a frame goes round the end of an input node's queue with it, going in and coming out.
+test_group("queue_round_its_end_2_12_4");
+var qe_n = dhvani_input_graph_node(6, SR, 6);
+var qe_b = dhvani_buffer_silence(6, 4, SR);
+var qe_o = dhvani_buffer_silence(6, 4, SR);
+# 4 frames of 6 channels through the 6-frame queue, their samples counted on from `from`: how many come out wrong
+fn qe_wrong(from) {
+    var i = 0;
+    while (i < 24) { vec_set(dhvani_buffer_samples(qe_b), i, f64_from(from + i)); i = i + 1; }
+    if (dhvani_input_graph_node_push(qe_n, qe_b) != 4) { return 0 - 1; }
+    node_on(qe_n, 0, qe_o);
+    var wrong = 0;
+    i = 0;
+    while (i < 24) { if (smp(qe_o, i) != f64_from(from + i)) { wrong = wrong + 1; } i = i + 1; }
+    return wrong;
+}
+assert_eq(qe_wrong(1), 0, "frames 0 .. 3 of the queue");
+assert_eq(qe_wrong(101), 0, "4 and 5, then 0 and 1: round its end");
+assert_eq(qe_wrong(201), 0, "2 .. 5, up to its end");
+assert_eq(qe_wrong(301), 0, "and from its start again");
+
+# ---- headers_and_refusals_2_12_4 ----
+# An output is as long as its storage, whatever its header claims. What a push or a gain is refused for.
+test_group("headers_and_refusals_2_12_4");
+# a mono buffer of 4 frames that claims 8, with four slots of 7.0 after them in its storage
+fn hr_liar() {
+    var b = flat_buf(7.0, 8, 1);
+    vec_truncate(dhvani_buffer_samples(b), 4);
+    return b;
+}
+var hr_in = dhvani_input_graph_node(1, SR, 8);
+dhvani_input_graph_node_push(hr_in, flat_buf(0.5, 8, 1));
+var hr_o = hr_liar();
+node_on(hr_in, 0, hr_o);
+assert_eq(four_are(hr_o, 0.5, 0.5, 0.5, 0.5), 1, "an input node fills the 4 frames there are");
+assert_eq(load64(dh_vec_data(dhvani_buffer_samples(hr_o)) + 32), 7.0, "and writes nothing after them");
+assert_eq(dhvani_input_graph_node_frames(hr_in), 4, "the other 4 wait for the next cycle");
+var hr_pm = dhvani_meter_peak_new();
+node_on(dhvani_meter_peak_graph_node(hr_pm), flat_buf(0.5, 4, 1), hr_liar());
+assert_eq(dhvani_meter_peak_left(hr_pm), 0.5, "the peak meter does not read what is after them");
+var hr_st = dhvani_input_graph_node(2, SR, 64);
+assert_eq(dhvani_input_graph_node_push(hr_st, flat_buf(0.5, 8, 3)), DHVANI_ERR_FORMAT_MISMATCH,
+  "3 channels into a stereo input node: refused");
+assert_eq(dhvani_input_graph_node_push(hr_st, flat_buf(0.5, 8, 4)), DHVANI_ERR_FORMAT_MISMATCH, "and 4");
+assert_eq(dhvani_input_graph_node_frames(hr_st), 0, "nothing went in");
+var hr_mx = dhvani_mixer_graph_node(2);
+dhvani_mixer_graph_node_set_gain(hr_mx, 1, 0.75);
+assert_eq(dhvani_mixer_graph_node_set_gain(hr_mx, 1, INF), DHVANI_ERR_INVALID_PARAMETER,
+  "an infinite mixer gain refused");
+assert_eq(dhvani_mixer_graph_node_set_gain(hr_mx, 1, f64_neg(INF)), DHVANI_ERR_INVALID_PARAMETER, "and minus infinity");
+assert_eq(dhvani_mixer_graph_node_gain(hr_mx, 1), 0.75, "the gain is kept");
+
+# ---- used_memory_2_12_4 ----
+# A node sets every field it is made with. One left as the memory had it would start a node with a ramp, or
+# play from another place in its queue.
+test_group("used_memory_2_12_4");
+var us_pan = dhvani_pan_new(f64_neg(1.0));
+# a gain node (0), a pan node (1), an input node of 2 frames (2) or an oversampler node (3), made in memory
+# that reads x in every word
+fn us_node(what, x) {
+    var al = arena_allocator(65536);
+    alloc_push(al);
+    var d = alloc(60000);
+    var i = 0;
+    while (i < 7500) { store64(d + i * 8, x); i = i + 1; }
+    reset_via(al);
+    var n = 0;
+    if (what == 0) { n = dhvani_gain_graph_node(1.0); }
+    if (what == 1) { n = dhvani_pan_graph_node(us_pan); }
+    if (what == 2) { n = dhvani_input_graph_node(1, SR, 2); }
+    if (what == 3) { n = dhvani_oversampler_graph_node(x_os, 0, 0); }
+    alloc_pop();
+    return n;
+}
+var us_one = flat_buf(1.0, 4, 2);
+var us_o = dhvani_buffer_silence(2, 4, SR);
+var us_g = us_node(0, 1);
+dhvani_gain_graph_node_set_gain(us_g, 0.5);
+node_on(us_g, us_one, us_o);
+assert_eq(four_are(us_o, 0.5, 0.5, 0.5, 0.5), 1, "a gain set before the first block: no ramp to it");
+node_on(us_node(1, 1), us_one, us_o);
+assert_eq(four_are(us_o, 1.0, 1.0, 1.0, 1.0), 1, "a pan node, hard left: the left side whole from the first frame");
+var us_in = us_node(2, 3);
+var us_b = flat_buf(1.0, 2, 1);
+vec_set(dhvani_buffer_samples(us_b), 1, 2.0);
+assert_eq(dhvani_input_graph_node_push(us_in, us_b), 2, "an input node has room for its 2 frames");
+var us_i = dhvani_buffer_silence(1, 2, SR);
+node_on(us_in, 0, us_i);
+assert_eq(smp(us_i, 0), 1.0, "and plays the first");
+assert_eq(smp(us_i, 1), 2.0, "and the second");
+assert_eq(DhOsNode_rfp(DhGraphNode_state(us_node(3, 1))), 0, "an oversampler node's stage has no reset of its own");
+
+# ---- deesser_and_more_channels_2_12_4 ----
+# A de-esser made for fewer channels than its graph has listens to its own and turns every channel down alike.
+test_group("deesser_and_more_channels_2_12_4");
+# one for ch channels that acts from -24 dB on and turns down by up to 12
+fn dm_new(ch) { return dhvani_deesser_new(dhvani_deesserparams_new(3000.0, f64_neg(24.0), 12.0, 1.0), SR, ch); }
+var dm_made = 0;      # how many channels the reference listens to
+var dm_down = 0;      # the frames it turned down
+var dm_louder = 0;    # and those where a channel past them is louder in the band
+# the same worked out here: the band-pass f on a copy of b, and each frame turned down by its loudest sample there
+fn dm_ref(f, b) {
+    var side = dhvani_buffer_clone(b);
+    var ch = dhvani_buffer_channels(b);
+    var i = 0;
+    dhvani_biquad_process(f, side);
+    var from = db_to_amplitude(f64_neg(24.0));
+    while (i < dhvani_buffer_frames(b)) {
+        var peak = 0;
+        var past = 0;
+        var c = 0;
+        while (c < ch) {
+            var a = f64_abs(smp(side, i * ch + c));
+            if (c < dm_made) { peak = f64_max(peak, a); } else { past = f64_max(past, a); }
+            c = c + 1;
+        }
+        if (f64_gt(past, peak) == 1) { dm_louder = dm_louder + 1; }
+        if (f64_gt(peak, from) == 1) {
+            var g = f64_max(f64_div(1.0, f64_div(peak, from)), db_to_amplitude(f64_neg(12.0)));
+            c = 0;
+            while (c < ch) { vec_set(dhvani_buffer_samples(b), i * ch + c, f64_mul(smp(b, i * ch + c), g)); c = c + 1; }
+            dm_down = dm_down + 1;
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+# 1 if a de-esser made for `made` channels, in a graph of ch, is the reference bit for bit over 30 blocks
+fn dm_is(made, ch) {
+    dm_made = made;
+    dm_down = 0;
+    dm_louder = 0;
+    return cmp_node(dhvani_deesser_graph_node(dm_new(made)), &dm_ref,
+      dhvani_biquad_new(DH_BQ_BANDPASS, 0, 3000.0, 1.0, SR, made), SIG, ch, 64, 30);
+}
+assert_eq(dm_is(2, 4), 1, "made for 2, in a graph of 4: the first two heard, all four turned down");
+assert(dm_down > 100, "(many frames were turned down)");
+assert(dm_down < 1820, "(and many were not)");
+assert(dm_louder > 100, "(and the other two were often the louder)");
+assert_eq(dm_is(1, 2), 1, "made for 1, in a stereo graph");
+# a loud low tone past the channels it hears is no sibilance
+var dm_low = dh_vec_zeros(4 * 640);
+var dm_i = 0;
+while (dm_i < 640) {
+    vec_set(dm_low, dm_i * 4 + 2, f64_mul(0.9, f64_sin(f64_div(f64_mul(F64_TAU, f64_from(dm_i * 100)), 48000.0))));
+    dm_i = dm_i + 1;
+}
+assert_eq(cmp_node(dhvani_deesser_graph_node(dm_new(2)), &pass_twin, 0, dm_low, 4, 64, 10), 1,
+  "100 Hz in the third channel alone: passed on as it is");
+assert_eq(cmp_node(dhvani_deesser_graph_node(dm_new(6)), &dhvani_deesser_process, dm_new(2), SIG, 2, 64, 30), 1,
+  "made for 6, in a stereo graph: as one made for 2");
+
+# ---- a_node_that_was_out_2_12_4 ----
+# A node that a swap leaves out is paused. Back in, a gain, pan or mixer node starts at the gains set by then:
+# it ramped from the last ones played, so a source muted meanwhile was heard for a block.
+test_group("a_node_that_was_out_2_12_4");
+var ow_ones = vec_new();
+jm_i = 0;
+while (jm_i < 4000) { vec_push(ow_ones, 1.0); jm_i = jm_i + 1; }
+var ow_src = src_node(ow_ones);
+# the plan of a source into `node`, or for a 0 of the source alone
+fn ow_plan(node) {
+    var g = dhvani_graph_new();
+    dhvani_graph_add_node(g, 1, ow_src);
+    if (node != 0) { dhvani_graph_add_node(g, 2, node); dhvani_graph_connect(g, 1, 2); }
+    return dhvani_graph_compile(g);
+}
+var ow_pr = dhvani_graph_proc_new(2, SR, 4);
+var ow_h = dhvani_graph_proc_swap_handle(ow_pr);
+# a cycle after a swap to `plan`
+fn ow_on(plan) { dhvani_swap_handle_swap(ow_h, plan); return dhvani_graph_proc_process(ow_pr); }
+var ow_g = dhvani_gain_graph_node(1.0);
+var ow_with = ow_plan(ow_g);
+var ow_none = ow_plan(0);
+ow_on(ow_with);
+dhvani_gain_graph_node_set_gain(ow_g, 0.5);
+assert_eq(four_are(ow_on(ow_with), 0.875, 0.75, 0.625, 0.5), 1, "the same plan again: the gain ramps");
+dhvani_gain_graph_node_set_gain(ow_g, 1.0);
+assert_eq(four_are(ow_on(ow_plan(ow_g)), 0.625, 0.75, 0.875, 1.0), 1, "another plan with the node in it: the same");
+ow_on(ow_none);
+dhvani_gain_graph_node_set_gain(ow_g, 0);
+assert_eq(silent(ow_on(ow_with)), 1, "a gain node that was out, muted meanwhile: silent from its first frame");
+dhvani_gain_graph_node_set_gain(ow_g, 1.0);
+assert_eq(four_are(dhvani_graph_proc_process(ow_pr), 0.25, 0.5, 0.75, 1.0), 1, "then its gain moves as any other");
+var ow_p = dhvani_pan_new(f64_neg(1.0));
+var ow_pn = dhvani_pan_graph_node(ow_p);
+ow_with = ow_plan(ow_pn);
+ow_on(ow_with);
+ow_on(ow_none);
+dhvani_pan_set_pan(ow_p, 1.0);
+var ow_o = ow_on(ow_with);
+assert(f64_lt(f64_abs(smp(ow_o, 0)), 0.000001), "a pan node that was out: nothing on the side it left");
+assert(f64_gt(smp(ow_o, 1), 0.999), "and all on the other");
+var ow_m = dhvani_mixer_graph_node(1);
+ow_with = ow_plan(ow_m);
+ow_on(ow_with);
+ow_on(ow_none);
+dhvani_mixer_graph_node_set_gain(ow_m, 0, 0);
+assert_eq(silent(ow_on(ow_with)), 1, "a mixer that was out: the same");
+# twice in one plan, it is one node
+var ow_two = dhvani_graph_new();
+dhvani_gain_graph_node_set_gain(ow_g, 1.0);
+dhvani_graph_add_node(ow_two, 1, ow_src);
+dhvani_graph_add_node(ow_two, 2, ow_g);
+dhvani_graph_add_node(ow_two, 3, ow_g);
+dhvani_graph_connect(ow_two, 1, 2);
+dhvani_graph_connect(ow_two, 2, 3);
+ow_on(ow_plan(ow_g));
+dhvani_gain_graph_node_set_gain(ow_g, 0);
+assert_eq(smp(ow_on(dhvani_graph_compile(ow_two)), 0), 0, "(under two ids: silent at the second)");
+dhvani_gain_graph_node_set_gain(ow_g, 0.5);
+ow_on(ow_plan(ow_g));
+# what a node holds is not dropped: a delay goes on with its echoes
+var ow_dn = dhvani_delay_graph_node(mk_dl());
+ow_with = ow_plan(ow_dn);
+jm_i = 0;
+while (jm_i < 200) { ow_on(ow_with); jm_i = jm_i + 1; }
+ow_on(ow_none);
+var ow_gone = dhvani_graph_new();
+dhvani_graph_add_node(ow_gone, 2, ow_dn);
+assert(f64_gt(dhvani_buffer_peak(ow_on(dhvani_graph_compile(ow_gone))), 0.001),
+  "a delay that was out: its echoes go on");
+
+# ---- not_heard_and_then_heard_2_12_4 ----
+# A block that a node leaves out is as good as none connected: a gain set meanwhile is where the next one starts.
+test_group("not_heard_and_then_heard_2_12_4");
+# the first and the last sample of a good block, x100, after one marked `frames` at `rate`, the gain set to 0 between
+fn nh_after(node, frames, rate) {
+    var b = flat_buf(1.0, 4, 2);
+    var o = dhvani_buffer_silence(2, 4, SR);
+    node_on(node, b, o);
+    DhAudioBuffer_set_frames(b, frames);
+    DhAudioBuffer_set_sample_rate(b, rate);
+    node_on(node, b, o);
+    if (dhvani_gain_graph_node_set_gain(node, 0) != 0) { dhvani_mixer_graph_node_set_gain(node, 0, 0); }
+    node_on(node, flat_buf(1.0, 4, 2), o);
+    return f64_to(f64_mul(f64_add(smp(o, 0), smp(o, 6)), 100.0));
+}
+assert_eq(nh_after(dhvani_gain_graph_node(1.0), 4, SR), 75, "(a gain node that heard the last block: from 0.75 to 0)");
+assert_eq(nh_after(dhvani_gain_graph_node(1.0), 4, 44100), 0, "one marked with another rate: no ramp");
+assert_eq(nh_after(dhvani_gain_graph_node(1.0), 0, SR), 0, "one that claims no frames: none");
+assert_eq(nh_after(dhvani_mixer_graph_node(1), 4, SR), 75, "(a mixer that heard it)");
+assert_eq(nh_after(dhvani_mixer_graph_node(1), 4, 44100), 0, "another rate: none");
+assert_eq(nh_after(dhvani_mixer_graph_node(1), 0, SR), 0, "no frames: none");
+var nh_p = dhvani_pan_new(f64_neg(1.0));
+var nh_n = dhvani_pan_graph_node(nh_p);
+var nh_b = flat_buf(1.0, 4, 2);
+var nh_o = dhvani_buffer_silence(2, 4, SR);
+node_on(nh_n, nh_b, nh_o);
+DhAudioBuffer_set_sample_rate(nh_b, 44100);
+node_on(nh_n, nh_b, nh_o);
+dhvani_pan_set_pan(nh_p, 1.0);
+node_on(nh_n, flat_buf(1.0, 4, 2), nh_o);
+assert(f64_lt(f64_abs(smp(nh_o, 0)), 0.000001), "and a pan node: nothing left on the side it left");
+
+# ---- a_key_that_waits_2_12_4 ----
+# A sidechain key that latency compensation holds back is read as one that is not: mono, or at another rate.
+test_group("a_key_that_waits_2_12_4");
+# a loud key: a block of 0.9 in `[0]` channels, marked with the rate `[8]`
+fn kw_key(st, inputs, output) {
+    DhAudioBuffer_set_channels(output, load64(st));
+    DhAudioBuffer_set_sample_rate(output, load64(st + 8));
+    var i = 0;
+    while (i < 32 * load64(st)) { vec_set(dhvani_buffer_samples(output), i, 0.9); i = i + 1; }
+    return 0;
+}
+# a signal of 0.1, `[0]` frames late
+fn kw_sig(st, inputs, output) {
+    var i = 0;
+    while (i < 64) { vec_set(dhvani_buffer_samples(output), i, 0.1); i = i + 1; }
+    return 0;
+}
+# the peak of the 12th block of 32 frames through `node`, the signal 40 frames late and the key marked so
+fn kw_peak(node, ch, rate, on) {
+    var st = alloc(16);
+    store64(st, ch);
+    store64(st + 8, rate);
+    var g = dhvani_graph_new();
+    dhvani_graph_add_node(g, 1, dhvani_graph_node_new(&kw_sig, 0, 0, 1, 0, 0, 0, 40, "signal"));
+    dhvani_graph_add_node(g, 2, dhvani_graph_node_new(&kw_key, st, 0, 1, 0, 0, 0, 0, "key"));
+    dhvani_graph_add_node(g, 3, node);
+    dhvani_graph_connect(g, 1, 3);
+    dhvani_graph_connect(g, 2, 3);
+    var pr = dhvani_graph_proc_new(2, SR, 32);
+    dhvani_graph_proc_set_compensation(pr, on);
+    dhvani_swap_handle_swap(dhvani_graph_proc_swap_handle(pr), dhvani_graph_compile(g));
+    var i = 0;
+    while (i < 11) { dhvani_graph_proc_process(pr); i = i + 1; }
+    return dhvani_buffer_peak(dhvani_graph_proc_process(pr));
+}
+# a compressor that turns 0.1 far down on a loud key, and its node; with `mb` the multiband one's
+fn kw_node(mb) {
+    var p = dhvani_compparams_new(f64_neg(30.0), 10.0, 0.01, 50.0, 0, 0, 1.0);
+    if (mb == 0) { return dhvani_comp_graph_node_keyed(dhvani_comp_new(p, SR)); }
+    var m = dhvani_mbcomp_new(mbx, SR, 2);
+    var k = 0;
+    while (k < dhvani_mbcomp_num_bands(m)) { dhvani_mbcomp_set_band_params(m, k, p); k = k + 1; }
+    dhvani_mbcomp_enable_sidechain(m);
+    return dhvani_mbcomp_graph_node(m);
+}
+# 1 if the key turns the signal down by half or more, whether it waits or not
+fn kw_both(mb, ch, rate) {
+    if (f64_gt(kw_peak(kw_node(mb), ch, rate, 0), 0.05) == 1) { return 0; }
+    if (f64_gt(kw_peak(kw_node(mb), ch, rate, 1), 0.05) == 1) { return 0; }
+    return 1;
+}
+assert_eq(kw_both(0, 2, SR), 1, "keyed compressor: a key in the graph's format");
+assert_eq(kw_both(0, 1, SR), 1, "a mono key");
+assert_eq(kw_both(0, 2, 44100), 1, "one marked with another rate");
+assert_eq(kw_both(1, 2, SR), 1, "multiband compressor: a key in the graph's format");
+assert_eq(kw_both(1, 2, 44100), 1, "one marked with another rate");
+assert(f64_gt(kw_peak(kw_node(0), 0, SR, 1), 0.09), "(with no key to hear the signal passes)");
+
+# ---- small_and_many_2_12_4 ----
+# The least block there is, one sample, is heard; and every place of a mixer that loses its input starts anew.
+test_group("small_and_many_2_12_4");
+var sm_o = dhvani_buffer_silence(1, 1, SR);
+node_on(dhvani_gain_graph_node(0.5), flat_buf(1.0, 1, 1), sm_o);
+assert_eq(smp(sm_o, 0), 0.5, "one mono frame through a gain node");
+node_on(dhvani_pan_graph_node(dhvani_pan_new(0)), flat_buf(1.0, 1, 1), sm_o);
+assert_eq(smp(sm_o, 0), 1.0, "a pan node");
+node_on(dhvani_mixer_graph_node(1), flat_buf(1.0, 1, 1), sm_o);
+assert_eq(smp(sm_o, 0), 1.0, "and a mixer");
+var sm_m = dhvani_mixer_graph_node(5);
+var sm_one = flat_buf(1.0, 4, 2);
+# the first sample of the mix of `n` blocks of 1.0
+fn sm_mix(n) {
+    var v = vec_new();
+    while (n > 0) { vec_push(v, sm_one); n = n - 1; }
+    var o = dhvani_buffer_silence(2, 4, SR);
+    dhvani_graph_node_process(sm_m, v, o);
+    return smp(o, 0);
+}
+assert_eq(sm_mix(5), 5.0, "five inputs");
+sm_mix(1);
+var sm_i = 1;
+while (sm_i < 5) { dhvani_mixer_graph_node_set_gain(sm_m, sm_i, 0); sm_i = sm_i + 1; }
+assert_eq(sm_mix(5), 1.0, "four of them gone for a block and muted: all four are silent from their first frame");
 
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

@@ -23,9 +23,11 @@ struct DhCompressorParams { threshold_db; ratio; attack_ms; release_ms; makeup_g
 struct DhCompressor { params; envelope_db; gain_reduction_db; sample_rate; bypassed; }
 
 # ---- CompressorParams ----
+# a params handle, or 0 for a refused allocation
 #must_use
 fn dhvani_compparams_new(threshold_db, ratio, attack_ms, release_ms, makeup_gain_db, knee_db, mix) {
     var p = alloc(sizeof(DhCompressorParams));
+    if (p == 0) { return 0; }
     DhCompressorParams_set_threshold_db(p, threshold_db);
     DhCompressorParams_set_ratio(p, ratio);
     DhCompressorParams_set_attack_ms(p, attack_ms);
@@ -69,14 +71,18 @@ fn dhvani_compparams_validate(p) {
 }
 
 # ---- Compressor ----
-# new(params, sample_rate) -- handle, or 0 if params invalid. The params are copied.
+# new(params, sample_rate) -- handle, or 0 for null or invalid params, a rate outside 1 ..
+# DH_MAX_SAMPLE_RATE, or a refused allocation (2.12.4: a crash for that and for null). The params are copied.
 #must_use
 fn dhvani_comp_new(params, sample_rate) {
+    if (params == 0) { return 0; }
     if (dhvani_is_err(dhvani_compparams_validate(params)) == 1) { return 0; }
     if (sample_rate < 1) { return 0; }                    # 2.6.3: time_constant is NaN there
     if (sample_rate > DH_MAX_SAMPLE_RATE) { return 0; }
     var self = alloc(sizeof(DhCompressor));
-    DhCompressor_set_params(self, dh_compparams_copy(alloc(sizeof(DhCompressorParams)), params));
+    var own = alloc(sizeof(DhCompressorParams));
+    if (self == 0 || own == 0) { return 0; }
+    DhCompressor_set_params(self, dh_compparams_copy(own, params));
     DhCompressor_set_envelope_db(self, f64_neg(120.0));
     DhCompressor_set_gain_reduction_db(self, 0);
     DhCompressor_set_sample_rate(self, sample_rate);

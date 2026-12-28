@@ -226,6 +226,7 @@ fn dh_rsm_decimate_mp(x, n, ch, coefs, no) {
     if (vec_len(y) != no * ch) { return 0; }
     var st = dh_vec_zeros(2 * vec_len(coefs) + 2);
     var two = dh_vec_zeros(2);
+    if (vec_len(st) == 0 || vec_len(two) == 0) { return 0; }
     var xp = dh_vec_data(x);
     var yp = dh_vec_data(y);
     var c = 0;
@@ -252,6 +253,7 @@ fn dh_rsm_interpolate_mp(x, n, ch, coefs, nm) {
     if (vec_len(y) != nm * ch) { return 0; }
     var st = dh_vec_zeros(2 * vec_len(coefs) + 2);
     var two = dh_vec_zeros(2);
+    if (vec_len(st) == 0 || vec_len(two) == 0) { return 0; }
     var xp = dh_vec_data(x);
     var yp = dh_vec_data(y);
     var c = 0;
@@ -314,6 +316,7 @@ fn dhvani_resample_multistage_min_phase(buf, target_rate, quality) {
         i = i + 1;
     }
     var ob = alloc(sizeof(DhAudioBuffer));
+    if (ob == 0) { return 0; }
     DhAudioBuffer_set_samples(ob, x);
     DhAudioBuffer_set_channels(ob, ch);
     DhAudioBuffer_set_sample_rate(ob, target_rate);

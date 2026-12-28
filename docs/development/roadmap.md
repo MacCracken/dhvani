@@ -1,9 +1,9 @@
 # dhvani — Roadmap
 
 > Open work only. What shipped is in [`CHANGELOG.md`](../../CHANGELOG.md): every line from
-> 2.4.x through 2.11.x is done, and 2.11.3 closed the last with its sweep. The review and
-> gap analysis of 2.11.4 has reported, and 2.11.5 to 2.11.7 shipped its repairs. **The 2.12.x line,
-> the mixer building blocks, is open** since 2.12.0. Live state is
+> 2.4.x through 2.12.x is done, and 2.12.4 closed the last with its sweep. The review and
+> gap analysis of 2.11.4 has reported, and 2.11.5 to 2.11.7 shipped its repairs. **No line is open:**
+> the next one is chosen from the list below. Live state is
 > in [`state.md`](state.md), per-module parity in
 > [`port-audit.md`](port-audit.md), and each module's decisions in
 > [`docs/decisions/`](../decisions/).
@@ -26,84 +26,75 @@
 > - **Shipped work leaves this file.** When a release ships, its entry goes to the
 >   CHANGELOG and comes out of here.
 
-## 2.12.x — mixer building blocks
-
-For aethersafta's pipeline and shruti's effects, in the order the maintainer settled on 2026-12-26.
-2.12.0 shipped the mixing calls, the gain ramps and the delay's setters (ADRs 023 and 005), 2.12.1 the
-graph nodes of a mixer (ADR 024), 2.12.2 the gate and its node (ADR 025), and 2.12.3 the latency compensation
-(ADR 026).
-
-- **2.12.4: the closing sweep.** Noted for it so far:
-  - `dhvani_buffer_mix()` takes a channel count past `DH_MAX_CHANNELS` from headers that lie, as `crossfade` did
-    until 2.12.1. It holds no frames then, so nothing is read past its samples.
-
 ## Later, demand-gated
 
 These are unscheduled until a consumer asks. The gap analysis re-ranked them on 2026-12-26 by who
 would use each: first what a consumer's code already does without dhvani, then what a consumer's
-roadmap names, then the rest ([`review-2.11.4.md`](review-2.11.4.md), Part 2). The first is
-the 2.12.x line above.
+roadmap names, then the rest ([`review-2.11.4.md`](review-2.11.4.md), Part 2). The first, a mixer's building
+blocks, was the 2.12.x line. The next release line starts from here.
 
 What a consumer's code needs today:
 
-1. **Mixer building blocks:** the 2.12.x line above.
-2. **Live loudness,** for aethersafta's master bus, shruti's meters and jalwa's normalizer:
+1. **Live loudness,** for aethersafta's master bus, shruti's meters and jalwa's normalizer:
    - a streaming EBU R128 meter: momentary, short-term, integrated, range. The level meter's
      `lufs` has no K-weighting;
    - true peak by BS.1770's filter (`analyze_dynamics` reads 1.1 dB low at a quarter of the rate);
    - a lookahead limiter that holds it: at a −1 dBFS ceiling today's lets +2.1 dB through
      between samples.
-3. **32-bit float PCM,** which shruti's file and device paths use. `DH_FMT_F32` names a format
+2. **32-bit float PCM,** which shruti's file and device paths use. `DH_FMT_F32` names a format
    that nothing encodes: `dhvani_convert_f64_to_f32` copies. Bytes both ways, then FLOAT_LE in
    the device glue, which vani already opens.
-4. **Analysis into a caller's buffer,** for jalwa's visualizer and shruti's analyzers. A
+3. **Analysis into a caller's buffer,** for jalwa's visualizer and shruti's analyzers. A
    4,096-point `dhvani_fft_spectrum` allocates 98 KB a call, 5.9 MB a second at 60 frames.
-5. **Device events and capabilities,** for aethersafta's capture: hot-plug, overruns, and the
+4. **Device events and capabilities,** for aethersafta's capture: hot-plug, overruns, and the
    rates and channels a device takes. `DH_CEVENT_*` exist and nothing emits them.
 
 What a consumer's roadmap names:
 
-6. **A core bundle without the synthesis stack** (jalwa). The core links with abaco alone, but a
+5. **A core bundle without the synthesis stack** (jalwa). The core links with abaco alone, but a
    consumer vendors all 18 dependencies. Check first whether `cyrius deps` can resolve a
    `[lib.<profile>]` without the manifest's other `[deps]`.
-7. **MIDI-CI property exchange** (shruti, ADR 020), and with it the other MIDI-CI items: process
+6. **MIDI-CI property exchange** (shruti, ADR 020), and with it the other MIDI-CI items: process
    inquiry, and a discovery state machine (timeouts, MUID collisions).
 
 What no consumer's code or roadmap asks for yet:
 
-8. **`voice_synth/bhava_bridge`,** the `bhava-voice` feature (881 lines, 38 oracle tests), the last
+7. **`voice_synth/bhava_bridge`,** the `bhava-voice` feature (881 lines, 38 oracle tests), the last
    `rust-old` module that can port. It was first in this list. It goes below the lines above by
    the ordering rule: no consumer calls it. Nothing blocks it: bhava 3.1.3's `bhava-f64` bundle
    shares no name with dhvani or the 19 vendored bundles (checked 2026-12-26). What is left is the
    module's seven functions, its 38 tests, a `[deps.bhava]` entry, and an ADR amendment if a
    mapping has to differ.
-9. **Multiband dynamics extras** (ADR 011), for a DAW mixer: per-band lookahead (after 2's
+8. **Multiband dynamics extras** (ADR 011), for a DAW mixer: per-band lookahead (after 1's
    limiter), and a stereo-linked key from a different channel count.
-10. **Pitch tracking and true-envelope formants** (ADR 008's 2.10.2 section), for a vocal tool:
+9. **Pitch tracking and true-envelope formants** (ADR 008's 2.10.2 section), for a vocal tool:
     dhvani has no monophonic pitch tracker, and the iterated cepstrum sets its order from one. On a
     vowel it holds the envelope to 0.1–1.8 dB where the one pass holds 2.3–5.6, at 7–42 times
     the envelope's cost.
-11. **Variable-ratio resampling,** to follow the clock drift between two devices (capture into
+10. **Variable-ratio resampling,** to follow the clock drift between two devices (capture into
     playback). It builds on 2.8.0, for a consumer that runs two clocks at once.
-12. **The other MIDI extras** (ADRs 012–015, 020); each ADR's "Not done" list says why it waits:
+11. **The other MIDI extras** (ADRs 012–015, 020); each ADR's "Not done" list says why it waits:
     - the MPE Profile on manager channels other than 1, and its 14-bit bipolar controllers;
     - the other universal SysEx codecs: sample dump, tuning, General MIDI, MMC, MSC;
     - UMP JR timestamps, and Flex Data tempo and time signature;
     - RIFF RMID unwrapping in the SMF reader.
-13. **Ambisonics extras** (ADR 022), for game audio. kiran's code pans in stereo today:
+12. **Ambisonics extras** (ADR 022), for game audio. kiran's code pans in stereo today:
     - AllRAD or energy-preserving decoders for uneven layouts (5.1, 7.1, hemispheres);
     - binaural decoding (an HRIR set, a convolution per virtual speaker);
     - mixed-order and horizontal-only (2D) layouts, and FuMa above first order;
     - mirroring and zoom effects, and a slerped rotation for large jumps within a block.
-14. **DSD extras** (ADR 021), for a media player:
+13. **DSD extras** (ADR 021), for a media player:
     - native DSD output (ALSA `DSD_U8` / `DSD_U16` / `DSD_U32`), once vani has those format
       codes (1.3.4 does not);
     - DSD → PCM conversion (a decimation filter), to play DSD on a DAC without DoP;
     - polarity inversion (a bitwise NOT of the DSD bytes before packing).
-15. **8× oversampling and beyond** (ADR 018), for a stage whose harmonics 4× cannot hold.
-16. **G.711.1 wideband, and concealment extras** (ADR 016), for a telephony consumer: 5 ms packets
+14. **8× oversampling and beyond** (ADR 018), for a stage whose harmonics 4× cannot hold.
+15. **G.711.1 wideband, and concealment extras** (ADR 016), for a telephony consumer: 5 ms packets
     or 16 kHz (the Appendix I constants rescaled, and checked anew), and the Hanning
     overlap-adds the Appendix offers in place of triangles.
+16. **Refused allocations in the other constructors** (ADR 005's 2.12.4 section). 64 functions in 32 files store
+    through an `alloc()` they do not look at, so a refused one ends the process. None says otherwise; the ones that
+    did are repaired. It is a line or two each, and `tests/refused_memory.tcyr` has the sweep to try them with.
 
 ## 2.x.x — waiting on something outside dhvani
 
@@ -125,9 +116,10 @@ Consumers on the bundle:
 - **jalwa** is on it: its manifest pins 2.11.6, with cyrius 6.7.24. It calls the graphic EQ, a few buffer
   helpers and `dhvani_analysis_suggest_gain`; its decoding goes through shravan.
 - **shruti** (dhvani 0.21.3), **aethersafta** (1.x) and **kiran** (1.1, optional) are still Rust, on
-  the Rust dhvani. Every call they make is mapped to the bundle in
-  [`G-consumers.tsv`](review-2.11.4/G-consumers.tsv). Seven have no replacement, and items 1 and
-  5 above cover the ones worth adding.
+  the Rust dhvani. Every call they make is mapped to the bundle as it was at 2.11.4 in
+  [`G-consumers.tsv`](review-2.11.4/G-consumers.tsv). Since then 2.12.x has added what it marks missing for a mixer:
+  copying and mixing into a caller's buffer, a delay's live feedback and mix, and the input node. Five calls
+  still have no replacement, and item 4 above covers the ones worth adding.
 
 dhvani keeps the consumer surface stable: `state.md` lists jalwa's calls, so grep a
 consumer before changing one.

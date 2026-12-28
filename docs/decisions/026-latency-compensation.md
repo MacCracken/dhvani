@@ -34,12 +34,23 @@ much since rust-old, and left the delay to the host. Two things kept a host from
    as long as its longest connection needs, and each connection reads it at its own delay.
 3. **The setting is the processor's.** It has the format, the buffers and the thread, and a plan stays a plan. With it
    off, nothing is kept and the output has the bits it had.
-4. **A node that is in the next plan too keeps its ring,** known by the node's pointer. A host that compiles
-   its graph again while it plays, as aethersafta does, hears nothing of it where no latency moved. Where a
-   delay grows, the ring's own past fills it, as far as it goes back.
+4. **What was held goes on over a swap** *(2.12.4; it was known by the node's pointer alone)*. A node is known by a
+   number that it gets when it is made, so make all nodes and processors on one thread. Its address will not do: a
+   graph built again in the same arena has other nodes at the old addresses. A path gets the ring of:
+   - the same node under the same id;
+   - else the same node, unless that node is still there under the ring's own id: a host may number its nodes by
+     their place, and one node may be there twice;
+   - else the same id, when the ring's node is gone: aethersafta makes every node anew under the old ids each
+     time it changes its graph. What is in flight plays out, as it would in a delay between the two. So an id has
+     to stay with its source, and a host that numbers by place keeps the node objects.
+
+   So a recompile where no latency and no connection moved is not heard. Where a delay grows, the ring's own
+   past fills it, as far as it goes back.
 5. **Where there is no past, there is silence:** a path begins to wait when compensation is turned on, when a
-   latency first appears beside it, or when its node is new. A ring that was put aside is cleared before
-   it is used again.
+   latency first appears beside it, when its node is new, or when nothing waited for its node before. The last
+   is what taking an insert out of a held path does, or putting one in. A ring that was put aside is cleared
+   before it is used again. Turning compensation off and on clears them all, for a graph that is to start with
+   nothing of the last one's.
 6. **The delays are the plan's,** so they hold until a compile. `dhvani_plan_is_stale()` says when to, as
    before.
 7. **Memory:**
@@ -47,9 +58,19 @@ much since rust-old, and left the delay to the host. Two things kept a host from
      cycle allocates;
    - rings and blocks that a plan does not need are kept for the next that does, and a ring is a
      power of two long, so a latency that creeps up a frame at a time takes few new ones;
-   - with no memory for a delay the cycle answers 0 and runs no node, and the next one tries again. A cycle
-     whose output buffer is refused already did so.
+   - so a swap allocates when a node has to wait longer than its ring and every spare one are long, when the nodes
+     and the connections that wait need more blocks together than were ever made, or when there are more nodes, more
+     connections that wait, or more inputs into one node, than there was room for. It is not only when the longest
+     delay grows;
+   - with no memory for any of it the cycle answers 0 and runs no node, and the next one tries again *(2.12.4:
+     where an output buffer was refused, the nodes before it had run, and ran again)*.
 8. **The key of a keyed compressor waits like any other input,** so it stays with the signal it goes with.
+9. **A held block says what its source's said** *(2.12.4)*. One marked with another rate, or with fewer channels
+   than the graph's, comes out marked so, once every frame in it has the same marks: a mono key drives its
+   compressor whether it waits or not, and a mixer leaves out what it would have left out. In a block that is
+   part one and part the other, only the frames in the graph's format are there. When a source changes its marks,
+   what still waits under the old ones is silence: a ring keeps one set of them. Silence also stands for the frames a
+   source does not claim, and for a block with more channels than the graph's, which a ring has no room for.
 
 ## Verification
 
@@ -99,3 +120,33 @@ much since rust-old, and left the delay to the host. Two things kept a host from
 
 - **A crossfade when a delay changes.** The late node's own output jumps there as well.
 - **A bypass that keeps a node's latency** (ADR 019), so that bypassing a late node would need no compile.
+
+## Amended in 2.12.4 (the 2.12.x close-out sweep)
+
+The sweep found decision 4 wrong for the consumer it named, and these faults:
+- **A graph built again from new nodes lost every held path** for as long as it waits, 1,023 frames beside a
+  denoiser, with no latency moved. Decision 4 has the rule now.
+- **One node under two ids** could be given the other id's past over a swap, so a source just taken out was heard
+  again.
+- **A table past 16 places ended the process** when it was refused memory, where the cycle should answer 0. Every
+  table gets its room before anything moves, and the pools have room for all that was ever made, so turning
+  compensation off allocates nothing either. A plan whose tables are refused stays pending.
+- **Every refused try cost 152 bytes,** of a memory that was already short. It costs none.
+- **A cycle refused an output buffer had run the nodes before it.** They ran again in the next, so two sources in step
+  were a block apart from then on, and what a live one had queued was gone. Every buffer is made before the first
+  node runs.
+- **A held block had the processor's header, not its source's:** decision 9.
+- **A node's own storage stayed in the processor's buffer.** The next cycle's header could claim more than it held,
+  and each swap dropped the buffer and made another. The processor puts its own samples back before each use.
+  Storage that a node puts into its output counts for that cycle, so it has to do so in every one, and what it finds
+  there stays the processor's.
+
+A swap's search for the old rings goes through them once in each of the three steps, and looks for each behind the
+last one found. That is linear in the nodes while the paths that wait keep their ids, nodes and order. At worst it is
+the paths that waited times the nodes. A desk of 100 paths that wait, built again from new nodes, takes 2.0 M
+instructions for that cycle, against 4.8 M in 2.12.3, which lost every path.
+
+**Verification:** `tests/graph.tcyr` has 453 assertions now. The fuzz harness's `waits` part has nodes that are made anew,
+move from id to id, stand on two places and mark their blocks for one cycle or for good, and refuses memory at any
+allocation. Its model says whose past each path has and what each block is marked with. Of 22 faults planted in
+the graph and its nodes, it finds 21, and `tests/graph_nodes.tcyr` the other.

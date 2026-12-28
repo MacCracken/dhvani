@@ -362,12 +362,14 @@ fn lra_of(levels) {
     }
     return dhvani_r128_range_lu(dhvani_loudness_measure_r128(dhvani_buffer_from_interleaved(v, 2, sr)));
 }
+# the range of 2 parts at -a and -b dB, or with n 5 of 5
 fn lra_case(a, b, c, d, e, n) {
     var l = vec_new();
     vec_push(l, f64_neg(a)); vec_push(l, f64_neg(b));
     if (n == 5) { vec_push(l, f64_neg(c)); vec_push(l, f64_neg(d)); vec_push(l, f64_neg(e)); }
     return lra_of(l);
 }
+# 1 when x is within 1 LU of want
 fn lra_near(x, want) { return f64_lt(f64_abs(f64_sub(x, want)), 1.0); }
 test_group("loudness_range_tech_3342_2_11_7");
 assert_eq(lra_near(lra_case(20.0, 30.0, 0, 0, 0, 2), 10.0), 1, "case 1: -20 then -30: 10 +-1 LU");
@@ -393,7 +395,8 @@ assert(f64_gt(lra_short(24800), 1.0), "3.1 s, the last 0.1 s loud: a range");
 test_group("loudness_range_gates_2_11_7");
 # -70.35 LUFS is under the absolute gate; -76 would pass the relative one, 20 LU under
 # the mean, were it not for the absolute one
-assert(f64_lt(lra_case(60.0, 70.35, 0, 0, 0, 2), 5.0), "-60 then -70.35: the quiet part is gated out (a range of 10.35 with it)");
+assert(f64_lt(lra_case(60.0, 70.35, 0, 0, 0, 2), 5.0),
+  "-60 then -70.35: the quiet part is gated out (a range of 10.35 with it)");
 assert(f64_lt(lra_case(62.0, 76.0, 0, 0, 0, 2), 5.0), "-62 then -76: gated out");
 # 5.1, the left steady and one other channel stepping 20 dB: BS.1770 leaves the LFE out
 fn lrg_51(ch_step) {

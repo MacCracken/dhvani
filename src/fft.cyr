@@ -403,6 +403,7 @@ fn dhvani_fft_spectrum(buf, window_size) {
     var freq_resolution = f64_div(f64_from(DhAudioBuffer_sample_rate(buf)), f64_from(ws));
     if (dhvani_fft_in_place(real, imag) == 0) { return 0; }
     var magnitudes = dh_vec_zeros(num_bins);
+    if (vec_len(magnitudes) != num_bins) { return 0; }
     var id = dh_vec_data(imag);
     var md = dh_vec_data(magnitudes);
     var k = 0;

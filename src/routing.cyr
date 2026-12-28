@@ -116,6 +116,7 @@ fn dhvani_routing_apply(self, buf) {
     var in_ch = DhAudioBuffer_channels(buf);
     var inputs = DhRoutingMatrix_inputs(self);
     if (in_ch != inputs) { return 0; }
+    if (dh_rate_ok(DhAudioBuffer_sample_rate(buf)) == 0) { return 0; }
     var out_ch = DhRoutingMatrix_outputs(self);
     var samples = DhAudioBuffer_samples(buf);
     var frames = DhAudioBuffer_frames(buf);

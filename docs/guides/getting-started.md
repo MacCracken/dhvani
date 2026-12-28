@@ -76,7 +76,7 @@ moves across the next block:
 ```cyr
 # before the loop: one source through a gain, a reverb and a pan into a mixer
 var g = dhvani_graph_new();
-var mic = dhvani_input_graph_node(2, 48000, 2048);   # holds up to 2,048 frames
+var mic = dhvani_input_graph_node(2, 48000, 2048);   # room for two graph blocks and the source's longest, or more
 var fader = dhvani_gain_graph_node(0.8);
 var room = dhvani_reverb_new(dhvani_reverbparams_default(), 48000);
 var pan = dhvani_pan_new(0.0);
@@ -92,7 +92,12 @@ dhvani_graph_connect(g, 4, 5);
 var proc = dhvani_graph_proc_new(2, 48000, 512);
 dhvani_swap_handle_swap(dhvani_graph_proc_swap_handle(proc), dhvani_graph_compile(g));
 
-# every block: `captured` can be of any length
+# right before a live source's first block: silence for one block of the graph's, or blocks of another length
+# leave holes at first. (Where the source's blocks vary, add the longest less the first one.)
+dhvani_input_graph_node_push(mic, dhvani_buffer_silence(2, 512, 48000));
+
+# every block: `captured` of any length up to the room left. push answers how many frames it took, and
+# dhvani_input_graph_node_push_from(mic, captured, took) takes the rest after the next cycle
 dhvani_input_graph_node_push(mic, captured);
 dhvani_gain_graph_node_set_gain(fader, 0.5);
 dhvani_pan_set_pan(pan, 0.3);
@@ -108,10 +113,10 @@ var plan = dhvani_graph_compile(g);           # keep hold of the plan that plays
 dhvani_graph_proc_set_compensation(proc, 1);
 dhvani_swap_handle_swap(swap, plan);
 
-# now and then, off the render path: a setting may have moved a latency since
+# now and then: a setting may have moved a latency since
 if (dhvani_plan_is_stale(plan) == 1) {
-    plan = dhvani_graph_compile(g);
-    dhvani_swap_handle_swap(swap, plan);
+    plan = dhvani_graph_compile(g);          # off the render path
+    dhvani_swap_handle_swap(swap, plan);     # between two cycles, on the thread that runs them
 }
 ```
 
@@ -120,8 +125,20 @@ words. This one opens at −45 dB, closes at −51 after 200 ms of quiet, and tu
 
 ```cyr
 var params = dhvani_gateparams_new(f64_neg(45.0), 6.0, 30.0, 2.0, 200.0, 150.0);
-var gate = dhvani_gate_new(params, 48000);
-dhvani_graph_add_node(g, 6, dhvani_gate_graph_node(gate));   # or dhvani_gate_process(gate, buf)
+var gate = dhvani_gate_new(params, 48000);      # dhvani_gate_process(gate, buf) runs it alone
+```
+
+No call takes a connection out, so a graph whose wiring changes is built again, from the nodes it had. Keep them:
+their gains, and what a compensated path holds, go on from where they were.
+
+```cyr
+var with_gate = dhvani_graph_new();
+dhvani_graph_add_node(with_gate, 1, mic);
+dhvani_graph_add_node(with_gate, 6, dhvani_gate_graph_node(gate));
+dhvani_graph_add_node(with_gate, 2, fader);
+# ... the reverb, the pan and the mixer as before, then the connections, the gate's in place of 1 -> 2
+dhvani_graph_connect(with_gate, 1, 6);
+dhvani_graph_connect(with_gate, 6, 2);
 ```
 
 When a non-trivial design choice deserves an ADR, add it to [`docs/decisions/`](../decisions/);

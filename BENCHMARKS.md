@@ -132,6 +132,35 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.12.4 — the closing sweep (an A/B in instructions, no new rows, and the 2.12.x cycles taken again)
+
+2.12.3 against 2.12.4 on cyrius 6.7.24, all 120 rows, measured as in the 2.11.5 section below. 108 of them are within
+0.002 %, and all but these within 0.4 %:
+
+| row | 2.12.3 | 2.12.4 | |
+|---|---:|---:|---|
+| `mix 4 new buf st 512` | 30.7 k | 31.6 k | +2.9 %: `mix()` goes by each input's header |
+| `mixer nodes 4 st 512` | 220.4 k | 222.8 k | +1.1 %: the mixer marks the places where nothing is heard |
+| `late path st 512` | 85.1 k | 85.9 k | +0.9 %: the same, in a graph of three nodes |
+| `late path held st 512` | 90.8 k | 91.7 k | +1.0 %: a held block carries its source's marks |
+
+The one cycle that takes a new plan in, with latency compensation on: 100 sources that wait, stereo blocks of 256 frames.
+
+| the new plan has | 2.12.3 | 2.12.4 |
+|---|---:|---:|
+| the same nodes and ids | 1.90 M | 1.68 M |
+| the last source gone | 1.93 M | 1.71 M |
+| new nodes under the old ids, as aethersafta builds it | 4.78 M | 2.04 M |
+| the same nodes under other ids | 1.90 M | 2.21 M |
+| (a cycle with no swap) | 1.46 M | 1.50 M |
+
+2.12.3 lost every held path in the third.
+
+**The cycles of the 2.12.x tables are new.** Each is the best over twelve cores now. They were the best of one run on a
+busy machine, and such a run is in one of two states that lie nearly a factor of 2 apart: `gain ramp st 512`
+stood at 22.6 k in one table and at 13.2 k in another, for the same code. The instruction counts repeat exactly
+and are as they were.
+
 ## 2.12.3 — latency compensation (two new rows, and an A/B in instructions)
 
 2.12.2 against 2.12.3 on cyrius 6.7.24, measured as in the 2.11.5 section below. 114 of the 118 rows are within
@@ -140,8 +169,8 @@ most (`mixer nodes 4 st 512`, 220.3 k → 220.4 k). The new rows, in `tests/benc
 
 | row (stereo, 512 frames) | instructions | cycles, best |
 |---|---:|---:|
-| `late path st 512` | 85.1 k | 37.7 k |
-| `late path held st 512` | 90.8 k | 41.0 k |
+| `late path st 512` | 85.1 k | 20.4 k |
+| `late path held st 512` | 90.8 k | 22.8 k |
 
 - **The graph** is a source into a gain node that says it is 639 frames late, and past it into a mixer. The second row
   is the same with compensation on: the source's block into a ring, and out of it 639 frames later.
@@ -153,13 +182,13 @@ number of instructions. The new rows, in `tests/bench_dsp.bcyr`, beside two for 
 
 | row (stereo, 512 frames) | instructions | cycles, best |
 |---|---:|---:|
-| `gate open st 512` | 79.1 k | 18.0 k |
-| `gate moving st 512` | 121.1 k | 29.8 k |
-| `comp stereo 512` | 241.4 k | 133.2 k |
-| `gain ramp st 512` | 62.2 k | 13.2 k |
+| `gate open st 512` | 79.1 k | 18.1 k |
+| `gate moving st 512` | 121.1 k | 29.9 k |
+| `comp stereo 512` | 241.4 k | |
+| `gain ramp st 512` | 62.2 k | 13.6 k |
 
 - **Open,** the gate looks for each frame's peak and leaves the samples alone. Moving, it steps its gain and
-  multiplies too. 29.8 k cycles is under 0.1 % of the block's time at 48 kHz on a 3.2 GHz core.
+  multiplies too. 29.9 k cycles is under 0.1 % of the block's time at 48 kHz on a 3.2 GHz core.
 
 ## 2.12.1 — a mixing desk of graph nodes (four new rows, and an A/B in instructions)
 
@@ -175,14 +204,14 @@ The new rows, in `tests/bench_dsp.bcyr`:
 
 | row (stereo, 512 frames) | instructions | cycles, best |
 |---|---:|---:|
-| `desk 39 nodes st 512` | 8.60 M | 2.85 M |
-| `desk direct st 512` | 7.69 M | 2.58 M |
-| `mixer nodes 4 st 512` | 220 k | 59 k |
-| `mixer moving 4 st 512` | 725 k | 169 k |
+| `desk 39 nodes st 512` | 8.60 M | 2.76 M |
+| `desk direct st 512` | 7.69 M | 2.49 M |
+| `mixer nodes 4 st 512` | 220 k | 60 k |
+| `mixer moving 4 st 512` | 725 k | 170 k |
 
 - **The desk** is aethersafta's graph: four sources, each pushed into an input node and through gain, a
   three-band EQ, compressor, de-esser, delay, reverb, pan and a peak meter, then the mixer, a limiter and a level
-  meter. 2.85 M cycles is about 8 % of a 512-frame block at 48 kHz on a 3.2 GHz core.
+  meter. 2.76 M cycles is about 8 % of a 512-frame block at 48 kHz on a 3.2 GHz core.
 - **The graph costs 12 % over the calls themselves.** That holds a copy and a cleared block for each node,
   the input nodes' queues, and four peak meters that the direct row does not have.
 - **The mixer rows** are input, gain and mixer nodes alone. Eight moving gains cost 3.3 times the same at
@@ -197,18 +226,18 @@ The new rows, in `tests/bench_dsp.bcyr`:
 
 | row (stereo, 512 frames) | instructions | cycles, best |
 |---|---:|---:|
-| `copy into st 512` | 21.8 k | 7.0 k |
-| `add into st 512` (a gain) | 6.5 k | 3.5 k |
-| `mix 4 into st 512` (a gain each) | 44.6 k | 20.9 k |
-| `mix 4 ramp st 512` (every gain moving) | 300.8 k | 113.2 k |
-| `gain ramp st 512` | 62.2 k | 22.6 k |
-| `mix 4 new buf st 512` (`dhvani_buffer_mix`, no gains, 8.2 KB a call) | 30.7 k | 10.6 k |
+| `copy into st 512` | 21.8 k | 3.6 k |
+| `add into st 512` (a gain) | 6.5 k | 1.7 k |
+| `mix 4 into st 512` (a gain each) | 44.6 k | 10.2 k |
+| `mix 4 ramp st 512` (every gain moving) | 300.8 k | 65.6 k |
+| `gain ramp st 512` | 62.2 k | 13.6 k |
+| `mix 4 new buf st 512` (`dhvani_buffer_mix`, no gains, 8.2 KB a call) | 30.7 k | 7.5 k |
 
 - **A constant gain is packed,** a product and then a sum. `simd_add_scaled` on 512 samples takes 3,158
   instructions against its scalar form's 69,745, and a 20th of the cycles (1.65 k against 33.9 k).
 - **A ramp is not:** it works out one gain a frame, then walks the frame. It costs about 7 times a constant
-  gain in a mix, and only while the gain moves, since from == to takes the packed path. 113 k cycles is about
-  0.3 % of a 512-frame block at 48 kHz on a 3.2 GHz core.
+  gain in a mix, and only while the gain moves, since from == to takes the packed path. 66 k cycles is about
+  0.2 % of a 512-frame block at 48 kHz on a 3.2 GHz core.
 - **The copy and the clear** walk the samples. The stdlib's `memcpy` and `memset` were tried: 27.0 k
   instructions for the copy, against 21.8 k.
 - **`mix 4 new buf`** is cheaper because it has no gains to multiply by, and each call keeps its 8.2 KB.

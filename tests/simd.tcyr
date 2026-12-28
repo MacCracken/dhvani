@@ -736,9 +736,11 @@ var bss_clean = bss_after(0, 0, 0.5);
 var bss_l = bss_after(0, 0, DH_NAN);
 var bss_r = bss_after(0, 1, DH_POS_INF);
 assert(vec_get(bss_l, 0) == 0 && vec_get(bss_l, 1) == 0, "NaN on the left: the left state is zeroed");
-assert(vec_get(bss_l, 2) == vec_get(bss_clean, 2) && vec_get(bss_l, 3) == vec_get(bss_clean, 3), "the right one is untouched");
+assert(vec_get(bss_l, 2) == vec_get(bss_clean, 2) && vec_get(bss_l, 3) == vec_get(bss_clean, 3),
+  "the right one is untouched");
 assert(vec_get(bss_r, 2) == 0 && vec_get(bss_r, 3) == 0, "+Inf on the right: the right state is zeroed");
-assert(vec_get(bss_r, 0) == vec_get(bss_clean, 0) && vec_get(bss_r, 1) == vec_get(bss_clean, 1), "the left one is untouched");
+assert(vec_get(bss_r, 0) == vec_get(bss_clean, 0) && vec_get(bss_r, 1) == vec_get(bss_clean, 1),
+  "the left one is untouched");
 assert(vec_bits_eq(bss_l, bss_after(1, 0, DH_NAN)) == 1 && vec_bits_eq(bss_r, bss_after(1, 1, DH_POS_INF)) == 1,
   "the scalar form leaves the same state");
 # z2 alone: b2 overflows on the last frame, b0 and b1 do not
@@ -757,8 +759,88 @@ var bss_b1 = vzeros(2);
 vec_set(bss_b1, 0, DH_MAX_F64);
 dhvani_simd_biquad_stereo(bss_b1, bss_c1, bss_s1);
 assert(vec_get(bss_s1, 0) == 0 && vec_get(bss_s1, 1) == 0, "and one bad in z1 alone");
-assert_eq(dhvani_simd_biquad_stereo_scalar(vzeros(4), vzeros(1), vzeros(4)), DHVANI_ERR_INVALID_PARAMETER, "scalar form: 1 coefficient refused");
-assert_eq(dhvani_simd_biquad_stereo_scalar(vzeros(4), vzeros(5), vzeros(3)), DHVANI_ERR_INVALID_PARAMETER, "3 state slots refused");
+assert_eq(dhvani_simd_biquad_stereo_scalar(vzeros(4), vzeros(1), vzeros(4)), DHVANI_ERR_INVALID_PARAMETER,
+  "scalar form: 1 coefficient refused");
+assert_eq(dhvani_simd_biquad_stereo_scalar(vzeros(4), vzeros(5), vzeros(3)), DHVANI_ERR_INVALID_PARAMETER,
+  "3 state slots refused");
+
+# ---- row_kernels_in_place_2_12_4 ----
+# The output may be either input. A mixer adds a block onto itself that way, over more samples than the
+# scaled sum takes at a time.
+test_group("row_kernels_in_place_2_12_4");
+# how many samples one kernel gets wrong in place over n of them. form 0: out = out + a, 1: out = a +
+# out, 2: out = out + out, 3: out = out * s, 4: out = out, 5: out = out + out * s
+fn rp_wrong(form, n) {
+    var was = vgen(n, 3, 0);
+    var v = vgen(n, 3, 0);
+    var a = vgen(n, 4, 0);
+    var p = dh_vec_data(v);
+    var s = f64_neg(0.3);
+    if (form == 0) { dh_simd_row_add(p, p, dh_vec_data(a), n); }
+    if (form == 1) { dh_simd_row_add(p, dh_vec_data(a), p, n); }
+    if (form == 2) { dh_simd_row_add(p, p, p, n); }
+    if (form == 3) { dh_simd_row_scale(p, p, s, n); }
+    if (form == 4) { dh_simd_row_copy(p, p, n); }
+    if (form == 5) { dh_simd_row_add_scaled(p, p, s, n); }
+    var bad = 0;
+    var i = 0;
+    while (i < n) {
+        var x = vec_get(was, i);
+        var want = x;
+        if (form == 0) { want = f64_add(x, vec_get(a, i)); }
+        if (form == 1) { want = f64_add(vec_get(a, i), x); }
+        if (form == 2) { want = f64_add(x, x); }
+        if (form == 3) { want = f64_mul(x, s); }
+        if (form == 5) { want = f64_add(x, f64_mul(x, s)); }
+        if (vec_get(v, i) != want) { bad = bad + 1; }
+        i = i + 1;
+    }
+    if (vcanary(v) == 0) { bad = bad + 1; }
+    return bad;
+}
+# how many samples a kernel gets wrong in place, over lengths on both sides of every boundary
+fn rp_sum(form) {
+    var bad = 0;
+    var n = 0;
+    while (n < 70) { bad = bad + rp_wrong(form, n); n = n + 1; }
+    return bad + rp_wrong(form, 255) + rp_wrong(form, 257) + rp_wrong(form, 512) + rp_wrong(form, 1027);
+}
+assert_eq(rp_sum(0), 0, "row_add onto its first input");
+assert_eq(rp_sum(1), 0, "onto its second");
+assert_eq(rp_sum(2), 0, "both of them the output");
+assert_eq(rp_sum(3), 0, "row_scale in place, by a gain under 0");
+assert_eq(rp_sum(4), 0, "row_copy onto itself");
+assert_eq(rp_sum(5), 0, "row_add_scaled of itself, by a gain under 0");
+
+# ---- signalling_nan_2_12_4 ----
+# row_copy keeps every bit pattern but a signalling NaN's, which comes out quiet with its payload.
+test_group("signalling_nan_2_12_4");
+# how many of n copies of a signalling NaN come out as anything but it, made quiet
+fn sq_wrong(n) {
+    var s = vzeros(n);
+    var d = vzeros(n);
+    var i = 0;
+    while (i < n) { vec_set(s, i, 0x7FF0000000000001 + i); i = i + 1; }
+    dh_simd_row_copy(dh_vec_data(d), dh_vec_data(s), n);
+    var bad = 0;
+    i = 0;
+    while (i < n) { if (vec_get(d, i) != 0x7FF8000000000001 + i) { bad = bad + 1; } i = i + 1; }
+    return bad;
+}
+assert_eq(sq_wrong(1), 0, "one, by the scalar step");
+assert_eq(sq_wrong(2), 0, "two, by the 128-bit one");
+assert_eq(sq_wrong(67), 0, "67, by all of them");
+
+# ---- gain_under_zero_2_12_4 ----
+# A gain under 0 turns the signal over. Every gain tried here was over 0.
+test_group("gain_under_zero_2_12_4");
+var gz_d = vec_new(); vec_push(gz_d, 1.0); vec_push(gz_d, 2.0); vec_push(gz_d, 3.0);
+var gz_s = vec_new(); vec_push(gz_s, 4.0); vec_push(gz_s, f64_neg(8.0)); vec_push(gz_s, 0.5);
+dhvani_simd_add_scaled(gz_d, gz_s, f64_neg(0.25));
+assert(vec_get(gz_d, 0) == 0 && vec_get(gz_d, 1) == 4.0 && vec_get(gz_d, 2) == 2.875, "add_scaled by -1/4");
+dhvani_simd_apply_gain(gz_s, f64_neg(2.0));
+assert(vec_get(gz_s, 0) == f64_neg(8.0) && vec_get(gz_s, 1) == 16.0 && vec_get(gz_s, 2) == f64_neg(1.0),
+  "apply_gain by -2");
 
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

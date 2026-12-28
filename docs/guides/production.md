@@ -31,7 +31,8 @@ at runtime from CPUID, so there is nothing to toggle (`simd.md`). Capture hot-pa
 
 ### RT-safe (no allocation, no locks)
 - `dhvani_buffer_apply_gain()`, `dhvani_buffer_clamp()`, `dhvani_buffer_peak()`, `dhvani_buffer_rms()`
-- All DSP `process()` paths (each reuses pre-allocated per-instance state), and since
+- All DSP `process()` paths (each reuses pre-allocated per-instance state; the reverb, the de-esser, an EQ
+  with a dry mix and the convolution make part of it on their first block, `rt-safety.md`), and since
   2.3.3 their parameter setters (`set_params`, `set_band`, …), which rewrite the existing
   coefficients in place. The exceptions, which allocate: `dhvani_eq_set_params()` for
   another band count (2.11.6), `dhvani_moddelay_set_params()` for a longer delay,
@@ -41,8 +42,10 @@ at runtime from CPUID, so there is nothing to toggle (`simd.md`). Capture hot-pa
   `dhvani_meter_bank_left/right()` and the `*_into` forms (2.3.3). `dhvani_meter_peak_load()` /
   `bank_load()` / `read_all()` return a fresh vec, so poll with the readers instead.
 - The graph `process()`, and a plan swap, which since 2.3.3 reuses the processor's buffers
-  (a plan larger than any before allocates, and the first swap away from it can once more). The same
-  holds with latency compensation on (2.12.3): a plan with more delay than any before allocates
+  (a plan with more nodes, or more inputs into one, than any before allocates). With latency compensation on
+  (2.12.3), a swap also allocates for a longer wait than the node's line and the spare ones hold, when the
+  nodes and the connections that wait need more blocks together than were ever made, or when more connections
+  wait than there was room for
 - `dhvani_gate_set_params()` (2.12.2), which copies the settings into the gate; its gain goes on
   from where it is
 - `dhvani_input_graph_node_push()`, and the gain and mixer nodes' `_set_gain()` (2.12.1), on the
@@ -72,6 +75,8 @@ them off the render loop entirely — allocate up front, reuse the RT ring
 - Pass a compiled plan to the render thread through the graph swap handle. The port has
   no locks or atomics (the oracle's `try_lock` / atomic loads became plain fields), so
   swap between cycles on the thread that calls `process()`
+- Make all graph nodes and processors on one thread, or under a lock of yours: they take their numbers
+  from one counter (2.12.4). `process()` does not touch it, and a node belongs to one processor at a time
 - `dhvani_playback_write` and the capture reads share one grow-only scratch per
   direction: one thread per direction
 
@@ -87,7 +92,8 @@ Larger buffers amortize per-buffer overhead but increase latency.
 ## Limits, and what a constructor answers
 
 Every constructor answers a handle, or 0 for arguments it cannot use, so test for 0 before the
-handle goes to the render thread. Two limits hold everywhere (`error.cyr`, 2.11.7):
+handle goes to the render thread. Two limits hold everywhere (`error.cyr`, 2.11.7; the offline stretch and pitch
+shift keep whatever rate a buffer has):
 
 - **`DH_MAX_CHANNELS`, 1,024.** A buffer, a processor, a routing matrix (inputs and outputs) or a
   graph processor for more is refused.

@@ -40,10 +40,11 @@ fn dhvani_r128_short_term_lufs(self) { return DhR128Loudness_short_term_lufs(sel
 #must_use
 fn dhvani_r128_momentary_lufs(self) { return DhR128Loudness_momentary_lufs(self); }
 
-# construct an R128Loudness handle.
+# construct an R128Loudness handle, or 0 for a refused allocation.
 #must_use
 fn dhvani_r128_new(integrated_lufs, range_lu, short_term_lufs, momentary_lufs) {
     var self = alloc(sizeof(DhR128Loudness));
+    if (self == 0) { return 0; }
     DhR128Loudness_set_integrated_lufs(self, integrated_lufs);
     DhR128Loudness_set_range_lu(self, range_lu);
     DhR128Loudness_set_short_term_lufs(self, short_term_lufs);
@@ -142,13 +143,14 @@ fn dhvani_loudness_sort_asc(v) {
     return 0;
 }
 
-# Compute Loudness Range (LRA): p95 - p10 of sorted gated blocks. 0.0 if <2.
+# Compute Loudness Range (LRA): p95 - p10 of sorted gated blocks. 0.0 if <2; -1.0, which no range is, for a
+# refused allocation (2.12.4: 0.0).
 #must_use
 fn dhvani_loudness_compute_lra(blocks) {
     var n = vec_len(blocks);
     if (n < 2) { return 0; }
     var sorted = dh_vec_copy(blocks);
-    if (vec_len(sorted) != n) { return 0; }
+    if (vec_len(sorted) != n) { return f64_neg(1.0); }
     dhvani_loudness_sort_asc(sorted);
     var nf = f64_from(n);
     var idx10 = f64_to(f64_mul(nf, 0.1));
@@ -163,13 +165,16 @@ fn dhvani_loudness_compute_lra(blocks) {
 # power of what is left; the 95th less the 10th percentile. A window's power is the sum of
 # its 30 hops', which are summed once. rust-old, and dhvani through 2.11.6, took the
 # percentiles of the 400 ms blocks the integrated measure keeps, whose gate is 10 LU: a
-# programme with a part 20 LU down had a range of 0 (ADR 005).
+# programme with a part 20 LU down had a range of 0 (ADR 005). -1.0 for a refused allocation.
 #must_use
 fn dh_loudness_range(filtered, frames, ch, hop) {
     var nh = frames / hop;
     if (nh < 31) { return 0; }
+    # room for every window up front, so that no push can be refused
     var pw = dh_vec_zeros(nh);
-    if (vec_len(pw) != nh) { return 0; }
+    var wins = vec_with_capacity(nh);
+    var kept = vec_with_capacity(nh);
+    if (vec_len(pw) != nh || wins == 0 || kept == 0) { return f64_neg(1.0); }
     var pd = dh_vec_data(pw);
     var fd = dh_vec_data(filtered);
     var c = 0;
@@ -190,7 +195,6 @@ fn dh_loudness_range(filtered, frames, ch, hop) {
         }
         c = c + 1;
     }
-    var wins = vec_new();
     var norm = f64_from(30 * hop);
     var i = 0;
     while (i + 30 <= nh) {
@@ -204,7 +208,6 @@ fn dh_loudness_range(filtered, frames, ch, hop) {
         i = i + 1;
     }
     var gate = f64_sub(dhvani_loudness_lufs_from_blocks(wins), 20.0);
-    var kept = vec_new();
     i = 0;
     while (i < vec_len(wins)) {
         if (f64_gt(vec_get(wins, i), gate) == 1) { vec_push(kept, vec_get(wins, i)); }
@@ -240,8 +243,14 @@ fn dhvani_loudness_measure_r128(buf) {
     if (block_samples < 1) { block_samples = 1; }
     if (hop_samples < 1) { hop_samples = 1; }
 
-    var block_loudness = vec_new();
-    var frames = dh_imin(DhAudioBuffer_frames(buf), vec_len(filtered) / ch);
+    var frames = dh_buffer_frames_held(buf);
+    # room for every block up front, in each table, so that no push can be refused
+    var most = frames / hop_samples + 1;
+    var block_loudness = vec_with_capacity(most);
+    var above_abs_gate = vec_with_capacity(most);
+    var above_rel_gate = vec_with_capacity(most);
+    var st_slice = vec_with_capacity(30);
+    if (block_loudness == 0 || above_abs_gate == 0 || above_rel_gate == 0 || st_slice == 0) { return 0; }
     var fd = dh_vec_data(filtered);
     var pos = 0;
     while ((pos + block_samples) <= frames) {
@@ -275,7 +284,6 @@ fn dhvani_loudness_measure_r128(buf) {
 
     # Step 3: Absolute gate at -70 LUFS
     var neg70 = f64_neg(70.0);
-    var above_abs_gate = vec_new();
     var a = 0;
     while (a < nblocks) {
         var la = vec_get(block_loudness, a);
@@ -293,7 +301,6 @@ fn dhvani_loudness_measure_r128(buf) {
 
     # Step 4: Relative gate at ungated - 10 LU
     var relative_threshold = f64_sub(ungated_lufs, 10.0);
-    var above_rel_gate = vec_new();
     var r = 0;
     var nabs = vec_len(above_abs_gate);
     while (r < nabs) {
@@ -313,13 +320,13 @@ fn dhvani_loudness_measure_r128(buf) {
     # Short-term = mean of last ~3s (30 blocks) in linear power domain
     var short_term_blocks = 30;
     if (nblocks < 30) { short_term_blocks = nblocks; }
-    var st_slice = vec_new();
     var st_start = nblocks - short_term_blocks;
     var st = st_start;
     while (st < nblocks) { vec_push(st_slice, vec_get(block_loudness, st)); st = st + 1; }
     var short_term_lufs = dhvani_loudness_lufs_from_blocks(st_slice);
 
     var range_lu = dh_loudness_range(filtered, frames, ch, hop_samples);
+    if (f64_lt(range_lu, 0) == 1) { return 0; }
 
     return dhvani_r128_new(integrated_lufs, range_lu, short_term_lufs, momentary_lufs);
 }

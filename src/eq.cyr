@@ -48,6 +48,7 @@ struct DhEqBandConfig { band_type; freq_hz; gain_db; q; enabled; }
 #must_use
 fn dhvani_eq_band_config_new(band_type, freq_hz, gain_db, q, enabled) {
     var cfg = alloc(sizeof(DhEqBandConfig));
+    if (cfg == 0) { return 0; }
     DhEqBandConfig_set_band_type(cfg, band_type);
     DhEqBandConfig_set_freq_hz(cfg, freq_hz);
     DhEqBandConfig_set_gain_db(cfg, gain_db);
@@ -66,10 +67,11 @@ fn dh_eq_band_config_copy_into(dst, src) {
     return 0;
 }
 
-# a new config handle with src's fields (the oracle's `config.clone()`).
+# a new config handle with src's fields (the oracle's `config.clone()`), or 0 for a refused allocation.
 #must_use
 fn dh_eq_band_config_copy(src) {
     var cfg = alloc(sizeof(DhEqBandConfig));
+    if (cfg == 0) { return 0; }
     dh_eq_band_config_copy_into(cfg, src);
     return cfg;
 }
@@ -124,7 +126,7 @@ fn dhvani_eq_build_filter(cfg, sample_rate, channels) {
 
 # new(bands, sample_rate, channels) -- bands is a vec of DhEqBandConfig handles
 # (copied; the caller keeps its handles). 0 for a rate past DH_MAX_SAMPLE_RATE or more
-# channels than DH_MAX_CHANNELS (2.11.7).
+# channels than DH_MAX_CHANNELS (2.11.7), or a refused allocation (2.12.4: a crash).
 #must_use
 fn dhvani_eq_new(bands, sample_rate, channels) {
     if (sample_rate > DH_MAX_SAMPLE_RATE || channels > DH_MAX_CHANNELS) { return 0; }
@@ -132,15 +134,8 @@ fn dhvani_eq_new(bands, sample_rate, channels) {
     var configs = vec_new();
     var filts = vec_new();
     var band_on = vec_new();
-    var n = vec_len(bands);
-    var i = 0;
-    while (i < n) {
-        var cfg = dh_eq_band_config_copy(vec_get(bands, i));
-        vec_push(configs, cfg);
-        vec_push(filts, dhvani_eq_build_filter(cfg, sample_rate, channels));
-        vec_push(band_on, dh_eq_cfg_on(cfg));
-        i = i + 1;
-    }
+    var dry = vec_new();
+    if (self == 0 || configs == 0 || filts == 0 || band_on == 0 || dry == 0) { return 0; }
     DhParametricEq_set_configs(self, configs);
     DhParametricEq_set_filts(self, filts);
     DhParametricEq_set_band_on(self, band_on);
@@ -148,7 +143,13 @@ fn dhvani_eq_new(bands, sample_rate, channels) {
     DhParametricEq_set_channels(self, channels);
     DhParametricEq_set_bypassed(self, 0);
     DhParametricEq_set_mix(self, 1.0);
-    DhParametricEq_set_dry_scratch(self, vec_new());
+    DhParametricEq_set_dry_scratch(self, dry);
+    var n = vec_len(bands);
+    var i = 0;
+    while (i < n) {
+        if (dhvani_eq_add_band(self, vec_get(bands, i)) != DHVANI_ERR_NONE) { return 0; }
+        i = i + 1;
+    }
     return self;
 }
 
@@ -209,8 +210,8 @@ fn dhvani_eq_process(self, buf) {
         var len = frames * ch;
         var scratch = DhParametricEq_dry_scratch(self);
         if (vec_cap(scratch) < len) {
-            scratch = dh_vec_zeros(len);
-            if (vec_len(scratch) != len) { return 0; }   # refused: the buffer stays dry
+            scratch = dh_vec_try_zeros(len);
+            if (scratch == 0) { return 0; }   # refused: the buffer stays dry
             DhParametricEq_set_dry_scratch(self, scratch);
         }
         # copy dry samples into scratch (within its capacity).
@@ -285,16 +286,25 @@ fn dhvani_eq_set_band(self, index, config) {
     return 0;
 }
 
-# add_band(config) -- append a new band (config copied) + its filter.
+# add_band(config) -- append a new band (config copied) + its filter. DHVANI_ERR_NONE, or
+# DHVANI_ERR_OTHER, the bands as they were, for a refused allocation or a null config (2.12.4: a crash).
 fn dhvani_eq_add_band(self, config) {
+    var configs = DhParametricEq_configs(self);
+    var filts = DhParametricEq_filts(self);
+    var band_on = DhParametricEq_band_on(self);
+    if (config == 0) { return DHVANI_ERR_OTHER; }    # a config that was refused itself
     var cfg = dh_eq_band_config_copy(config);
-    vec_push(DhParametricEq_configs(self), cfg);
-    vec_push(DhParametricEq_filts(self),
-      dhvani_eq_build_filter(cfg,
-        DhParametricEq_sample_rate(self),
-        DhParametricEq_channels(self)));
-    vec_push(DhParametricEq_band_on(self), dh_eq_cfg_on(cfg));
-    return 0;
+    if (cfg == 0) { return DHVANI_ERR_OTHER; }
+    var filt = dhvani_eq_build_filter(cfg, DhParametricEq_sample_rate(self), DhParametricEq_channels(self));
+    if (filt == 0) { return DHVANI_ERR_OTHER; }
+    # a place in all three first, so that a band is in each of them or in none
+    var n = vec_len(configs) + 1;
+    if (dh_vec_room(configs, n) == 0 || dh_vec_room(filts, n) == 0) { return DHVANI_ERR_OTHER; }
+    if (dh_vec_room(band_on, n) == 0) { return DHVANI_ERR_OTHER; }
+    vec_push(configs, cfg);
+    vec_push(filts, filt);
+    vec_push(band_on, dh_eq_cfg_on(cfg));
+    return DHVANI_ERR_NONE;
 }
 
 # remove_band(index) -- remove a band by index. No-op if out of range.
@@ -351,29 +361,18 @@ fn dh_eq_bands_reordered(self, bands) {
 # bands as the eq has, it rewrites the owned configs and filters in place and allocates
 # nothing, so it is safe on the audio thread (2.11.6: it built them all anew, 3,816 bytes a
 # call for 10 stereo bands, never freed). Another count, or the eq's own band handles in
-# another order, allocates: do that off it.
+# another order, allocates: do that off it. DHVANI_ERR_NONE, or DHVANI_ERR_OTHER, the bands as they were,
+# for a refused allocation (2.12.4: a crash).
 fn dhvani_eq_set_params(self, bands) {
     if (vec_len(bands) == vec_len(DhParametricEq_configs(self))) {
         if (dh_eq_bands_reordered(self, bands) == 0) { return dh_eq_rewrite(self, bands); }
     }
-    var configs = vec_new();
-    var filts = vec_new();
-    var band_on = vec_new();
-    var sr = DhParametricEq_sample_rate(self);
-    var ch = DhParametricEq_channels(self);
-    var n = vec_len(bands);
-    var i = 0;
-    while (i < n) {
-        var cfg = dh_eq_band_config_copy(vec_get(bands, i));
-        vec_push(configs, cfg);
-        vec_push(filts, dhvani_eq_build_filter(cfg, sr, ch));
-        vec_push(band_on, dh_eq_cfg_on(cfg));
-        i = i + 1;
-    }
-    DhParametricEq_set_configs(self, configs);
-    DhParametricEq_set_filts(self, filts);
-    DhParametricEq_set_band_on(self, band_on);
-    return 0;
+    var made = dhvani_eq_new(bands, DhParametricEq_sample_rate(self), DhParametricEq_channels(self));
+    if (made == 0) { return DHVANI_ERR_OTHER; }
+    DhParametricEq_set_configs(self, DhParametricEq_configs(made));
+    DhParametricEq_set_filts(self, DhParametricEq_filts(made));
+    DhParametricEq_set_band_on(self, DhParametricEq_band_on(made));
+    return DHVANI_ERR_NONE;
 }
 
 # set_params on the storage the eq has: each band's config and coefficients rewritten, its

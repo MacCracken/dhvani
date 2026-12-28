@@ -6,7 +6,7 @@ line). The calls are in `src/buffer.cyr`, over one new kernel in `src/simd.cyr`.
 
 rust-old has no form of these. The references are:
 - for a constant gain, what the calls stand in for: `clone()`, `apply_gain()` and `mix()`, all ports
-  with their own oracle tests. The output is the same bits;
+  with their own oracle tests. The output is the same bits, but for what the 2.12.4 amendment lists;
 - for a ramp, the ambisonic encoder's (ADR 022): a line in the gain, exact at the block's last frame.
 
 ## Context
@@ -42,7 +42,8 @@ past the frames that a header claims.
    buffer, a gain that is not finite and dst among a mix's inputs answer
    `DHVANI_ERR_INVALID_PARAMETER`; another channel count or rate, `DHVANI_ERR_FORMAT_MISMATCH`;
    fewer gains than buffers, `DHVANI_ERR_LENGTH_MISMATCH`.
-   - dst among the inputs is found by the samples, not the header: two headers can share one vec.
+   - dst among the inputs is found by the samples, not the header: two headers can share one vec. Two
+     vecs over one storage are not looked for: every buffer's vec is taken to own its storage.
    - `add_into(dst, dst, g)` is allowed. It has a meaning, dst · (1 + g).
 4. **A `gains` of 0 is 1.0 for every buffer,** so a plain sum needs no vec. With no buffers the mix
    is silence, as a mixer with nothing playing should be.
@@ -77,10 +78,10 @@ past the frames that a header claims.
 - **Positive:** a mixer's block costs no memory, and a fader moves without a click.
 - **Negative:** the caller holds a `vec` of gains, and the last gain of each input if it ramps.
 - **Neutral:**
-  - `mix()` and `clone()` are unchanged. They stay the calls for offline work.
+  - `mix()` and `clone()` stay the calls for offline work. `mix()` was unchanged until 2.12.4 (below).
   - A ramp costs about 7 times a constant gain in a mix (`BENCHMARKS.md`): it works out a gain a frame and
-    is not packed. Four stereo inputs of 512 frames, all moving, take 113,000 cycles, about 0.3 % of the
-    block's time at 48 kHz on a 3.2 GHz core.
+    is not packed. Four stereo inputs of 512 frames, all moving, take 66,000 cycles, about 0.2 % of the
+    block's time at 48 kHz on a 3.2 GHz core. *(2.12.4: 113,000 and 0.3 % were taken on a busy machine.)*
   - The mixer and gain nodes of 2.12.1 are built on these (ADR 024).
 
 ## Alternatives considered
@@ -92,3 +93,19 @@ past the frames that a header claims.
 - **A mixer object** that keeps its inputs and their last gains. That is the mixer node's job.
 - **Refusing an input of another length.** aethersafta's sources come in blocks of any length, and
   `mix()` takes them.
+
+## Amended in 2.12.4 (the 2.12.x close-out sweep)
+
+- **`mix()` reads the frames an input's header claims,** as `mix_into()` always has. It added the whole vec, so
+  the old samples behind a short last block were heard. It is `mix_into()` into a buffer of its own now, with
+  the bits it had for every sound buffer.
+- **A header with a channel count outside 0 .. 1,024, or a rate outside 0 .. 768,000, is refused** by all that make a
+  buffer from others' headers, but for `clone()`, which copies a header as it is, and the offline stretch and pitch
+  shift, which keep the rate. `mix()` passed them on, and took 134 MB for two buffers of
+  100 samples whose channels were −3.
+- **Where "the same bits" does not hold:**
+  - a gain of 0 leaves its input out, where `apply_gain()` then `mix()` makes a NaN of a NaN (decision 5);
+  - `add_into` keeps a −0.0 that is in dst, where `mix()` starts from +0.0;
+  - `copy_into` quiets a signalling NaN since 2.12.1, and `clone()` does not.
+- **src may be dst itself, but not another part of the same storage.** Two windows of one block that overlap at an
+  offset would be read after they were written, by a lane's width that depends on the CPU.

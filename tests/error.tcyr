@@ -63,7 +63,8 @@ assert_eq(dh_wrap01(DH_NEG_INF), 0, "-Inf -> 0");
 # ---- rate_ok_2_11_7 ----
 test_group("rate_ok_2_11_7");
 assert(dh_rate_ok(1) == 1 && dh_rate_ok(DH_MAX_SAMPLE_RATE) == 1, "1 and 768,000 Hz are rates");
-assert(dh_rate_ok(0) == 0 && dh_rate_ok(0 - 1) == 0 && dh_rate_ok(DH_MAX_SAMPLE_RATE + 1) == 0, "0, -1 and 768,001 are not");
+assert(dh_rate_ok(0) == 0 && dh_rate_ok(0 - 1) == 0 && dh_rate_ok(DH_MAX_SAMPLE_RATE + 1) == 0,
+  "0, -1 and 768,001 are not");
 assert_eq(dh_rate_ok(44100.0), 0, "nor is 44100.0, an f64 passed for the integer");
 assert_eq(DH_MAX_CHANNELS, 1024, "the most channels a buffer has");
 

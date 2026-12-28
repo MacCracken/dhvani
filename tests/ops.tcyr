@@ -140,6 +140,7 @@ assert(f64_lt(f64_abs(f64_sub(cr_g, 16.0)), 0.1) == 1, "normalize_to_lufs(-14): 
 # A target with no finite gain: NaN back, and the buffer as it was. It was multiplied by the
 # NaN or Inf, and 7000 LUFS even answered a finite number, which means success.
 test_group("normalize_bad_target_2_11_6");
+# 1 iff normalize_to_lufs() to `target` answers no finite gain and leaves the buffer as it was
 fn nbt_refused(target) {
     var b = sine_buf(24000, 440.0, 44100);
     var was = dh_vec_copy(dhvani_buffer_samples(b));
@@ -165,7 +166,8 @@ test_group("fade_out_clamps_2_11_7");
 var foc = const_buf(10, 1.0, 44100);
 DhAudioBuffer_set_frames(foc, 100);
 dhvani_ops_fade_out(foc, 5, DH_FADE_LINEAR);
-assert_eq(vec_get(dhvani_buffer_samples(foc), 9), 0, "a header past the storage: the stored end is faded (it was left alone)");
+assert_eq(vec_get(dhvani_buffer_samples(foc), 9), 0,
+  "a header past the storage: the stored end is faded (it was left alone)");
 assert_eq(vec_get(dhvani_buffer_samples(foc), 5), 1.0, "over the frames asked for");
 assert_eq(vec_get(dhvani_buffer_samples(foc), 4), 1.0, "and not before them");
 
@@ -207,6 +209,89 @@ assert_eq(dhvani_buffer_frames(dhvani_ops_crossfade(chl_w, chl_w, DH_XFADE_LINEA
 DhAudioBuffer_set_channels(chl_a, 0 - 1);
 DhAudioBuffer_set_channels(chl_b, 0 - 1);
 assert_eq(dhvani_ops_crossfade(chl_a, chl_b, DH_XFADE_LINEAR), 0, "fewer than none: refused");
+DhAudioBuffer_set_channels(chl_a, 1);
+DhAudioBuffer_set_channels(chl_b, 1);
+DhAudioBuffer_set_sample_rate(chl_a, 48000.0);
+DhAudioBuffer_set_sample_rate(chl_b, 48000.0);
+assert_eq(dhvani_ops_crossfade(chl_a, chl_b, DH_XFADE_LINEAR), 0, "a rate no buffer has: refused (2.12.4)");
+
+# ---- crossfade_no_channels_2_12_4 ----
+# 2.12.1 lost the frame count of two buffers with no channels, which rust-old keeps
+test_group("crossfade_no_channels_2_12_4");
+var cn_b = dhvani_buffer_silence(0, 100, 48000);
+assert_eq(dhvani_buffer_frames(dhvani_ops_crossfade(cn_b, cn_b, DH_XFADE_LINEAR)), 100, "0 channels, 100 frames: 100");
+DhAudioBuffer_set_frames(cn_b, 0 - 100);
+assert_eq(dhvani_ops_crossfade(cn_b, cn_b, DH_XFADE_LINEAR), 0, "under 0 frames of no channels: refused");
+# the two refusals that no test asked for
+cn_b = const_buf(5, 1.0, 48000);
+assert_eq(dhvani_ops_crossfade(cn_b, const_buf(6, 1.0, 48000), DH_XFADE_LINEAR), 0, "unequal frames: 0");
+assert_eq(dhvani_ops_crossfade(cn_b, const_buf(5, 1.0, 44100), DH_XFADE_LINEAR), 0, "unequal rates: 0");
+
+# ---- crossfade_refusals_2_12_4 ----
+# What crossfade says it refuses, whichever of the two is the longer or the faster, and the rates that
+# a buffer can have and can not.
+test_group("crossfade_refusals_2_12_4");
+# the frames of a crossfade of two silent stereo buffers, or -1 where it is refused
+fn cq_frames(frames_a, rate_a, frames_b, rate_b, kind) {
+    var a = dhvani_buffer_silence(2, frames_a, 48000);
+    var b = dhvani_buffer_silence(2, frames_b, 48000);
+    DhAudioBuffer_set_sample_rate(a, rate_a);
+    DhAudioBuffer_set_sample_rate(b, rate_b);
+    var o = dhvani_ops_crossfade(a, b, kind);
+    if (o == 0) { return 0 - 1; }
+    if (dhvani_buffer_sample_rate(o) != rate_a) { return 0 - 2; }
+    return dhvani_buffer_frames(o);
+}
+var CQ_NO = 0 - 1;
+assert_eq(cq_frames(9, 48000, 5, 48000, DH_XFADE_LINEAR), CQ_NO, "9 frames into 5: refused");
+assert_eq(cq_frames(5, 48000, 9, 48000, DH_XFADE_LINEAR), CQ_NO, "5 into 9");
+assert_eq(cq_frames(0, 48000, 5, 48000, DH_XFADE_LINEAR), CQ_NO, "none into 5");
+assert_eq(cq_frames(9, 48000, 5, 48000, DH_XFADE_EQUAL_POWER), CQ_NO, "by equal power too");
+assert_eq(cq_frames(5, 48000, 5, 44100, DH_XFADE_LINEAR), CQ_NO, "48 kHz into 44.1: refused");
+assert_eq(cq_frames(5, 44100, 5, 48000, DH_XFADE_LINEAR), CQ_NO, "44.1 into 48");
+assert_eq(cq_frames(5, 48000, 5, 44100, DH_XFADE_EQUAL_POWER), CQ_NO, "by equal power too");
+assert_eq(cq_frames(5, 48000, 5, 48000, DH_XFADE_LINEAR), 5, "alike in both: 5 frames");
+assert_eq(cq_frames(5, 0 - 5, 5, 0 - 5, DH_XFADE_LINEAR), CQ_NO, "a rate of -5 in both: refused");
+assert_eq(cq_frames(5, DH_MAX_SAMPLE_RATE + 1, 5, DH_MAX_SAMPLE_RATE + 1, DH_XFADE_LINEAR), CQ_NO,
+  "one past the largest");
+assert_eq(cq_frames(5, DH_MAX_SAMPLE_RATE, 5, DH_MAX_SAMPLE_RATE, DH_XFADE_LINEAR), 5, "the largest: taken");
+assert_eq(cq_frames(5, 0, 5, 0, DH_XFADE_LINEAR), 5, "and 0, as silence() takes it");
+# six channels: each has the gains of its frame
+var cq_a = vec_new();
+var cq_b = vec_new();
+var cq_i = 0;
+while (cq_i < 30) {
+    vec_push(cq_a, f64_from(cq_i + 1));
+    vec_push(cq_b, f64_neg(f64_from(cq_i * 3)));
+    cq_i = cq_i + 1;
+}
+var cq_o = dhvani_ops_crossfade(dhvani_buffer_from_interleaved(cq_a, 6, 48000),
+  dhvani_buffer_from_interleaved(cq_b, 6, 48000), DH_XFADE_LINEAR);
+var cq_bad = 0;
+cq_i = 0;
+while (cq_i < 30) {
+    var cq_t = f64_div(f64_from(cq_i / 6), 4.0);   # 0, 1/4, 1/2, 3/4, 1: all exact
+    var cq_w = f64_add(f64_mul(vec_get(cq_a, cq_i), f64_sub(1.0, cq_t)), f64_mul(vec_get(cq_b, cq_i), cq_t));
+    if (vec_get(dhvani_buffer_samples(cq_o), cq_i) != cq_w) { cq_bad = cq_bad + 1; }
+    cq_i = cq_i + 1;
+}
+assert_eq(cq_bad, 0, "5 frames of 6 channels: every sample");
+
+# ---- crossfade_refused_for_nothing_2_12_4 ----
+# A rate no buffer can have is refused before the answer is allocated and worked out.
+test_group("crossfade_refused_for_nothing_2_12_4");
+var cn_a = dhvani_buffer_silence(2, 50, 48000);
+# the bytes crossfade takes to refuse such a rate, or -1 when it takes it
+fn cn_bytes(rate) {
+    DhAudioBuffer_set_sample_rate(cn_a, rate);
+    var u = alloc_used();
+    if (dhvani_ops_crossfade(cn_a, cn_a, DH_XFADE_LINEAR) != 0) { return 0 - 1; }
+    return alloc_used() - u;
+}
+assert_eq(cn_bytes(DH_MAX_SAMPLE_RATE + 1), 0, "768,001 Hz: 0 bytes");
+assert_eq(cn_bytes(0 - 5), 0, "-5 Hz: 0 bytes");
+assert_eq(cn_bytes(DH_MAX_SAMPLE_RATE), 0 - 1, "768,000 Hz is taken");
+assert_eq(cn_bytes(0), 0 - 1, "and so is 0, as silence() takes it");
 
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

@@ -334,7 +334,8 @@ fn dh_str_fill0(v, n) {
 # DH_MAX_CHANNELS,
 # a rate of 1 .. DH_MAX_SAMPLE_RATE, a window as dhvani_time_stretch_win takes (a power of
 # two, 256 .. 65536), and max_block 1 .. DH_STR_MAX_BLOCK, the largest block the caller
-# will push or pull in one call (larger calls are accepted in part; see push / pull).
+# will push or pull in one call (larger calls are accepted in part; see push / pull). 0 too for a refused
+# allocation.
 #must_use
 fn dhvani_stretcher_new(channels, sample_rate, window_size, max_block) {
     if (channels > DH_MAX_CHANNELS) { return 0; }
@@ -360,10 +361,12 @@ fn dh_str_build(channels, sample_rate, window_size, max_block) {
     if (st_cap > VEC_CAP_MAX / channels) { return 0; }
     if (dh_pv_sinc_table() == 0) { return 0; }
     var sc = dh_pv_scratch_new(nw, channels);
+    if (sc == 0) { return 0; }
     # build the real-input transforms' twiddle tables for this size now: their first use
     # allocates
     if (dh_fft_real_prepare(nw) == 0) { return 0; }
     var self = alloc(sizeof(DhStretcher));
+    if (self == 0) { return 0; }
     DhStretcher_set_channels(self, channels);
     DhStretcher_set_sample_rate(self, sample_rate);
     DhStretcher_set_nw(self, nw);
@@ -1348,6 +1351,7 @@ fn dh_pv_offline(buf, stretch, pitch, nw, opts) {
     got = got + dh_str_pull_raw(self, op + got * ch * 8, out_frames - got);
     if (got != out_frames) { return 0; }
     var ob = alloc(sizeof(DhAudioBuffer));
+    if (ob == 0) { return 0; }
     DhAudioBuffer_set_samples(ob, out);
     DhAudioBuffer_set_channels(ob, ch);
     DhAudioBuffer_set_sample_rate(ob, sr);
@@ -1358,7 +1362,7 @@ fn dh_pv_offline(buf, stretch, pitch, nw, opts) {
 # time_stretch_win(buf, ratio, window_size) -- buf lengthened (ratio > 1) or shortened
 # (ratio < 1) to round(frames * ratio) frames, pitch kept. ratio 0.25 .. 4; window_size a
 # power of two in 256 .. 65536 (larger: smoother tones, more smeared attacks). 0 on bad
-# arguments (a NaN ratio included).
+# arguments (a NaN ratio included) or for a refused allocation, as every call from here on.
 #must_use
 fn dhvani_time_stretch_win(buf, ratio, window_size) {
     if (dh_pv_buf_ok(buf) == 0) { return 0; }

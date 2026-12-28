@@ -1529,7 +1529,8 @@ test_group("the_timeline_ends_2_11_7");
 var tte = dhvani_clock_with_tempo(48000, 120.0);
 var tte_o = vec_new();
 DhAudioClock_set_position_samples(tte, 1);
-assert_eq(dhvani_midisync_clock_ticks_into(tte, 0x7FFFFFFFFFFFFFFF, tte_o), 0, "2^63 - 1 frames from sample 1: more ticks than a vec holds, so 0");
+assert_eq(dhvani_midisync_clock_ticks_into(tte, 0x7FFFFFFFFFFFFFFF, tte_o), 0,
+  "2^63 - 1 frames from sample 1: more ticks than a vec holds, so 0");
 DhAudioClock_set_position_samples(tte, DH_MSYNC_END - 1500);
 var tte_n = dhvani_midisync_clock_ticks_into(tte, 0x7FFFFFFFFFFFFFFF, tte_o);
 assert(tte_n >= 1 && tte_n <= 2, "near the end of the timeline: the ticks before it");
@@ -1542,9 +1543,11 @@ assert_eq(dhvani_midisync_clock_ticks_into(tte, 48000, tte_o), 48, "a second at 
 # spp_to_samples rounded to the nearest sample, one before the sixteenth begins where that
 # was down, and spp_from_clock read the one before.
 test_group("positions_come_back_2_11_7");
-assert_eq(dhvani_midisync_spp_to_samples(2, 44100, 133.0), 9948, "sixteenth 2 at 133 BPM: 9947.37 -> 9948 (9947 before)");
+assert_eq(dhvani_midisync_spp_to_samples(2, 44100, 133.0), 9948,
+  "sixteenth 2 at 133 BPM: 9947.37 -> 9948 (9947 before)");
 assert_eq(dhvani_midisync_spp_to_samples(0 - 5, 48000, 120.0), 0, "a negative position is held at 0 (-30000 before)");
-assert_eq(dhvani_midisync_spp_to_samples(20000, 48000, 120.0), dhvani_midisync_spp_to_samples(16383, 48000, 120.0), "one past 16383 at 16383");
+assert_eq(dhvani_midisync_spp_to_samples(20000, 48000, 120.0), dhvani_midisync_spp_to_samples(16383, 48000, 120.0),
+  "one past 16383 at 16383");
 var pcb_bad = 0;
 var pcb_t = 60;
 while (pcb_t <= 200) {

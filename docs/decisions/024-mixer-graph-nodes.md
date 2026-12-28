@@ -53,7 +53,8 @@ is, three things go wrong:
    where it has not moved, the node's bits are the panner's.
 6. **The mixer's gains belong to its places,** in the order of connection, since that is what a node sees
    of its inputs. An input past the ones it was made for is mixed at 1.0, as `dhvani_buffer_mix()` has it. One of
-   another format is left out: refusing the block would lose every other source for it.
+   another format is left out: refusing the block would lose every other source for it. *(2.12.4: a place
+   with no input in the last block starts at its gain; see below.)*
 7. **The delay node reports latency 0.** `dhvani_delay_latency_frames()` is the echo's time. A plan that
    compensated for it would hold every other path back until the echo.
 8. **A meter's bypass keeps its readings.** Nothing stale can be heard from a meter, and a restart would lose
@@ -83,12 +84,13 @@ is, three things go wrong:
   rebuild. 39 nodes of it, four sources with every effect, cost 12 % more than the calls they stand for
   (`BENCHMARKS.md`), the input nodes and a peak meter for each source included.
 - **Negative:**
-  - a mixer's gains have to be set again when a source leaves and the later ones move down a place. A
-    gain node for each source avoids it;
+  - when a source leaves, the later ones move down a place, and each glides for one block from the gain its new
+    place had: a muted one is heard, and a loud one dips. Setting the gains again is not enough *(2.12.4: this
+    said that it was)*. A gain node for each source avoids it, and so does a new mixer node;
   - push and process run on one thread, as all of the graph does.
 - **Neutral:**
-  - the de-esser, the reverb and an EQ mixed with its dry signal make a scratch row on their first block, as
-    they do without a node;
+  - the de-esser and the reverb make a scratch row on their first block, and an EQ on the first that it mixes with
+    its dry signal, as they do without a node;
   - a ramp between two pan positions is a line between two constant-power gains, so the power dips a little on
     the way, by up to 3 dB halfway through one block from hard left to hard right.
 
@@ -100,3 +102,26 @@ is, three things go wrong:
 - **Gains by node id in the mixer.** A node is not told which nodes feed it.
 - **A node for each remaining processor** (the modulated delay, the SVF, a single biquad). No consumer runs
   one in a graph. ADR 019's pattern takes a few lines in the host.
+
+## Amended in 2.12.4 (the 2.12.x close-out sweep)
+
+- **A source that joins a playing mixer starts at the gain set for its place.** The mixer kept one "has played" for
+  all its places, so one that nothing had been connected to ramped from the 1.0 it was made with. A source
+  joining muted was heard at nearly full level for a block, and one at 0.01 was 38 dB too loud. The mixer now
+  marks each place where nothing was heard in its last block. The gain and pan nodes follow the same rule. All three
+  start at the setting after a block with nothing connected, or marked with another format, or that claims no
+  frames, and after a plan that did not have the node: a strip that was taken out, muted and put back was heard for
+  a block. Any other node that a swap leaves out is paused, and goes on from where it was.
+- **A block counts for what its header says,** in every node: the frames it claims, and nothing of a block marked with
+  another channel count or rate. The mixer went by the header and the others by the storage, so the same block
+  was heard in two ways. The graph puts its own header back on each output every cycle, so a node that marks
+  one block short does not shorten the next. A sidechain key is the exception: its compressor reads it by its own
+  channels and at any rate, and it has to claim the whole block.
+- **The multiband compressor's node** (ADR 011) follows both rules now. It read its input by the storage, and with
+  nothing connected it stopped, and played what it held when a source was back.
+- **Not in the list of what each source runs through** (Context): aethersafta sanitizes a source after its effects
+  and before the mix. No node does that. A bad sample goes through to the sum, or costs every source that
+  frame at the limiter, as ADR 005 has it. A host that wants the step writes a node around abaco's
+  `sanitize_sample`.
+- **Verification:** the joining, leaving and marked blocks are in `tests/graph_nodes.tcyr` (`joining_a_mixer_2_12_4`,
+  `marked_blocks_2_12_4`), and in the fuzz harness.

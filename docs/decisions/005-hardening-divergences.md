@@ -564,6 +564,34 @@ claims 2^40 channels over no samples is a valid buffer there too.
 - **The derived `DhDelayLine_set_feedback` / `_set_mix`** still store what they are given: 1.5 ran away
   to 2e37 in 20 blocks. They are the struct's accessors, not the interface.
 
+### Added in 2.12.4 (the 2.12.x close-out sweep)
+
+- **A refused allocation in a block or a cycle** leaves the block as it is, and the next try finds everything
+  sound:
+  - the reverb wrote its block past an empty vec, over whatever was behind it. It stays dry;
+  - the de-esser ended the process while its sidechain grew. It leaves the block alone;
+  - the convolver crashed where a channel or a partition was refused. `dhvani_conv_ensure_channels` and
+    `dhvani_conv_set_ir` answer `DHVANI_ERR_OTHER` with the stream and the IR as they were, and its constructors 0. A
+    channel is one allocation, so a node that asks for one in every block takes nothing where it is refused;
+  - the graph (ADR 026).
+- **A refused allocation in a call off the render path** is 0, or `DHVANI_ERR_OTHER` with everything as it was, wherever
+  the call says so. Many crashed instead. One refused row of the offline stretch or the minimum-phase resampler gave a
+  buffer of wrong samples, and wrote past another. So it is now in what makes a buffer or measures one (the
+  stretch, the pitch shift, the multistage resamplers, planes, a pool, R128, the spectra), and in the constructors of the
+  biquad, both EQs, the compressor, the de-esser, the multiband compressor and its sidechain, the convolver, the
+  streaming resampler and stretcher, an automation lane and a graph. `tests/refused_memory.tcyr` refuses each its
+  allocations one by one. `dhvani_graph_compile` answers 0 or ends the process, and never a plan that lacks a
+  table. Of the rest, 64 functions do not check theirs, and do not say otherwise (roadmap, item
+  16).
+- **The de-esser listens to the channels it was made for.** It has a filter for each, and took the whole signal of a
+  further channel for sibilance: one made for mono turned a stereo signal down by its full reduction. The
+  oracle panics there.
+- **A buffer counts for the frames its header claims** in `dhvani_buffer_mix`, `dhvani_convert_mono_to_stereo`, the peak,
+  RMS and loudness, the spectra of a mono buffer, the PCM conversions and every graph node (ADRs 023, 024). The
+  oracle's buffers cannot be marked short.
+- **1 .. 1,024 channels** hold in the resamplers and the offline vocoder too, and `dhvani_buffer_resample_linear` makes
+  its checks before it copies a buffer that is at the target rate already.
+
 ### Convolution streams with one block of latency (user decision, 2026-11-18)
 
 - **The oracle's timing.** It writes a block's output only when that block completes,

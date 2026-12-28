@@ -123,14 +123,16 @@ assert_eq(dhvani_env_tick(env_o), 0.4, "set_params(): sustain 0.4, not the handl
 test_group("new_validates_2_11_6");
 assert_eq(dhvani_env_new(dhvani_adsr_new(0.01, 0.1, DH_NAN, 0.3), 48000), 0, "NaN sustain -> 0");
 assert_eq(dhvani_env_new(dhvani_adsr_new(DH_NAN, 0.1, 0.5, 0.3), 48000), 0, "NaN attack -> 0");
-assert_eq(dhvani_env_new(dhvani_adsr_new(0.01, 0.1, 1.5, 0.3), 48000), 0, "a sustain of 1.5 -> 0, as set_params refuses it");
+assert_eq(dhvani_env_new(dhvani_adsr_new(0.01, 0.1, 1.5, 0.3), 48000), 0,
+  "a sustain of 1.5 -> 0, as set_params refuses it");
 assert(dhvani_env_new(dhvani_adsr_new(0, 0, 1.0, 0), 48000) != 0, "the bounds are inclusive");
 
 # ---- rate_limit_2_11_7 ----
 test_group("rate_limit_2_11_7");
 assert_eq(dhvani_env_new(dhvani_adsr_default(), 44100.0), 0, "new at 44100.0 -> 0 (its attack never ended)");
 var rl_e = dhvani_env_new(dhvani_adsr_default(), 44100);
-assert_eq(dhvani_env_set_sample_rate(rl_e, 44100.0), DHVANI_ERR_INVALID_SAMPLE_RATE, "set_sample_rate(44100.0) refused");
+assert_eq(dhvani_env_set_sample_rate(rl_e, 44100.0), DHVANI_ERR_INVALID_SAMPLE_RATE,
+  "set_sample_rate(44100.0) refused");
 assert_eq(DhEnvelope_sample_rate(rl_e), 44100.0, "the rate is kept");
 
 var rc = assert_summary();

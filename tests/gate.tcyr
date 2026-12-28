@@ -316,8 +316,8 @@ dhvani_gate_process(ct_g, flat(1, 1, 0));
 assert_eq(dhvani_gate_gain(ct_g), 0, "a block of another channel count goes on with the same gate");
 
 # ---- no_jumps ----
-# a signal that comes and goes: the gain never moves more than a step, and any blocks give the
-# output of one
+# a signal that comes and goes: the gain never moves more than a step, and half a step more where a
+# line ends, and any blocks give the output of one
 test_group("no_jumps");
 var nj_seed = 91;
 # 0 .. m - 1
@@ -513,6 +513,337 @@ while (na_i < 50) {
 }
 dhvani_gate_reset(na_g);
 assert_eq(alloc_used() - na_u, 0, "0 bytes in 100 blocks and 50 changes of settings");
+
+# ---- opened_by_any_channel_2_12_4 ----
+# The loudest channel opens the gate, whichever it is, and all of them play at the one gain. Only the
+# last of three was tried: a gate that heard the last alone, or the first three alone, passed.
+test_group("opened_by_any_channel_2_12_4");
+# 1 if sound in channel `loud` alone, of ch, opens a gate
+fn oc_opens(ch, loud) {
+    var b = flat(ch, 4, 0.01);
+    var f = 0;
+    while (f < 4) { vec_set(dhvani_buffer_samples(b), f * ch + loud, 0.5); f = f + 1; }
+    var g = mk(f64_neg(20.0), 0, INF, 0, 0, 0);
+    dhvani_gate_process(g, b);
+    return dhvani_gate_is_open(g);
+}
+assert_eq(oc_opens(3, 0), 1, "the first channel of three opens it");
+assert_eq(oc_opens(4, 3), 1, "the fourth of four");
+var oc_deaf = 0;
+var oc_ch = 1;
+while (oc_ch <= 8) {
+    var oc_c = 0;
+    while (oc_c < oc_ch) {
+        if (oc_opens(oc_ch, oc_c) != 1) { oc_deaf = oc_deaf + 1; }
+        oc_c = oc_c + 1;
+    }
+    oc_ch = oc_ch + 1;
+}
+assert_eq(oc_deaf, 0, "and any one of 1 to 8");
+# 8 frames of attack at 1 kHz, six channels at six levels, the first of them loud: frame f plays at
+# (f + 1) / 8, which is exact
+var oc_b = dhvani_buffer_silence(6, 12, SR);
+var oc_i = 0;
+while (oc_i < 72) {
+    vec_set(dhvani_buffer_samples(oc_b), oc_i, f64_div(f64_from(6 - oc_i % 6), 10.0));
+    oc_i = oc_i + 1;
+}
+dhvani_gate_process(dhvani_gate_new(dhvani_gateparams_new(f64_neg(5.0), 0, INF, 8.0, 0, 0), 1000), oc_b);
+var oc_off = 0;
+oc_i = 0;
+while (oc_i < 72) {
+    var oc_w = f64_div(f64_from(6 - oc_i % 6), 10.0);
+    if (oc_i / 6 < 7) { oc_w = f64_mul(oc_w, f64_div(f64_from(oc_i / 6 + 1), 8.0)); }
+    if (smp(oc_b, oc_i) != oc_w) { oc_off = oc_off + 1; }
+    oc_i = oc_i + 1;
+}
+assert_eq(oc_off, 0, "six channels go up at one gain");
+# a bad sample beside the loud one, before it or after it, takes nothing from it
+# 1 if a stereo frame of these two opens a gate
+fn oc_pair(left, right) {
+    var b = flat(2, 1, left);
+    vec_set(dhvani_buffer_samples(b), 1, right);
+    var g = mk(f64_neg(20.0), 0, INF, 0, 0, 0);
+    dhvani_gate_process(g, b);
+    return dhvani_gate_is_open(g);
+}
+assert(oc_pair(0.5, NAN) == 1 && oc_pair(NAN, 0.5) == 1, "a loud channel opens it beside a NaN");
+assert(oc_pair(0.5, INF) == 1 && oc_pair(DH_NEG_INF, 0.5) == 1, "and beside an infinity");
+assert(oc_pair(0.01, NAN) == 0 && oc_pair(INF, 0.01) == 0, "a quiet one does not");
+
+# ---- settings_in_the_hold_2_12_4 ----
+# New settings, or a new rate, on a gate that is open and holding: it stays open, the frames of the
+# hold so far still count, and the gain goes on from where it is. A gate that began its hold again
+# would never close for a host that sends its settings with every block.
+test_group("settings_in_the_hold_2_12_4");
+# a gate at SR that is open, 200 quiet frames into a hold of 240 (5 ms)
+fn sh_held() {
+    var g = mk(f64_neg(20.0), 0, INF, 0, 5.0, 0);
+    gain_after(g, 1, 0.5);
+    gain_after(g, 200, 0);
+    return g;
+}
+# the quiet frames after which a gate is closed, up to 2,000
+fn sh_left(g) {
+    var n = 0;
+    while (n < 2000) {
+        if (dhvani_gate_is_open(g) == 0) { return n; }
+        gain_after(g, 1, 0);
+        n = n + 1;
+    }
+    return n;
+}
+assert_eq(sh_left(sh_held()), 41, "left alone: 40 frames more, and the 41st closes it");
+var sh_p = dhvani_gateparams_new(f64_neg(20.0), 0, INF, 0, 5.0, 0);
+var sh_g = sh_held();
+assert_eq(dhvani_gate_set_params(sh_g, sh_p), DHVANI_ERR_NONE, "the same settings again: taken");
+assert_eq(dhvani_gate_is_open(sh_g), 1, "it stays open");
+assert_eq(dhvani_gate_gain(sh_g), 1.0, "at gain 1");
+DhGateParams_set_hold_ms(sh_p, 0);
+assert_eq(sh_left(sh_g), 41, "the hold goes on, and the caller's own params are not read again");
+sh_g = sh_held();
+dhvani_gate_set_params(sh_g, dhvani_gateparams_new(f64_neg(20.0), 0, INF, 0, 10.0, 0));
+assert_eq(sh_left(sh_g), 281, "a hold of 480 frames: 200 of them are over");
+sh_g = sh_held();
+dhvani_gate_set_params(sh_g, dhvani_gateparams_new(f64_neg(20.0), 0, INF, 0, 1.0, 0));
+assert_eq(dhvani_gate_is_open(sh_g), 1, "one of 48, long over: open until it plays");
+assert_eq(sh_left(sh_g), 1, "then closed by the next quiet frame");
+# settings with every block of 64
+DhGateParams_set_hold_ms(sh_p, 5.0);
+sh_g = mk(f64_neg(20.0), 0, INF, 0, 5.0, 0);
+gain_after(sh_g, 1, 0.5);
+var sh_n = 0;
+var sh_i = 0;
+while (sh_i < 50) {
+    dhvani_gate_set_params(sh_g, sh_p);
+    gain_after(sh_g, 64, 0);
+    sh_n = sh_n + dhvani_gate_is_open(sh_g);
+    sh_i = sh_i + 1;
+}
+assert_eq(sh_n, 3, "settings sent with every quiet block: open for 3 of them, 192 frames");
+# the rate
+sh_g = sh_held();
+assert_eq(dhvani_gate_set_sample_rate(sh_g, SR), DHVANI_ERR_NONE, "the same rate again: taken");
+assert_eq(dhvani_gate_is_open(sh_g), 1, "it stays open");
+assert_eq(dhvani_gate_gain(sh_g), 1.0, "at gain 1");
+assert_eq(sh_left(sh_g), 41, "and the hold goes on");
+sh_g = sh_held();
+dhvani_gate_set_sample_rate(sh_g, 96000);
+assert_eq(sh_left(sh_g), 281, "96 kHz: 5 ms are 480 frames, 200 of them over");
+sh_g = sh_held();
+dhvani_gate_set_sample_rate(sh_g, 24000);
+assert_eq(dhvani_gate_is_open(sh_g), 1, "24 kHz: 120 frames, over, but open until it plays");
+assert_eq(sh_left(sh_g), 1, "then closed by the next quiet frame");
+sh_g = sh_held();
+assert_eq(dhvani_gate_set_sample_rate(sh_g, DH_MAX_SAMPLE_RATE + 1), DHVANI_ERR_INVALID_SAMPLE_RATE, "one too high");
+assert_eq(sh_left(sh_g), 41, "is refused, with nothing changed");
+# half way up an attack of 480 frames: 960 at 96 kHz, from the same gain
+sh_g = mk(f64_neg(20.0), 0, INF, 10.0, 0, 0);
+var sh_u = gain_after(sh_g, 240, 0.5);
+dhvani_gate_set_sample_rate(sh_g, 96000);
+assert_eq(dhvani_gate_gain(sh_g), sh_u, "a new rate does not move the gain");
+assert(near(gain_after(sh_g, 1, 0.5), f64_add(0.5, f64_div(1.0, 960.0))), "it goes on from there at the new slope");
+
+# ---- bypass_of_two_2_12_4 ----
+# Any value but 1 is no bypass: process() works, and going there from 1 closes the gate. Only the
+# answer of is_bypassed() was asked for a 2.
+test_group("bypass_of_two_2_12_4");
+# 1 if an open gate, bypassed and then given v, is closed and turns a quiet block down
+fn bt_leaves(v) {
+    var g = mk(f64_neg(20.0), 0, 12.0, 0, 1000.0, 0);
+    gain_after(g, 1, 0.5);
+    dhvani_gate_set_bypass(g, 1);
+    if (dhvani_gate_is_open(g) != 1) { return 0; }
+    dhvani_gate_set_bypass(g, v);
+    if (dhvani_gate_is_open(g) != 0 || dhvani_gate_gain(g) != rg_q) { return 0; }
+    if (dhvani_gate_is_bypassed(g) != 0) { return 0; }
+    var b = flat(1, 8, 0.01);
+    dhvani_gate_process(g, b);
+    if (smp(b, 0) != f64_mul(0.01, rg_q)) { return 0; }
+    return smp(b, 7) == f64_mul(0.01, rg_q);
+}
+assert_eq(bt_leaves(0), 1, "0 leaves the bypass, closed, and the gate works");
+assert_eq(bt_leaves(2), 1, "so does 2");
+assert_eq(bt_leaves(0 - 1), 1, "and -1");
+assert_eq(bt_leaves(1.0), 1, "and 1.0, whose bits are not 1");
+# a 2 on a gate that is not bypassed: it works, and stays as open as it was
+var bt_g = mk(f64_neg(20.0), 0, INF, 0, 1000.0, 0);
+gain_after(bt_g, 1, 0.5);
+dhvani_gate_set_bypass(bt_g, 2);
+assert_eq(dhvani_gate_is_open(bt_g), 1, "a 2 on a gate that plays leaves it open");
+var bt_b = flat(1, 8, 0.01);
+vec_set(dhvani_buffer_samples(bt_b), 3, NAN);
+dhvani_gate_process(bt_g, bt_b);
+assert_eq(smp(bt_b, 2), 0.01, "it goes on through its hold");
+assert_eq(smp(bt_b, 3), 0, "and is at work: a NaN comes out as 0");
+
+# ---- rise_to_a_smaller_range_2_12_4 ----
+# A closed gate whose range is made smaller climbs to the new range's gain at the attack's slope, and
+# gets there on the nearest frame. Until then gain() is under the range's, and at no other time.
+test_group("rise_to_a_smaller_range_2_12_4");
+# after how many of `frames` frames of `val` gain() is under `least`
+fn rr_under(g, val, frames, least) {
+    var b = flat(1, 1, val);
+    var n = 0;
+    var i = 0;
+    while (i < frames) {
+        vec_set(dhvani_buffer_samples(b), 0, val);
+        dhvani_gate_process(g, b);
+        if (f64_lt(dhvani_gate_gain(g), least) == 1) { n = n + 1; }
+        i = i + 1;
+    }
+    return n;
+}
+# a gate closed to silence and then given a range of 12 dB: threshold t, hysteresis hyst, attack ms
+fn rr_made(t, hyst, ms) {
+    var g = mk(t, hyst, INF, ms, 0, 1.0);
+    dhvani_gate_set_params(g, dhvani_gateparams_new(t, hyst, 12.0, ms, 0, 1.0));
+    return g;
+}
+# 20.02 ms are 960.96 frames, and 0.251189 of them 241.38
+var rr_g = rr_made(100.0, 0, 20.02);
+assert(f64_lt(gain_after(rr_g, 240, 0), rg_q), "a rise of 241.38 frames: not there after 240");
+assert_eq(gain_after(rr_g, 1, 0), rg_q, "but after 241");
+rr_g = rr_made(100.0, 0, 20.02);
+assert_eq(dhvani_gate_gain(rr_g), 0, "gain() starts under the range's");
+assert(near(gain_after(rr_g, 120, 0), f64_div(120.0, 960.96)), "and is under it on the way");
+assert_eq(dhvani_gate_is_open(rr_g), 0, "with the gate closed");
+assert_eq(rr_under(rr_made(100.0, 0, 20.02), 0, 400, rg_q), 240, "under it for 240 of 400 frames");
+rr_g = rr_made(f64_neg(20.0), 0, 20.02);
+rr_under(rr_g, 0, 400, rg_q);
+assert_eq(rr_under(rr_g, 0.5, 1000, rg_q), 0, "once there, never: not while it opens");
+assert_eq(dhvani_gate_gain(rr_g), 1.0, "(open)");
+assert_eq(rr_under(rr_g, 0, 1000, rg_q), 0, "nor while it closes");
+assert_eq(dhvani_gate_gain(rr_g), rg_q, "(closed)");
+dhvani_gate_reset(rr_g);
+assert_eq(dhvani_gate_gain(rr_g), rg_q, "nor after a reset");
+# a level between the two is no reason to wait, and one that opens the gate goes on up
+rr_g = rr_made(0, 6.0, 20.02);
+assert(near(gain_after(rr_g, 120, 0.7), f64_div(120.0, 960.96)), "it climbs with sound between the two levels");
+assert(near(gain_after(rr_g, 240, 1.0), f64_div(360.0, 960.96)), "opened on the way, it goes past the range's");
+
+# ---- ends_on_the_nearest_frame_2_12_4 ----
+# Every line ends on the frame nearest to its time, whole or broken. At a rate of 1 kHz a millisecond
+# is a frame.
+test_group("ends_on_the_nearest_frame_2_12_4");
+# the frames of `val` a gate takes to the gain `goal`, up to 1,000
+fn nf_frames(g, val, goal) {
+    var b = flat(1, 1, val);
+    var n = 0;
+    while (n < 1000) {
+        if (dhvani_gate_gain(g) == goal) { return n; }
+        vec_set(dhvani_buffer_samples(b), 0, val);
+        dhvani_gate_process(g, b);
+        n = n + 1;
+    }
+    return n;
+}
+# 1 if n is t to the nearest; also for a t so near a half that either would do
+fn nf_near(n, t) {
+    var part = f64_sub(t, f64_floor(t));
+    if (f64_lt(f64_abs(f64_sub(part, 0.5)), 0.001) == 1) { return 1; }
+    return n == f64_to(f64_floor(f64_add(t, 0.5)));
+}
+var nf_up = 0;
+var nf_down = 0;
+var nf_rise = 0;
+var nf_k = 0;
+while (nf_k < 200) {
+    var nf_ms = f64_add(3.0, f64_mul(f64_from(nf_k), 0.37));
+    var nf_g = dhvani_gate_new(dhvani_gateparams_new(f64_neg(20.0), 0, INF, nf_ms, 0, nf_ms), 1000);
+    if (nf_near(nf_frames(nf_g, 0.5, 1.0), nf_ms) == 0) { nf_up = nf_up + 1; }
+    if (nf_near(nf_frames(nf_g, 0, 0), nf_ms) == 0) { nf_down = nf_down + 1; }
+    dhvani_gate_set_params(nf_g, dhvani_gateparams_new(f64_neg(20.0), 0, 6.0, nf_ms, 0, nf_ms));
+    var nf_q = db_to_amplitude(f64_neg(6.0));
+    if (nf_near(nf_frames(nf_g, 0, nf_q), f64_mul(nf_ms, nf_q)) == 0) { nf_rise = nf_rise + 1; }
+    nf_k = nf_k + 1;
+}
+assert_eq(nf_up, 0, "200 attacks from 3 to 76.6 frames");
+assert_eq(nf_down, 0, "200 releases");
+assert_eq(nf_rise, 0, "200 rises to 6 dB down");
+# a minute of attack: 2,880,000 steps, whose rounding adds no frame
+var nf_l = mk(DH_NEG_INF, 0, INF, 60000.0, 0, 0);
+var nf_b = flat(1, 1000, 0);
+nf_k = 0;
+while (nf_k < 2879) { dhvani_gate_process(nf_l, nf_b); nf_k = nf_k + 1; }
+assert(f64_lt(gain_after(nf_l, 999, 0), 1.0), "a minute: not open a frame before");
+assert_eq(gain_after(nf_l, 1, 0), 1.0, "open on its last");
+# the last move of a line is its step and up to half a one more: 10.49 frames end on the tenth
+nf_l = dhvani_gate_new(dhvani_gateparams_new(f64_neg(20.0), 0, INF, 10.49, 0, 0), 1000);
+assert(near(gain_after(nf_l, 9, 0.5), f64_div(9.0, 10.49)), "nine steps of 1 / 10.49");
+assert_eq(gain_after(nf_l, 1, 0.5), 1.0, "and the tenth is 1.49 of them");
+
+# ---- threshold_to_the_bit_2_12_4 ----
+# The threshold is the number that db_to_amplitude() gives. That number opens the gate, and the one
+# before it does not.
+test_group("threshold_to_the_bit_2_12_4");
+# 1 if one sample of `level` opens a gate with a threshold of db
+fn tb_opens(db, level) {
+    var g = mk(db, 0, INF, 0, 0, 0);
+    gain_after(g, 1, level);
+    return dhvani_gate_is_open(g);
+}
+var tb_shut = 0;
+var tb_early = 0;
+var tb_k = 0;
+while (tb_k < 200) {
+    var tb_db = f64_sub(f64_mul(f64_from(tb_k), 0.7), 120.0);
+    var tb_at = db_to_amplitude(tb_db);
+    if (tb_opens(tb_db, tb_at) == 0) { tb_shut = tb_shut + 1; }
+    # (the bits less 1 are the next smaller number)
+    if (tb_opens(tb_db, tb_at - 1) == 1) { tb_early = tb_early + 1; }
+    tb_k = tb_k + 1;
+}
+assert_eq(tb_shut, 0, "200 thresholds from -120 to 19.3 dB: each opens at its own number");
+assert_eq(tb_early, 0, "and none a bit under it");
+assert_eq(tb_opens(f64_neg(40.0), 0.01), f64_ge(0.01, db_to_amplitude(f64_neg(40.0))),
+  "0.01 at -40 dB: whichever side of that number it is on");
+
+# ---- bad_samples_at_zero_times_2_12_4 ----
+# noise_gate() keeps a NaN and an infinity; this gate makes them 0. Every other sample has its bits.
+test_group("bad_samples_at_zero_times_2_12_4");
+# the tone of is_noise_gate_at_zero_times with three bad samples in it
+fn bz_tone() {
+    var b = tone(0.5, 333.0, 4800);
+    vec_set(dhvani_buffer_samples(b), 36, NAN);
+    vec_set(dhvani_buffer_samples(b), 1000, INF);
+    vec_set(dhvani_buffer_samples(b), 1001, DH_NEG_INF);
+    return b;
+}
+var bz_a = bz_tone();
+var bz_b = bz_tone();
+dhvani_dsp_noise_gate(bz_a, db_to_amplitude(f64_neg(12.0)));
+dhvani_gate_process(mk(f64_neg(12.0), 0, INF, 0, 0, 0), bz_b);
+assert_eq(smp(bz_a, 36), NAN, "(noise_gate keeps the NaN)");
+assert_eq(smp(bz_a, 1000), INF, "(and +Inf)");
+assert(smp(bz_b, 36) == 0 && smp(bz_b, 1000) == 0 && smp(bz_b, 1001) == 0, "all three come out as 0");
+vec_set(dhvani_buffer_samples(bz_a), 36, 0);
+vec_set(dhvani_buffer_samples(bz_a), 1000, 0);
+vec_set(dhvani_buffer_samples(bz_a), 1001, 0);
+assert_eq(same_from(bz_a, bz_b, 0), 1, "the rest is noise_gate's output, bit for bit");
+
+# ---- no_allocation_2_12_4 ----
+# A bypass on and off, a new rate, a reset: calls for the render thread, at 0 bytes.
+test_group("no_allocation_2_12_4");
+var nl_g = mk(f64_neg(20.0), 6.0, 30.0, 1.0, 1.0, 1.0);
+var nl_b = flat(6, 256, 0.5);
+var nl_x = 0;
+var nl_u = alloc_used();
+var nl_i = 0;
+while (nl_i < 50) {
+    dhvani_gate_process(nl_g, nl_b);
+    dhvani_gate_set_bypass(nl_g, 1);
+    dhvani_gate_process(nl_g, nl_b);
+    dhvani_gate_set_bypass(nl_g, 0);
+    dhvani_gate_set_bypass(nl_g, 1);
+    dhvani_gate_set_bypass(nl_g, 2);
+    dhvani_gate_set_sample_rate(nl_g, 44100 + nl_i);
+    dhvani_gate_reset(nl_g);
+    nl_x = nl_x + dhvani_gate_is_open(nl_g) + dhvani_gate_is_bypassed(nl_g);
+    nl_i = nl_i + 1;
+}
+assert_eq(alloc_used() - nl_u, 0, "0 bytes for 100 bypasses on and off, 50 rates and 50 resets");
+assert_eq(nl_x, 0, "(each time closed, and not bypassed)");
 
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

@@ -120,13 +120,14 @@ fn dh_mbc_chunk_buf(channels, sample_rate) {
 #must_use
 fn dh_mbs_alloc(mode, nb, sample_rate, channels) {
     var sp = alloc(sizeof(DhMbSplit));
+    var bands = vec_new();
+    if (sp == 0 || bands == 0) { return 0; }
     DhMbSplit_set_mode(sp, mode);
     DhMbSplit_set_channels(sp, channels);
     DhMbSplit_set_nb(sp, nb);
     DhMbSplit_set_taps(sp, 0);
     DhMbSplit_set_convs(sp, 0);
     DhMbSplit_set_dlen(sp, 0);
-    var bands = vec_new();
     var k = 0;
     while (k < nb) {
         var b = dh_mbc_chunk_buf(channels, sample_rate);
@@ -136,6 +137,14 @@ fn dh_mbs_alloc(mode, nb, sample_rate, channels) {
     }
     DhMbSplit_set_bands(sp, bands);
     return sp;
+}
+
+# a biquad pushed onto v: 1, or 0 when either has no memory
+fn dh_mbs_push_biquad(v, filter_type, fc, q, sample_rate, channels) {
+    var b = dhvani_biquad_new(filter_type, 0, fc, q, sample_rate, channels);
+    if (b == 0) { return 0; }
+    if (vec_push_a(default_alloc(), v, b) != 0) { return 0; }
+    return 1;
 }
 
 # an IIR (Linkwitz-Riley tree) splitter for crossovers xs; 0 on failure
@@ -150,21 +159,22 @@ fn dh_mbs_new_iir(xs, sample_rate, channels) {
     var lp_b = vec_new();
     var hp_a = vec_new();
     var hp_b = vec_new();
+    var ap = vec_new();
+    if (lp_a == 0 || lp_b == 0 || hp_a == 0 || hp_b == 0 || ap == 0) { return 0; }
     var j = 0;
     while (j < nx) {
         var fc = vec_get(xs, j);
-        vec_push(lp_a, dhvani_biquad_new(DH_BQ_LOWPASS, 0, fc, q, sample_rate, channels));
-        vec_push(lp_b, dhvani_biquad_new(DH_BQ_LOWPASS, 0, fc, q, sample_rate, channels));
-        vec_push(hp_a, dhvani_biquad_new(DH_BQ_HIGHPASS, 0, fc, q, sample_rate, channels));
-        vec_push(hp_b, dhvani_biquad_new(DH_BQ_HIGHPASS, 0, fc, q, sample_rate, channels));
+        if (dh_mbs_push_biquad(lp_a, DH_BQ_LOWPASS, fc, q, sample_rate, channels) == 0) { return 0; }
+        if (dh_mbs_push_biquad(lp_b, DH_BQ_LOWPASS, fc, q, sample_rate, channels) == 0) { return 0; }
+        if (dh_mbs_push_biquad(hp_a, DH_BQ_HIGHPASS, fc, q, sample_rate, channels) == 0) { return 0; }
+        if (dh_mbs_push_biquad(hp_b, DH_BQ_HIGHPASS, fc, q, sample_rate, channels) == 0) { return 0; }
         j = j + 1;
     }
-    var ap = vec_new();
     var k = 0;
     while (k < nb - 2) {
         j = k + 1;
         while (j < nx) {
-            vec_push(ap, dhvani_biquad_new(DH_BQ_ALLPASS, 0, vec_get(xs, j), q, sample_rate, channels));
+            if (dh_mbs_push_biquad(ap, DH_BQ_ALLPASS, vec_get(xs, j), q, sample_rate, channels) == 0) { return 0; }
             j = j + 1;
         }
         k = k + 1;
@@ -212,13 +222,14 @@ fn dh_mbs_new_fir(xs, sample_rate, channels, taps, dcen) {
     if (vec_len(ir) != taps) { return 0; }
     var convs = vec_new();
     var lps = vec_new();
+    if (convs == 0 || lps == 0) { return 0; }
     var j = 0;
     while (j < nx) {
         dh_mbc_fir_design(ir, taps, vec_get(xs, j), sample_rate, dcen);
         var cv = dhvani_conv_with_block_size(ir, DH_MBC_FIR_BLOCK, 1.0, sample_rate);
         if (cv == 0) { return 0; }
         # allocate the convolver's per-channel state now; its first process() would
-        dhvani_conv_ensure_channels(cv, channels);
+        if (dhvani_conv_ensure_channels(cv, channels) != 0) { return 0; }
         vec_push(convs, cv);
         var lb = dh_mbc_chunk_buf(channels, sample_rate);
         if (lb == 0) { return 0; }
@@ -461,9 +472,11 @@ fn dh_mbc_build(xs_in, sample_rate, channels, split) {
     var j = 0;
     while (j < nx) { vec_set(xs, j, vec_get(xs_in, j)); j = j + 1; }
     var comps = vec_new();
+    var defaults = dhvani_compparams_default();
+    if (comps == 0) { return 0; }
     var k = 0;
     while (k < nb) {
-        var c = dhvani_comp_new(dhvani_compparams_default(), sample_rate);
+        var c = dhvani_comp_new(defaults, sample_rate);
         if (c == 0) { return 0; }
         vec_push(comps, c);
         k = k + 1;
@@ -473,6 +486,7 @@ fn dh_mbc_build(xs_in, sample_rate, channels, split) {
     if (vec_len(solo) != nb) { return 0; }
     if (vec_len(mute) != nb) { return 0; }
     var self = alloc(sizeof(DhMultibandCompressor));
+    if (self == 0) { return 0; }
     DhMultibandCompressor_set_num_bands(self, nb);
     DhMultibandCompressor_set_channels(self, channels);
     DhMultibandCompressor_set_sample_rate(self, sample_rate);
@@ -488,8 +502,8 @@ fn dh_mbc_build(xs_in, sample_rate, channels, split) {
 
 # new(crossovers, sample_rate, channels) -- the IIR (Linkwitz-Riley) crossover: no latency.
 # A handle, or 0 if the crossovers or rate fail dh_mbc_check, channels is outside 1 ..
-# DH_MAX_CHANNELS, or the scratch cannot be allocated. The crossovers vec is copied. Every band starts on
-# dhvani_compparams_default(), as a lone compressor does.
+# DH_MAX_CHANNELS, or for a refused allocation (2.12.4: a crash for most of them). The crossovers vec is
+# copied. Every band starts on dhvani_compparams_default(), as a lone compressor does.
 #must_use
 fn dhvani_mbcomp_new(crossovers, sample_rate, channels) {
     if (channels < 1) { return 0; }
@@ -882,19 +896,17 @@ fn dhvani_mbcomp_is_bypassed(self) {
 
 # ---- the graph node (2.4.3) ----
 
-# the node's process: output = input 0, compressed in place; with a second input and the
-# sidechain enabled, that input is the key. No input: output stays silent. An input whose
-# shape does not fit (channels, length) leaves the output as the copied input.
+# the node's process: output = input 0, as much of it as counts (dh_graph_block), compressed in place; with a
+# second input and the sidechain enabled, that input is the key. With no input it goes on with silence, so
+# what it holds drains (2.12.4: it stopped, and played the rest when a source was back). A key with another
+# channel count, or one that does not claim all its frames, leaves the output as the copied input.
 fn dh_mbc_node_process(state, inputs, output) {
     var ni = vec_len(inputs);
-    if (ni < 1) { return 0; }
-    var os = DhAudioBuffer_samples(output);
-    var is = DhAudioBuffer_samples(vec_get(inputs, 0));
-    var n = dh_imin(vec_len(os), vec_len(is));
-    var s = dh_vec_data(is);
-    var d = dh_vec_data(os);
-    var end = s + n * 8;
-    while (s < end) { store64(d, load64(s)); s = s + 8; d = d + 8; }
+    if (ni > 0) {
+        var b = vec_get(inputs, 0);
+        dh_simd_row_copy(dh_vec_data(DhAudioBuffer_samples(output)), dh_vec_data(DhAudioBuffer_samples(b)),
+          dh_graph_block(b, output));
+    }
     if (ni >= 2) {
         if (DhMultibandCompressor_key_split(state) != 0) {
             return dhvani_mbcomp_process_sidechain(state, output, vec_get(inputs, 1));

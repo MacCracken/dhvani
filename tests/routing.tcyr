@@ -190,5 +190,14 @@ alloc_pop();
 assert_eq(rfg_n, 0, "64 x 64 in 4 KB: no gains, no matrix");
 assert_eq(rfg_i, 0, "nor an identity");
 
+# ---- refused_for_nothing_2_12_4 ----
+test_group("refused_for_nothing_2_12_4");
+var rfn_m = dhvani_routing_identity(2);
+var rfn_b = dhvani_buffer_silence(2, 100, 48000);
+DhAudioBuffer_set_sample_rate(rfn_b, DH_MAX_SAMPLE_RATE + 1);
+var rfn_u = alloc_used();
+assert_eq(dhvani_routing_apply(rfn_m, rfn_b), 0, "a rate past 768,000 Hz: 0");
+assert_eq(alloc_used() - rfn_u, 0, "before the answer is allocated");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

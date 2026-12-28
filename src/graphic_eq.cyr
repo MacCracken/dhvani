@@ -68,14 +68,19 @@ fn dhvani_geq_band_name(i) {
 #derive(accessors)
 struct DhGraphicEqSettings { bands; enabled; }
 
-# default() -- all bands 0 dB, disabled.
+# settings around the 10 gains in `bands`, or 0 for a refused allocation, that of the bands included
 #must_use
-fn dhvani_geq_settings_default() {
+fn dh_geq_settings_make(bands, enabled) {
     var s = alloc(sizeof(DhGraphicEqSettings));
-    DhGraphicEqSettings_set_bands(s, dh_vec_zeros(10));
-    DhGraphicEqSettings_set_enabled(s, 0);
+    if (s == 0 || vec_len(bands) != 10) { return 0; }
+    DhGraphicEqSettings_set_bands(s, bands);
+    DhGraphicEqSettings_set_enabled(s, enabled);
     return s;
 }
+
+# default() -- all bands 0 dB, disabled. 0 for a refused allocation (2.12.4: a crash).
+#must_use
+fn dhvani_geq_settings_default() { return dh_geq_settings_make(dh_vec_zeros(10), 0); }
 
 # flat() -- alias for default (all bands 0 dB, disabled).
 #must_use
@@ -155,15 +160,13 @@ fn dh_geq_preset_fill(b, name) {
     return 0;
 }
 
-# preset(name) -- named preset. Unknown names -> flat (all 0), enabled=true.
+# preset(name) -- named preset. Unknown names -> flat (all 0), enabled=true. 0 for a refused allocation.
 #must_use
 fn dhvani_geq_settings_preset(name) {
     var b = dh_vec_zeros(10);
+    if (vec_len(b) != 10) { return 0; }
     dh_geq_preset_fill(b, name);
-    var s = alloc(sizeof(DhGraphicEqSettings));
-    DhGraphicEqSettings_set_bands(s, b);
-    DhGraphicEqSettings_set_enabled(s, 1);
-    return s;
+    return dh_geq_settings_make(b, 1);
 }
 
 # preset_count / preset_name(i) -- the available preset names (was
@@ -226,11 +229,12 @@ fn dhvani_geq_settings_enabled(self) { return DhGraphicEqSettings_enabled(self);
 struct DhGraphicEq { inner; settings; sample_rate; channels; applied; active; }
 
 # build_eq(settings, sample_rate, channels) -- a fresh ParametricEq with 10
-# peaking bands at the ISO frequencies, Q=1.4, each enabled iff |gain| >= 0.01.
+# peaking bands at the ISO frequencies, Q=1.4, each enabled iff |gain| >= 0.01. 0 for a refused allocation.
 #must_use
 fn dhvani_geq_build_eq(settings, sample_rate, channels) {
     var bands = DhGraphicEqSettings_bands(settings);
     var cfgs = vec_new();
+    if (cfgs == 0) { return 0; }
     var i = 0;
     while (i < 10) {
         var gain_db = vec_get(bands, i);
@@ -243,19 +247,23 @@ fn dhvani_geq_build_eq(settings, sample_rate, channels) {
 }
 
 # new(sample_rate, channels) -- all bands flat, disabled. 0 where dhvani_eq_new is: a rate
-# past DH_MAX_SAMPLE_RATE, or more channels than DH_MAX_CHANNELS (2.11.7). The calls below
-# take that 0: they do nothing and answer DHVANI_ERR_INVALID_PARAMETER. A player makes an EQ
-# for the rate a file claims, and leaves the sound alone when dhvani refuses its buffer.
+# past DH_MAX_SAMPLE_RATE, or more channels than DH_MAX_CHANNELS (2.11.7), or a refused allocation
+# (2.12.4: a crash). The calls below take that 0: they do nothing and answer DHVANI_ERR_INVALID_PARAMETER. A
+# player makes an EQ for the rate a file claims, and leaves the sound alone when dhvani refuses its buffer.
 #must_use
 fn dhvani_geq_new(sample_rate, channels) {
     if (sample_rate > DH_MAX_SAMPLE_RATE || channels > DH_MAX_CHANNELS) { return 0; }
     var self = alloc(sizeof(DhGraphicEq));
     var settings = dhvani_geq_settings_default();
+    var applied = dh_vec_zeros(10);
+    if (self == 0 || settings == 0 || vec_len(applied) != 10) { return 0; }
+    var inner = dhvani_geq_build_eq(settings, sample_rate, channels);
+    if (inner == 0) { return 0; }
     DhGraphicEq_set_settings(self, settings);
-    DhGraphicEq_set_inner(self, dhvani_geq_build_eq(settings, sample_rate, channels));
+    DhGraphicEq_set_inner(self, inner);
     DhGraphicEq_set_sample_rate(self, sample_rate);
     DhGraphicEq_set_channels(self, channels);
-    DhGraphicEq_set_applied(self, dh_vec_zeros(10));
+    DhGraphicEq_set_applied(self, applied);
     DhGraphicEq_set_active(self, 0);
     return self;
 }

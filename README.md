@@ -29,7 +29,7 @@ dhvani is the **audio processing core** — it owns the audio math so nobody els
 | **Acoustics** | Room IR generation, convolution/FDN reverb, ambisonics decode, room presets (via [goonj](https://github.com/MacCracken/goonj)) |
 | **MIDI** | MIDI 1.0/2.0, voice management, clip operations, routing, translation |
 | **Transport clock** | Sample-accurate position, tempo/beats, PTS timestamps for A/V sync |
-| **Audio graph** | RT-safe graph with topological execution, latency compensation for each connection (reported, and applied when asked), double-buffered plan swap; nodes report latency live and a plan says when it is stale; node forms of the compressor, limiter, saturator, convolution, denoiser, oversampler, pitch shift and multiband compressor, and of a mixing desk: input queue, gain, pan, EQs, gate, de-esser, delay, reverb, mixer and meters, whose gains and pans move without a click |
+| **Audio graph** | RT-safe graph with topological execution, latency compensation for each connection (reported, and applied when asked), double-buffered plan swap; nodes report latency live and a plan says when it is stale; node forms of the compressor, limiter, saturator, convolution, denoiser, oversampler, pitch shift and multiband compressor, and of a mixing desk: input queue, gain, pan, EQs, gate, de-esser, delay, reverb, mixer and meters, whose gains and pans glide over a block |
 | **Metering** | Peak/RMS/LUFS metering, peak hold with decay |
 | **Device I/O** | ALSA PCM via [vani](https://github.com/MacCracken/vani) (raw `/dev/snd` ioctls, no FFI) — blocking play/record, lock-free RT ring player/recorder, DoP to a DSD DAC; device enumeration via [yukti](https://github.com/MacCracken/yukti), in `src/device.cyr` beside the bundle |
 

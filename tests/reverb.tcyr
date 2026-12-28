@@ -460,7 +460,9 @@ var chr_left = 0;
 var chr_i = 0;
 while (chr_i < 3000) {
     if (vec_get(dhvani_buffer_samples(chr_b), chr_i * 2 + 1) != 0) { chr_right = chr_right + 1; }
-    if (vec_get(dhvani_buffer_samples(chr_b), chr_i * 2) != vec_get(dhvani_buffer_samples(chr_c), chr_i * 2)) { chr_left = chr_left + 1; }
+    if (vec_get(dhvani_buffer_samples(chr_b), chr_i * 2) != vec_get(dhvani_buffer_samples(chr_c), chr_i * 2)) {
+        chr_left = chr_left + 1;
+    }
     chr_i = chr_i + 1;
 }
 assert_eq(chr_right, 0, "stereo -> mono -> stereo: the right path comes back silent");
@@ -470,8 +472,34 @@ assert_eq(chr_left, 0, "the left path's tail is what it was, bit for bit");
 test_group("rate_limit_2_11_7");
 assert_eq(dhvani_reverb_new(dhvani_reverbparams_default(), 44100.0), 0, "new at 44100.0 -> 0");
 var rl_r = dhvani_reverb_new(dhvani_reverbparams_default(), 44100);
-assert_eq(dhvani_reverb_set_sample_rate(rl_r, 44100.0), DHVANI_ERR_INVALID_SAMPLE_RATE, "set_sample_rate(44100.0) refused");
+assert_eq(dhvani_reverb_set_sample_rate(rl_r, 44100.0), DHVANI_ERR_INVALID_SAMPLE_RATE,
+  "set_sample_rate(44100.0) refused");
 assert_eq(vec_len(DhCombFilter_buffer(vec_get(DhReverb_combs_l(rl_r), 0))), 1557, "the rings are kept");
+
+# ---- refused_scratch_2_12_4 ----
+# The first block makes a scratch row. Refused, the reverb wrote the block past an empty vec.
+test_group("refused_scratch_2_12_4");
+var rs_r = dhvani_reverb_new(dhvani_reverbparams_new(0.7, 0.3, 0.5), 48000);
+var rs_al = arena_allocator(1024);
+var rs_g = alloc(16384);        # what lies behind the arena
+var rs_i = 0;
+while (rs_i < 2048) { store64(rs_g + rs_i * 8, 77); rs_i = rs_i + 1; }
+var rs_b = dhvani_buffer_silence(2, 1000, 48000);
+rs_i = 0;
+while (rs_i < 2000) { vec_set(dhvani_buffer_samples(rs_b), rs_i, 0.25); rs_i = rs_i + 1; }
+alloc_push(rs_al);
+dhvani_reverb_process(rs_r, rs_b);
+alloc_pop();
+var rs_same = 1;
+rs_i = 0;
+while (rs_i < 2000) { if (vec_get(dhvani_buffer_samples(rs_b), rs_i) != 0.25) { rs_same = 0; } rs_i = rs_i + 1; }
+assert_eq(rs_same, 1, "no room for its row: the block stays dry");
+rs_same = 1;
+rs_i = 0;
+while (rs_i < 2048) { if (load64(rs_g + rs_i * 8) != 77) { rs_same = 0; } rs_i = rs_i + 1; }
+assert_eq(rs_same, 1, "and nothing behind it is written");
+dhvani_reverb_process(rs_r, rs_b);
+assert(vec_get(dhvani_buffer_samples(rs_b), 0) != 0.25, "with room again it plays");
 
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

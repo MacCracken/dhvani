@@ -30,8 +30,9 @@ their tests: `ffi`, `capture/pw` and `voice_synth/bhava_bridge`. Cross-check beh
 | Integration | `tests/integration.tcyr`, `tests/integration_advanced.tcyr` | Multi-module workflows (DSP chains, format pipelines) |
 | Bundle tests | `tests/bundle.tcyr`, `tests/bundle_synth.tcyr`, `tests/bundle_g2p.tcyr` | The `dist/dhvani.cyr` consumer surface |
 | Property tests | `tests/proptest.tcyr` | Each invariant, on fixed representative inputs. The `smf` and `sysex` suites add seeded random input |
+| Refused memory | `tests/refused_memory.tcyr` (2.12.4) | Every call that says what it answers for a refused allocation: refused each one it makes, alone and with all after it |
 | Reference/parity | `tests/dsp_reference.tcyr` | Parity against `rust-old/` oracle values |
-| Fuzz | `tests/dhvani.fcyr` | Parsers on malformed bytes, processors on bad samples and settings, buffer functions on headers that lie (2.11.7), mixes against a sum worked out one sample at a time (2.12.0), random mixing desks of graph nodes against a model of them (2.12.1), random noise gates against a model (2.12.2), compensated graphs that change while they play (2.12.3) |
+| Fuzz | `tests/dhvani.fcyr` | Parsers on malformed bytes, processors on bad samples and settings, buffer functions on headers that lie (2.11.7), mixes against a sum worked out one sample at a time (2.12.0), random mixing desks of graph nodes against a model of them (2.12.1), random noise gates against a model (2.12.2), compensated graphs that change while they play (2.12.3); since 2.12.4 with nodes made anew or moved, blocks marked with other formats, and memory refused at any point |
 | Benchmarks | `tests/*.bcyr` | Performance regression detection |
 | Hardware | `tests/hw/*.tcyr` | Enumeration of the machine's real PCM endpoints |
 

@@ -60,6 +60,7 @@ fn dh_rsr_fifo_new(cap, ch) {
     var v = dh_vec_zeros(cap * ch);
     if (vec_len(v) != cap * ch) { return 0; }
     var f = alloc(sizeof(DhRsrFifo));
+    if (f == 0) { return 0; }
     DhRsrFifo_set_buf(f, v);
     DhRsrFifo_set_cap(f, cap);
     DhRsrFifo_set_head(f, 0);
@@ -410,6 +411,7 @@ fn dh_rsr_pump(self) {
 #must_use
 fn dh_rsr_stage_new(sp, cap, ch) {
     var st = alloc(sizeof(DhRsrStage));
+    if (st == 0) { return 0; }
     var kind = DhRsmSpec_kind(sp);
     DhRsrStage_set_kind(st, kind);
     DhRsrStage_set_taps(st, DhRsmSpec_taps(sp));
@@ -548,7 +550,8 @@ fn dh_rsr_build(src_rate, target_rate, channels, quality, max_block, mp) {
     var ocap = dh_rsr_out_cap(max_block, lat, src_rate, target_rate);
     if (ocap > VEC_CAP_MAX / ch) { return 0; }
     if (dh_rsr_plan_fits(plan, src_rate, ch, max_block) == 0) { return 0; }
-    var stages = vec_new();
+    var stages = vec_with_capacity(ns);
+    if (stages == 0) { return 0; }
     var rate = f64_from(src_rate);   # the current stage's input rate
     var srcf = f64_from(src_rate);
     s = 0;
@@ -563,6 +566,7 @@ fn dh_rsr_build(src_rate, target_rate, channels, quality, max_block, mp) {
     var out = dh_rsr_fifo_new(ocap, ch);
     if (out == 0) { return 0; }
     var self = alloc(sizeof(DhResampler));
+    if (self == 0) { return 0; }
     DhResampler_set_src(self, src_rate);
     DhResampler_set_target(self, target_rate);
     DhResampler_set_ch(self, ch);

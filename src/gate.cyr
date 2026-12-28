@@ -2,12 +2,14 @@
 # Not a port: rust-old has only dsp::noise_gate, which zeroes each sample under the
 # threshold, and so cuts holes at every zero crossing of a tone over it. That one stays as
 # it is (dsp.cyr). With every time and the hysteresis at 0 and the range at +Inf, this gate
-# gives its bits on a mono buffer.
+# gives its bits on a mono buffer of finite samples.
 # L1: deps error + buffer + abaco (db_to_amplitude).
 #
 # One gain for all channels, so a stereo image does not move:
 #   - detector: each frame's peak over its channels. At the threshold or over it the gate
-#     opens. Under threshold - hysteresis for more than hold_ms, without a break, it closes.
+#     opens. (The threshold is db_to_amplitude() of the setting, so a level that is the same
+#     number to its last bits, as 0.01 is for -40 dB, can fall on either side of it.)
+#     Under threshold - hysteresis for more than hold_ms, without a break, it closes.
 #     The hold bridges the zero crossings: half a period of the lowest tone (10 ms at 50 Hz)
 #     is enough;
 #   - gain: a line up to 1 while open, and down to the range's gain while closed. attack_ms
@@ -125,7 +127,9 @@ fn dhvani_gate_process(self, buf) {
     var down = dh_gate_step(DhGateParams_release_ms(p), rate);
     # the hold, to the nearest frame (f64_to saturates, so a time too long to count never ends)
     var hold = f64_to(f64_add(f64_div(f64_mul(DhGateParams_hold_ms(p), rate), 1000.0), 0.5));
-    # Within half a step of its end a line is there: the steps' rounding never adds a frame.
+    # Within half a step of its end a line is there, so the steps' rounding adds no frame. (Past
+    # some 1e7 frames, 3 minutes at 48 kHz, the sum's own rounding can move the end by a frame either
+    # way, and past 1e8 by a few.)
     var up_end = f64_sub(1.0, f64_mul(up, 0.5));
     var down_end = f64_add(rest, f64_mul(down, 0.5));
     var rise_end = f64_sub(rest, f64_mul(up, 0.5));
@@ -187,7 +191,8 @@ fn dhvani_gate_process(self, buf) {
 #must_use
 fn dhvani_gate_is_open(self) { return DhGate_open(self); }
 
-# gain() -- the last frame's gain, from the range's to 1.0.
+# gain() -- the last frame's gain, 0 to 1.0. It is under the range's only while it climbs there after
+# the range was made smaller.
 #inline
 #must_use
 fn dhvani_gate_gain(self) { return DhGate_gain(self); }
@@ -201,8 +206,9 @@ fn dhvani_gate_set_params(self, params) {
     return DHVANI_ERR_NONE;
 }
 
-# set_sample_rate(sample_rate) -- the rate the times are taken at. DHVANI_ERR_INVALID_SAMPLE_RATE,
-# nothing changed, outside 1 .. DH_MAX_SAMPLE_RATE.
+# set_sample_rate(sample_rate) -- the rate the times are taken at. The gate stays as open as it was,
+# the frames of its hold so far counted as frames of the new rate, and its gain goes on from where it
+# is. DHVANI_ERR_INVALID_SAMPLE_RATE, nothing changed, outside 1 .. DH_MAX_SAMPLE_RATE.
 fn dhvani_gate_set_sample_rate(self, sample_rate) {
     if (dh_rate_ok(sample_rate) == 0) { return DHVANI_ERR_INVALID_SAMPLE_RATE; }
     DhGate_set_sample_rate(self, sample_rate);

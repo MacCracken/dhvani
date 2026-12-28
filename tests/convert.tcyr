@@ -313,5 +313,53 @@ assert_eq(dhvani_convert_planar_to_interleaved(clc_p, 0), 0, "a rate of 0 -> 0")
 assert_eq(alloc_used() - clc_u, 0, "before anything is allocated");
 assert(dhvani_convert_planar_to_interleaved(clc_p, 48000) != 0, "two planes are taken");
 
+# ---- mono_to_stereo_reads_the_frames_claimed_2_12_4 ----
+test_group("mono_to_stereo_reads_the_frames_claimed_2_12_4");
+var mf_v = vec_new();
+var mf_i = 0;
+while (mf_i < 6) { vec_push(mf_v, f64_from(mf_i + 1)); mf_i = mf_i + 1; }
+var mf_b = dhvani_buffer_from_interleaved(mf_v, 1, 48000);
+DhAudioBuffer_set_frames(mf_b, 2);
+var mf_o = dhvani_convert_mono_to_stereo(mf_b);
+assert_eq(dhvani_buffer_frames(mf_o), 2, "2 of 6 frames claimed: 2");
+assert_eq(vec_get(dhvani_buffer_samples(mf_o), 3), 2.0, "the second on both sides");
+DhAudioBuffer_set_frames(mf_b, 1 << 40);
+assert_eq(dhvani_buffer_frames(dhvani_convert_mono_to_stereo(mf_b)), 6, "more claimed than there are: those there are");
+
+# ---- refused_for_nothing_2_12_4 ----
+# A rate no buffer can be made with is refused before the answer is allocated and worked out.
+test_group("refused_for_nothing_2_12_4");
+var rn_1 = dhvani_buffer_silence(1, 100, 48000);
+var rn_2 = dhvani_buffer_silence(2, 100, 48000);
+var rn_6 = dhvani_buffer_silence(6, 100, 48000);
+# the bytes that the three channel maps take to refuse such a rate, or -1 when one takes it
+fn rn_bytes(rate) {
+    DhAudioBuffer_set_sample_rate(rn_1, rate);
+    DhAudioBuffer_set_sample_rate(rn_2, rate);
+    DhAudioBuffer_set_sample_rate(rn_6, rate);
+    var u = alloc_used();
+    if (dhvani_convert_mono_to_stereo(rn_1) != 0) { return 0 - 1; }
+    if (dhvani_convert_stereo_to_mono(rn_2) != 0) { return 0 - 1; }
+    if (dhvani_convert_downmix_5_1_to_stereo(rn_6) != 0) { return 0 - 1; }
+    return alloc_used() - u;
+}
+assert_eq(rn_bytes(DH_MAX_SAMPLE_RATE + 1), 0, "768,001 Hz: 0 bytes");
+assert_eq(rn_bytes(48000.0), 0, "a rate given as a float: 0 bytes");
+assert_eq(rn_bytes(0), 0, "and 0");
+assert_eq(rn_bytes(DH_MAX_SAMPLE_RATE), 0 - 1, "768,000 Hz is taken");
+DhAudioBuffer_set_sample_rate(rn_1, 48000);
+DhAudioBuffer_set_frames(rn_1, 0 - 5);
+var rn_s = dhvani_convert_mono_to_stereo(rn_1);
+assert(rn_s != 0, "mono_to_stereo of -5 frames");
+if (rn_s != 0) { assert_eq(dhvani_buffer_frames(rn_s), 0, "is an empty buffer"); }
+
+# ---- planes_of_no_channels_2_12_4 ----
+test_group("planes_of_no_channels_2_12_4");
+var pn_b = dhvani_buffer_silence(1, 4, 48000);
+DhAudioBuffer_set_channels(pn_b, 0 - 1);
+var pn_v = dhvani_convert_interleaved_to_planar(pn_b);
+assert(pn_v != 0, "interleaved_to_planar of a header with -1 channels");
+if (pn_v != 0) { assert_eq(vec_len(pn_v), 0, "no planes"); }
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

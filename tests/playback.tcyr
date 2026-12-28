@@ -650,5 +650,32 @@ fn g_arguments_first() {
 }
 g_arguments_first();
 
+# ---- frames_claimed_2_12_4 ----
+# PCM is made of the frames a header claims. What is behind them came out too, and a dst with room for the
+# claimed ones was refused.
+test_group("frames_claimed_2_12_4");
+var fc_b = dhvani_buffer_silence(2, 8, 48000);
+var fc_i = 0;
+while (fc_i < 16) { vec_set(dhvani_buffer_samples(fc_b), fc_i, 0.5); fc_i = fc_i + 1; }
+DhAudioBuffer_set_frames(fc_b, 3);
+var fc_d = alloc(64);
+store64(fc_d + 8, 0);
+assert_eq(dhvani_playback_to_pcm_into(fc_b, 16, fc_d, 12), 12, "3 stereo frames claimed of 8: 12 bytes, which fit");
+assert_eq(load16(fc_d + 10), 16383, "the last sample");
+assert_eq(load32(fc_d + 12), 0, "and nothing after it");
+var fc_u = alloc_used();
+assert(dhvani_playback_to_pcm(fc_b, 16) != 0, "to_pcm");
+assert_eq(alloc_used() - fc_u, 16, "makes a block for as many");
+DhAudioBuffer_set_frames(fc_b, 100);
+assert_eq(dhvani_playback_to_pcm_into(fc_b, 16, fc_d, 64), 32, "100 claimed: the 8 there are");
+DhAudioBuffer_set_frames(fc_b, 0);
+assert_eq(dhvani_playback_to_pcm_into(fc_b, 16, fc_d, 64), 0, "none claimed: 0 bytes");
+fc_u = alloc_used();
+var fc_r = dhvani_capture_from_pcm(fc_d, 8, 2, DH_MAX_SAMPLE_RATE + 1, 16);
+fc_r = fc_r + dhvani_capture_from_pcm(fc_d, 8, 2, 48000.0, 16) + dhvani_capture_from_pcm(fc_d, 8, 2, 0, 16);
+fc_r = fc_r + dhvani_capture_from_pcm(fc_d, 0, DH_MAX_CHANNELS + 1, 48000, 16);
+assert_eq(fc_r, 0, "capture_from_pcm of a rate or a channel count no buffer has: 0");
+assert_eq(alloc_used() - fc_u, 0, "for nothing");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

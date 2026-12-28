@@ -658,7 +658,8 @@ test_group("far_positions_2_11_7");
 var fap_big = 0x7FFFFFFFFFFFFFFF;
 var fap = dhvani_midi_clip_new("far", 0, 48000);
 dhvani_midi_clip_add_note(fap, 1, fap_big, 60, 100, 0);
-assert_eq(vec_len(dhvani_midi_clip_notes_at(fap, 100)), 1, "a note at 1 held for 2^63 - 1 is active at 100 (it never was)");
+assert_eq(vec_len(dhvani_midi_clip_notes_at(fap, 100)), 1,
+  "a note at 1 held for 2^63 - 1 is active at 100 (it never was)");
 assert_eq(vec_len(dhvani_midi_clip_notes_at(fap, 0)), 0, "and not before it starts");
 assert_eq(vec_len(dhvani_midi_clip_events_in_range(fap, 100, 200)), 1, "and in range there");
 var fap_m = dhvani_midi_clip_new("into", 0, 48000);
@@ -678,7 +679,8 @@ assert_eq(DhNoteEvent_position(vec_get(fap_n, 1)), fap_big - 15, "the one at the
 var fap_l = dhvani_midi_clip_new("low", 0, 48000);
 dhvani_midi_clip_add_note(fap_l, 0 - fap_big - 1, 10, 60, 100, 0);
 dhvani_midi_clip_quantize(fap_l, 0 - 1);
-assert_eq(DhNoteEvent_position(vec_get(DhMidiClip_notes(fap_l), 0)), 0 - fap_big - 1, "grid -1 at the lowest position (a division fault before)");
+assert_eq(DhNoteEvent_position(vec_get(DhMidiClip_notes(fap_l), 0)), 0 - fap_big - 1,
+  "grid -1 at the lowest position (a division fault before)");
 dhvani_midi_clip_transpose(fap, fap_big);
 assert_eq(DhNoteEvent_note(vec_get(DhMidiClip_notes(fap), 0)), 127, "transposed by 2^63 - 1: 127 (0 before)");
 dhvani_midi_clip_transpose(fap, 0 - fap_big);

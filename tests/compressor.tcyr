@@ -444,6 +444,7 @@ assert_eq(sw83_bytes(sw83_cp(), s83_fp, s83_fb, sw83_tone(256, 2, 440.0, 0.5)), 
 # At a ratio of 1 the envelope froze: back at 8, a quiet tone was 12 dB down, however long
 # after, and the meter showed 34 dB of gain reduction meanwhile.
 test_group("ratio_one_rests_2_11_6");
+# a compressor at -30 dB with this ratio, 1 ms up and 400 ms down
 fn ror_params(ratio) { return dhvani_compparams_new(f64_neg(30.0), ratio, 1.0, 400.0, 0, 0, 1.0); }
 var ror = dhvani_comp_new(ror_params(8.0), 48000);
 dhvani_comp_process(ror, sw83_tone(4800, 1, 440.0, 0.8));

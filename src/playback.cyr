@@ -162,15 +162,15 @@ fn dh_unpack_le(src, n, dst, bit_depth) {
 }
 
 # AudioBuffer f64 -> freshly-allocated little-endian PCM at `bit_depth`
-# (channels*frames*bytes). Caller owns it. 0 for a null buffer, an unsupported
-# depth or an empty buffer. Per-block use: dhvani_playback_to_pcm_into, or the
+# (channels*frames*bytes, for the frames that the header claims and the samples hold). Caller owns it. 0 for
+# a null buffer, an unsupported depth or an empty buffer. Per-block use: dhvani_playback_to_pcm_into, or the
 # ring player (dhvani_player_push).
 #must_use
 fn dhvani_playback_to_pcm(buf, bit_depth) {
     if (buf == 0) { return 0; }
     if (dh_pcm_depth_ok(bit_depth) == 0) { return 0; }
     var samples = dhvani_buffer_samples(buf);
-    var n = vec_len(samples);
+    var n = dh_buffer_samples_held(buf);
     var pcm = alloc(n * dh_pcm_bytes(bit_depth));
     if (pcm == 0) { return 0; }
     dh_pack_le(samples, n, pcm, bit_depth);
@@ -180,16 +180,17 @@ fn dhvani_playback_to_pcm(buf, bit_depth) {
 #must_use
 fn dhvani_playback_to_s16le(buf) { return dhvani_playback_to_pcm(buf, 16); }
 
-# Alloc-free form: pack the whole buffer (packed layout) into caller-owned `dst` of
-# `dst_bytes`. Bytes written, or -1 for a null buffer/dst, an unsupported depth or a
-# dst too small for the whole buffer (nothing is written then).
+# Alloc-free form: pack the frames that the header claims and the samples hold (2.12.4: every sample, those
+# behind a short header too) in the packed layout into caller-owned `dst` of `dst_bytes`. Bytes written, or
+# -1 for a null buffer/dst, an unsupported depth or a dst too small for the whole buffer (nothing is written
+# then).
 #must_use
 fn dhvani_playback_to_pcm_into(buf, bit_depth, dst, dst_bytes) {
     if (buf == 0) { return 0 - 1; }
     if (dst == 0) { return 0 - 1; }
     if (dh_pcm_depth_ok(bit_depth) == 0) { return 0 - 1; }
     var samples = dhvani_buffer_samples(buf);
-    var n = vec_len(samples);
+    var n = dh_buffer_samples_held(buf);
     var need = n * dh_pcm_bytes(bit_depth);
     if (need > dst_bytes) { return 0 - 1; }
     dh_pack_le(samples, n, dst, bit_depth);
@@ -202,7 +203,8 @@ fn dhvani_playback_to_pcm_into(buf, bit_depth, dst, dst_bytes) {
 #must_use
 fn dhvani_capture_from_pcm(pcm, frames, channels, sample_rate, bit_depth) {
     if (pcm == 0) { return 0; }
-    if (channels < 1) { return 0; }
+    if (channels < 1 || channels > DH_MAX_CHANNELS) { return 0; }
+    if (dh_rate_ok(sample_rate) == 0) { return 0; }
     if (dh_pcm_depth_ok(bit_depth) == 0) { return 0; }
     var nf = frames;
     if (nf < 0) { nf = 0; }

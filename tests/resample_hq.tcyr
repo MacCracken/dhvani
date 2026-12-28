@@ -599,6 +599,7 @@ fn rfp_ok(bytes, src, dst, whole) {
     }
     return 2;
 }
+# the answers of rfp_ok, or-ed, over arenas of 64 bytes to `top`; minus the size for a 0
 fn rfp_sweep(src, dst, top) {
     var whole = vec_len(dh_rsm_plan(src, dst, DH_RESAMPLE_DRAFT));
     var seen = 0;

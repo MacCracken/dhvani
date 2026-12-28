@@ -29,9 +29,11 @@ struct DhDeEsserParams { freq_hz; threshold_db; reduction_db; q; }
 struct DhDeEsser { params; detector; sidechain; scratch; sample_rate; channels; bypassed; }
 
 # ---- DeEsserParams ----
+# a params handle, or 0 for a refused allocation
 #must_use
 fn dhvani_deesserparams_new(freq_hz, threshold_db, reduction_db, q) {
     var p = alloc(sizeof(DhDeEsserParams));
+    if (p == 0) { return 0; }
     DhDeEsserParams_set_freq_hz(p, freq_hz);
     DhDeEsserParams_set_threshold_db(p, threshold_db);
     DhDeEsserParams_set_reduction_db(p, reduction_db);
@@ -70,11 +72,12 @@ fn dhvani_deesserparams_validate(p) {
 }
 
 # ---- DeEsser ----
-# new(params, sample_rate, channels) -- handle, or 0 if params invalid, for a rate past
-# DH_MAX_SAMPLE_RATE, or for more channels than DH_MAX_CHANNELS (2.11.7). The params
-# are copied; the caller keeps ownership of its handle.
+# new(params, sample_rate, channels) -- handle, or 0 for null or invalid params, for a rate past
+# DH_MAX_SAMPLE_RATE, for more channels than DH_MAX_CHANNELS (2.11.7), or for a refused allocation
+# (2.12.4: a crash). The params are copied; the caller keeps ownership of its handle.
 #must_use
 fn dhvani_deesser_new(params, sample_rate, channels) {
+    if (params == 0) { return 0; }
     if (dhvani_is_err(dhvani_deesserparams_validate(params)) == 1) { return 0; }
     if (sample_rate > DH_MAX_SAMPLE_RATE || channels > DH_MAX_CHANNELS) { return 0; }
     var self = alloc(sizeof(DhDeEsser));
@@ -83,14 +86,16 @@ fn dhvani_deesser_new(params, sample_rate, channels) {
       DhDeEsserParams_q(params),
       sample_rate, channels);
     var own = alloc(sizeof(DhDeEsserParams));
+    # reusable sidechain sample vec (grows to buffer length, reused per call)
+    var side = vec_new();
+    # reusable AudioBuffer wrapper around the sidechain vec (rebound each call)
+    var scratch = alloc(sizeof(DhAudioBuffer));
+    if (self == 0 || detector == 0 || own == 0 || side == 0 || scratch == 0) { return 0; }
     dh_deesserparams_copy_into(own, params);
     DhDeEsser_set_params(self, own);
     DhDeEsser_set_detector(self, detector);
-    # reusable sidechain sample vec (grows to buffer length, reused per call)
-    DhDeEsser_set_sidechain(self, vec_new());
-    # reusable AudioBuffer wrapper around the sidechain vec (rebound each call)
-    var scratch = alloc(sizeof(DhAudioBuffer));
-    DhAudioBuffer_set_samples(scratch, DhDeEsser_sidechain(self));
+    DhDeEsser_set_sidechain(self, side);
+    DhAudioBuffer_set_samples(scratch, side);
     DhAudioBuffer_set_channels(scratch, channels);
     DhAudioBuffer_set_sample_rate(scratch, sample_rate);
     DhAudioBuffer_set_frames(scratch, 0);
@@ -118,7 +123,8 @@ fn dhvani_deesser_set_bypass(self, bypassed) {
 #must_use
 fn dhvani_deesser_is_bypassed(self) { if (DhDeEsser_bypassed(self) == 1) { return 1; } return 0; }
 
-# process(buf) -- duck sibilance in place.
+# process(buf) -- duck sibilance in place, every channel alike. It listens to the channels it was made
+# for: one past them has no filter, and its whole signal was taken for sibilance (2.12.4).
 fn dhvani_deesser_process(self, buf) {
     if (DhDeEsser_bypassed(self) == 1) { return 0; }
     var ch = DhAudioBuffer_channels(buf);
@@ -132,10 +138,14 @@ fn dhvani_deesser_process(self, buf) {
 
     # Reuse the sidechain vec: exactly `total` samples, as the oracle's resize(len).
     # Growth pushes (allocates only past the high-water mark); a shorter block
-    # truncates, keeping the storage. Then copy the block in.
+    # truncates, keeping the storage. Refused, the buffer stays as it is (2.12.4: vec_push ends the
+    # process there). Then copy the block in.
     var side = DhDeEsser_sidechain(self);
     var cur = vec_len(side);
-    while (cur < total) { vec_push(side, 0); cur = cur + 1; }
+    while (cur < total) {
+        if (vec_push_a(default_alloc(), side, 0) != 0) { return 0; }
+        cur = cur + 1;
+    }
     vec_truncate(side, total);
     var sp = dh_vec_data(samples);
     var dp = dh_vec_data(side);
@@ -156,13 +166,14 @@ fn dhvani_deesser_process(self, buf) {
     var sd = dh_vec_data(side);
     var d = dh_vec_data(samples);
     var stride = ch * 8;
+    var heard = dh_imin(ch, DhDeEsser_channels(self)) * 8;
     var off = 0;
     var oend = frames * stride;
     while (off < oend) {
-        # Detect sidechain peak across channels.
+        # Detect sidechain peak across the channels that the detector has filtered.
         var sidechain_peak = 0;
         var c = 0;
-        while (c < stride) {
+        while (c < heard) {
             sidechain_peak = dh_max_ignore_nan(sidechain_peak, f64_abs(load64(sd + off + c)));
             c = c + 8;
         }

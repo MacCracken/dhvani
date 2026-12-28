@@ -1645,5 +1645,19 @@ dh_pv_formant_apply(fm_sc, 256, dh_vec_data(fm_g), 1, 1.5);
 assert_eq(vec_get(fm_g, 7), 1.0, "a NaN envelope at bin 7: its gain is 1");
 assert_flt(rel_err(vec_get(fm_g, 3), f64_exp(f64_sub(0.0205, 0.009))), 0.000000000001, "bin 3 still scaled");
 
+# ---- too_many_channels_2_12_4 ----
+test_group("too_many_channels_2_12_4");
+var tm_b = dhvani_buffer_silence(1, (DH_MAX_CHANNELS + 1) * 2, 48000);
+DhAudioBuffer_set_channels(tm_b, DH_MAX_CHANNELS + 1);
+DhAudioBuffer_set_frames(tm_b, 2);
+assert_eq(dhvani_time_stretch(tm_b, 1.5), 0, "the stretch: 1,025 channels refused");
+assert_eq(dhvani_pitch_shift(tm_b, 3.0), 0, "the pitch shift too");
+
+# ---- most_channels_2_12_4 ----
+test_group("most_channels_2_12_4");
+var mc_b = dhvani_time_stretch_win(dhvani_buffer_silence(DH_MAX_CHANNELS, 2, 48000), 2.0, 256);
+assert(mc_b != 0, "a stretch of 1,024 channels is taken");
+if (mc_b != 0) { assert_eq(dhvani_buffer_frames(mc_b), 4, "2 frames to 4"); }
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

@@ -20,20 +20,23 @@ var DH_FADE_EXPONENTIAL = 1;
 
 # crossfade(a, b, kind) -- `a` fades out, `b` fades in over their full length.
 # Requires equal channels/rate/frames; returns 0 on mismatch, for a refused allocation, or for
-# channels no buffer has (2.12.1: under 0, or more than DH_MAX_CHANNELS).
+# channels outside 0 .. DH_MAX_CHANNELS (2.12.1) or a rate outside 0 .. DH_MAX_SAMPLE_RATE (2.12.4).
 #must_use
 fn dhvani_ops_crossfade(a, b, kind) {
     var channels = DhAudioBuffer_channels(a);
     if (channels < 0 || channels > DH_MAX_CHANNELS) { return 0; }
     if (channels != DhAudioBuffer_channels(b)) { return 0; }
-    if (DhAudioBuffer_sample_rate(a) != DhAudioBuffer_sample_rate(b)) { return 0; }
+    var rate = DhAudioBuffer_sample_rate(a);
+    if (rate != DhAudioBuffer_sample_rate(b)) { return 0; }
+    if (rate < 0 || rate > DH_MAX_SAMPLE_RATE) { return 0; }
     var frames = DhAudioBuffer_frames(a);
     if (frames != DhAudioBuffer_frames(b)) { return 0; }
     var sa = DhAudioBuffer_samples(a);
     var sb = DhAudioBuffer_samples(b);
     # the frames both hold, whatever their headers claim: two that lied alike gave a header that
-    # did too (2.12.1)
-    frames = dh_imin(dh_buffer_frames_held(a), dh_buffer_frames_held(b));
+    # did too (2.12.1). With no channels there is nothing to hold, and the count stays (2.12.4).
+    if (channels > 0) { frames = dh_imin(dh_buffer_frames_held(a), dh_buffer_frames_held(b)); }
+    if (frames < 0) { return 0; }
     var len = frames * channels;
     var out = dh_vec_zeros(vec_len(sa));
     if (vec_len(out) != vec_len(sa)) { return 0; }   # 2.11.5: stored past an empty vec
@@ -66,7 +69,7 @@ fn dhvani_ops_crossfade(a, b, kind) {
         }
         frame = frame + 1;
     }
-    return dh_buffer_make(out, channels, DhAudioBuffer_sample_rate(a), frames);
+    return dh_buffer_make(out, channels, rate, frames);
 }
 
 # fade_in(buf, fade_frames, curve) -- ramp the first `fade_frames` up from

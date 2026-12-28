@@ -544,7 +544,8 @@ test_group("limits_2_11_7");
 assert_eq(dhvani_eq_new(spp_bands(2, 0), 44100.0, 2), 0, "a rate of 44100.0 -> 0");
 assert_eq(dhvani_eq_new(spp_bands(2, 0), 44100, 1 << 40), 0, "2^40 channels -> 0");
 var lim_e = dhvani_eq_new(spp_bands(2, 0), 44100, 1);
-assert_eq(dhvani_eq_set_sample_rate(lim_e, 44100.0), DHVANI_ERR_INVALID_SAMPLE_RATE, "set_sample_rate(44100.0) refused");
+assert_eq(dhvani_eq_set_sample_rate(lim_e, 44100.0), DHVANI_ERR_INVALID_SAMPLE_RATE,
+  "set_sample_rate(44100.0) refused");
 assert_eq(DhParametricEq_sample_rate(lim_e), 44100, "the rate is kept");
 
 # ---- blend_touches_only_its_channels_2_11_7 ----
@@ -575,7 +576,9 @@ dhvani_eq_process(btc_f, btc_b);
 var btc_past = 0;
 var btc_i = 200;
 while (btc_i < 960) {
-    if (vec_get(DhAudioBuffer_samples(btc_a), btc_i) != vec_get(DhAudioBuffer_samples(btc_b), btc_i)) { btc_past = btc_past + 1; }
+    if (vec_get(DhAudioBuffer_samples(btc_a), btc_i) != vec_get(DhAudioBuffer_samples(btc_b), btc_i)) {
+        btc_past = btc_past + 1;
+    }
     btc_i = btc_i + 1;
 }
 assert_eq(btc_past, 0, "frames past the block pass through");
@@ -602,7 +605,9 @@ dhvani_eq_process(blu_b, blu_m);
 var blu_n = 0;
 blu_i = 0;
 while (blu_i < 480) {
-    if (vec_get(DhAudioBuffer_samples(blu_s), blu_i * 2) != vec_get(DhAudioBuffer_samples(blu_m), blu_i)) { blu_n = blu_n + 1; }
+    if (vec_get(DhAudioBuffer_samples(blu_s), blu_i * 2) != vec_get(DhAudioBuffer_samples(blu_m), blu_i)) {
+        blu_n = blu_n + 1;
+    }
     blu_i = blu_i + 1;
 }
 assert_eq(blu_n, 0, "a mono eq gives the left of a stereo buffer what it gives that side alone");
@@ -613,6 +618,22 @@ DhAudioBuffer_set_frames(blu_w, 2 - (1 << 60));
 dhvani_eq_set_mix(blu_b, 0.7);
 dhvani_eq_process(blu_b, blu_w);
 assert_eq(vec_get(DhAudioBuffer_samples(blu_w), 0), 0.9, "a negative frame count: no frames");
+
+# ---- bands_that_are_added_2_12_4 ----
+# The tables of the bands grow by doubling, so adding one after another costs what the bands take.
+test_group("bands_that_are_added_2_12_4");
+var ba_eq = dhvani_eq_new(vec_new(), 48000, 1);
+var ba_c = dhvani_eq_band_config_new(DH_BAND_PEAKING, 1000.0, 3.0, 1.0, 1);
+dhvani_eq_add_band(ba_eq, ba_c);
+var ba_u = alloc_used();
+dhvani_eq_add_band(ba_eq, ba_c);
+var ba_one = alloc_used() - ba_u;       # one band, with room in the tables
+var ba_i = 2;
+ba_u = alloc_used();
+while (ba_i < 100) { dhvani_eq_add_band(ba_eq, ba_c); ba_i = ba_i + 1; }
+assert_eq(vec_len(DhParametricEq_filts(ba_eq)), 100, "100 bands");
+assert(alloc_used() - ba_u - 98 * ba_one <= 3 * 8 * (32 + 64 + 128),
+  "98 more: the bands, and three tables of 32, 64 and 128");
 
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

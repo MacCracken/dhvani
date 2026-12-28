@@ -80,7 +80,7 @@ that is no multiple of the lanes is exact. Before, it was rounded up:
 `f64v_add(out, a, b, 1)` wrote *two* elements, one past a 1-long row. abaco shipped
 exactly that heap overrun through 2.4.8.
 
-Go through the row helpers in `src/simd.cyr` all the same (`dh_simd_row_add`, `_scale`,
+Go through the row helpers in `src/simd.cyr` all the same (`dh_simd_row_add`, `_scale`, `_copy`,
 `_add_scaled`, `_dot`, `_sum`). They pass whole lanes only, so no toolchain writes past the row: the
 256-bit prefix, then the 128-bit middle, then the odd last element in scalar code with
 the same rounding. They also hold the runtime gate below, and the reductions' order of

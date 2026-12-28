@@ -767,9 +767,11 @@ assert(chr_nz(chr_e, 1) > 700, "three channels, then two: both echoes play on");
 # What validate() rejects was stored, and a ring that cannot grow was tried, and leaked, on
 # every call.
 test_group("moddelay_set_params_checks_2_11_6");
+# 1 iff set_params() refuses these and keeps every setting it had
 fn msp_refused(base, depth, rate) {
     var m = dhvani_moddelay_new(dhvani_moddelayparams_default(), 48000, 1);
-    if (dhvani_moddelay_set_params(m, dhvani_moddelayparams_new(base, depth, rate, 0.9, 0.9)) != DHVANI_ERR_INVALID_PARAMETER) { return 0; }
+    var bad = dhvani_moddelayparams_new(base, depth, rate, 0.9, 0.9);
+    if (dhvani_moddelay_set_params(m, bad) != DHVANI_ERR_INVALID_PARAMETER) { return 0; }
     var o = DhModulatedDelay_params(m);
     var d = dhvani_moddelayparams_default();
     if (DhModulatedDelayParams_base_delay_ms(o) != DhModulatedDelayParams_base_delay_ms(d)) { return 0; }
@@ -795,7 +797,8 @@ assert_eq(alloc_used() - msp_u, 0, "a base of 1e15 ms, 100 times: 0 bytes");
 var msp_n = dhvani_moddelay_new(dhvani_moddelayparams_new(5.0, 2.0, f64_neg(1.0), 0, 1.0), 48000, 1);
 var msp_c = dhvani_buffer_silence(1, 4800, 48000);
 dhvani_moddelay_process(msp_n, msp_c);
-assert(near(dhvani_moddelay_lfo_phase(msp_n), 0.9, 0.000001) == 1, "a negative rate from new(): the phase runs back inside 0..1");
+assert(near(dhvani_moddelay_lfo_phase(msp_n), 0.9, 0.000001) == 1,
+  "a negative rate from new(): the phase runs back inside 0..1");
 
 # ---- limits_2_11_7 ----
 test_group("limits_2_11_7");
@@ -804,12 +807,15 @@ assert_eq(dhvani_delay_new(10.0, 20.0, 0, 1.0, 44100, 1 << 40), 0, "2^40 channel
 assert_eq(dhvani_moddelay_new(dhvani_moddelayparams_default(), 44100.0, 1), 0, "the modulated delay: the same");
 assert_eq(dhvani_moddelay_new(dhvani_moddelayparams_default(), 44100, 1 << 40), 0, "for channels too");
 var lim_l = dhvani_delay_new(10.0, 20.0, 0, 1.0, 44100, 1);
-assert_eq(dhvani_delay_set_delay_ms(lim_l, 5.0, 44100.0), DHVANI_ERR_INVALID_SAMPLE_RATE, "set_delay_ms at 44100.0 refused");
+assert_eq(dhvani_delay_set_delay_ms(lim_l, 5.0, 44100.0), DHVANI_ERR_INVALID_SAMPLE_RATE,
+  "set_delay_ms at 44100.0 refused");
 assert_eq(dhvani_delay_latency_frames(lim_l), 441, "the delay is kept");
 var lim_m = dhvani_moddelay_new(dhvani_moddelayparams_default(), 44100, 1);
 var lim_ml = DhModulatedDelay_delay(lim_m);
-assert_eq(dhvani_moddelay_set_sample_rate(lim_m, 44100.0), DHVANI_ERR_INVALID_SAMPLE_RATE, "set_sample_rate(44100.0) refused");
-assert(DhModulatedDelay_sample_rate(lim_m) == 44100 && DhModulatedDelay_delay(lim_m) == lim_ml, "the line and rate are kept");
+assert_eq(dhvani_moddelay_set_sample_rate(lim_m, 44100.0), DHVANI_ERR_INVALID_SAMPLE_RATE,
+  "set_sample_rate(44100.0) refused");
+assert(DhModulatedDelay_sample_rate(lim_m) == 44100 && DhModulatedDelay_delay(lim_m) == lim_ml,
+  "the line and rate are kept");
 
 # ---- live_setters_2_12_0 ----
 # The feedback and the mix of a delay that is playing. shruti rebuilt the line for them on every
@@ -869,6 +875,117 @@ while (ls_i < 100) {
     ls_i = ls_i + 1;
 }
 assert_eq(alloc_used() - ls_u, 0, "0 bytes over 100 blocks, all three moving");
+
+# ---- six_channels_2_12_4 ----
+# Each channel has a ring of its own, however many there are. Only one and two were tried.
+test_group("six_channels_2_12_4");
+# how many samples of ch channels a delay of 4 frames gets wrong: an impulse of its own size on each
+# channel c, at frame c % 3, comes back 4 frames later, and again at half after 8
+fn dw_wrong(ch) {
+    var d = dhvani_delay_new(4.0, 10.0, 0.5, 1.0, 1000, ch);
+    var b = dhvani_buffer_silence(ch, 12, 1000);
+    var c = 0;
+    while (c < ch) { vec_set(dhvani_buffer_samples(b), (c % 3) * ch + c, f64_from(c + 1)); c = c + 1; }
+    dhvani_delay_process(d, b);
+    var bad = 0;
+    var i = 0;
+    while (i < 12 * ch) {
+        var want = 0;
+        if (i / ch == i % ch % 3 + 4) { want = f64_from(i % ch + 1); }
+        if (i / ch == i % ch % 3 + 8) { want = f64_div(f64_from(i % ch + 1), 2.0); }
+        if (vec_get(dhvani_buffer_samples(b), i) != want) { bad = bad + 1; }
+        i = i + 1;
+    }
+    return bad;
+}
+assert_eq(dw_wrong(6), 0, "6 channels: each its own echoes");
+assert_eq(dw_wrong(3) + dw_wrong(5) + dw_wrong(8), 0, "3, 5 and 8 too");
+# how many samples of ch channels a chorus gives that the same signal alone does not
+fn dw_mod_wrong(ch) {
+    var m = dhvani_moddelay_new(dhvani_moddelayparams_default(), 48000, ch);
+    var b = sw83_tone(2000, ch, 440.0, 0.5);
+    dhvani_moddelay_process(m, b);
+    var one = sw83_tone(2000, 1, 440.0, 0.5);
+    dhvani_moddelay_process(dhvani_moddelay_new(dhvani_moddelayparams_default(), 48000, 1), one);
+    var bad = 0;
+    var i = 0;
+    while (i < 2000 * ch) {
+        if (vec_get(dhvani_buffer_samples(b), i) != vec_get(dhvani_buffer_samples(one), i / ch)) { bad = bad + 1; }
+        i = i + 1;
+    }
+    return bad;
+}
+assert_eq(dw_mod_wrong(6), 0, "the modulated delay: 6 channels are 6 times one");
+
+# ---- bypass_of_two_2_12_4 ----
+# Any value but 1 is no bypass: the delay works, and going there from 1 silences its rings.
+test_group("bypass_of_two_2_12_4");
+# 1 iff a processor p with a past, bypassed and then given v, plays t as its unused twin q does
+fn dy_as_new(p, q, fproc, fbyp, v) {
+    fncall2(fproc, p, sw83_tone(3000, 2, 440.0, 0.8));
+    fncall2(fbyp, p, 1);
+    fncall2(fbyp, p, v);
+    var a = sw83_tone(1000, 2, 700.0, 0.5);
+    var b = sw83_tone(1000, 2, 700.0, 0.5);
+    fncall2(fproc, p, a);
+    fncall2(fproc, q, b);
+    if (sw83_same(b, sw83_tone(1000, 2, 700.0, 0.5)) == 1) { return 0; }
+    return sw83_same(a, b);
+}
+# a stereo delay of 5 ms
+fn dy_dl() { return dhvani_delay_new(5.0, 20.0, 0.5, 0.5, 48000, 2); }
+assert_eq(dy_as_new(dy_dl(), dy_dl(), &dhvani_delay_process, &dhvani_delay_set_bypass, 0), 1,
+  "delay: 0 leaves the bypass");
+assert_eq(dy_as_new(dy_dl(), dy_dl(), &dhvani_delay_process, &dhvani_delay_set_bypass, 2), 1, "so does 2");
+assert_eq(dy_as_new(dy_dl(), dy_dl(), &dhvani_delay_process, &dhvani_delay_set_bypass, 0 - 1), 1, "and -1");
+assert_eq(dy_as_new(sw83_md(), sw83_md(), &dhvani_moddelay_process, &dhvani_moddelay_set_bypass, 2), 1,
+  "modulated delay: 2 leaves the bypass");
+assert_eq(dy_as_new(sw83_md(), sw83_md(), &dhvani_moddelay_process, &dhvani_moddelay_set_bypass, 0 - 1), 1, "and -1");
+var dy_d = dy_dl();
+dhvani_delay_set_bypass(dy_d, 2);
+assert_eq(dhvani_delay_is_bypassed(dy_d), 0, "a delay given a 2 is not bypassed");
+var dy_m = sw83_md();
+dhvani_moddelay_set_bypass(dy_m, 2);
+assert_eq(dhvani_moddelay_is_bypassed(dy_m), 0, "nor a modulated one");
+
+# ---- used_memory_2_12_4 ----
+# A delay made in memory that held something else is as one made in fresh memory: every field is set.
+test_group("used_memory_2_12_4");
+var um_al = arena_allocator(65536);
+alloc_push(um_al);
+var um_p = alloc(60000);
+var um_i = 0;
+while (um_i < 7500) { store64(um_p + um_i * 8, 1); um_i = um_i + 1; }
+reset_via(um_al);
+var um_d = dhvani_delay_new(5.0, 20.0, 0.5, 0.5, 48000, 2);
+var um_m = dhvani_moddelay_new(dhvani_moddelayparams_default(), 48000, 2);
+alloc_pop();
+assert_eq(dhvani_delay_is_bypassed(um_d), 0, "a delay in used memory is not bypassed");
+assert_eq(DhDelayLine_write_pos(um_d), 0, "starts at the ring's first slot");
+assert_eq(DhDelayLine_live(um_d), 0, "and has run no channel");
+assert_eq(dhvani_moddelay_is_bypassed(um_m), 0, "a modulated delay: not bypassed");
+assert_eq(dhvani_moddelay_lfo_phase(um_m), 0, "its LFO at 0");
+var um_a = sw83_tone(2000, 2, 440.0, 0.8);
+var um_b = sw83_tone(2000, 2, 440.0, 0.8);
+dhvani_delay_process(um_d, um_a);
+dhvani_delay_process(dy_dl(), um_b);
+assert_eq(sw83_same(um_a, um_b), 1, "it plays as one in fresh memory");
+um_a = sw83_tone(2000, 2, 440.0, 0.8);
+um_b = sw83_tone(2000, 2, 440.0, 0.8);
+dhvani_moddelay_process(um_m, um_a);
+dhvani_moddelay_process(sw83_md(), um_b);
+assert_eq(sw83_same(um_a, um_b), 1, "and so does the modulated one");
+
+# ---- live_setters_by_sample_2_12_4 ----
+# "It applies from the next sample": process_sample() plays a new feedback and mix at once.
+test_group("live_setters_by_sample_2_12_4");
+var lb_d = dhvani_delay_new(1.0, 1.0, 0, 1.0, 1000, 1);
+assert_eq(dhvani_delay_process_sample(lb_d, 1.0, 0), 0, "one sample of delay, all wet: nothing yet");
+assert_eq(dhvani_delay_set_feedback(lb_d, 0.5), DHVANI_ERR_NONE, "a feedback of 1/2: taken");
+assert_eq(dhvani_delay_process_sample(lb_d, 0, 0), 1.0, "the sample before");
+assert_eq(dhvani_delay_process_sample(lb_d, 0, 0), 0.5, "then half of it again");
+assert_eq(dhvani_delay_set_mix(lb_d, 0.25), DHVANI_ERR_NONE, "a mix of 1/4: taken");
+assert_eq(dhvani_delay_process_sample(lb_d, 1.0, 0), 0.8125, "3/4 of the input and 1/4 of the 1/4 left");
 
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

@@ -1,7 +1,8 @@
 # graph_nodes.cyr -- graph-node forms of the streaming processors (2.8.2, ADR 019) and of a
 # mixer's parts (2.12.1, ADR 024; the gate 2.12.2, ADR 025).
 # rust-old has no node forms of these. The reference for each node is its processor run
-# directly on the same blocks, which the node must equal bit for bit.
+# directly on the same blocks, which the node must equal bit for bit, but for the pan node's
+# glide and for what a block's header leaves out.
 # L3: deps graph + the processors it wraps (pan, delay, reverb, eq, graphic_eq, deesser,
 # meter, compressor, limiter, gate, oversample, convolution, denoise, stretch_rt). The multiband
 # compressor's node stays in multiband.cyr (2.4.3).
@@ -15,33 +16,48 @@
 #     loaded or emptied, or the denoiser's own bypass, shows at once.
 #   - Oversampler with its stage: the chain's whole-frame latency.
 #   - Real-time pitch shift: a stretcher at stretch 1. Its latency is the delay it has
-#     actually built up, set when it is primed.
+#     actually built up, set when it is primed and moved by each pitch change.
 # Input, gain and mixer have no processor: their settings are on the node.
 # Every node with an input:
 #   - copies input 0 into its output and processes the output in place (the mixer adds up all
 #     of them). With no input the output is silence (the graph processor zeroed it), and
 #     processing silence lets a latency tail, an echo or a reverb's tail drain;
-#   - passes input 0 through unprocessed when its processor refuses the block (wrong
-#     channel count), since a processor leaves a refused buffer untouched. The latency it
-#     reports is still the processor's, so the graph's channel count must be the
-#     processor's, as each constructor says;
+#   - takes of input 0 the frames that its header claims, and none of a block marked with
+#     another format than the graph's (2.12.4: every sample behind the header);
+#   - passes input 0 through unprocessed when its processor refuses the block, since a
+#     processor leaves a refused buffer untouched. The denoiser, the oversampler and the
+#     pitch shift refuse another channel count than their own, while the latency reported is
+#     still the processor's. The others do what they can with one: the EQs and the delay
+#     process the channels they were made for and pass the rest, the reverb and the panner the
+#     first two, the de-esser listens to its own and turns all of them down, and the level
+#     meter measures its own. So make each processor for the graph's channel count;
 #   - supports bypass (but the mixer, which has no one input to pass on), which copies input 0
 #     through and reports latency 0 (graph.cyr). Its processor is not run while bypassed, so
 #     leaving the bypass restarts it (2.8.3, graph.cyr's node reset): a stale delay tail,
-#     filter state or envelope is not replayed;
+#     filter state or envelope is not replayed. The meters keep their readings, and the
+#     oversampler's stage restarts only when it was given a reset;
 #   - relies on the graph processor zeroing its output before each call, as it does.
 #   - allocates nothing per cycle. The convolution node makes the channel state its
-#     processor would otherwise make on the first block. The de-esser, the reverb and an EQ
-#     mixed with its dry signal make a scratch row on their first block, and on one longer
-#     than any before, as they do when run directly.
+#     processor would otherwise make on the first block. The de-esser and the reverb make a
+#     scratch row on their first block, an EQ on the first that it mixes with its dry signal,
+#     and all three on one longer than any before, as they do when run directly. Refused the
+#     memory, they leave the block as it is.
 
-# input 0's samples into output (the common prefix; the graph processor has zeroed the
-# output, so a shorter input leaves the rest silent). No input: nothing to copy.
+# input 0's samples into output, as many as count (dh_graph_block; the graph processor has zeroed
+# the output, so a shorter input leaves the rest silent). No input: nothing to copy.
 fn dh_gn_input(inputs, output) {
     if (vec_len(inputs) < 1) { return 0; }
-    var os = DhAudioBuffer_samples(output);
-    var is = DhAudioBuffer_samples(vec_get(inputs, 0));
-    return dh_simd_row_copy(dh_vec_data(os), dh_vec_data(is), dh_imin(vec_len(os), vec_len(is)));
+    var b = vec_get(inputs, 0);
+    return dh_simd_row_copy(dh_vec_data(DhAudioBuffer_samples(output)), dh_vec_data(DhAudioBuffer_samples(b)),
+      dh_graph_block(b, output));
+}
+
+# 1 when something of input 0's block counts, 0 when nothing does or nothing is connected
+#must_use
+fn dh_gn_heard(inputs, output) {
+    if (vec_len(inputs) < 1) { return 0; }
+    if (dh_graph_block(vec_get(inputs, 0), output) < 1) { return 0; }
+    return 1;
 }
 
 # ---- no latency: compressor, limiter, saturator ----
@@ -84,6 +100,9 @@ fn dhvani_comp_graph_node(comp) {
 # comp_graph_node_keyed(comp) -- a compressor node with a sidechain: input 0 is the signal
 # and input 1 the key its detector follows (dhvani_comp_process_keyed), so connect the
 # signal first. With no key connected the node compresses on the signal itself. Latency 0.
+# The key's block may be marked with fewer channels than the graph's and with any rate. It has to claim all
+# its frames: from the first one it does not, the signal passes as it came, and where the key is held back
+# (dhvani_graph_proc_set_compensation) they are silence to the detector instead.
 # 0 for a null compressor.
 #must_use
 fn dhvani_comp_graph_node_keyed(comp) {
@@ -329,7 +348,13 @@ fn dh_gn_queue_process(q, inputs, output) {
 # into it: where captured or decoded audio enters a graph. It has no inputs.
 # - It holds up to `capacity` frames, copied in, so blocks of any length go in and the graph's
 #   block comes out. A cycle that finds fewer plays them, then silence. A capacity of the
-#   graph's block and the longest push together takes any mix of the two that keeps pace.
+#   graph's block and all that is pushed between two cycles together never refuses a frame, as
+#   long as the graph keeps pace, and beside it whatever is queued before the first cycle.
+# - For a live source, queue silence right before its first block: one graph block and, where its blocks
+#   vary, the longest less that first one. With room for two graph blocks and the longest, a source that
+#   keeps pace then leaves no hole and no frame is refused, whether the graph runs already or starts then.
+#   Without it, a block that is not the graph's length leaves cycles short, until the holes have added up to
+#   about one graph block.
 # - The channels and the rate must be the graph's: in another it plays silence and keeps what it
 #   holds.
 # - Latency 0. What waits in it does come out later by that much, but that moves with every
@@ -402,9 +427,15 @@ fn dhvani_input_graph_node_clear(node) {
     return DHVANI_ERR_NONE;
 }
 
+# a node with the fn that brings it to rest when it comes into a plan again; 0 for a null node
+fn dh_gn_rests(node, fp) {
+    if (node != 0) { DhGraphNode_set_rest_fp(node, fp); }
+    return node;
+}
+
 # ---- gain ----
 
-# to = the gain set, cur = the gain the last block ended on, ran = 1 once a block has played.
+# to = the gain set, cur = the gain the last block ended on, ran = 1 when something was heard in it.
 #derive(accessors)
 struct DhGnGain { cur; to; ran; }
 
@@ -412,6 +443,7 @@ struct DhGnGain { cur; to; ran; }
 # last block. A gain of 0 leaves the output silent, whatever the input holds.
 fn dh_gn_gain_process(st, inputs, output) {
     if (dh_buffer_frames_held(output) < 1) { return 0; }
+    if (dh_gn_heard(inputs, output) == 0) { return dh_gn_gain_reset(st); }
     var to = DhGnGain_to(st);
     var from = to;
     if (DhGnGain_ran(st) == 1) { from = DhGnGain_cur(st); }
@@ -422,10 +454,9 @@ fn dh_gn_gain_process(st, inputs, output) {
         return dhvani_buffer_apply_gain_ramp(output, from, to);
     }
     if (f64_eq(to, 0) == 1) { return 0; }
-    if (vec_len(inputs) < 1) { return 0; }
-    var os = DhAudioBuffer_samples(output);
-    var is = DhAudioBuffer_samples(vec_get(inputs, 0));
-    return dh_simd_row_scale(dh_vec_data(os), dh_vec_data(is), to, dh_imin(vec_len(os), vec_len(is)));
+    var b = vec_get(inputs, 0);
+    return dh_simd_row_scale(dh_vec_data(DhAudioBuffer_samples(output)), dh_vec_data(DhAudioBuffer_samples(b)), to,
+      dh_graph_block(b, output));
 }
 
 # the gain node's reset: the next block starts at the gain set
@@ -433,9 +464,11 @@ fn dh_gn_gain_reset(st) { return DhGnGain_set_ran(st, 0); }
 
 # gain_graph_node(gain) -- a node that multiplies its input by a gain, held on the node: set it
 # with dhvani_gain_graph_node_set_gain. A change moves across the next block in a line, exactly
-# at the new gain on its last frame (dhvani_buffer_apply_gain_ramp), so a fader does not click.
-# The first block, and the first after leaving the graph's bypass, is at the gain set
-# throughout. Latency 0. 0 for a gain that is not finite.
+# at the new gain on its last frame (dhvani_buffer_apply_gain_ramp), so a fader does not click. The
+# line is one block long: where blocks are very short, move a gain over several of them. The first
+# block is at the gain set throughout, and so is the first after the graph's bypass, after a block in
+# which nothing was heard (nothing connected, or marked with another format), and after a plan without the
+# node. Latency 0. 0 for a gain that is not finite, or no memory.
 #must_use
 fn dhvani_gain_graph_node(gain) {
     if (dhvani_is_finite(gain) == 0) { return 0; }
@@ -446,7 +479,7 @@ fn dhvani_gain_graph_node(gain) {
     DhGnGain_set_ran(st, 0);
     var node = dhvani_graph_node_new(&dh_gn_gain_process, st, 1, 1, 0, 0, 1, 0, "gain");
     dhvani_graph_node_set_reset(node, &dh_gn_gain_reset);
-    return node;
+    return dh_gn_rests(node, &dh_gn_gain_reset);
 }
 
 # gain_graph_node_set_gain(node, gain) -- the gain the next block ends on. Any finite gain: under
@@ -470,7 +503,7 @@ fn dhvani_gain_graph_node_gain(node) {
 
 # ---- pan ----
 
-# gl, gr = the gains the last block ended on, ran = 1 once a block has played.
+# gl, gr = the gains the last block ended on, ran = 1 when something was heard in it.
 #derive(accessors)
 struct DhGnPan { panner; gl; gr; ran; }
 
@@ -489,9 +522,10 @@ fn dh_gn_ramp_lane(p, stride, frames, g0, g1) {
 # the pan node's process: input 0 through the panner in place, each side's gain ramping when
 # the panner has moved since the last block
 fn dh_gn_pan_process(st, inputs, output) {
-    dh_gn_input(inputs, output);
     var frames = dh_buffer_frames_held(output);
     if (frames < 1) { return 0; }
+    if (dh_gn_heard(inputs, output) == 0) { return dh_gn_pan_reset(st); }
+    dh_gn_input(inputs, output);
     var panner = DhGnPan_panner(st);
     var gl = dhvani_pan_gain_l(panner);
     var gr = dhvani_pan_gain_r(panner);
@@ -514,8 +548,8 @@ fn dh_gn_pan_reset(st) { return DhGnPan_set_ran(st, 0); }
 
 # pan_graph_node(panner) -- a node around a stereo panner. dhvani_pan_set_pan moves it: each
 # side's gain goes to its new value in a line across the next block, where the panner alone
-# jumps. The first block, and the first after leaving the graph's bypass, starts where the panner
-# is. A mono graph passes through, as the panner has it, and so do channels past the second.
+# jumps. The first block starts where the panner is, and so does every block that would start a gain node
+# at its gain. A mono graph passes through, as the panner has it, and so do channels past the second.
 # Latency 0. 0 for a null panner.
 #must_use
 fn dhvani_pan_graph_node(panner) {
@@ -528,47 +562,62 @@ fn dhvani_pan_graph_node(panner) {
     DhGnPan_set_ran(st, 0);
     var node = dhvani_graph_node_new(&dh_gn_pan_process, st, 1, 1, 0, 0, 1, 0, "pan");
     dhvani_graph_node_set_reset(node, &dh_gn_pan_reset);
-    return node;
+    return dh_gn_rests(node, &dh_gn_pan_reset);
 }
 
 # ---- mixer ----
 
-# to = each input's gain as set, cur = the ones the last block ended on, ran = 1 once a block
-# has played.
+# to = each input's gain as set, cur = the ones the last block ended on, a NaN where nothing was heard.
 #derive(accessors)
-struct DhGnMix { cur; to; ran; }
+struct DhGnMix { cur; to; }
 
-# the mixer node's process: the sum of its inputs, each at its gain or ramping to it
+# the mixer node's process: the sum of its inputs, each at its gain or ramping to it. A place where
+# nothing was heard in the last block starts at its gain (2.12.4: from the 1.0 it was made with).
 fn dh_gn_mix_process(st, inputs, output) {
     if (dh_buffer_frames_held(output) < 1) { return 0; }
     var cur = DhGnMix_cur(st);
     var to = DhGnMix_to(st);
     var m = vec_len(to);
-    if (DhGnMix_ran(st) == 0) { dh_simd_row_copy(dh_vec_data(cur), dh_vec_data(to), m); }
-    DhGnMix_set_ran(st, 1);
     var n = vec_len(inputs);
     var i = 0;
     while (i < n) {
-        var g0 = 1.0;
-        var g1 = 1.0;
-        if (i < m) { g0 = vec_get(cur, i); g1 = vec_get(to, i); }
         var b = vec_get(inputs, i);
-        if (dh_buffer_same_format(output, b) == DHVANI_ERR_NONE) { dh_buffer_accumulate(output, b, g0, g1); }
+        var g1 = 1.0;
+        var g0 = 1.0;
+        var heard = dh_graph_block(b, output) > 0;
+        if (i < m) {
+            g1 = vec_get(to, i);
+            g0 = vec_get(cur, i);
+            if (dh_is_nan(g0) == 1) { g0 = g1; }
+            if (heard == 1) { vec_set(cur, i, g1); } else { vec_set(cur, i, DH_NAN); }
+        }
+        if (heard == 1) { dh_buffer_accumulate(output, b, g0, g1); }
         i = i + 1;
     }
-    return dh_simd_row_copy(dh_vec_data(cur), dh_vec_data(to), m);
+    while (i < m) { vec_set(cur, i, DH_NAN); i = i + 1; }
+    return 0;
+}
+
+# the mixer node at rest: each input's next block starts at its gain
+fn dh_gn_mix_rest(st) {
+    var cur = DhGnMix_cur(st);
+    var i = 0;
+    while (i < vec_len(cur)) { vec_set(cur, i, DH_NAN); i = i + 1; }
+    return 0;
 }
 
 # mixer_graph_node(inputs) -- a node that sums what is connected to it, input i times a gain of its
 # own, 1.0 until dhvani_mixer_graph_node_set_gain. The inputs are in the order they were
 # connected; one past `inputs` is mixed at 1.0.
-# - A gain set later moves across the next block, as the gain node's does. One set before the
-#   first block is where that input starts.
+# - A gain set later moves across the next block, as the gain node's does. One set while nothing is heard
+#   at its place is where that input starts: before its first block, with nothing connected there, with
+#   blocks of another format, or while the node is in no plan.
 # - A gain of 0 leaves its input out, whatever it holds.
 # - An input whose buffer has another format than the graph's is left out.
-# - The gains belong to the places, not to the sources: a graph rebuilt with a source gone moves
-#   the later ones down a place, so give it a new mixer node, or put each source's gain in a
-#   gain node of its own.
+# - The gains belong to the places, not to the sources. A graph rebuilt with a source gone moves the
+#   later ones down a place, and one that has another source at a place moves that source's gain, over
+#   a block, from the last one's. A gain node for each source avoids it, since it goes where its
+#   source goes, and so does a new mixer node, under the old one's id.
 # - Latency 0. No bypass, which would play input 0 alone.
 # 0 for inputs under 1 or more than memory holds.
 #must_use
@@ -583,8 +632,8 @@ fn dhvani_mixer_graph_node(inputs) {
     while (i < inputs) { vec_set(to, i, 1.0); i = i + 1; }
     DhGnMix_set_cur(st, cur);
     DhGnMix_set_to(st, to);
-    DhGnMix_set_ran(st, 0);
-    return dhvani_graph_node_new(&dh_gn_mix_process, st, inputs, 1, 0, 0, 0, 0, "mixer");
+    dh_gn_mix_rest(st);
+    return dh_gn_rests(dhvani_graph_node_new(&dh_gn_mix_process, st, inputs, 1, 0, 0, 0, 0, "mixer"), &dh_gn_mix_rest);
 }
 
 # mixer_graph_node_set_gain(node, input, gain) -- the gain the next block ends on for input
@@ -665,7 +714,8 @@ fn dhvani_eq_graph_node(eq) { return dh_gn_wrap(&dh_gn_eq_process, eq, &dhvani_e
 #must_use
 fn dhvani_geq_graph_node(geq) { return dh_gn_wrap(&dh_gn_geq_process, geq, &dhvani_geq_reset, "graphic eq"); }
 
-# gate_graph_node(gate) -- a node around a noise gate. Leaving the graph's bypass closes it.
+# gate_graph_node(gate) -- a node around a noise gate, any channel count. Leaving the graph's bypass
+# closes it.
 # Latency 0. 0 for a null gate, as dhvani_gate_new answers for what it refuses.
 #must_use
 fn dhvani_gate_graph_node(gate) { return dh_gn_wrap(&dh_gn_gate_process, gate, &dhvani_gate_reset, "gate"); }

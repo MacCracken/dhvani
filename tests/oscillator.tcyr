@@ -129,7 +129,8 @@ var ofo = dhvani_osc_new(DH_WAVE_SQUARE, 44100);
 var ofs0 = dhvani_osc_sample(ofo, 74970.0);
 var ofs1 = dhvani_osc_sample(ofo, 74970.0);
 var ofq = dhvani_osc_new(DH_WAVE_SQUARE, 44100);
-assert(f64_lt(f64_abs(f64_sub(ofs0, dhvani_osc_sample(ofq, 30870.0))), 0.00000001) == 1, "sample 0 = the square at 0.7x");
+assert(f64_lt(f64_abs(f64_sub(ofs0, dhvani_osc_sample(ofq, 30870.0))), 0.00000001) == 1,
+  "sample 0 = the square at 0.7x");
 assert(f64_lt(f64_abs(f64_sub(ofs1, dhvani_osc_sample(ofq, 30870.0))), 0.00000001) == 1, "sample 1 too");
 var ofdt = f64_div(74970.0, f64_from(44100));
 var ofp = f64_sub(ofdt, f64_floor(ofdt));
@@ -340,7 +341,8 @@ assert_eq(srp_j, 0, "a saw at -4800 Hz has smoothed edges (a bare -1 every cycle
 # ---- rate_limit_2_11_7 ----
 test_group("rate_limit_2_11_7");
 assert_eq(dhvani_osc_new(DH_WAVE_SINE, 44100.0), 0, "new(44100.0) -> 0 (it was silent)");
-assert_eq(dhvani_osc_set_sample_rate(srp_a, 44100.0), DHVANI_ERR_INVALID_SAMPLE_RATE, "set_sample_rate(44100.0) refused");
+assert_eq(dhvani_osc_set_sample_rate(srp_a, 44100.0), DHVANI_ERR_INVALID_SAMPLE_RATE,
+  "set_sample_rate(44100.0) refused");
 assert_eq(DhOscillator_sample_rate(srp_a), 48000.0, "the rate is kept");
 
 var rc = assert_summary();

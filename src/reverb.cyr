@@ -346,7 +346,8 @@ fn dhvani_reverb_process(self, buf) {
     # grow-only scratch row (allocates only past the largest block seen)
     var scratch = DhReverb_scratch(self);
     if (vec_cap(scratch) < frames) {
-        scratch = dh_vec_zeros(frames);
+        scratch = dh_vec_try_zeros(frames);
+        if (scratch == 0) { return 0; }   # refused: the buffer stays dry (2.12.4: written past)
         DhReverb_set_scratch(self, scratch);
     }
     var acc = dh_vec_data(scratch);

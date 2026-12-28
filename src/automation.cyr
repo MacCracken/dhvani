@@ -60,11 +60,13 @@ fn dhvani_auto_interpolate(from, to, from_frame, to_frame, current, curve, exp) 
     return f64_add(from, f64_mul(f64_sub(to, from), t_smooth));
 }
 
-# new(default_value) -- empty lane.
+# new(default_value) -- empty lane, or 0 for a refused allocation (2.12.4: a crash).
 #must_use
 fn dhvani_auto_new(default_value) {
     var self = alloc(sizeof(DhAutomationLane));
-    DhAutomationLane_set_breakpoints(self, vec_new());
+    var points = vec_new();
+    if (self == 0 || points == 0) { return 0; }
+    DhAutomationLane_set_breakpoints(self, points);
     DhAutomationLane_set_default_value(self, default_value);
     return self;
 }
@@ -103,7 +105,7 @@ fn dhvani_auto_add(self, point) {
     if (bp == 0) { return DHVANI_ERR_OTHER; }
     var bps = DhAutomationLane_breakpoints(self);
     var pos = dh_auto_search(bps, DhBreakpoint_frame(bp));
-    vec_push(bps, bp);
+    if (vec_push_a(default_alloc(), bps, bp) != 0) { return DHVANI_ERR_OTHER; }
     var i = vec_len(bps) - 1;
     while (i > pos) {
         vec_set(bps, i, vec_get(bps, i - 1));

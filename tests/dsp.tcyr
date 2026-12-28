@@ -195,7 +195,8 @@ assert_eq(nwg_same(0, DH_POS_INF), 1, "an infinite target: untouched");
 var nwg_s = fill(4, 0);
 vec_set(nwg_s, 2, 0x0000123456789ABC);   # about 1e-310
 dhvani_dsp_normalize(dhvani_buffer_from_interleaved(nwg_s, 1, 48000), 1.0);
-assert(vec_get(nwg_s, 0) == 0 && vec_get(nwg_s, 2) == 0x0000123456789ABC, "a subnormal peak: untouched (its zeros became NaN)");
+assert(vec_get(nwg_s, 0) == 0 && vec_get(nwg_s, 2) == 0x0000123456789ABC,
+  "a subnormal peak: untouched (its zeros became NaN)");
 assert_eq(nwg_same(0, 0.5), 1, "already at the target");
 assert_eq(nwg_same(0, 0.9), 0, "a real target is applied");
 

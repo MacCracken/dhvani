@@ -153,7 +153,8 @@ while (krd_i < 24) {
     vec_set(krd_v, (krd_r + 3 + krd_m) % 12, 0.8);
     vec_set(krd_v, (krd_r + 7) % 12, 0.7);
     krd = dhvani_key_detect_from_chroma(dhvani_chromagram_from_array(krd_v));
-    assert(streq(dhvani_key_result_key(krd), dhvani_key_name(krd_r, krd_m)) == 1, "each of the 24 triads by its own name");
+    assert(streq(dhvani_key_result_key(krd), dhvani_key_name(krd_r, krd_m)) == 1,
+      "each of the 24 triads by its own name");
     krd_i = krd_i + 1;
 }
 

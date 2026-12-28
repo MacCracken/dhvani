@@ -125,18 +125,21 @@ fn dh_bq_set_unity(c) {
     return 0;
 }
 
-# design(filter_type, gain_db, freq_hz, q, sample_rate) -> a new coeffs handle.
+# design(filter_type, gain_db, freq_hz, q, sample_rate) -> a new coeffs handle, or 0 for a refused
+# allocation.
 #must_use
 fn dhvani_biquad_design(filter_type, gain_db, freq_hz, q, sample_rate) {
     var c = alloc(sizeof(DhBiquadCoeffs));
+    if (c == 0) { return 0; }
     dhvani_biquad_design_into(c, filter_type, gain_db, freq_hz, q, sample_rate);
     return c;
 }
 
-# unity (pass-through) coefficients.
+# unity (pass-through) coefficients, or 0 for a refused allocation.
 #must_use
 fn dhvani_biquad_coeffs_unity() {
     var c = alloc(sizeof(DhBiquadCoeffs));
+    if (c == 0) { return 0; }
     dh_bq_set_unity(c);
     return c;
 }
@@ -153,19 +156,23 @@ fn dhvani_biquad_state_process(st, input, c) {
 }
 
 # new(filter_type, gain_db, freq_hz, q, sample_rate, channels). 0 for a rate past
-# DH_MAX_SAMPLE_RATE or more channels than DH_MAX_CHANNELS (2.11.7).
+# DH_MAX_SAMPLE_RATE or more channels than DH_MAX_CHANNELS (2.11.7), or a refused allocation (2.12.4: a
+# crash).
 #must_use
 fn dhvani_biquad_new(filter_type, gain_db, freq_hz, q, sample_rate, channels) {
     if (sample_rate > DH_MAX_SAMPLE_RATE || channels > DH_MAX_CHANNELS) { return 0; }
     var self = alloc(sizeof(DhBiquadFilter));
-    DhBiquadFilter_set_coeffs(self, dhvani_biquad_design(filter_type, gain_db, freq_hz, q, sample_rate));
+    var coeffs = dhvani_biquad_design(filter_type, gain_db, freq_hz, q, sample_rate);
     var states = vec_new();
+    if (self == 0 || coeffs == 0 || states == 0) { return 0; }
+    DhBiquadFilter_set_coeffs(self, coeffs);
     var c = 0;
     while (c < channels) {
         var st = alloc(sizeof(DhBiquadState));
+        if (st == 0) { return 0; }
         DhBiquadState_set_z1(st, 0);
         DhBiquadState_set_z2(st, 0);
-        vec_push(states, st);
+        if (vec_push_a(default_alloc(), states, st) != 0) { return 0; }
         c = c + 1;
     }
     DhBiquadFilter_set_states(self, states);

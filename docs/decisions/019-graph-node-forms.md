@@ -71,7 +71,9 @@ Every node:
 - copies input 0 into its output and processes the output in place. With no input the
   output is the silence the graph processor zeroed, so a latency tail still drains;
 - passes input 0 through unprocessed when its processor refuses the block (a wrong
-  channel count), since every processor leaves a refused buffer untouched;
+  channel count), since every processor leaves a refused buffer untouched. *(2.12.4: the
+  denoiser, the oversampler and the pitch shift refuse one. The nodes of ADR 024 process the
+  channels they were made for; `src/graph_nodes.cyr` says which does what;)*
 - supports bypass;
 - allocates nothing per cycle. The convolution node's constructor makes the channel state
   the reverb would otherwise make on its first block, which is why it takes `channels`.

@@ -440,10 +440,15 @@ fn gsrc_process(state, inputs, output) {
 # at a gain each, the same with every gain moving, and a ramp in place. Then four sources at 1.0
 # through dhvani_buffer_mix, which makes a new 8.2 KB buffer a call.
 fn b_cpin() { return dhvani_buffer_copy_into(_mxd, _st512); }
+# row: one stereo block of 512 added into another at a gain
 fn b_adin() { return dhvani_buffer_add_into(_mxd, _st512, 0.000001); }
+# row: four stereo blocks mixed into a fifth, each at its gain
 fn b_mxin() { return dhvani_buffer_mix_into(_mxd, _mxl, _mxg); }
+# row: the same, every gain moving
 fn b_mxrm() { return dhvani_buffer_mix_into_ramp(_mxd, _mxl, _mxg, _mxh); }
+# row: a gain ramp over one block
 fn b_grmp() { return dhvani_buffer_apply_gain_ramp(_mxd, 1.0, 0.9999999); }
+# row: the same four into a new buffer
 fn b_mxnw() { return dhvani_buffer_mix(_mxl); }
 # row: a source into a gain node 639 frames late and past it into a mixer, 512 stereo (2.12.3)
 fn b_lto() { return dhvani_graph_proc_process(_lto); }
@@ -507,6 +512,7 @@ fn b_fade() {
     return dhvani_graph_proc_process(_fdp);
 }
 var _fdn = 0;
+# row: the four sources of b_fade with every gain moving
 fn b_fadm() {
     _fdn = 1 - _fdn;
     var i = 0;

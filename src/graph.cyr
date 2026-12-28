@@ -21,7 +21,10 @@
 #     node a DENSE SLOT (its position in the execution order) and precomputes, per
 #     slot, the node pointer and its predecessors' slots, so the per-cycle render
 #     path is O(nodes + edges) and a node id never indexes or sizes anything (a
-#     negative or huge id is just a key).
+#     negative or huge id is just a key). The one cycle that sets up latency
+#     compensation after a swap also looks up whose past is whose: O(nodes) while
+#     the paths that wait keep their ids, nodes and order, and at worst the paths
+#     that waited times the nodes.
 #   * Result<_, &str>    -> plan pointer, or 0 (null) on the Err case. Every plan
 #     accessor treats a 0 plan as absent (returns 0); swap(h, 0) is an error.
 #   * Option<AudioBuffer> slots -> buffer pointer, or 0 for None.
@@ -29,11 +32,31 @@
 #   * process_parallel (#[cfg(feature="parallel")], rayon) -> dropped (no threads).
 #
 # NODE INPUT CONTRACT: rust-old hands a node `&[&AudioBuffer]` -- read-only
-# clones. Here `inputs` holds the predecessors' LIVE output buffers (no copy per
-# cycle), so a node must treat every input as read-only: writing into an input
+# clones. Here `inputs` holds the predecessors' LIVE output buffers (or the
+# processor's own copy, for an input that latency compensation holds back), so a
+# node must treat every input as read-only: writing into an input
 # corrupts what that predecessor's other consumers receive this cycle. Write only
 # into `output`. The `inputs` vec itself is processor scratch, valid only for the
 # duration of the call.
+#
+# OUTPUT (2.12.4): `output` comes silent, with the graph's channels, frames and rate on
+# it, every cycle. A node writes its samples. It may claim fewer frames
+# (DhAudioBuffer_set_frames), and what is behind them is then not heard. A block marked
+# with other channels or another rate than the graph's is not heard at all. That is how
+# every node of dhvani's reads its signal, and how a bypassed one passes it on
+# (dh_graph_block). A sidechain key alone is read as its compressor reads it, by its own
+# channels and at any rate, and has to claim the whole block: see the keyed nodes. A path
+# that is held back hands on such marks once all its frames have them, for as long as its
+# source goes on with them: when they change, what still waits under the old ones is silence,
+# and so is a block with more channels than the graph's.
+# A node may put storage of its own into `output` (DhAudioBuffer_set_samples), for that
+# cycle: the next one finds the processor's own there again, so do it in every cycle. What
+# it finds there stays the processor's: do not keep it past the call.
+#
+# A NODE THAT A SWAP LEAVES OUT is paused. Swapped in again it goes on from where it was,
+# a delay with its echoes. Only a gain, pan or mixer node starts at the gains set by then,
+# not in a ramp from the last ones played (DhGraphNode.rest_fp). So does one that another
+# processor has taken in since: a node belongs to one processor at a time.
 
 # ---- NodeId (atomic unique id generator) ----
 
@@ -88,13 +111,32 @@ struct DhGraphNode {
     lat_fp;
     fin_fp;
     rst_fp;
+    serial;
+    rest_fp;
+    swap_no;
+}
+
+# The next number to give out, to a node or to a processor. Not atomic, as DH_GRAPH_NEXT_ID is not: make all
+# nodes and processors on one thread. process() does not touch it.
+var DH_GRAPH_NEXT_SERIAL = 1;
+
+# the next number
+fn dh_graph_serial() {
+    var n = DH_GRAPH_NEXT_SERIAL;
+    DH_GRAPH_NEXT_SERIAL = n + 1;
+    return n;
 }
 
 # Construct a node: process fn-ptr, opaque state, port counts, and the flags the
 # trait's default methods encode (finished / initial bypass / supports-bypass /
-# latency frames) plus a name.
+# latency frames) plus a name. 0 for a refused allocation (2.12.4: a crash).
+# It gets a number of its own (serial), by which a processor knows it again: its address may have been
+# another node's, in a graph built again in the same arena. rest_fp(state), when there is one, brings a node
+# to rest that comes into a plan the last one did not hold; swap_no is the last swap that brought it in, of
+# whichever processor.
 fn dhvani_graph_node_new(process_fp, state, ninputs, noutputs, finished, bypassed, supports_byp, latency, name) {
     var self = alloc(sizeof(DhGraphNode));
+    if (self == 0) { return 0; }
     DhGraphNode_set_process_fp(self, process_fp);
     DhGraphNode_set_state(self, state);
     DhGraphNode_set_ninputs(self, ninputs);
@@ -107,6 +149,9 @@ fn dhvani_graph_node_new(process_fp, state, ninputs, noutputs, finished, bypasse
     DhGraphNode_set_lat_fp(self, 0);
     DhGraphNode_set_fin_fp(self, 0);
     DhGraphNode_set_rst_fp(self, 0);
+    DhGraphNode_set_serial(self, dh_graph_serial());
+    DhGraphNode_set_rest_fp(self, 0);
+    DhGraphNode_set_swap_no(self, 0);
     return self;
 }
 
@@ -220,37 +265,46 @@ fn dhvani_connection_to(self) { return DhConnection_cto(self); }
 #derive(accessors)
 struct DhGraph { node_ids; node_ptrs; conns; }
 
-# new() -- an empty graph: no nodes, no connections.
+# new() -- an empty graph: no nodes, no connections. 0 for a refused allocation (2.12.4: a crash).
 fn dhvani_graph_new() {
     var self = alloc(sizeof(DhGraph));
-    DhGraph_set_node_ids(self, vec_new());
-    DhGraph_set_node_ptrs(self, vec_new());
-    DhGraph_set_conns(self, vec_new());
+    var ids = vec_new();
+    var ptrs = vec_new();
+    var conns = vec_new();
+    if (self == 0 || ids == 0 || ptrs == 0 || conns == 0) { return 0; }
+    DhGraph_set_node_ids(self, ids);
+    DhGraph_set_node_ptrs(self, ptrs);
+    DhGraph_set_conns(self, conns);
     return self;
 }
 
-# add_node: HashMap insert semantics -- replace an existing id, else append.
+# add_node: HashMap insert semantics -- replace an existing id, else append. Returns DHVANI_ERR_NONE, or
+# DHVANI_ERR_OTHER, the graph as it was, for a refused allocation (2.12.4: the process ended).
 fn dhvani_graph_add_node(self, id, node) {
     var ids = DhGraph_node_ids(self);
     var ptrs = DhGraph_node_ptrs(self);
     var idx = dh_graph_find(ids, id);
     if (idx >= 0) {
         vec_set(ptrs, idx, node);
-    } else {
-        vec_push(ids, id);
-        vec_push(ptrs, node);
+        return DHVANI_ERR_NONE;
     }
-    return 0;
+    var n = vec_len(ids) + 1;
+    if (dh_vec_room(ids, n) == 0 || dh_vec_room(ptrs, n) == 0) { return DHVANI_ERR_OTHER; }
+    vec_push(ids, id);
+    vec_push(ptrs, node);
+    return DHVANI_ERR_NONE;
 }
 
 # connect(from, to) -- add an edge from node id `from` to node id `to` (not checked
-# here: compile answers 0 for an edge to or from an id never added). Returns 0.
+# here: compile answers 0 for an edge to or from an id never added). Returns DHVANI_ERR_NONE, or
+# DHVANI_ERR_OTHER, nothing added, for a refused allocation (2.12.4: a crash).
 fn dhvani_graph_connect(self, from, to) {
     var c = alloc(sizeof(DhConnection));
+    if (c == 0) { return DHVANI_ERR_OTHER; }
     DhConnection_set_cfrom(c, from);
     DhConnection_set_cto(c, to);
-    vec_push(DhGraph_conns(self), c);
-    return 0;
+    if (vec_push_a(default_alloc(), DhGraph_conns(self), c) != 0) { return DHVANI_ERR_OTHER; }
+    return DHVANI_ERR_NONE;
 }
 
 # node_count -- number of nodes (distinct ids).
@@ -421,6 +475,7 @@ fn dh_compute_levels(order, im_ids, im_lists) {
 #   ord_dly[p] = the delay in frames that each of slot p's inputs needs, beside
 #   ord_preds[p], or 0 when none needs any; ord_keep[p] = the longest delay any connection
 #   out of slot p needs; taps = how many connections need one.
+# widest = the most inputs any slot has (2.12.4).
 #derive(accessors)
 struct DhExecPlan {
     order;
@@ -438,6 +493,7 @@ struct DhExecPlan {
     ord_dly;
     ord_keep;
     taps;
+    widest;
 }
 
 # node lookup by id inside a plan -> node ptr, or 0 if absent.
@@ -462,11 +518,15 @@ fn dh_plan_node2(node_ids, node_ptrs, id) {
 # second compile cannot change a live plan's node table. The node objects (and
 # their opaque state) are shared, not cloned -- compiling one graph twice and
 # running both plans runs the same node state twice.
+# It needs the memory it asks for: a refused allocation answers 0, as for a cycle, or ends the process, as a
+# refused vec_push does. A plan that it answers is whole (2.12.4: one could lack a table).
 fn dhvani_graph_compile(self) {
     if (self == 0) { return 0; }
     var node_ids = dh_vec_copy(DhGraph_node_ids(self));
     var node_ptrs = dh_vec_copy(DhGraph_node_ptrs(self));
     var conns = DhGraph_conns(self);
+    var count = vec_len(DhGraph_node_ids(self));
+    if (vec_len(node_ids) != count || vec_len(node_ptrs) != count) { return 0; }
 
     var order = vec_new();
     if (dh_topological_sort(node_ids, conns, order) != 0) { return 0; }
@@ -577,6 +637,7 @@ fn dhvani_graph_compile(self) {
     var ord_dly = dh_vec_zeros(no);
     var ord_keep = dh_vec_zeros(no);
     var taps = 0;
+    var widest = 0;
     var sp = 0;
     while (sp < no) {
         var sid = vec_get(order, sp);
@@ -585,6 +646,7 @@ fn dhvani_graph_compile(self) {
         if (ims >= 0) {
             var plist = vec_get(im_lists, ims);
             var pn = vec_len(plist);
+            if (pn > widest) { widest = pn; }
             var slots = vec_new();
             var pj = 0;
             while (pj < pn) {
@@ -617,6 +679,8 @@ fn dhvani_graph_compile(self) {
     }
 
     var plan = alloc(sizeof(DhExecPlan));
+    if (plan == 0 || im_ids == 0 || im_lists == 0 || lc_ids == 0 || lc_vals == 0) { return 0; }
+    if (vec_len(ord_preds) != no || vec_len(ord_dly) != no || vec_len(ord_keep) != no) { return 0; }
     DhExecPlan_set_order(plan, order);
     DhExecPlan_set_levels(plan, levels);
     DhExecPlan_set_node_ids(plan, node_ids);
@@ -632,6 +696,7 @@ fn dhvani_graph_compile(self) {
     DhExecPlan_set_ord_dly(plan, ord_dly);
     DhExecPlan_set_ord_keep(plan, ord_keep);
     DhExecPlan_set_taps(plan, taps);
+    DhExecPlan_set_widest(plan, widest);
     return plan;
 }
 
@@ -748,10 +813,16 @@ fn dhvani_plan_total_latency(plan) {
 # pending = a shared length-1 vec cell (Arc<Mutex<Option<plan>>>); node_outputs
 # indexed by DENSE SLOT (0 = None); buf_pool = spare output buffers. Every
 # buffer this processor makes is channels x buffer_frames, so a plan swap parks
-# the outgoing plan's buffers in buf_pool and the new plan's slots draw from it:
-# a swap allocates nothing once the processor has held that many buffers, but for the
-# pool's own vec: the first swap away from a larger plan can grow it once, by an amount
-# that follows the plan's size (512 bytes from 33 nodes).
+# the outgoing plan's buffers in buf_pool and the new plan's slots draw from it.
+# A swap allocates when the plan needs more buffers than were ever made, or has more nodes, or more
+# inputs into one node, than there was room for, and for the latency compensation as
+# dhvani_graph_proc_set_compensation says.
+# made_bufs and made_lines = how many of each there are, in use or spare. The two pools have
+# room for them all before one more is made, so that putting them aside never allocates (2.12.4: a
+# table past 16 places grew by vec_push, which ends the process when there is no memory). All that a
+# cycle needs it has before its first node runs, so one that is refused memory runs none.
+# swap_no = the number of the last swap, which the nodes that it brought in have too. A processor counts on
+# from 2^32 times a number of its own, so that no two have the same.
 # comp = the latency compensation: 0 off, 1 on, 2 on and to be set up for the current plan.
 # With it on, lines[p] = the past output of slot p, or 0 when nothing waits for it, and
 # tap_bufs = a block for each connection that waits, in the order the cycle meets them;
@@ -771,6 +842,9 @@ struct DhGraphProc {
     lines_spare;
     line_pool;
     tap_bufs;
+    made_bufs;
+    made_lines;
+    swap_no;
 }
 
 # proc_new(channels, sample_rate, buffer_frames) -- a GraphProcessor with no plan yet;
@@ -783,10 +857,10 @@ fn dhvani_graph_proc_new(channels, sample_rate, buffer_frames) {
     if (buffer_frames < 0) { return 0; }
     if (channels > 0) { if (buffer_frames > VEC_CAP_MAX / channels) { return 0; } }
     var self = alloc(sizeof(DhGraphProc));
-    if (self == 0) { return 0; }
-    DhGraphProc_set_current_plan(self, 0);
     var cell = vec_new();
-    vec_push(cell, 0);
+    if (self == 0 || cell == 0) { return 0; }
+    DhGraphProc_set_current_plan(self, 0);
+    if (vec_push_a(default_alloc(), cell, 0) != 0) { return 0; }
     DhGraphProc_set_pending(self, cell);
     DhGraphProc_set_node_outputs(self, vec_new());
     DhGraphProc_set_channels(self, channels);
@@ -802,26 +876,38 @@ fn dhvani_graph_proc_new(channels, sample_rate, buffer_frames) {
     DhGraphProc_set_lines_spare(self, vec_new());
     DhGraphProc_set_line_pool(self, vec_new());
     DhGraphProc_set_tap_bufs(self, vec_new());
+    DhGraphProc_set_made_bufs(self, 0);
+    DhGraphProc_set_made_lines(self, 0);
+    DhGraphProc_set_swap_no(self, dh_graph_serial() << 32);
+    # each on its own: memory that refuses one can still serve the next (2.12.4: a processor with
+    # a table missing, which crashed in its first cycle)
+    if (DhGraphProc_node_outputs(self) == 0 || DhGraphProc_input_scratch(self) == 0) { return 0; }
+    if (DhGraphProc_buf_pool(self) == 0 || DhGraphProc_line_pool(self) == 0) { return 0; }
+    if (DhGraphProc_lines(self) == 0 || DhGraphProc_lines_spare(self) == 0) { return 0; }
+    if (DhGraphProc_tap_bufs(self) == 0) { return 0; }
     return self;
 }
 
-# ---- GraphSwapHandle (non-RT thread hands new plans over the pending cell) ----
+# ---- GraphSwapHandle (hands a plan compiled elsewhere to the next cycle) ----
 
 #derive(accessors)
 struct DhSwapHandle { pending; }
 
 # proc_swap_handle(self) -- a GraphSwapHandle over this processor's pending-plan cell,
-# for handing in plans with dhvani_swap_handle_swap; 0 for a null processor.
+# for handing in plans with dhvani_swap_handle_swap; 0 for a null processor, or a refused
+# allocation.
 fn dhvani_graph_proc_swap_handle(self) {
     if (self == 0) { return 0; }
     var h = alloc(sizeof(DhSwapHandle));
+    if (h == 0) { return 0; }
     DhSwapHandle_set_pending(h, DhGraphProc_pending(self));
     return h;
 }
 
 # swap(plan): hand a compiled plan to the processor's next cycle. Returns
 # DHVANI_ERR_NONE, or DHVANI_ERR_INVALID_PARAMETER (nothing queued) for a 0
-# handle or a 0 plan -- a failed compile is not silently ignored.
+# handle or a 0 plan -- a failed compile is not silently ignored. Compile wherever you like, but call
+# this between cycles, on the thread that calls process(): the cell has no lock, where rust-old's had.
 fn dhvani_swap_handle_swap(self, plan) {
     if (self == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
     if (plan == 0) { return DHVANI_ERR_INVALID_PARAMETER; }
@@ -833,36 +919,68 @@ fn dhvani_swap_handle_swap(self, plan) {
 fn dhvani_swap_handle_clone(self) {
     if (self == 0) { return 0; }
     var h = alloc(sizeof(DhSwapHandle));
+    if (h == 0) { return 0; }
     DhSwapHandle_set_pending(h, DhSwapHandle_pending(self));
     return h;
 }
 
-# An output buffer for a fresh slot: a pooled one (re-stamped with this
-# processor's format) when its storage still holds channels x frames samples,
-# else a new silent buffer. A pooled buffer a node reshaped is dropped.
-fn dh_graph_proc_take_buffer(self) {
+# The samples of `input`'s block that count, for one of the format and size of `output`: the frames its
+# header claims and its samples hold, or 0 for a block marked with another format (2.12.4).
+fn dh_graph_block(input, output) {
+    if (dh_buffer_same_format(output, input) != DHVANI_ERR_NONE) { return 0; }
+    var n = dh_buffer_frames_held(input) * DhAudioBuffer_channels(input);
+    return dh_imin(vec_len(DhAudioBuffer_samples(output)), n);
+}
+
+# A buffer the processor made, as it made it: its own samples, whatever a node put in their place, all of
+# them, though a node cut them short, and this processor's format. The samples vec is kept in the word
+# behind the header.
+fn dh_graph_proc_stamp(self, b) {
     var ch = DhGraphProc_channels(self);
-    var bf = DhGraphProc_buffer_frames(self);
-    var sr = DhGraphProc_sample_rate(self);
+    var frames = DhGraphProc_buffer_frames(self);
+    var own = load64(b + sizeof(DhAudioBuffer));
+    store64(own + 8, ch * frames);      # its length (lib/vec.cyr's layout), which it has the room for
+    DhAudioBuffer_set_samples(b, own);
+    DhAudioBuffer_set_channels(b, ch);
+    DhAudioBuffer_set_frames(b, frames);
+    return DhAudioBuffer_set_sample_rate(b, DhGraphProc_sample_rate(self));
+}
+
+# An output buffer for a fresh slot: a pooled one, else a new one. 0 for a refused allocation.
+fn dh_graph_proc_take_buffer(self) {
     var pool = DhGraphProc_buf_pool(self);
-    while (vec_len(pool) > 0) {
-        var b = vec_pop(pool);
-        if (vec_len(DhAudioBuffer_samples(b)) == ch * bf) {
-            DhAudioBuffer_set_channels(b, ch);
-            DhAudioBuffer_set_frames(b, bf);
-            DhAudioBuffer_set_sample_rate(b, sr);
-            return b;
-        }
+    var made = DhGraphProc_made_bufs(self);
+    var b = 0;
+    if (vec_len(pool) > 0) { b = vec_pop(pool); }
+    else {
+        if (dh_vec_room(pool, made + 1) == 0) { return 0; }
+        var n = DhGraphProc_channels(self) * DhGraphProc_buffer_frames(self);
+        var samples = 0;
+        if (n > 0) { samples = dh_vec_try_zeros(n); } else { samples = dh_vec_empty(); }
+        if (samples == 0) { return 0; }
+        b = alloc(sizeof(DhAudioBuffer) + 8);
+        if (b == 0) { return 0; }
+        store64(b + sizeof(DhAudioBuffer), samples);
+        DhGraphProc_set_made_bufs(self, made + 1);
     }
-    return dhvani_buffer_silence(ch, bf, sr);
+    dh_graph_proc_stamp(self, b);
+    return b;
 }
 
 # ---- latency compensation (2.12.3, ADR 026) ----
 
 # A ring of a node's past output, cap frames (a power of two) of the processor's channels:
-# pos = where the next block goes, so the oldest frame is there too. node = whose it is.
+# pos = where the next block goes, so the oldest frame is there too. who and id = the serial number of
+# the node whose it is (0 for a null node), and the id that node had in the plan. run = how many of the
+# newest frames came in blocks marked with another format than the graph's, all with `has` channels at `rate`.
 #derive(accessors)
-struct DhGraphLine { node; ring; cap; pos; }
+struct DhGraphLine { who; id; ring; cap; pos; has; rate; run; }
+
+# a node's serial number, or 0 for a null node
+fn dh_graph_who(node) {
+    if (node == 0) { return 0; }
+    return DhGraphNode_serial(node);
+}
 
 # n samples from s into a ring of `size` samples, from sample `at` on, round its end
 fn dh_graph_ring_put(ring, size, at, s, n) {
@@ -880,17 +998,20 @@ fn dh_graph_ring_get(d, ring, size, at, n) {
 
 # A silent line of `frames` or more: the shortest of the spare ones that is long enough, else a
 # new one. A power of two, so a latency that creeps up needs few new ones. 0 when there is no
-# memory for it. The caller sets its node and pos.
+# memory for it. The caller sets its who, id and pos, and its marks when it goes on from another.
 fn dh_graph_line_take(self, frames) {
     var pool = DhGraphProc_line_pool(self);
     var n = vec_len(pool);
+    var cap = 1;
+    while (cap < frames) { cap = cap * 2; }
     var best = 0;
     var at = 0;
-    var i = 0;
-    while (i < n) {
+    var i = n - 1;
+    while (i >= 0) {
         var c = DhGraphLine_cap(vec_get(pool, i));
-        if (c >= frames) { if (best == 0 || c < best) { best = c; at = i; } }
-        i = i + 1;
+        if (c >= cap) { if (best == 0 || c < best) { best = c; at = i; } }
+        if (c == cap) { break; }    # none is shorter that will do
+        i = i - 1;
     }
     if (best > 0) {
         var spare = vec_get(pool, at);
@@ -899,40 +1020,109 @@ fn dh_graph_line_take(self, frames) {
         var z = dh_vec_data(DhGraphLine_ring(spare));
         var zend = z + vec_len(DhGraphLine_ring(spare)) * 8;
         while (z < zend) { store64(z, 0); z = z + 8; }
+        DhGraphLine_set_run(spare, 0);
         return spare;
     }
     var ch = DhGraphProc_channels(self);
-    var cap = 1;
-    while (cap < frames) { cap = cap * 2; }
     if (ch > 0) { if (cap > VEC_CAP_MAX / ch) { return 0; } }
-    var ring = dh_vec_zeros(cap * ch);
-    if (vec_len(ring) != cap * ch) { return 0; }
+    if (dh_vec_room(pool, DhGraphProc_made_lines(self) + 1) == 0) { return 0; }
+    var ring = 0;
+    if (ch > 0) { ring = dh_vec_try_zeros(cap * ch); } else { ring = dh_vec_empty(); }
+    if (ring == 0) { return 0; }
     var line = alloc(sizeof(DhGraphLine));
     if (line == 0) { return 0; }
     DhGraphLine_set_ring(line, ring);
     DhGraphLine_set_cap(line, cap);
+    DhGraphLine_set_run(line, 0);
+    DhGraphProc_set_made_lines(self, DhGraphProc_made_lines(self) + 1);
     return line;
 }
 
-# the block in `buf` onto a line. A node that gave its output shorter storage is silent after it.
-fn dh_graph_line_write(line, buf, ch, frames) {
+# silence over the newest `run` frames of a line
+fn dh_graph_line_hush(line, run, ch) {
     var ring = dh_vec_data(DhGraphLine_ring(line));
     var size = DhGraphLine_cap(line) * ch;
-    var at = DhGraphLine_pos(line) * ch;
-    var n = frames * ch;
-    var held = dh_imin(vec_len(DhAudioBuffer_samples(buf)), n);
-    dh_graph_ring_put(ring, size, at, dh_vec_data(DhAudioBuffer_samples(buf)), held);
-    while (held < n) { store64(ring + ((at + held) % size) * 8, 0); held = held + 1; }
-    DhGraphLine_set_pos(line, (DhGraphLine_pos(line) + frames) % DhGraphLine_cap(line));
+    var at = (DhGraphLine_pos(line) + DhGraphLine_cap(line) - run) * ch;
+    var i = 0;
+    while (i < run * ch) { store64(ring + ((at + i) % size) * 8, 0); i = i + 1; }
     return 0;
 }
 
-# the last block written to a line, `wait` frames late, into `buf`
-fn dh_graph_line_read(line, wait, buf, ch, frames) {
+# The block in `buf` onto a line, a frame of it to each of the line's frames: silence for the frames it does not
+# claim, for the channels it has not, and for all of a block with more channels than the graph's. Frames
+# under other marks than the graph's stay only as long as every block after them has the same ones.
+fn dh_graph_line_write(self, line, buf) {
+    var ch = DhGraphProc_channels(self);
+    var frames = DhGraphProc_buffer_frames(self);
+    var cap = DhGraphLine_cap(line);
+    var has = DhAudioBuffer_channels(buf);
+    var rate = DhAudioBuffer_sample_rate(buf);
+    var run = DhGraphLine_run(line);
+    if (run > 0) {
+        if (has != DhGraphLine_has(line) || rate != DhGraphLine_rate(line)) {
+            dh_graph_line_hush(line, run, ch);
+            run = 0;
+        }
+    }
+    var held = dh_imin(dh_buffer_frames_held(buf), frames) * ch;
+    if (has < 1 || has > ch) { held = 0; }
+    elif (has < ch || rate != DhGraphProc_sample_rate(self)) { run = dh_imin(run + frames, cap); }
+    DhGraphLine_set_has(line, has);
+    DhGraphLine_set_rate(line, rate);
+    DhGraphLine_set_run(line, run);
+    var ring = dh_vec_data(DhGraphLine_ring(line));
+    var size = cap * ch;
+    var at = DhGraphLine_pos(line) * ch;
+    var s = dh_vec_data(DhAudioBuffer_samples(buf));
+    if (has == ch) { dh_graph_ring_put(ring, size, at, s, held); }
+    else {
+        var i = 0;
+        while (i < held) {
+            var x = 0;
+            if (i % ch < has) { x = load64(s); s = s + 8; }
+            store64(ring + ((at + i) % size) * 8, x);
+            i = i + 1;
+        }
+    }
+    while (held < frames * ch) { store64(ring + ((at + held) % size) * 8, 0); held = held + 1; }
+    DhGraphLine_set_pos(line, (DhGraphLine_pos(line) + frames) % cap);
+    return 0;
+}
+
+# The last block written to a line, `wait` frames late, into `b`, a buffer of the processor's. Under the marks
+# its source gave it, when all of it and all since has the same: so a sidechain key that waits is read as one
+# that does not, while it keeps its marks, and a mixer leaves out what it would have. Of a block that is part
+# one and part the other, only what has the graph's marks is there.
+fn dh_graph_line_read(self, line, wait, b) {
+    var ch = DhGraphProc_channels(self);
+    var frames = DhGraphProc_buffer_frames(self);
     var cap = DhGraphLine_cap(line);
     var at = (DhGraphLine_pos(line) + cap - frames - wait) % cap;
-    return dh_graph_ring_get(dh_vec_data(DhAudioBuffer_samples(buf)), dh_vec_data(DhGraphLine_ring(line)),
-      cap * ch, at * ch, frames * ch);
+    var d = dh_vec_data(DhAudioBuffer_samples(b));
+    dh_graph_ring_get(d, dh_vec_data(DhGraphLine_ring(line)), cap * ch, at * ch, frames * ch);
+    DhAudioBuffer_set_channels(b, ch);
+    DhAudioBuffer_set_sample_rate(b, DhGraphProc_sample_rate(self));
+    var other = DhGraphLine_run(line) - wait;       # how many frames at the end have other marks
+    if (other <= 0) { return 0; }
+    if (other < frames) {
+        var z = d + (frames - other) * ch * 8;
+        var end = d + frames * ch * 8;
+        while (z < end) { store64(z, 0); z = z + 8; }
+        return 0;
+    }
+    var has = DhGraphLine_has(line);
+    DhAudioBuffer_set_channels(b, has);
+    DhAudioBuffer_set_sample_rate(b, DhGraphLine_rate(line));
+    if (has == ch) { return 0; }
+    # its channels, one frame behind the other
+    var s = d;
+    while (frames > 0) {
+        var c = 0;
+        while (c < has) { store64(d, load64(s + c * 8)); d = d + 8; c = c + 1; }
+        s = s + ch * 8;
+        frames = frames - 1;
+    }
+    return 0;
 }
 
 # everything in the lines and the tap buffers' tables back to the pools
@@ -947,33 +1137,104 @@ fn dh_graph_proc_park_lines(self) {
     return 0;
 }
 
-# Lines and tap buffers for `plan`. A node that had a line keeps it, with what it holds, so a
-# recompile that moves no latency is not heard. 1, or 0 when there is no memory for them all:
-# what was made is kept for the next try.
+# the place of `id` in a plan's ids, looked for from place `at` on and round, or -1
+fn dh_graph_place(ids, id, at) {
+    var d = dh_vec_data(ids);
+    var n = vec_len(ids);
+    var k = 0;
+    while (k < n) {
+        if (at >= n) { at = 0; }
+        if (load64(d + at * 8) == id) { return at; }
+        at = at + 1;
+        k = k + 1;
+    }
+    return 0 - 1;
+}
+
+# an old line for place p of `plan`, or back to the spare ones when nothing there waits, or p has a line
+fn dh_graph_line_give(self, line, lines, plan, p) {
+    if (vec_get(DhExecPlan_ord_keep(plan), p) < 1 || vec_get(lines, p) != 0) {
+        vec_push(DhGraphProc_line_pool(self), line);
+        return 0;
+    }
+    DhGraphLine_set_who(line, dh_graph_who(vec_get(DhExecPlan_ord_nodes(plan), p)));
+    DhGraphLine_set_id(line, vec_get(DhExecPlan_order(plan), p));
+    vec_set(lines, p, line);
+    return 0;
+}
+
+# The old lines for the places of `plan` that they belong to, into `lines`, in three rounds:
+#   0  the same node is still there under the line's id: the line stays with it, or is spare;
+#   1  the same node is there under another id: to that place, or is spare;
+#   2  the node is gone: to the line's id.
+# So a node that moved to another's id brings its own past, and a graph built again from new nodes under the
+# old ids goes on with what it had. A node is known by its serial number. Each id is looked for from behind the
+# last one found, where it is as long as the order has not changed.
+fn dh_graph_lines_match(self, old, lines, plan) {
+    var ids = DhExecPlan_order(plan);
+    var nodes = DhExecPlan_ord_nodes(plan);
+    var keep = DhExecPlan_ord_keep(plan);
+    var nd = dh_vec_data(nodes);
+    var m = vec_len(old);
+    var n = vec_len(nodes);
+    var left = 1;
+    var how = 0;
+    while (how < 3 && left > 0) {
+        left = 0;
+        var near = 0;
+        var q = 0;
+        while (q < m) {
+            var line = vec_get(old, q);
+            q = q + 1;
+            if (line == 0) { continue; }
+            var who = DhGraphLine_who(line);
+            var p = 0 - 1;
+            if (how == 1) {
+                # a null node is nobody, wherever else there is one
+                var i = 0;
+                while (who != 0 && i < n) {
+                    var node = load64(nd + i * 8);
+                    if (node != 0) {
+                        if (DhGraphNode_serial(node) == who) {
+                            p = i;
+                            if (vec_get(keep, i) > 0 && vec_get(lines, i) == 0) { break; }
+                        }
+                    }
+                    i = i + 1;
+                }
+            } else {
+                p = dh_graph_place(ids, DhGraphLine_id(line), near);
+                if (p >= 0) {
+                    near = p + 1;
+                    if (how == 0) { if (dh_graph_who(vec_get(nodes, p)) != who) { p = 0 - 1; } }
+                }
+            }
+            if (p < 0) { left = left + 1; continue; }
+            vec_set(old, q - 1, 0);
+            dh_graph_line_give(self, line, lines, plan, p);
+        }
+        how = how + 1;
+    }
+    return 0;
+}
+
+# Lines and tap buffers for `plan`. What was held goes on (dh_graph_lines_match), so a recompile
+# that moves no latency and no connection is not heard. 1, or 0 when there is no memory for them all: what was made is
+# kept for the next try.
 fn dh_graph_proc_set_up_lines(self, plan) {
     var ch = DhGraphProc_channels(self);
     var frames = DhGraphProc_buffer_frames(self);
-    var nodes = DhExecPlan_ord_nodes(plan);
     var keep = DhExecPlan_ord_keep(plan);
-    var n = vec_len(nodes);
+    var n = vec_len(keep);
     var old = DhGraphProc_lines(self);
     var lines = DhGraphProc_lines_spare(self);
+    var taps = DhGraphProc_tap_bufs(self);
+    # the two tables take turns, so both get their room now
+    if (dh_vec_room(lines, n) == 0 || dh_vec_room(old, n) == 0) { return 0; }
+    if (dh_vec_room(taps, DhExecPlan_taps(plan)) == 0) { return 0; }
     var p = 0;
-    while (p < n) {
-        var kept = 0;
-        if (vec_get(keep, p) > 0) {
-            var q = 0;
-            while (q < vec_len(old)) {
-                var o = vec_get(old, q);
-                if (o != 0) {
-                    if (DhGraphLine_node(o) == vec_get(nodes, p)) { kept = o; vec_set(old, q, 0); break; }
-                }
-                q = q + 1;
-            }
-        }
-        vec_push(lines, kept);
-        p = p + 1;
-    }
+    while (p < n) { vec_push(lines, 0); p = p + 1; }
+    dh_graph_lines_match(self, old, lines, plan);
     dh_graph_proc_park_lines(self);
     DhGraphProc_set_lines(self, lines);
     DhGraphProc_set_lines_spare(self, old);
@@ -987,12 +1248,16 @@ fn dh_graph_proc_set_up_lines(self, plan) {
             if (have < need) {
                 var longer = dh_graph_line_take(self, need);
                 if (longer == 0) { return 0; }
-                DhGraphLine_set_node(longer, vec_get(nodes, p));
+                DhGraphLine_set_who(longer, dh_graph_who(vec_get(DhExecPlan_ord_nodes(plan), p)));
+                DhGraphLine_set_id(longer, vec_get(DhExecPlan_order(plan), p));
                 DhGraphLine_set_pos(longer, have);
                 if (line != 0) {
                     # all the old one holds, from its oldest frame on
                     dh_graph_ring_get(dh_vec_data(DhGraphLine_ring(longer)), dh_vec_data(DhGraphLine_ring(line)),
                       have * ch, DhGraphLine_pos(line) * ch, have * ch);
+                    DhGraphLine_set_has(longer, DhGraphLine_has(line));
+                    DhGraphLine_set_rate(longer, DhGraphLine_rate(line));
+                    DhGraphLine_set_run(longer, DhGraphLine_run(line));
                     vec_push(DhGraphProc_line_pool(self), line);
                 }
                 vec_set(lines, p, longer);
@@ -1000,7 +1265,6 @@ fn dh_graph_proc_set_up_lines(self, plan) {
         }
         p = p + 1;
     }
-    var taps = DhGraphProc_tap_bufs(self);
     while (vec_len(taps) < DhExecPlan_taps(plan)) {
         var b = dh_graph_proc_take_buffer(self);
         if (b == 0) { return 0; }
@@ -1014,10 +1278,16 @@ fn dh_graph_proc_set_up_lines(self, plan) {
 # last node's output is as late as the latest path into it. Any other value: off, as a new
 # processor is and as rust-old always was.
 #   - The delays are the plan's: compile and swap when dhvani_plan_is_stale says so.
-#   - A path starts to be held back in silence, for as long as it waits. A node that is in the
-#     next plan too keeps what it holds, so a swap that moves no latency is not heard.
-#   - The next cycle sets it up, and so does the first one after a swap. Both allocate only for
-#     more delay than the processor has held before; no other cycle allocates.
+#   - A path starts to be held back in silence, for as long as it waits. Over a swap the paths that
+#     waited go on with what they held, by the node they come from or, for a graph built again from new
+#     nodes, by its id, so one that moves no latency and no connection is not heard. So an id has to stay
+#     with its source: where ids are given by place, keep the node objects. A graph that is to start with
+#     nothing of the last one's: turn this off and on.
+#   - The next cycle sets it up, and so does the first one after a swap. They allocate when a node has to
+#     wait longer than its line and every spare one are long, when the nodes and the connections that wait
+#     need more blocks together than were ever made, or when there are more nodes, more connections that
+#     wait, or more inputs into one node, than there was room for. No other cycle allocates, and turning it
+#     off does not.
 # Call it between cycles, on the thread that calls process(). DHVANI_ERR_NONE, or
 # DHVANI_ERR_INVALID_PARAMETER for a null processor.
 fn dhvani_graph_proc_set_compensation(self, on) {
@@ -1039,15 +1309,18 @@ fn dhvani_graph_proc_is_compensated(self) {
 }
 
 # Process one buffer cycle. Returns the last node's output buffer ptr, or 0 if
-# no plan is active, or if a node's output buffer cannot be made (2.11.5: a refused
-# allocation; the cycle stops at that node), or a delay the compensation needs (2.12.3; no
-# node runs). The next cycle tries again.
+# no plan is active, or for a refused allocation: of a node's output buffer (2.11.5), of a delay that the
+# compensation needs (2.12.3), or of room for a new plan's tables (2.12.4; the plan stays pending). No
+# node has run then (2.12.4: the ones before the refused buffer had, and ran again), and the next cycle
+# tries again.
 fn dhvani_graph_proc_process(self) {
     if (self == 0) { return 0; }
     # pick up a pending plan (take() the cell)
     var cell = DhGraphProc_pending(self);
     var newplan = vec_get(cell, 0);
     if (newplan != 0) {
+        if (dh_vec_room(DhGraphProc_node_outputs(self), vec_len(DhExecPlan_ord_nodes(newplan))) == 0) { return 0; }
+        if (dh_vec_room(DhGraphProc_input_scratch(self), DhExecPlan_widest(newplan)) == 0) { return 0; }
         vec_set(cell, 0, 0);
         # park the outgoing plan's buffers, then one None slot per node of the
         # new plan (rust-old: clear() + resize_with(max_id + 1, None)) -- reusing
@@ -1062,9 +1335,22 @@ fn dhvani_graph_proc_process(self) {
             oi = oi + 1;
         }
         vec_truncate(old, 0);
+        var last = DhGraphProc_swap_no(self);
+        var swap_no = last + 1;
         var ns = vec_len(DhExecPlan_ord_nodes(newplan));
         var z = 0;
-        while (z < ns) { vec_push(old, 0); z = z + 1; }
+        while (z < ns) {
+            vec_push(old, 0);
+            var comer = vec_get(DhExecPlan_ord_nodes(newplan), z);
+            if (comer != 0) {
+                var seen = DhGraphNode_swap_no(comer);
+                var rest = DhGraphNode_rest_fp(comer);
+                if (rest != 0 && seen != last && seen != swap_no) { fncall1(rest, DhGraphNode_state(comer)); }
+                DhGraphNode_set_swap_no(comer, swap_no);
+            }
+            z = z + 1;
+        }
+        DhGraphProc_set_swap_no(self, swap_no);
         DhGraphProc_set_current_plan(self, newplan);
         if (DhGraphProc_comp(self) == 1) { DhGraphProc_set_comp(self, 2); }
     }
@@ -1078,8 +1364,6 @@ fn dhvani_graph_proc_process(self) {
     var comp = DhGraphProc_comp(self);
     var ord_dly = DhExecPlan_ord_dly(plan);
     var lines = DhGraphProc_lines(self);
-    var ch = DhGraphProc_channels(self);
-    var frames = DhGraphProc_buffer_frames(self);
     var tap = 0;    # the connections held back so far
 
     var outputs = DhGraphProc_node_outputs(self);
@@ -1088,7 +1372,18 @@ fn dhvani_graph_proc_process(self) {
     var scratch = DhGraphProc_input_scratch(self);
 
     var np = vec_len(ord_nodes);
+    if (np == 0) { return 0; }
+    # every output buffer before the first node runs. They are made in order, so the last tells.
     var p = 0;
+    while (p < np && vec_get(outputs, np - 1) == 0) {
+        if (vec_get(outputs, p) == 0) {
+            var made = dh_graph_proc_take_buffer(self);
+            if (made == 0) { return 0; }
+            vec_set(outputs, p, made);
+        }
+        p = p + 1;
+    }
+    p = 0;
     while (p < np) {
         # gather input buffers from predecessor slots (reused scratch)
         vec_truncate(scratch, 0);
@@ -1105,20 +1400,17 @@ fn dhvani_graph_proc_process(self) {
                     if (wait > 0) {
                         pbuf = vec_get(DhGraphProc_tap_bufs(self), tap);
                         tap = tap + 1;
-                        dh_graph_line_read(vec_get(lines, vec_get(preds, k)), wait, pbuf, ch, frames);
+                        dh_graph_line_read(self, vec_get(lines, vec_get(preds, k)), wait, pbuf);
                     }
                 }
-                if (pbuf != 0) { vec_push(scratch, pbuf); }
+                vec_push(scratch, pbuf);
                 k = k + 1;
             }
         }
 
-        # take (or create) this slot's output buffer, then zero it
+        # this slot's output buffer, as the processor made it, and silent
         var output = vec_get(outputs, p);
-        if (output == 0) {
-            output = dh_graph_proc_take_buffer(self);
-            if (output == 0) { return 0; }
-        }
+        dh_graph_proc_stamp(self, output);
         var osamp = dhvani_buffer_samples(output);
         var zn = vec_len(osamp);
         var od = dh_vec_data(osamp);
@@ -1132,12 +1424,10 @@ fn dhvani_graph_proc_process(self) {
             if (dhvani_graph_node_is_bypassed(node) == 1) {
                 if (vec_len(scratch) > 0) {
                     # rust-old copy_from_slice panics on a length mismatch; copy
-                    # the common prefix instead (the rest stays silent).
+                    # what counts of the block instead (the rest stays silent).
                     var fs = dhvani_buffer_samples(vec_get(scratch, 0));
-                    var cn = vec_len(fs);
-                    if (cn > zn) { cn = zn; }
                     var cs = dh_vec_data(fs);
-                    var cend = cs + cn * 8;
+                    var cend = cs + dh_graph_block(vec_get(scratch, 0), output) * 8;
                     var cd = od;
                     while (cs < cend) {
                         store64(cd, load64(cs));
@@ -1151,15 +1441,12 @@ fn dhvani_graph_proc_process(self) {
         }
         if (comp == 1) {
             var line = vec_get(lines, p);
-            if (line != 0) { dh_graph_line_write(line, output, ch, frames); }
+            if (line != 0) { dh_graph_line_write(self, line, output); }
         }
-
-        vec_set(outputs, p, output);
         p = p + 1;
     }
 
-    # return the last node's output slot (0 if None)
-    if (np == 0) { return 0; }
+    # return the last node's output slot
     return vec_get(outputs, np - 1);
 }
 

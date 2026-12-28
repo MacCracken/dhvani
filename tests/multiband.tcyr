@@ -1162,5 +1162,24 @@ assert_eq(dhvani_mbcomp_new_linear_phase(chl_x, 48000, DH_MAX_CHANNELS + 1, 255)
 assert_eq(dhvani_mbcomp_new_low_delay(chl_x, 48000, DH_MAX_CHANNELS + 1, 255, 64), 0, "low delay: 0");
 assert_eq(alloc_used() - chl_u, 0, "before anything is allocated");
 
+# ---- fir_split_refused_memory_2_12_4 ----
+# new_linear_phase answers 0 for a refused allocation of its splitter, the convolvers' channels too
+test_group("fir_split_refused_memory_2_12_4");
+var fr_xs = vec_new();
+vec_push(fr_xs, 1000.0);
+var fr_k = 1;
+var fr_none = 0;
+while (fr_k < 60) {
+    var fr_al = test_allocator();
+    test_allocator_fail_after(fr_al, fr_k);
+    alloc_push(fr_al);
+    var fr_m = dhvani_mbcomp_new_linear_phase(fr_xs, 48000, 2, 255);
+    alloc_pop();
+    if (fr_m == 0) { fr_none = fr_none + 1; }
+    fr_k = fr_k + 1;
+}
+assert_eq(fr_none, 59, "refused after 1 to 59 allocations: 0 each time");
+assert(dhvani_mbcomp_new_linear_phase(fr_xs, 48000, 2, 255) != 0, "(and one with room)");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);
