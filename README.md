@@ -2,7 +2,7 @@
 
 **Core audio engine for Cyrius.**
 
-Buffers, DSP, resampling, mixing, analysis, synthesis, and device I/O — in a single bundle (but for `src/device.cyr`, the device list, which needs yukti). The Cyrius port of a 23,695-line Rust library (frozen at `rust-old/` as the parity oracle).
+Buffers, DSP, resampling, mixing, analysis, synthesis, and device I/O — in a single bundle (but for `src/device.cyr`, the device list, which needs yukti), or without the synthesis stack in a core bundle that needs only abaco. The Cyrius port of a 23,695-line Rust library (frozen at `rust-old/` as the parity oracle).
 
 > **Name**: Dhvani (ध्वनि, Sanskrit) — sound, resonance.
 
@@ -82,7 +82,11 @@ var output = dhvani_buffer_resample_linear(mixed, 48000);
 There are no Cargo-style feature flags. Every ported module but `device.cyr` ships in the
 single `dist/dhvani.cyr` bundle; the synthesis/voice/acoustics layers are wrappers that
 **externalize** their sibling bundles (naad, svara, …). A consumer links only the
-sibling bundles it uses, and unused wrapper refs DCE-prune. The layers:
+sibling bundles it uses. The compiler warns of each function whose sibling is missing.
+
+`dist/dhvani-core.cyr` has the first five layers below, the default features of the Rust crate, and needs
+[abaco](https://github.com/MacCracken/abaco) alone. It compiles without a warning, and gives the same bits: its modules are those of the full
+bundle ([ADR 027](docs/decisions/027-core-bundle.md)). Include one of the two, never both. The layers:
 
 | Layer | Sibling bundle | Provides |
 |-------|----------------|----------|
@@ -151,7 +155,8 @@ Full details: [docs/architecture/overview.md](docs/architecture/overview.md)
 Every dependency is a `[deps]` entry in `cyrius.cyml`, pinned by tag. `cyrius deps`
 puts them into `lib/` (committed) and locks their hashes in `cyrius.lock`. Consumers
 supply the sibling bundles for the layers they use, alongside `dist/dhvani.cyr`; the
-stdlib modules that bundle needs are named in `dist/dhvani.deps`.
+stdlib modules that bundle needs are named in `dist/dhvani.deps`. `cyrius deps` in a consumer
+brings every one of these siblings, for the core bundle too (ADR 027).
 
 ```
 dhvani (audio engine)
@@ -179,7 +184,8 @@ cd dhvani
 cyrius deps                              # resolve/vendor deps into lib/
 cyrius build src/main.cyr build/dhvani   # compile the smoke binary
 cyrius test                              # run every suite under tests/ (CI)
-cyrius distlib                           # (re)build dist/dhvani.cyr consumer bundle
+cyrius distlib --all                     # (re)build the consumer bundles in dist/
+bash scripts/bundle-gate.sh              # they are current, and the core compiles clean on three targets
 ```
 
 Device I/O is via [vani](https://github.com/MacCracken/vani) — raw `/dev/snd`

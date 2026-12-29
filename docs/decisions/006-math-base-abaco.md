@@ -38,8 +38,9 @@ polyBLEP helpers under any name dhvani could call.
    - dhvani's own use is one call, `hvec3_new`, to hand goonj a position.
    - Removing it would break the acoustics feature and every synthesis-stack build.
 3. **Core consumers need only abaco.** `dist/dhvani.cyr` externalizes both. A project that
-   declares only abaco links and runs the bundle (checked 2026-12-26). `tests/bundle.tcyr`
-   calls only the core, but in this repo the build adds every `[deps]` bundle to it. hisab
+   includes only abaco links and runs the bundle, with 50 warnings for the siblings it lacks.
+   *(2.12.5, ADR 027:)* it takes `dist/dhvani-core.cyr`, which gives none, and
+   `scripts/bundle-gate.sh` checks that with abaco alone, on three targets. hisab
    enters only with the synthesis features, through the siblings that need it.
 4. **abaco wins name clashes.** Every bundle shares one namespace. When another bundle
    defines one of abaco's names, the other bundle renames. For example, naad 2.3.4 renamed
@@ -62,8 +63,8 @@ polyBLEP helpers under any name dhvani could call.
 - **Negative:**
   - With synthesis features on, two math libraries are linked. hisab's surface is reachable
     only through the siblings and `hvec3_new`, and the rest is DCE-pruned.
-  - abaco's dist also carries json, http and net helpers dhvani never calls. They resolve
-    as unreachable and are pruned, which leaves benign warnings in the build.
+  - abaco's dist also carries json, http and net helpers dhvani never calls. Its sidecar brings
+    the stdlib modules they need, and they are pruned.
 - **Neutral:**
   - The 2.0.0 criterion closes as "decision recorded; hisab kept", not "loser pruned". The
     premise that one library would lose did not hold: they are not alternatives for dhvani.

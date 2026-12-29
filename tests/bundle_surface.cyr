@@ -1,0 +1,158 @@
+# bundle_surface.cyr -- the core surface of a dhvani bundle: buffers, DSP, analysis, graph, MIDI, formats.
+# tests/bundle.tcyr includes it after dist/dhvani.cyr and tests/bundle_core.tcyr after dist/dhvani-core.cyr, so
+# what one bundle has to pass the other has to pass too. The entry calls alloc_init() before it, and
+# assert_summary() after it. It calls nothing that needs a sibling other than abaco.
+
+# ---- core: buffer (L1) ----
+test_group("bundle_core");
+var buf = dhvani_buffer_silence(2, 512, 44100);
+assert_eq(dhvani_buffer_channels(buf), 2, "buffer channels");
+assert_eq(dhvani_buffer_frames(buf), 512, "buffer frames");
+
+# ---- dsp: biquad (L1) ----
+test_group("bundle_dsp");
+var lp = dhvani_biquad_new(DH_BQ_LOWPASS, 0, f64_from(1000), 0.707, 44100, 1);
+assert(lp != 0, "biquad lowpass built");
+var mbx = vec_new();
+vec_push(mbx, 200.0);
+vec_push(mbx, 2000.0);
+var mbc = dhvani_mbcomp_new(mbx, 48000, 2);
+assert_eq(dhvani_mbcomp_num_bands(mbc), 3, "multiband compressor built (L2, 2.3.4)");
+assert_eq(dhvani_mbcomp_process(mbc, dhvani_buffer_silence(2, 300, 48000)), 0, "multiband processes");
+var tsb = dhvani_time_stretch(dhvani_buffer_silence(2, 1000, 48000), 1.5);
+assert_eq(dhvani_buffer_frames(tsb), 1500, "time stretch (L2, 2.4.0)");
+assert_eq(dhvani_buffer_frames(dhvani_pitch_shift(dhvani_buffer_silence(1, 700, 48000), 3.0)), 700, "pitch shift");
+var rts = dhvani_stretcher_new(2, 48000, 1024, 256);
+dhvani_stretcher_prime(rts);
+assert_eq(dhvani_stretcher_process(rts, dhvani_buffer_silence(2, 256, 48000)), 256, "real-time stretcher (L2, 2.4.1)");
+var dns = dhvani_denoiser_new(2, 48000, 1024);
+assert_eq(dhvani_denoiser_process(dns, dhvani_buffer_silence(2, 256, 48000)), 0, "noise suppressor (L2, 2.4.2)");
+var ngt = dhvani_gate_new(dhvani_gateparams_default(), 48000);
+var ngt_b = dhvani_buffer_silence(2, 100, 48000);
+vec_set(dhvani_buffer_samples(ngt_b), 9, 0.5);
+dhvani_gate_process(ngt, ngt_b);
+assert_eq(dhvani_gate_is_open(ngt), 1, "noise gate (L1, 2.12.2)");
+
+# ---- analysis: spectrum_dft (L1/L2) ----
+test_group("bundle_analysis");
+var spec = dhvani_analysis_spectrum_dft(buf, 256);
+assert(spec != 0, "spectrum built");
+
+# ---- graph (L2) ----
+test_group("bundle_graph");
+var g = dhvani_graph_new();
+assert_eq(dhvani_graph_node_count(g), 0, "empty graph");
+var gn_dn = dhvani_denoiser_new(2, 48000, 512);
+dhvani_graph_add_node(g, 1, dhvani_denoiser_graph_node(gn_dn));
+dhvani_graph_add_node(g, 2, dhvani_comp_graph_node(dhvani_comp_new(dhvani_compparams_default(), 48000)));
+dhvani_graph_connect(g, 1, 2);
+var gp = dhvani_graph_compile(g);
+assert_eq(dhvani_plan_total_latency(gp), 511, "denoiser -> compressor nodes: latency 511 (2.8.2)");
+dhvani_denoiser_set_bypass(gn_dn, 1);
+assert_eq(dhvani_plan_is_stale(gp), 1, "the denoiser's bypass makes the plan stale (2.8.2)");
+dhvani_denoiser_set_bypass(gn_dn, 0);
+dhvani_graph_add_node(g, 3, dhvani_mixer_graph_node(2));
+dhvani_graph_add_node(g, 4, dhvani_gain_graph_node(1.0));
+dhvani_graph_connect(g, 2, 3);
+dhvani_graph_connect(g, 4, 3);
+assert_eq(dhvani_plan_connection_delay(dhvani_graph_compile(g), 4, 3), 511, "a path beside them waits 511 (2.12.3)");
+var dsk = dhvani_graph_new();
+var dsk_in = dhvani_input_graph_node(2, 48000, 128);
+var dsk_mix = dhvani_mixer_graph_node(1);
+var dsk_m = dhvani_meter_peak_new();
+dhvani_graph_add_node(dsk, 1, dsk_in);
+dhvani_graph_add_node(dsk, 2, dhvani_geq_graph_node(dhvani_geq_new(48000, 2)));
+dhvani_graph_add_node(dsk, 3, dhvani_gain_graph_node(0.5));
+assert(dhvani_gate_graph_node(ngt) != 0, "a gate has a node (2.12.2)");
+dhvani_graph_add_node(dsk, 4, dhvani_pan_graph_node(dhvani_pan_new(1.0)));
+dhvani_graph_add_node(dsk, 5, dsk_mix);
+dhvani_graph_add_node(dsk, 6, dhvani_meter_peak_graph_node(dsk_m));
+var dsk_i = 1;
+while (dsk_i < 6) { dhvani_graph_connect(dsk, dsk_i, dsk_i + 1); dsk_i = dsk_i + 1; }
+var dsk_p = dhvani_graph_proc_new(2, 48000, 64);
+dhvani_swap_handle_swap(dhvani_graph_proc_swap_handle(dsk_p), dhvani_graph_compile(dsk));
+var dsk_b = dhvani_buffer_silence(2, 64, 48000);
+vec_set(dhvani_buffer_samples(dsk_b), 41, 0.5);
+assert_eq(dhvani_input_graph_node_push(dsk_in, dsk_b), 64, "audio pushed into a graph (2.12.1)");
+dhvani_graph_proc_process(dsk_p);
+assert_eq(dhvani_meter_peak_right(dsk_m), 0.25, "through a graphic EQ, gain, pan and mixer to a meter (2.12.1)");
+
+# ---- midi (L0) ----
+test_group("bundle_midi");
+var clip = dhvani_midi_clip_new("t", 0, 44100);
+assert_eq(dhvani_midi_clip_duration(clip), 44100, "midi clip duration");
+dhvani_midi_clip_add_note(clip, 0, 22050, 60, 100, 0);
+var smf_b = dhvani_smf_write(dhvani_smf_from_clip(clip, 44100, 480, 500000));
+assert_eq(dhvani_smf_check(smf_b), DH_SMF_OK, "standard MIDI file written and read back (2.5.0)");
+var sync_clock = dhvani_clock_with_tempo(48000, 120.0);
+var sync_out = vec_new();
+assert_eq(dhvani_midisync_clock_ticks_into(sync_clock, 4000, sync_out), 4,
+  "MIDI clock ticks from an AudioClock (2.5.1)");
+assert_eq(dhvani_mtc_from_count(1800, DH_MTC_2997DF), dhvani_mtc_pack(0, 1, 0, 2), "drop-frame timecode (2.5.1)");
+var sx_words = vec_new();
+var sx_rx = dhvani_ump_sysex_rx_new(64, 2);
+dhvani_ump_sysex7_encode_into(0, "ABCDEFGH", 8, sx_words);
+dhvani_ump_sysex_rx_words(sx_rx, sx_words, 0);
+assert_eq(dhvani_ump_sysex_rx_words(sx_rx, sx_words, 2), DH_SYSEX_DONE, "UMP SysEx7 encoded and reassembled (2.5.2)");
+var mpe_vm = dhvani_voice_manager_new(4, DH_STEAL_OLDEST);
+var mpe_rx = dhvani_mpe_rx_new(mpe_vm);
+dhvani_mpe_rx_set_zone(mpe_rx, DH_MPE_ZONE_LOWER, 15);
+dhvani_mpe_rx_short(mpe_rx, 0xE2, 0x7F, 0x7F);
+var mpe_slot = dhvani_mpe_rx_short(mpe_rx, 0x92, 60, 100);
+assert_eq(dhvani_mpe_rx_voice_semitones(mpe_rx, dhvani_voice_manager_voice(mpe_vm, mpe_slot)), 48.0,
+  "MPE member bend into a voice (2.5.3)");
+
+# ---- formats (2.6.0) ----
+test_group("bundle_formats");
+assert_eq(dhvani_g711_ulaw_decode(dhvani_g711_ulaw_encode(0 - 30076)), 0 - 30076, "G.711 mu-law round trip (2.6.0)");
+var bdop = dhvani_dop_new(1, DH_DOP_STD, 24, 4);
+var bdin = alloc(2);
+store8(bdin, 0x96);
+store8(bdin + 1, 0x69);
+var bdout = alloc(4);
+assert_eq(dhvani_dop_pack(bdop, bdin, 2, bdout, 4), 1, "DoP: 2 DSD bytes, 1 frame (2.11.0)");
+assert_eq(load32(bdout), 0x059669, "DoP: marker 05 over the older byte, then the newer (2.11.0)");
+var bamb = dh_vec_zeros(4);
+assert_eq(dhvani_ambi_sh(1, 0, 0, bamb), 0, "AmbiX gains of the front (2.11.1)");
+assert_eq(vec_get(bamb, 3), 1.0, "AmbiX: a source in front has X = 1 (2.11.1)");
+assert_eq(dhvani_g711_ulaw_to_alaw(0xFF), 0xD5, "G.711 Table 3: mu-law +0 is A-law +1 (2.11.2)");
+var bplc = dhvani_g711_plc_new();
+assert_eq(dhvani_g711_plc_conceal(bplc, dh_vec_zeros(80)), 0, "G.711 Appendix I: a lost frame concealed (2.11.2)");
+var hr_b = dhvani_buffer_silence(1, 768, 768000);
+var hr_o = dhvani_resample_multistage(hr_b, 44100, DH_RESAMPLE_GOOD);
+assert_eq(DhAudioBuffer_frames(hr_o), 45, "multistage 768 -> 44.1 kHz: 768 frames -> 45 (2.6.1)");
+var os_o = dhvani_oversampler_new(4, 1, 64, DH_RESAMPLE_GOOD);
+var os_b = dhvani_buffer_silence(1, 64, 48000);
+assert_eq(dhvani_oversampler_process(os_o, os_b, &dhvani_saturator_process, dhvani_saturator_new(2.0)), 0,
+  "4x oversampled saturator (2.6.2)");
+assert_eq(dhvani_oversampler_latency_frames(os_o), 87, "its latency (2.6.2)");
+var rr_o = dhvani_resampler_new(44100, 48000, 2, DH_RESAMPLE_GOOD, 441);
+dhvani_resampler_prime(rr_o);
+var rr_in = dhvani_buffer_silence(2, 441, 44100);
+assert_eq(dhvani_resampler_process(rr_o, rr_in, dhvani_buffer_silence(2, 480, 48000)), 480,
+  "streaming resampler 44.1 -> 48 kHz: 441 frames -> 480 (2.8.0)");
+var rm_o = dhvani_resampler_new_min_phase(44100, 48000, 2, DH_RESAMPLE_GOOD, 441);
+dhvani_resampler_prime(rm_o);
+assert_eq(dhvani_resampler_process(rm_o, rr_in, dhvani_buffer_silence(2, 480, 48000)), 480,
+  "low-latency resampler: 441 -> 480 (2.8.1)");
+assert_eq(dhvani_oversampler_latency_frames(dhvani_oversampler_new_min_phase(2, 1, 64, DH_RESAMPLE_GOOD)), 4,
+  "minimum-phase 2x oversampler: 4 frames (2.8.1)");
+
+var mx_d = dhvani_buffer_silence(1, 4, 48000);
+var mx_s = dhvani_buffer_silence(1, 4, 48000);
+vec_set(dhvani_buffer_samples(mx_s), 3, 0.5);
+var mx_l = vec_new();
+vec_push(mx_l, mx_s);
+vec_push(mx_l, mx_s);
+var mx_g = vec_new();
+vec_push(mx_g, 0.5);
+vec_push(mx_g, 1.0);
+dhvani_buffer_mix_into(mx_d, mx_l, mx_g);
+assert_eq(vec_get(dhvani_buffer_samples(mx_d), 3), 0.75, "a mix into the caller's buffer (2.12.0)");
+var dl_o = dhvani_delay_new(5.0, 5.0, 0, 0, 48000, 1);
+assert_eq(dhvani_delay_set_feedback(dl_o, DH_NAN), DHVANI_ERR_INVALID_PARAMETER, "a delay's feedback, live (2.12.0)");
+
+# ---- ops::normalize (L2, needs loudness -- cross-layer within the bundle) ----
+test_group("bundle_ops");
+var ob = dhvani_buffer_silence(1, 4410, 44100);
+assert_eq(dhvani_is_finite(dhvani_ops_normalize_to_lufs(ob, f64_neg(f64_from(14)))), 1, "normalize finite");

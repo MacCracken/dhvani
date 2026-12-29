@@ -16,12 +16,14 @@ toolchain:
 cyrius deps                             # resolve/vendor deps into lib/
 cyrius build src/main.cyr build/dhvani  # compile the smoke binary
 cyrius test tests/<mod>.tcyr            # run a test suite (explicit path)
-cyrius distlib                          # (re)build dist/dhvani.cyr consumer bundle
+cyrius distlib --all                    # (re)build the consumer bundles in dist/
 ```
 
 A consumer links `dist/dhvani.cyr` plus the sibling bundles for the features it
 uses, **in dependency order**: name them in that order as `[deps]` entries, as dhvani's
-own `cyrius.cyml` does.
+own `cyrius.cyml` does. A crate that took dhvani with its default features (`simd`, `dsp`, `analysis`, `midi`,
+`graph`) links `dist/dhvani-core.cyr` and abaco, and no other sibling
+([ADR 027](decisions/027-core-bundle.md)).
 
 ### Language idioms (Rust → Cyrius)
 

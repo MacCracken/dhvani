@@ -7,6 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.12.5] — a core bundle that needs only abaco
+
+A second bundle beside the first, for a program without dhvani's synthesis, voices, sampler, acoustics and sound card. In the
+Rust crate those were optional features. `dist/dhvani.cyr` has the code it had, and no source module changes, so every
+function gives the bits it gave. No dependency or toolchain change (cyrius 6.7.24, and 6.7.23 or newer for a consumer).
+
+### Added
+
+- **`dist/dhvani-core.cyr` (`[lib.core]`, ADR 027):** 65 of the 74 modules, which are the Rust crate's default features
+  (`simd`, `dsp`, `analysis`, `midi`, `graph`). It needs abaco and no other sibling, and compiles without a warning on x86_64,
+  aarch64 and Windows. `dist/dhvani.cyr` gives 50 warnings of undefined functions with abaco alone, and 11 in a program with
+  the libraries of a game's sound. It leaves out `synthesis`, `sampler`, `voice_synth`, `g2p`, `creature`, `environment`,
+  `mechanical`, `acoustics` and `playback`. Include one of the two bundles, never both. For kiran and jalwa, neither of which
+  has used it yet; all that jalwa calls is in it.
+- **`scripts/bundle-gate.sh`,** in CI as well. It checks that `dist/` is current, that both bundles hold the same modules
+  but for those nine, and that a project outside this repo compiles with abaco alone, without a warning, and passes the
+  bundle suite, on all three targets.
+
+### Known limits
+
+- **`cyrius deps` brings all of dhvani's siblings with either bundle.** With the core and abaco that is 18.9 MB of source in
+  a consumer's `lib/`, where 4.8 would do, and with a game's sound libraries 17.7 where 13.5 would do. They also bring
+  warnings of their own, one on Linux and up to four on Windows, so a program that takes the core this way has those. A
+  consumer can't refuse them on cyrius 6.7.24. dhvani could leave them out, but then the full bundle's users would have
+  to declare them: that is on the roadmap (item 5), not in a patch release.
+
+### Docs
+
+- ADR 006 is amended: abaco alone was enough to link the bundle, but not without warnings. abaco's own unused helpers, which
+  the manifest and two documents blamed for warnings, give none.
+- The README and the guides say which bundle to take.
+
+### Tests
+
+**87 suites, 8,798 assertions, all green headless** (2.12.4: 86 / 8,758), +40: `bundle_core`, the checks of `bundle` on the new
+bundle. Both now include `tests/bundle_surface.cyr`. `bundle_core` also passes as aarch64 code under qemu and as a Windows
+program under wine, where no earlier entry records a dhvani suite. Six faults planted in a copy, among them a wrapper left in
+the core and a name that goonj has, each fail the gate.
+
 ## [2.12.4] — the sweep that closes the mixer line
 
 The last release of the 2.12.x line: an audit of everything 2.12.0 to 2.12.3 added, and its repairs. Three rounds of

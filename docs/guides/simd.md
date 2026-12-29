@@ -105,7 +105,7 @@ ymm state (SIGILL otherwise).
 
 `dist/dhvani.cyr` calls `simd_has_avx2`, from the stdlib leaf `simd`. Since 2.11.4 the
 bundle includes that leaf itself (and `freelist`), and `dist/dhvani.deps` names both, so
-`cyrius deps` brings them. The packed verbs are compiler builtins and need nothing.
+`cyrius deps` brings them. `dist/dhvani-core.cyr` does the same (2.12.5). The packed verbs are compiler builtins and need nothing.
 
 ## Benchmarking
 

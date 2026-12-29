@@ -18,8 +18,9 @@ output = "build/dhvani"
 # which distlib then names in dist/dhvani.deps. Order = the L0→L4 topological
 # layering in docs/development/port-audit.md. The bundle EXTERNALIZES abaco + the synthesis
 # siblings (naad/svara/…): the Wave F wrappers reference their bare symbols, and
-# a consumer supplies those bundles (in dep order) alongside dist/dhvani.cyr —
-# unused feature refs DCE-prune. Do NOT edit dist/dhvani.cyr; rebuild with distlib.
+# a consumer supplies those bundles (in dep order) alongside dist/dhvani.cyr. A feature
+# whose bundle is missing compiles, with a warning for each function it calls; [lib.core]
+# below has none of them. Do NOT edit dist/dhvani.cyr; rebuild with `cyrius distlib --all`.
 [lib]
 modules = [
     # L0 — error base + error-only leaves
@@ -104,6 +105,86 @@ modules = [
     "src/playback.cyr",
 ]
 
+# `[lib.core]` is dist/dhvani-core.cyr (2.12.5, ADR 027): dhvani with the features the Rust crate had on by
+# default (simd, dsp, analysis, midi, graph), for a program without dhvani's synthesis, voices, sampler,
+# acoustics and sound card. It needs abaco and no other sibling, and compiles without a warning.
+# It is the list above less the nine modules that call a sibling or serve one: synthesis, sampler, voice_synth,
+# g2p, creature, environment, mechanical, acoustics and playback. A new module goes into both lists, at
+# the same place, unless it calls a sibling: scripts/bundle-gate.sh compares them. A program includes
+# one of the two bundles, never both.
+[lib.core]
+modules = [
+    # L0 — error base + error-only leaves
+    "src/error.cyr",
+    "src/simd.cyr",
+    "src/clock.cyr",
+    "src/oscillator.cyr",
+    "src/gain_smoother.cyr",
+    "src/envelope.cyr",
+    "src/lfo.cyr",
+    "src/automation.cyr",
+    "src/midi.cyr",
+    "src/smf.cyr",
+    "src/midi_sync.cyr",
+    "src/voice.cyr",
+    "src/mpe.cyr",
+    "src/capture.cyr",
+    "src/record.cyr",
+    # L1 — buffer + its dependents
+    "src/buffer.cyr",
+    "src/convert.cyr",
+    "src/g711.cyr",
+    "src/dop.cyr",
+    "src/dither.cyr",
+    "src/resample.cyr",
+    "src/resample_hq.cyr",
+    "src/resample_mp.cyr",
+    "src/resample_rt.cyr",
+    "src/oversample.cyr",
+    "src/waveform.cyr",
+    "src/zcr.cyr",
+    "src/pan.cyr",
+    "src/ambisonics.cyr",
+    "src/svf.cyr",
+    "src/biquad.cyr",
+    "src/routing.cyr",
+    "src/dsp.cyr",
+    "src/compressor.cyr",
+    "src/limiter.cyr",
+    "src/gate.cyr",
+    "src/delay.cyr",
+    "src/reverb.cyr",
+    "src/analysis.cyr",
+    "src/fft.cyr",
+    "src/loudness.cyr",
+    "src/dynamics.cyr",
+    # L2 — analysis/dsp dependents
+    "src/stft.cyr",
+    "src/chroma.cyr",
+    "src/convolution.cyr",
+    "src/noise_reduction.cyr",
+    "src/stretch.cyr",
+    "src/stretch_rt.cyr",
+    "src/denoise.cyr",
+    "src/eq.cyr",
+    "src/deesser.cyr",
+    "src/multiband.cyr",
+    "src/ops.cyr",
+    "src/meter.cyr",
+    "src/midi_routing.cyr",
+    "src/midi_v2.cyr",
+    "src/sysex.cyr",
+    "src/midi_ci.cyr",
+    "src/translate.cyr",
+    "src/graph.cyr",
+    "src/graphic_eq.cyr",
+    "src/graph_nodes.cyr",
+    # L3/L4
+    "src/key.cyr",
+    "src/onset.cyr",
+    "src/beat.cyr",
+]
+
 # stdlib: base set + the DSP/math set naad/svara use. `math` gives
 # clamp/min/max/lerp/sign + F64_* constants; `ganita` the transcendentals
 # dhvani's DSP leans on (sin/cos/exp/ln/pow/sqrt/tanh/…); `tagged` for the
@@ -154,8 +235,8 @@ stdlib = [
 # (amplitude_to_db, db_to_amplitude, db_gain_factor, angular_frequency,
 # time_constant, poly_blep, constant_power_pan, f64_round_half_away: ADR 006).
 # Resolved from `git`+`tag`, like every dep below.
-# NOTE: abaco's dist also carries json/http/net helpers dhvani never calls —
-# they resolve as unreachable-undefined and are DCE-pruned (benign warnings).
+# NOTE: abaco's dist also carries json/http/net helpers dhvani never calls. Its sidecar
+# brings the stdlib leaves they need, so they give no warning (checked 2026-12-29).
 # 2.3.1 held this at 2.7.0: 2.8.0 adds `power_spectrum(re, im, out, n)`, and naad
 # 2.3.3 defined `power_spectrum(x)` -- one namespace, different arity, so cycc refused
 # the build. naad 2.3.4 renamed its copy `naad_power_spectrum` (abaco is the math lib

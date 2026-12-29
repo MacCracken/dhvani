@@ -17,8 +17,9 @@ cyrius test                              # run every suite under tests/
 
 ## Adding a feature
 
-1. Add `src/<module>.cyr`, list it in `[lib].modules` in `cyrius.cyml` in dependency order, and
-   run `cyrius distlib`. After a change to an existing module, only the `cyrius distlib`.
+1. Add `src/<module>.cyr`, list it in `[lib].modules` and `[lib.core].modules` in `cyrius.cyml` in dependency
+   order (only in the first if it calls a sibling other than abaco), and run `cyrius distlib --all`. After a change
+   to an existing module, only the `cyrius distlib --all`.
 2. Cross-check parity against `rust-old/`.
 3. Add `tests/<module>.tcyr`, or a group to the module's suite.
 4. Run `cyrius test`.
@@ -26,8 +27,9 @@ cyrius test                              # run every suite under tests/
 
 ## Usage example
 
-The dist bundle (`dist/dhvani.cyr`, rebuilt with `cyrius distlib`) exposes a
-flat `dhvani_*` surface. A few reads and writes exist only as the structs' derived
+The dist bundle (`dist/dhvani.cyr`, rebuilt with `cyrius distlib --all`) exposes a
+flat `dhvani_*` surface. A program without the synthesis stack takes `dist/dhvani-core.cyr`, after abaco: everything
+on this page is in it. A few reads and writes exist only as the structs' derived
 accessors: `DhSpectrum_magnitude_db`, `DhSpectrum_peak_magnitude_db`, `DhSpectrum_fft_size`,
 `DhSpectrum_sample_rate`, `DhCompressorParams_set_ratio`. A minimal buffer + DSP pass:
 

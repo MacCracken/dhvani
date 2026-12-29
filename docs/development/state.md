@@ -5,6 +5,18 @@
 
 ## Version
 
+**2.12.5** — **A core bundle that needs only abaco** (ADR 027, new; ADR 006 amended). No source module, dependency or
+toolchain changes, and `dist/dhvani.cyr` differs from 2.12.4's in its version line alone.
+- **`dist/dhvani-core.cyr`** (`[lib.core]`): 65 of the 74 modules, the Rust crate's default features, without the eight
+  sibling wrappers and `playback`. 1.31 MB, and no warning, where the full bundle gives 50 with abaco alone and 11 with a
+  game's sound libraries.
+- **`scripts/bundle-gate.sh`,** in CI: `dist/` is current, both bundles hold the same modules, and the core compiles and passes the
+  bundle suite with abaco alone, on x86_64, aarch64 (qemu) and Windows (wine; CI only compiles there).
+- **For** kiran's audio and jalwa. Neither has used it yet. All that jalwa calls is in it.
+- **Not solved:** `cyrius deps` brings a consumer every sibling with either bundle, 18.9 MB of source where the core and abaco
+  need 4.8, and the warnings that those give (roadmap, item 5).
+- +40 assertions.
+
 **2.12.4** — **The sweep that closes the 2.12.x mixer line** (ADRs 003, 005, 019, 023, 024, 025 and 026 amended): an audit of
 all that 2.12.0 to 2.12.3 added, and its repairs. No function removed, no signature, dependency or toolchain changes.
 - **Fixed, what could be heard:**
@@ -778,8 +790,8 @@ zero per-block allocation, as the free-less bump allocator requires.
   not edit; it is the oracle).
 - Cyrius port: 75 modules, one `src/<name>.cyr` each (the oracle's `buffer/`, `dsp/`,
   `analysis/`, `midi/` and `capture/` are flattened), and `src/main.cyr`, a smoke stub that
-  includes none of them. `[lib].modules` in `cyrius.cyml` orders the 74 in the bundle; the
-  other is `device.cyr`. 1,314 public functions.
+  includes none of them. `[lib].modules` in `cyrius.cyml` orders the 74 in the bundle, and `[lib.core].modules`
+  the 65 of the core; the one in neither is `device.cyr`. 1,314 public functions.
 
 ## Dependencies
 
@@ -804,7 +816,7 @@ Direct (declared in `cyrius.cyml`):
 - **Math**: ✅ **abaco 2.11.0** (`[deps.abaco]`, git+tag; `lib/abaco.cyr`, hash-locked; 2.3.1's
   hold at 2.7.0 lifted once naad 2.3.4 renamed its `power_spectrum`). DSP helpers
   verified (poly_blep/amplitude_to_db/constant_power_pan/…). abaco's unused
-  json/http/net helpers DCE-prune (benign warnings).
+  json/http/net helpers DCE-prune.
 - **Synthesis stack** (Wave F): naad **2.3.6**, svara **3.15.0**, prani **2.4.0**,
   nidhi **2.3.1**, garjan **2.9.0**, ghurni **2.8.1**, goonj **2.4.0** + sakshi
   **2.7.1** (logging) + hisab **3.6.0** (HVec3 for goonj) + shravan **2.12.7**
@@ -1043,11 +1055,15 @@ error across 8 dhvani DSP modules. Fixed upstream (abaco 2.3.2), re-vendored;
 
 **Bundle:** `[lib].modules` = 74 modules in L0→L4 order: the 54 ports of 2.0.0, g2p, playback,
 and the 18 modules added since (the multiband compressor of 2.3.4 to the noise gate of 2.12.2).
-`cyrius distlib` → `dist/dhvani.cyr` (32.5k lines at 2.12.4). It **externalizes abaco and the
+`cyrius distlib` → `dist/dhvani.cyr` (32.3k lines at 2.12.5). It **externalizes abaco and the
 siblings** — dhvani ships only its own auditable code; a consumer links the siblings for the
-features it uses (unused refs DCE-prune). A core consumer links it with abaco alone (checked by
-hand at 2.11.4). `tests/bundle.tcyr` calls only the core, and `tests/bundle_synth.tcyr` the
+features it uses, and the compiler warns of each function whose sibling is missing.
+`tests/bundle.tcyr` calls only the core, and `tests/bundle_synth.tcyr` the
 synthesis bridges, but in this repo the build adds every `[deps]` bundle to both.
+
+**Core bundle (2.12.5):** `[lib.core].modules` = the 65 of these that call no sibling but abaco →
+`dist/dhvani-core.cyr` (30.7k lines). `tests/bundle_core.tcyr` runs the checks of `bundle.tcyr` on it, and
+`scripts/bundle-gate.sh` builds it as a consumer does.
 
 | Layer / Wave | Modules | Status |
 |--------------|---------|--------|
@@ -1070,8 +1086,8 @@ Per-module parity ledger + conventions: [`port-audit.md`](port-audit.md).
 
 One `tests/<module>.tcyr` per ported module, each Rust `#[test]` ported one-for-one
 (serde round-trip + Display tests dropped), plus the integration / dsp-reference /
-proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **86 suites, 8,758
-assertions headless** (8,111 at 2.12.3, 8,004 at 2.12.2, 7,813 at 2.12.1, 7,616 at 2.12.0, 7,519 at 2.11.7, 7,196 at 2.11.6, 7,040 at 2.11.5, 6,897 at 2.11.4, 6,853 at 2.11.3, 6,821 at 2.11.2, 6,699 at 2.11.1, 6,502 at 2.11.0, 6,342 at 2.10.3, 6,266 at 2.10.2, 6,198 at 2.10.1, 6,074 at 2.10.0, 6,031 at 2.9.5, 5,806 at 2.9.4, 5,531 at 2.9.3, 5,383 at 2.9.2, 5,307 at 2.9.1, 5,062 at 2.9.0, 4,839 at 2.8.3, 4,634 at 2.8.2, 4,523 at 2.8.1, 4,372 at 2.8.0, 4,306 at 2.7.2, 4,165 at 2.7.1, 4,153 at 2.7.0, 4,137 at 2.6.3, 4,005 at 2.6.2, 3,911 at 2.6.1, 3,809 at 2.6.0, 3,715 at 2.5.3, 3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
+proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **87 suites, 8,798
+assertions headless** (8,758 at 2.12.4, 8,111 at 2.12.3, 8,004 at 2.12.2, 7,813 at 2.12.1, 7,616 at 2.12.0, 7,519 at 2.11.7, 7,196 at 2.11.6, 7,040 at 2.11.5, 6,897 at 2.11.4, 6,853 at 2.11.3, 6,821 at 2.11.2, 6,699 at 2.11.1, 6,502 at 2.11.0, 6,342 at 2.10.3, 6,266 at 2.10.2, 6,198 at 2.10.1, 6,074 at 2.10.0, 6,031 at 2.9.5, 5,806 at 2.9.4, 5,531 at 2.9.3, 5,383 at 2.9.2, 5,307 at 2.9.1, 5,062 at 2.9.0, 4,839 at 2.8.3, 4,634 at 2.8.2, 4,523 at 2.8.1, 4,372 at 2.8.0, 4,306 at 2.7.2, 4,165 at 2.7.1, 4,153 at 2.7.0, 4,137 at 2.6.3, 4,005 at 2.6.2, 3,911 at 2.6.1, 3,809 at 2.6.0, 3,715 at 2.5.3, 3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
 tests, dropped while only the scalar path existed, are ported since 2.3.2.
 
 ## Next
@@ -1083,8 +1099,8 @@ The review's repairs are done with 2.11.7 ([`review-2.11.4.md`](review-2.11.4.md
 
 **The 2.12.x line is done:** the mixer building blocks, which the gap analysis puts first. 2.12.0
 shipped the mixing calls and the delay's setters, 2.12.1 the graph nodes, 2.12.2 the noise gate, 2.12.3
-the applied latency compensation, and 2.12.4 the closing sweep. No line is open. The roadmap's list starts with live
-loudness.
+the applied latency compensation, and 2.12.4 the closing sweep. 2.12.5 added the core bundle for kiran's port. No line is
+open. The roadmap's list starts with live loudness.
 
 Waiting on something outside dhvani (2.x.x), each rechecked on 2026-12-26:
 - packed min/max/compare verbs for `peak_abs` / `clamp` / `noise_gate`;

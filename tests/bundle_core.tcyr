@@ -1,0 +1,14 @@
+# bundle_core.tcyr -- validates dist/dhvani-core.cyr, the bundle without the synthesis stack and the sound card
+# (`[lib.core]`, 2.12.5, ADR 027): it has to pass what dist/dhvani.cyr passes in tests/bundle.tcyr. Run here it has
+# every [deps] bundle beside it. scripts/bundle-gate.sh builds the same file as a consumer does, with abaco and
+# nothing else, and fails on any warning, on x86_64, aarch64 and Windows.
+
+include "lib/abaco.cyr"
+include "dist/dhvani-core.cyr"
+
+alloc_init();
+
+include "tests/bundle_surface.cyr"
+
+var rc = assert_summary();
+syscall(SYS_EXIT, rc);

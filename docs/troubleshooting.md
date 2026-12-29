@@ -20,6 +20,11 @@ The following warnings are expected and do **not** indicate a broken build:
 - **Unreachable fns, and "large static data"** — the siblings' functions and tables that
   dhvani never uses. `CYRIUS_DCE=1` drops them from the binary.
 
+A consumer can see one more kind:
+- **`undefined function 'svara_…'`, `'crvoice_…'`, `'shabda_…'`, `'n_engine_next_sample'`** and so on — `dist/dhvani.cyr`
+  has a wrapper for a sibling that the program lacks. The build goes through as long as nothing reaches it. A program that
+  doesn't want these features takes `dist/dhvani-core.cyr` (2.12.5), which has none of the wrappers.
+
 ### Concurrent `cyrius` calls corrupt `cyrius.lock`
 Every `cyrius build/test/deps` re-resolves deps and races on `cyrius.lock`.
 Serialize toolchain calls behind a file lock:

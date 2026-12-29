@@ -1,7 +1,7 @@
 # dhvani — Roadmap
 
 > Open work only. What shipped is in [`CHANGELOG.md`](../../CHANGELOG.md): every line from
-> 2.4.x through 2.12.x is done, and 2.12.4 closed the last with its sweep. The review and
+> 2.4.x through 2.12.x is done, and 2.12.4 closed the last with its sweep. 2.12.5 added the core bundle. The review and
 > gap analysis of 2.11.4 has reported, and 2.11.5 to 2.11.7 shipped its repairs. **No line is open:**
 > the next one is chosen from the list below. Live state is
 > in [`state.md`](state.md), per-module parity in
@@ -51,9 +51,12 @@ What a consumer's code needs today:
 
 What a consumer's roadmap names:
 
-5. **A core bundle without the synthesis stack** (jalwa). The core links with abaco alone, but a
-   consumer vendors all 18 dependencies. Check first whether `cyrius deps` can resolve a
-   `[lib.<profile>]` without the manifest's other `[deps]`.
+5. **The siblings out of a core consumer's `lib/`** (jalwa, kiran; ADR 027). The core bundle is there since 2.12.5, but
+   `cyrius deps` brings all of dhvani's `[deps]` with it: 18.9 MB of source where 4.8 would do, and 17.7 where 13.5 would for a
+   game's sound, of the 24 MiB that a program may have, and the siblings' own warnings, which kiran's gate refuses. A
+   consumer can't refuse them on cyrius 6.7.24. `optional = true` on the
+   siblings, behind a feature that is on by default, keeps them out (tried 2026-12-29, as hoosh has it). It asks each user of the
+   full bundle to declare the siblings it uses, so it takes a minor release with a migration note.
 6. **MIDI-CI property exchange** (shruti, ADR 020), and with it the other MIDI-CI items: process
    inquiry, and a discovery state machine (timeouts, MUID collisions).
 

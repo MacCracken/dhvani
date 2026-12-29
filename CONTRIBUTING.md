@@ -21,7 +21,8 @@ cyrius audit   # full local gate: format, lint, vet, doc comments, tests, benchm
 | `cyrius build src/main.cyr build/dhvani` | Compile the smoke binary (the tests compile the modules) |
 | `cyrius test` | Run every suite under `tests/` (what CI runs) |
 | `cyrius bench tests/hotpath.bcyr` | Run hot-path benchmarks |
-| `cyrius distlib` | (Re)build the `dist/dhvani.cyr` consumer bundle |
+| `cyrius distlib --all` | (Re)build the consumer bundles, `dist/dhvani.cyr` and `dist/dhvani-core.cyr` |
+| `bash scripts/bundle-gate.sh` | Both bundles are current, and the core works with abaco alone, without a warning, on x86_64, aarch64 and Windows (CI runs it) |
 
 ## What to contribute
 
@@ -50,7 +51,7 @@ The modules, layer by layer, are in
 src/            # one flat .cyr file per module; main.cyr is a smoke binary that includes none
 tests/          # *.tcyr suites (unit + property-based) and *.bcyr benchmarks
 tests/hw/       # hardware tests (they skip by name without a sound card)
-dist/           # dhvani.cyr, the consumer bundle (written by `cyrius distlib`)
+dist/           # dhvani.cyr and dhvani-core.cyr, the consumer bundles (written by `cyrius distlib --all`)
 lib/            # the dependencies, vendored by `cyrius deps`
 docs/           # guides, architecture, ADRs (docs/decisions/), development notes
 rust-old/       # the Rust original, the parity oracle (not to be changed)
@@ -67,7 +68,7 @@ rust-old/       # the Rust original, the parity oracle (not to be changed)
 ## Adding a new DSP effect
 
 1. Create `src/your_effect.cyr` with the effect struct and a `dhvani_your_effect_process` function over an `AudioBuffer`
-2. Add the module to `[lib].modules` in `cyrius.cyml` (in dependency order) and rebuild the bundle with `cyrius distlib`
+2. Add the module to `[lib].modules` and `[lib.core].modules` in `cyrius.cyml` (in dependency order; only to the first if it calls a sibling other than abaco) and rebuild the bundles with `cyrius distlib --all`
 3. Add unit tests in `tests/your_effect.tcyr` (silence passthrough, known-signal verification, parameter edge cases)
 4. Add a benchmark case to `tests/hotpath.bcyr`
 5. Keep the process loop alloc-free — reuse scratch owned by the processor struct

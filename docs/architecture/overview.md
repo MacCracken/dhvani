@@ -102,7 +102,7 @@ src/
 ├── device.cyr         Device enumeration + default-device open (via yukti)
 │   compute
 ├── simd.cyr           Audio kernels: packed (f64v_* / f64v256_*) + their `_scalar` oracles
-│   feature layers (wrap sibling bundles; DCE-prune when unused)
+│   feature layers (wrap sibling bundles; not in dist/dhvani-core.cyr, and neither is playback)
 ├── synthesis.cyr      Synth engines via naad (subtractive, FM, additive, wavetable, granular, drum, vocoder)
 ├── voice_synth.cyr    Voice synthesis via svara (glottal, formant, phoneme, prosody, vocal tract) — bhava_bridge not ported yet
 ├── creature.cyr       Animal/creature vocals via prani
@@ -121,16 +121,20 @@ tests/                 tests/*.tcyr (one per module) + proptest.tcyr;
 
 `cyrius distlib` concatenates every ported module but `device.cyr` in dependency
 order into `dist/dhvani.cyr` — the single-file bundle a consumer links (do not
-hand-edit it; rebuild with `cyrius distlib`). The sibling engines (abaco, naad, svara,
+hand-edit it; rebuild with `cyrius distlib --all`). The sibling engines (abaco, naad, svara,
 prani, garjan, ghurni, goonj, nidhi, sakshi, hisab, shravan, vani, yukti) are
 `[deps]` entries, pinned by tag and vendored into `lib/`; the tests `include` them in
 dependency order. A consumer supplies only the sibling bundles for the
-feature layers it uses (synthesis, voice, sampler, acoustics, device I/O);
-unused feature references DCE-prune. That holds for `playback.cyr` too: it is in
-the bundle and reaches vani through functions only, so a program without device
-I/O links neither vani nor yukti. `device.cyr` alone stays outside, because it
+feature layers it uses (synthesis, voice, sampler, acoustics, device I/O), and the
+compiler warns of each function whose sibling is missing. That holds for
+`playback.cyr` too: it is in the bundle and reaches vani through functions only, so a
+program without device I/O links neither vani nor yukti. `device.cyr` alone stays outside, because it
 names yukti constants, which do not prune: a consumer that wants enumeration or
 the default device links it with the yukti and vani bundles.
+
+`dist/dhvani-core.cyr` (`[lib.core]`, 2.12.5, [ADR 027](../decisions/027-core-bundle.md)) is the same without the
+feature layers and `playback.cyr`: 65 modules, which need abaco and no other sibling and compile without a warning.
+A consumer includes one of the two.
 
 ---
 

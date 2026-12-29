@@ -7,18 +7,37 @@ There are no Cargo features. Build with the cyrius toolchain (what ships is the 
 ```sh
 cyrius deps                              # resolve/vendor deps into lib/
 cyrius build src/main.cyr build/dhvani    # compile the smoke binary
-cyrius distlib                           # (re)build dist/dhvani.cyr consumer bundle
+cyrius distlib --all                     # (re)build the consumer bundles in dist/
 ```
 
 `dist/dhvani.cyr` is the flat consumer surface. It **externalizes** abaco and
 the synthesis siblings (naad/svara/…): a consumer includes the sibling bundles
-it actually uses, in dependency order, alongside `dist/dhvani.cyr`; unused
-feature references DCE-prune, so linking only what you need keeps the binary
-minimal. The `playback` bridge IS in the bundle, but references vani through
-functions only, so it DCE-prunes when you don't link vani — the core stays
-device-agnostic. The `device` enumeration module is separate (not bundled). Link
-the vani/yukti stack when you want device I/O (see below). Do not edit
-`dist/dhvani.cyr`; regenerate it with `cyrius distlib`.
+it actually uses, in dependency order, alongside `dist/dhvani.cyr`. Dead-code
+elimination drops what it doesn't reach, and the compiler warns of each function whose
+sibling is missing. The `playback` bridge is in the bundle too, and needs vani. The
+`device` enumeration module is separate (not bundled). Link the vani/yukti stack when
+you want device I/O (see below). Do not edit what is in `dist/`; regenerate it with
+`cyrius distlib --all`.
+
+**Without the synthesis stack and the sound card,** take `dist/dhvani-core.cyr` (2.12.5, ADR 027). It needs abaco
+alone, and beside abaco it compiles without a warning on x86_64, aarch64 and Windows:
+
+```toml
+[deps.abaco]
+git = "https://github.com/MacCracken/abaco.git"
+tag = "2.11.0"
+modules = ["dist/abaco.cyr"]
+
+[deps.dhvani]
+git = "https://github.com/MacCracken/dhvani.git"
+tag = "2.12.5"
+modules = ["dist/dhvani-core.cyr"]
+```
+
+`cyrius deps` vendors dhvani's other `[deps]` all the same, and a build compiles them: 18.9 MB of source with the core
+and abaco, of the 24 MiB that a program may have. `dce = true` in `[build]` keeps them out of the program. They bring
+warnings of their own: `detect_format`, which sankoch and shravan both define, and on Windows `is_err`, which shravan calls,
+and the size of the relocation table. Those are not dhvani's (roadmap, item 5).
 
 ## SIMD
 

@@ -48,3 +48,11 @@ jobs:
         # Bare `cyrius test` runs every .tcyr under tests/, subfolders included.
         # tests/hw/ runs too: without a sound card its hardware groups skip by name.
         run: cyrius test
+
+      - name: Bundles
+        # dist/ is what a consumer takes. This checks that it is current, and that dhvani-core.cyr compiles without a
+        # warning in a project that has abaco alone, on x86_64, aarch64 and Windows, and passes the bundle suite there.
+        # Without wine the Windows programs are compiled and not run, and the gate says so.
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user
+          bash scripts/bundle-gate.sh
