@@ -3,15 +3,15 @@ commit	bad65538b14f74db4cf2cd1df3b9991e2f01ec06	bayan	https://github.com/MacCrac
 commit	5050637b254d73c5f3c2983fea185d81773c415b	garjan	https://github.com/MacCracken/garjan.git	2.9.0
 commit	cb315ba6e5070ef6e1c62695063293e6c6a3123e	ghurni	https://github.com/MacCracken/ghurni.git	2.8.1
 commit	c6418ec607b4bf8033d91e7236012326290b39aa	goonj	https://github.com/MacCracken/goonj.git	2.4.0
-commit	4b40cacf67983dd81f7924e778f89d68f6d5d1ac	hisab	https://github.com/MacCracken/hisab.git	3.6.0
+commit	0779b4d8f6cf7f5c8fa9500424231070a6c9c5d7	hisab	https://github.com/MacCracken/hisab.git	3.6.1
 commit	e95578524b475d3364fd485d53d0e76af56de880	naad	https://github.com/MacCracken/naad.git	2.3.6
 commit	200ee1cd01d745a96b304af14907dd366846f5c8	nidhi	https://github.com/MacCracken/nidhi.git	2.3.1
 commit	8b02436de0d5ff709fab61eddef02f8bec6bd15d	patra	https://github.com/MacCracken/patra.git	1.17.3
 commit	dbba6a12252717b5e6aeb5e2db3a1dccfa181be8	prani	https://github.com/MacCracken/prani.git	2.4.0
 commit	810e0c468c494095ab694d005c8753dfa72717a4	sakshi	https://github.com/MacCracken/sakshi.git	2.7.1
 commit	c1ae704964d491628447ac37af65649a827a1726	sankoch	https://github.com/MacCracken/sankoch.git	2.10.2
-commit	52d20c99c0fc0a2afb1156a55cb573a3cee1ba04	shabda	https://github.com/MacCracken/shabda.git	3.3.0
-commit	b1bdb2540b22828eee433f481b468fa0facbe8f0	shabdakosh	https://github.com/MacCracken/shabdakosh.git	3.3.0
+commit	047821ebb61b779a550a5c2e2296581e3fa7ea0c	shabda	https://github.com/MacCracken/shabda.git	3.4.0
+commit	4179fd8375c78eb0b36aec38d41e973383de001a	shabdakosh	https://github.com/MacCracken/shabdakosh.git	3.4.0
 commit	e6dba27c86c4438f48396f59948c2fbdf3df1670	shravan	https://github.com/MacCracken/shravan.git	2.12.7
 commit	3ce073b02b9640ef645c3990c3a5b5def8dc1672	svara	https://github.com/MacCracken/svara.git	3.15.0
 commit	2862a7d2f20629b1dbb5de69aa23a0e45c395c85	vani	https://github.com/MacCracken/vani.git	1.3.2
@@ -47,7 +47,7 @@ c3b520d8ef06b021ab3fc3feb8fbb8aa4d4d37b139bf93d95ccc2425dc5e776e  lib/fs.cyr
 9eea15e81b52660aa82cbe27c3c44f6ca8395c27fb7154b6244457a222789e3d  lib/goonj.cyr
 a5f3b4bb3b70c7c988964682c18bfc9ddde045a7b4e430e3a6cf2223d07949d0  lib/hashmap.cyr
 fec918f10da3d3614fd0797a6ad35cd00165247f1344826c7c5ea358fb66d65a  lib/hashseed.cyr
-70ebf3fd31abeffa694ef6ea2ba2bf7e6e708eeae968c26ec5ab3f35ee180983  lib/hisab.cyr
+a5b1535aea43a09aaf24b99b9838a672c694f5be6938df015afed37ffc500b82  lib/hisab.cyr
 2e5fb35b7e735d97ee129bb5904fe722378b59a4a5a138022d9f27f16fa9af03  lib/http.cyr
 f7a1e1c439d65f16083216151eeea6fb0a69069ef2c1d622dac9a1723e3bc17b  lib/io.cyr
 78511366f70d883cf9b5549813b7dc5d1e6bb80e0af6c2ba5ff39b0d11e19232  lib/math.cyr
@@ -65,8 +65,8 @@ cee9ee7de818b3dc3a872ab9b90886dafb8e512c51844b9b6454017c71480957  lib/process_ag
 e66e0d3c1886cfc2b56551f8a7530a7a88647e3d0bc787c56974420259d903af  lib/result.cyr
 55e87116852324fb2d01db9d3b557f6576225959b3762a8d19f1a6e20c108ca5  lib/sakshi.cyr
 532c80abafb76c71b11dd8f2e8b35f1d801566d563f8d9f6720f44b36a514476  lib/sankoch.cyr
-01079091cf32f35b8b8daeb5516aee46ffe6e37a9c8277162ffa8bcf195f667a  lib/shabda.cyr
-e5ea7e0533d7c02ae21443d4c6beb6ba2134324ea16c2e2a589ce756fd3e6757  lib/shabdakosh.cyr
+71b82fe6d49bf39d3cb8952e6f90bd01cb94f23073697c91c1087f62abd6e459  lib/shabda.cyr
+9044c7c13d7dc2f92793cdb37b66411612e392d23e8eef39c9476f25ac612892  lib/shabdakosh.cyr
 a892150e963e09e9c70e6025ddb3cb0235156aeba81a3adba15cc1a2f5337fed  lib/shravan.cyr
 c0664f69cd1f5b04c4b971e6a3f9ecb0e74ec1fd9be2849d1c1aae57c4095d11  lib/simd.cyr
 e544c6dbc67c9a23b2bb1848a7faaa4fc63c90154e3f10b9982f7431357da522  lib/slice.cyr

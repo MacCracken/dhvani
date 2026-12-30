@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.12.6] — more than twice as many words to speak
+
+A dependency release. No source module changes, and both bundles have the code they had.
+
+### Changed
+
+- **`shabdakosh` 3.3.0 → 3.4.0 and `shabda` 3.3.0 → 3.4.0.** The dictionary has 22,985 words, 10,617 before. "heard", "eyes" and
+  "nothing" were missing, and shabda guessed them from their spelling. In 31 texts that had no part in choosing the words, 1.2 %
+  of the running words have a wrong sound, from 7.4 %. Text that needs only the earlier words sounds as it did.
+  - A program that speaks grows by about 0.43 MB, and makes its engine in 22 ms where it took 8 ms.
+  - **For a consumer that declares `shabdakosh` or `shabda` itself:** move both to 3.4.0, or it keeps the earlier words.
+- **`hisab` 3.6.0 → 3.6.1:** its FFT is about 2.5 times as fast with the same bits.
+
 ## [2.12.5] — a core bundle that needs only abaco
 
 A second bundle beside the first, for a program without dhvani's synthesis, voices, sampler, acoustics and sound card. In the

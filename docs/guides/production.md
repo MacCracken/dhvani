@@ -30,7 +30,7 @@ modules = ["dist/abaco.cyr"]
 
 [deps.dhvani]
 git = "https://github.com/MacCracken/dhvani.git"
-tag = "2.12.5"
+tag = "2.12.6"
 modules = ["dist/dhvani-core.cyr"]
 ```
 

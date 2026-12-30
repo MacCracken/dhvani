@@ -5,6 +5,9 @@
 
 ## Version
 
+**2.12.6** — **More than twice as many words to speak** (dependencies only). shabdakosh and shabda 3.4.0, hisab 3.6.1. No
+source module changes, and both bundles differ from 2.12.5's in their version line alone.
+
 **2.12.5** — **A core bundle that needs only abaco** (ADR 027, new; ADR 006 amended). No source module, dependency or
 toolchain changes, and `dist/dhvani.cyr` differs from 2.12.4's in its version line alone.
 - **`dist/dhvani-core.cyr`** (`[lib.core]`): 65 of the 74 modules, the Rust crate's default features, without the eight
@@ -819,10 +822,10 @@ Direct (declared in `cyrius.cyml`):
   json/http/net helpers DCE-prune.
 - **Synthesis stack** (Wave F): naad **2.3.6**, svara **3.15.0**, prani **2.4.0**,
   nidhi **2.3.1**, garjan **2.9.0**, ghurni **2.8.1**, goonj **2.4.0** + sakshi
-  **2.7.1** (logging) + hisab **3.6.0** (HVec3 for goonj) + shravan **2.12.7**
+  **2.7.1** (logging) + hisab **3.6.1** (HVec3 for goonj) + shravan **2.12.7**
   (WAV codec for nidhi) + sankoch **2.10.2** (codec substrate) — real `[deps]`
   since 2.2.3, still included in dependency order.
-- **g2p stack**: **shabda 3.3.0** (G2P engine, ported 2.2.0) + shabdakosh **3.3.0**
+- **g2p stack**: **shabda 3.4.0** (G2P engine, ported 2.2.0) + shabdakosh **3.4.0**
   (dictionary) + varna **2.7.0** (phoneme inventories) — same vendored-include pattern
   as Wave F (`… svara → varna → shabdakosh → shabda`), externalized from the dist.
 - **Device I/O**: vani **1.3.2** (ALSA PCM; 1.2.x dropped the per-call scratch
@@ -1055,7 +1058,7 @@ error across 8 dhvani DSP modules. Fixed upstream (abaco 2.3.2), re-vendored;
 
 **Bundle:** `[lib].modules` = 74 modules in L0→L4 order: the 54 ports of 2.0.0, g2p, playback,
 and the 18 modules added since (the multiband compressor of 2.3.4 to the noise gate of 2.12.2).
-`cyrius distlib` → `dist/dhvani.cyr` (32.3k lines at 2.12.5). It **externalizes abaco and the
+`cyrius distlib` → `dist/dhvani.cyr` (32.3k lines at 2.12.6). It **externalizes abaco and the
 siblings** — dhvani ships only its own auditable code; a consumer links the siblings for the
 features it uses, and the compiler warns of each function whose sibling is missing.
 `tests/bundle.tcyr` calls only the core, and `tests/bundle_synth.tcyr` the
