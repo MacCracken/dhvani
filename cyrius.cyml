@@ -376,13 +376,13 @@ modules = ["dist/varna.cyr"]
 # g2p: pronunciation dictionary (the hashmap map_*)
 [deps.shabdakosh]
 git = "https://github.com/MacCracken/shabdakosh.git"
-tag = "3.4.0"
+tag = "3.5.0"
 modules = ["dist/shabdakosh.cyr"]
 
 # g2p engine; needs varna + shabdakosh + svara
 [deps.shabda]
 git = "https://github.com/MacCracken/shabda.git"
-tag = "3.4.0"
+tag = "3.6.0"
 modules = ["dist/shabda.cyr"]
 
 # device I/O: procfs/text reads — yukti reads /proc/asound through it

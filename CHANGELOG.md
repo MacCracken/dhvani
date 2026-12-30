@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.12.7] — speech without a dictionary in memory
+
+A dependency release. No source module changes, and both bundles have the code they had.
+
+### Changed
+
+- **`shabdakosh` 3.4.0 → 3.5.0 and `shabda` 3.4.0 → 3.6.0.** An English engine no longer loads the dictionary: each word is looked up in
+  the program's own data. A program that speaks takes 5.7 MB where it took 20.0, and its engine is ready in 1 ms, from
+  33 ms on the same busy machine. What it says is the same.
+  - A conversion whose memory is refused returns an error (`shabda_err_out_of_memory`). It ended the process.
+  - **For a consumer that declares `shabdakosh` or `shabda` itself:** move both. shabda 3.6.0 does not build with shabdakosh 3.4.0.
+
 ## [2.12.6] — more than twice as many words to speak
 
 A dependency release. No source module changes, and both bundles have the code they had.

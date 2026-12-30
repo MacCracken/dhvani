@@ -5,6 +5,9 @@
 
 ## Version
 
+**2.12.7** — **Speech without a dictionary in memory** (dependencies only). shabdakosh 3.5.0 and shabda 3.6.0. No source module
+changes, and both bundles differ from 2.12.6's in their version line alone.
+
 **2.12.6** — **More than twice as many words to speak** (dependencies only). shabdakosh and shabda 3.4.0, hisab 3.6.1. No
 source module changes, and both bundles differ from 2.12.5's in their version line alone.
 
@@ -825,7 +828,7 @@ Direct (declared in `cyrius.cyml`):
   **2.7.1** (logging) + hisab **3.6.1** (HVec3 for goonj) + shravan **2.12.7**
   (WAV codec for nidhi) + sankoch **2.10.2** (codec substrate) — real `[deps]`
   since 2.2.3, still included in dependency order.
-- **g2p stack**: **shabda 3.4.0** (G2P engine, ported 2.2.0) + shabdakosh **3.4.0**
+- **g2p stack**: **shabda 3.6.0** (G2P engine, ported 2.2.0) + shabdakosh **3.5.0**
   (dictionary) + varna **2.7.0** (phoneme inventories) — same vendored-include pattern
   as Wave F (`… svara → varna → shabdakosh → shabda`), externalized from the dist.
 - **Device I/O**: vani **1.3.2** (ALSA PCM; 1.2.x dropped the per-call scratch
@@ -1058,7 +1061,7 @@ error across 8 dhvani DSP modules. Fixed upstream (abaco 2.3.2), re-vendored;
 
 **Bundle:** `[lib].modules` = 74 modules in L0→L4 order: the 54 ports of 2.0.0, g2p, playback,
 and the 18 modules added since (the multiband compressor of 2.3.4 to the noise gate of 2.12.2).
-`cyrius distlib` → `dist/dhvani.cyr` (32.3k lines at 2.12.6). It **externalizes abaco and the
+`cyrius distlib` → `dist/dhvani.cyr` (32.3k lines at 2.12.7). It **externalizes abaco and the
 siblings** — dhvani ships only its own auditable code; a consumer links the siblings for the
 features it uses, and the compiler warns of each function whose sibling is missing.
 `tests/bundle.tcyr` calls only the core, and `tests/bundle_synth.tcyr` the
