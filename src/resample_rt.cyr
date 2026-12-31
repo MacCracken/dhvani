@@ -34,6 +34,7 @@
 #     bit, as above; its signal comes out dc_delay() output frames late at low frequencies.
 
 var DH_RSR_MAX_BLOCK = 1048576;   # largest max_block new() accepts (frames)
+var DH_RSR_ROWS_MAX = 131072;     # weights that a fractional stage keeps ready, at the most (1 MB)
 
 # A frame FIFO: buf holds cap frames of ch samples; the stored frames start at frame
 # offset head and are the stream's frames base .. base + len - 1 (absolute indices).
@@ -43,7 +44,10 @@ struct DhRsrFifo { buf; cap; head; len; base; }
 # One stage: its filter (from a DhRsmSpec), its input FIFO, the next output frame j, and,
 # after finish(), its input length fin and output length out_n (-1 before).
 #derive(accessors)
-struct DhRsrStage { kind; taps; nt; reach; p; q; tab; res; hlp; wrow; fifo; fin; j; out_n; st; stash; nc; }
+struct DhRsrStage {
+    kind; taps; nt; reach; p; q; tab; res; hlp; wrow; fifo; fin; j; out_n; st; stash; nc;
+    maxk; rows;
+}
 
 #derive(accessors)
 struct DhResampler {
@@ -55,11 +59,11 @@ struct DhResampler {
 
 # a FIFO of cap frames of ch channels, or 0 when it cannot be allocated
 #must_use
-fn dh_rsr_fifo_new(cap, ch) {
+fn dh_rsr_fifo_new_a(al, cap, ch) {
     if (cap > VEC_CAP_MAX / ch) { return 0; }
-    var v = dh_vec_zeros(cap * ch);
+    var v = dh_vec_zeros_a(al, cap * ch);
     if (vec_len(v) != cap * ch) { return 0; }
-    var f = alloc(sizeof(DhRsrFifo));
+    var f = alloc_via(al, sizeof(DhRsrFifo));
     if (f == 0) { return 0; }
     DhRsrFifo_set_buf(f, v);
     DhRsrFifo_set_cap(f, cap);
@@ -261,55 +265,163 @@ fn dh_rsr_int_frame(st, m, n, op, ch) {
     return 0;
 }
 
+# The fractional stage's weight for a tap d / p source samples from the frame, out of the kernel
+# table, as dh_rsm_fractional takes it.
+#must_use
+fn dh_rsr_weight(tabp, res, p, d) {
+    if (d < 0) { d = 0 - d; }
+    if (res == p) { return load64(tabp + d * 8); }
+    var num = d * res;
+    var idx = num / p;
+    var fr = f64_div(f64_from(num - idx * p), f64_from(p));
+    var w0 = load64(tabp + idx * 8);
+    return f64_add(w0, f64_mul(fr, f64_sub(load64(tabp + (idx + 1) * 8), w0)));
+}
+
+# The first tap of a frame that lies r / p behind input frame b, counted from b. The taps are
+# those within hlp / p of the frame.
+#must_use
+fn dh_rsr_tap0(p, hlp, r) {
+    if (r >= hlp) { return (r - hlp + p - 1) / p; }
+    return 0 - ((hlp - r) / p);
+}
+
 # fractional: output frame j (source position j * q / p) into op, as dh_rsm_fractional
-# computes it: the weights for the frame's taps, then each channel's sum in tap order
+# computes it: the weights for the frame's taps, then each channel's sum in tap order.
+# A tap's weight depends on its distance from the frame alone, so a frame's weights are those of
+# its phase, j * q modulo p, and come again every p frames: where they fit, new() has worked them
+# out (dh_rsr_rows), a row of maxk to a phase (2.12.8). At the ends of the signal a frame takes the part of its row
+# whose taps are there.
 fn dh_rsr_frac_frame(st, j, n, op, ch) {
     var f = DhRsrStage_fifo(st);
     var p = DhRsrStage_p(st);
     var hlp = DhRsrStage_hlp(st);
-    var res = DhRsrStage_res(st);
-    var tabp = dh_vec_data(DhRsrStage_tab(st));
-    var wp = dh_vec_data(DhRsrStage_wrow(st));
     var pos = j * DhRsrStage_q(st);
-    var i0 = (pos - hlp + p - 1) / p;
-    if (pos - hlp < 0) { i0 = 0 - ((hlp - pos) / p); }
-    var i1 = (pos + hlp) / p;
-    if (i0 < 0) { i0 = 0; }
+    var b = pos / p;
+    var r = pos - b * p;
+    var first = dh_rsr_tap0(p, hlp, r);
+    var i0 = b + first;
+    var i1 = b + (r + hlp) / p;
+    var k0 = 0;
+    if (i0 < 0) { k0 = 0 - i0; i0 = 0; }
     if (i1 > n - 1) { i1 = n - 1; }
-    var k = 0;
-    var i = i0;
-    while (i <= i1) {
-        var d = i * p - pos;
-        if (d < 0) { d = 0 - d; }
-        var w = 0;
-        if (res == p) { w = load64(tabp + d * 8); }
-        else {
-            var num = d * res;
-            var idx = num / p;
-            var fr = f64_div(f64_from(num - idx * p), f64_from(p));
-            var w0 = load64(tabp + idx * 8);
-            w = f64_add(w0, f64_mul(fr, f64_sub(load64(tabp + (idx + 1) * 8), w0)));
-        }
-        store64(wp + k * 8, w);
-        k = k + 1;
-        i = i + 1;
-    }
-    var cc = 0;
-    while (cc < ch) {
-        var acc = 0;
+    var k = i1 - i0 + 1;
+    var wp = 0;
+    var rows = DhRsrStage_rows(st);
+    if (rows != 0) { wp = dh_vec_data(rows) + (r * DhRsrStage_maxk(st) + k0) * 8; }
+    else {
+        wp = dh_vec_data(DhRsrStage_wrow(st));
+        var tabp = dh_vec_data(DhRsrStage_tab(st));
+        var res = DhRsrStage_res(st);
+        var d = i0 * p - pos;
         var t = 0;
-        if (k > 0) {
-            var xp = dh_rsr_fifo_at(f, i0, ch) + cc * 8;
-            while (t < k) {
-                acc = f64_add(acc, f64_mul(load64(wp + t * 8), load64(xp)));
-                xp = xp + ch * 8;
-                t = t + 1;
-            }
+        while (t < k) {
+            store64(wp + t * 8, dh_rsr_weight(tabp, res, p, d));
+            d = d + p;
+            t = t + 1;
         }
-        store64(op + cc * 8, acc);
-        cc = cc + 1;
     }
+    var xp = 0;
+    if (k > 0) { xp = dh_rsr_fifo_at(f, i0, ch); }
+    return dh_rsr_sums(wp, k, xp, op, ch);
+}
+
+# The sum of k frames at xp, each times its weight at wp, into the ch slots at op. Scalar, each
+# channel's terms in tap order: f64v_dot adds up in another order, and with a fused operation on
+# aarch64, so it gives other bits. Two channels go side by side, and four taps to a statement,
+# because a sum that leaves the statement goes through memory.
+fn dh_rsr_sums(wp, k, xp, op, ch) {
+    var step = ch * 8;
+    var c = 0;
+    while (c + 1 < ch) {
+        dh_rsr_sum_two(wp, k, xp + c * 8, step, op + c * 8);
+        c = c + 2;
+    }
+    if (c < ch) { dh_rsr_sum_one(wp, k, xp + c * 8, step, op + c * 8); }
     return 0;
+}
+
+# one channel of dh_rsr_sums, its samples `step` bytes apart
+fn dh_rsr_sum_one(wp, k, xp, step, op) {
+    var acc = 0;
+    while (k > 3) {
+        var x1 = xp + step;
+        var x2 = x1 + step;
+        var x3 = x2 + step;
+        acc = f64_add(f64_add(f64_add(f64_add(acc,
+                f64_mul(load64(wp), load64(xp))),
+              f64_mul(load64(wp + 8), load64(x1))),
+            f64_mul(load64(wp + 16), load64(x2))),
+          f64_mul(load64(wp + 24), load64(x3)));
+        wp = wp + 32;
+        xp = x3 + step;
+        k = k - 4;
+    }
+    while (k > 0) {
+        acc = f64_add(acc, f64_mul(load64(wp), load64(xp)));
+        wp = wp + 8;
+        xp = xp + step;
+        k = k - 1;
+    }
+    store64(op, acc);
+    return 0;
+}
+
+# two channels of it, beside each other
+fn dh_rsr_sum_two(wp, k, xp, step, op) {
+    var l = 0;
+    var r = 0;
+    while (k > 3) {
+        var x1 = xp + step;
+        var x2 = x1 + step;
+        var x3 = x2 + step;
+        l = f64_add(f64_add(f64_add(f64_add(l,
+                f64_mul(load64(wp), load64(xp))),
+              f64_mul(load64(wp + 8), load64(x1))),
+            f64_mul(load64(wp + 16), load64(x2))),
+          f64_mul(load64(wp + 24), load64(x3)));
+        r = f64_add(f64_add(f64_add(f64_add(r,
+                f64_mul(load64(wp), load64(xp + 8))),
+              f64_mul(load64(wp + 8), load64(x1 + 8))),
+            f64_mul(load64(wp + 16), load64(x2 + 8))),
+          f64_mul(load64(wp + 24), load64(x3 + 8)));
+        wp = wp + 32;
+        xp = x3 + step;
+        k = k - 4;
+    }
+    while (k > 0) {
+        l = f64_add(l, f64_mul(load64(wp), load64(xp)));
+        r = f64_add(r, f64_mul(load64(wp), load64(xp + 8)));
+        wp = wp + 8;
+        xp = xp + step;
+        k = k - 1;
+    }
+    store64(op, l);
+    store64(op + 8, r);
+    return 0;
+}
+
+# The weights of all p phases of a fractional stage, maxk to a phase from its first tap on, or 0
+# when they cannot be allocated.
+#must_use
+fn dh_rsr_rows_a(al, tab, p, hlp, maxk) {
+    var rows = dh_vec_try_zeros_a(al, p * maxk);
+    if (rows == 0) { return 0; }
+    var res = dh_rsm_frac_res(p);
+    var tabp = dh_vec_data(tab);
+    var r = 0;
+    while (r < p) {
+        var wp = dh_vec_data(rows) + r * maxk * 8;
+        var i = dh_rsr_tap0(p, hlp, r);
+        var last = (r + hlp) / p;
+        while (i <= last) {
+            store64(wp, dh_rsr_weight(tabp, res, p, i * p - r));
+            wp = wp + 8;
+            i = i + 1;
+        }
+        r = r + 1;
+    }
+    return rows;
 }
 
 # IIR halving: output frame j = (A0(x[2j + 1]) + A1(x[2j])) / 2 per channel, as
@@ -409,8 +521,8 @@ fn dh_rsr_pump(self) {
 # The stage for plan spec sp, its input FIFO holding cap frames of ch channels; 0 when its
 # storage cannot be allocated.
 #must_use
-fn dh_rsr_stage_new(sp, cap, ch) {
-    var st = alloc(sizeof(DhRsrStage));
+fn dh_rsr_stage_new_a(al, sp, cap, ch) {
+    var st = alloc_via(al, sizeof(DhRsrStage));
     if (st == 0) { return 0; }
     var kind = DhRsmSpec_kind(sp);
     DhRsrStage_set_kind(st, kind);
@@ -424,24 +536,35 @@ fn dh_rsr_stage_new(sp, cap, ch) {
     DhRsrStage_set_st(st, 0);
     DhRsrStage_set_stash(st, 0);
     DhRsrStage_set_nc(st, 0);
-    if (kind == DH_RSM_DEC_MP) { return dh_rsr_iir_stage(st, sp, cap, ch); }
-    if (kind == DH_RSM_INT_MP) { return dh_rsr_iir_stage(st, sp, cap, ch); }
+    DhRsrStage_set_wrow(st, 0);
+    DhRsrStage_set_maxk(st, 0);
+    DhRsrStage_set_rows(st, 0);
+    if (kind == DH_RSM_DEC_MP) { return dh_rsr_iir_stage_a(al, st, sp, cap, ch); }
+    if (kind == DH_RSM_INT_MP) { return dh_rsr_iir_stage_a(al, st, sp, cap, ch); }
     if (kind == DH_RSM_FRAC) {
         var p = DhRsmSpec_p(sp);
         var hlp = dh_rsm_frac_hlp(p, DhRsmSpec_hl(sp));
         DhRsrStage_set_res(st, dh_rsm_frac_res(p));
         DhRsrStage_set_hlp(st, hlp);
         var maxk = 2 * (hlp / p) + 3;
-        var wrow = dh_vec_zeros(maxk);
-        if (vec_len(wrow) != maxk) { return 0; }
-        DhRsrStage_set_wrow(st, wrow);
+        DhRsrStage_set_maxk(st, maxk);
+        # the weights of every phase, when they are few enough, else room for a frame's
+        if (p <= DH_RSR_ROWS_MAX / maxk) {
+            var rows = dh_rsr_rows_a(al, DhRsmSpec_tab(sp), p, hlp, maxk);
+            if (rows == 0) { return 0; }
+            DhRsrStage_set_rows(st, rows);
+        } else {
+            var wrow = dh_vec_try_zeros_a(al, maxk);
+            if (wrow == 0) { return 0; }
+            DhRsrStage_set_wrow(st, wrow);
+        }
     } else {
         var nt = vec_len(DhRsmSpec_taps(sp));
         DhRsrStage_set_nt(st, nt);
         if (kind == DH_RSM_DEC) { DhRsrStage_set_reach(st, 2 * nt - 1); }
         else { DhRsrStage_set_reach(st, nt); }
     }
-    var f = dh_rsr_fifo_new(cap, ch);
+    var f = dh_rsr_fifo_new_a(al, cap, ch);
     if (f == 0) { return 0; }
     DhRsrStage_set_fifo(st, f);
     return st;
@@ -450,17 +573,17 @@ fn dh_rsr_stage_new(sp, cap, ch) {
 # the state of an IIR halfband stage (2 slots a section, plus 2 spare, per channel; a stash
 # of ch slots plus two for the branch outputs) and its input FIFO
 #must_use
-fn dh_rsr_iir_stage(st, sp, cap, ch) {
+fn dh_rsr_iir_stage_a(al, st, sp, cap, ch) {
     var nc = vec_len(DhRsmSpec_taps(sp));
     DhRsrStage_set_nc(st, nc);
-    var sv = dh_vec_zeros(ch * (2 * nc + 2));
+    var sv = dh_vec_zeros_a(al, ch * (2 * nc + 2));
     if (vec_len(sv) != ch * (2 * nc + 2)) { return 0; }
-    var stv = dh_vec_zeros(ch + 2);
+    var stv = dh_vec_zeros_a(al, ch + 2);
     if (vec_len(stv) != ch + 2) { return 0; }
     DhRsrStage_set_st(st, dh_vec_data(sv));
     DhRsrStage_set_stash(st, dh_vec_data(stv));
     DhRsrStage_set_reach(st, 1);
-    var f = dh_rsr_fifo_new(cap, ch);
+    var f = dh_rsr_fifo_new_a(al, cap, ch);
     if (f == 0) { return 0; }
     DhRsrStage_set_fifo(st, f);
     return st;
@@ -479,7 +602,13 @@ fn dh_rsr_iir_stage(st, sp, cap, ch) {
 # process() refuse (the header).
 #must_use
 fn dhvani_resampler_new(src_rate, target_rate, channels, quality, max_block) {
-    return dh_rsr_build(src_rate, target_rate, channels, quality, max_block, 0);
+    return dhvani_resampler_new_a(default_alloc(), src_rate, target_rate, channels, quality, max_block);
+}
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dhvani_resampler_new_a(al, src_rate, target_rate, channels, quality, max_block) {
+    return dh_rsr_build_a(al, src_rate, target_rate, channels, quality, max_block, 0);
 }
 
 # resampler_new_min_phase(src_rate, target_rate, channels, quality, max_block) -- the same
@@ -489,12 +618,18 @@ fn dhvani_resampler_new(src_rate, target_rate, channels, quality, max_block) {
 # dhvani_resample_multistage_min_phase's bit for bit.
 #must_use
 fn dhvani_resampler_new_min_phase(src_rate, target_rate, channels, quality, max_block) {
-    return dh_rsr_build(src_rate, target_rate, channels, quality, max_block, 1);
+    return dhvani_resampler_new_min_phase_a(default_alloc(), src_rate, target_rate, channels, quality, max_block);
+}
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dhvani_resampler_new_min_phase_a(al, src_rate, target_rate, channels, quality, max_block) {
+    return dh_rsr_build_a(al, src_rate, target_rate, channels, quality, max_block, 1);
 }
 
 # new() and new_min_phase(): mp 1 builds the minimum-phase plan
 #must_use
-fn dh_rsr_build(src_rate, target_rate, channels, quality, max_block, mp) {
+fn dh_rsr_build_a(al, src_rate, target_rate, channels, quality, max_block, mp) {
     if (src_rate < 1) { return 0; }
     if (target_rate < 1) { return 0; }
     if (src_rate > DH_MAX_SAMPLE_RATE) { return 0; }
@@ -503,8 +638,8 @@ fn dh_rsr_build(src_rate, target_rate, channels, quality, max_block, mp) {
     if (max_block < 1) { return 0; }
     if (max_block > DH_RSR_MAX_BLOCK) { return 0; }
     var plan = 0;
-    if (mp == 1) { plan = dh_rsm_plan_mp(src_rate, target_rate, quality); }
-    else { plan = dh_rsm_plan(src_rate, target_rate, quality); }
+    if (mp == 1) { plan = dh_rsm_plan_mp_a(al, src_rate, target_rate, quality); }
+    else { plan = dh_rsm_plan_a(al, src_rate, target_rate, quality); }
     if (plan == 0) { return 0; }
     var ns = vec_len(plan);
     # the lookahead: output frame j reads input up to j * src / target + b, b composed
@@ -550,22 +685,22 @@ fn dh_rsr_build(src_rate, target_rate, channels, quality, max_block, mp) {
     var ocap = dh_rsr_out_cap(max_block, lat, src_rate, target_rate);
     if (ocap > VEC_CAP_MAX / ch) { return 0; }
     if (dh_rsr_plan_fits(plan, src_rate, ch, max_block) == 0) { return 0; }
-    var stages = vec_with_capacity(ns);
+    var stages = vec_with_capacity_a(al, ns);
     if (stages == 0) { return 0; }
     var rate = f64_from(src_rate);   # the current stage's input rate
     var srcf = f64_from(src_rate);
     s = 0;
     while (s < ns) {
         var sp2 = vec_get(plan, s);
-        var st = dh_rsr_stage_new(sp2, dh_rsr_stage_cap(sp2, rate, srcf, max_block), ch);
+        var st = dh_rsr_stage_new_a(al, sp2, dh_rsr_stage_cap(sp2, rate, srcf, max_block), ch);
         if (st == 0) { return 0; }
         vec_push(stages, st);
         rate = dh_rsr_next_rate(sp2, rate);
         s = s + 1;
     }
-    var out = dh_rsr_fifo_new(ocap, ch);
+    var out = dh_rsr_fifo_new_a(al, ocap, ch);
     if (out == 0) { return 0; }
-    var self = alloc(sizeof(DhResampler));
+    var self = alloc_via(al, sizeof(DhResampler));
     if (self == 0) { return 0; }
     DhResampler_set_src(self, src_rate);
     DhResampler_set_target(self, target_rate);

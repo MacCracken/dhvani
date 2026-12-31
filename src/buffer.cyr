@@ -64,8 +64,12 @@ var _dh_no_vec: i64[3];
 # reading the length of that is a wild load (2.11.5). The last resort is one static vec with
 # no storage, emptied again each time it is given out.
 #must_use
-fn dh_vec_empty() {
-    var v = vec_new();
+fn dh_vec_empty() { return dh_vec_empty_a(default_alloc()); }
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dh_vec_empty_a(al) {
+    var v = vec_new_a(al);
     if (v != 0) { return v; }
     _dh_no_vec[0] = 0;
     _dh_no_vec[1] = 0;
@@ -80,23 +84,31 @@ fn dh_vec_empty() {
 # vec.cyr's VEC_CAP_MAX, gives an empty vec (the push loop aborted the process there), and
 # so does a refused allocation: never 0, so a caller's one check is vec_len(v) != n.
 #must_use
-fn dh_vec_zeros(n) {
-    var v = dh_vec_try_zeros(n);
-    if (v == 0) { return dh_vec_empty(); }
+fn dh_vec_zeros(n) { return dh_vec_zeros_a(default_alloc(), n); }
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dh_vec_zeros_a(al, n) {
+    var v = dh_vec_try_zeros_a(al, n);
+    if (v == 0) { return dh_vec_empty_a(al); }
     return v;
 }
 
 # dh_vec_zeros, but 0 for n under 1 or past VEC_CAP_MAX and for a refused allocation. For what is
 # tried again each block: an empty vec is 152 bytes, for good, every time (2.12.4).
 #must_use
-fn dh_vec_try_zeros(n) {
+fn dh_vec_try_zeros(n) { return dh_vec_try_zeros_a(default_alloc(), n); }
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dh_vec_try_zeros_a(al, n) {
     if (n < 1 || n > VEC_CAP_MAX) { return 0; }
-    var data = alloc(n * 8);
+    var data = alloc_via(al, n * 8);
     if (data == 0) { return 0; }
     var p = data;
     var end = data + n * 8;
     while (p < end) { store64(p, 0); p = p + 8; }
-    var v = alloc(24);
+    var v = alloc_via(al, 24);
     if (v == 0) { return 0; }
     store64(v, data);
     store64(v + 8, n);
@@ -106,20 +118,33 @@ fn dh_vec_try_zeros(n) {
 
 # Room for `n` elements in all in v, doubling as a push does: 1, or 0 when it is refused, v as it was. For what
 # must not be refused half way: tables that are pushed to together, or a cycle's (2.12.4).
-fn dh_vec_room(v, n) {
+fn dh_vec_room(v, n) { return dh_vec_room_a(default_alloc(), v, n); }
+
+# The same out of the Allocator `al` (ADR 028).
+fn dh_vec_room_a(al, v, n) {
     var cap = vec_cap(v);
     if (cap >= n) { return 1; }
     if (cap < 16) { cap = 16; }
     while (cap < n) { cap = cap * 2; }
-    if (vec_reserve_a(default_alloc(), v, cap - vec_len(v)) != 0) { return 0; }
+    if (vec_reserve_a(al, v, cap - vec_len(v)) != 0) { return 0; }
+    return 1;
+}
+
+# x onto the end of v, with room for it from `al`: 1, or 0 when that is refused, v as it was.
+fn dh_vec_put_a(al, v, x) {
+    if (vec_push_a(al, v, x) != 0) { return 0; }
     return 1;
 }
 
 # a copy of vec `src` with exactly its length (the same layout as dh_vec_zeros).
 #must_use
-fn dh_vec_copy(src) {
+fn dh_vec_copy(src) { return dh_vec_copy_a(default_alloc(), src); }
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dh_vec_copy_a(al, src) {
     var n = vec_len(src);
-    var v = dh_vec_zeros(n);
+    var v = dh_vec_zeros_a(al, n);
     if (vec_len(v) != n) { return v; }
     var s = dh_vec_data(src);
     var d = dh_vec_data(v);
@@ -140,12 +165,18 @@ struct DhAudioBuffer { samples; channels; sample_rate; frames; }
 # offline stretch and pitch shift keep a rate past the maximum.
 #must_use
 fn dh_buffer_make(samples, channels, sample_rate, frames) {
+    return dh_buffer_make_a(default_alloc(), samples, channels, sample_rate, frames);
+}
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dh_buffer_make_a(al, samples, channels, sample_rate, frames) {
     if (channels < 0 || channels > DH_MAX_CHANNELS) { return 0; }
     if (sample_rate < 0 || sample_rate > DH_MAX_SAMPLE_RATE) { return 0; }
     if (channels > 0) {
         if (frames > vec_len(samples) / channels) { return 0; }
     }
-    var self = alloc(sizeof(DhAudioBuffer));
+    var self = alloc_via(al, sizeof(DhAudioBuffer));
     if (self == 0) { return 0; }
     DhAudioBuffer_set_samples(self, samples);
     DhAudioBuffer_set_channels(self, channels);
@@ -160,6 +191,12 @@ fn dh_buffer_make(samples, channels, sample_rate, frames) {
 # oracle's u16 / u32 could not be negative).
 #must_use
 fn dhvani_buffer_from_interleaved(samples, channels, sample_rate) {
+    return dhvani_buffer_from_interleaved_a(default_alloc(), samples, channels, sample_rate);
+}
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dhvani_buffer_from_interleaved_a(al, samples, channels, sample_rate) {
     if (channels <= 0) { return 0; }
     if (channels > DH_MAX_CHANNELS) { return 0; }
     if (dh_rate_ok(sample_rate) == 0) { return 0; }
@@ -167,7 +204,7 @@ fn dhvani_buffer_from_interleaved(samples, channels, sample_rate) {
     if (len > 0) {
         if ((len % channels) > 0) { return 0; }
     }
-    return dh_buffer_make(samples, channels, sample_rate, len / channels);
+    return dh_buffer_make_a(al, samples, channels, sample_rate, len / channels);
 }
 
 # silence(channels, frames, sample_rate) -- a zero-filled buffer. 0 for a negative
@@ -177,6 +214,12 @@ fn dhvani_buffer_from_interleaved(samples, channels, sample_rate) {
 # 0, are taken, as the oracle takes them.
 #must_use
 fn dhvani_buffer_silence(channels, frames, sample_rate) {
+    return dhvani_buffer_silence_a(default_alloc(), channels, frames, sample_rate);
+}
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dhvani_buffer_silence_a(al, channels, frames, sample_rate) {
     if (channels < 0) { return 0; }
     if (channels > DH_MAX_CHANNELS) { return 0; }
     if (sample_rate < 0) { return 0; }
@@ -185,10 +228,10 @@ fn dhvani_buffer_silence(channels, frames, sample_rate) {
     if (channels > 0) {
         if (frames > VEC_CAP_MAX / channels) { return 0; }
     }
-    if (channels * frames == 0) { return dh_buffer_make(dh_vec_empty(), channels, sample_rate, frames); }
-    var samples = dh_vec_try_zeros(channels * frames);
+    if (channels * frames == 0) { return dh_buffer_make_a(al, dh_vec_empty_a(al), channels, sample_rate, frames); }
+    var samples = dh_vec_try_zeros_a(al, channels * frames);
     if (samples == 0) { return 0; }
-    return dh_buffer_make(samples, channels, sample_rate, frames);
+    return dh_buffer_make_a(al, samples, channels, sample_rate, frames);
 }
 
 # --- accessors ---
@@ -254,10 +297,14 @@ fn dhvani_buffer_clamp(self) {
 # deep-copy a buffer (was #[derive(Clone)]), or 0 for a refused allocation. The header is
 # copied as it is, a frame count its samples do not cover included.
 #must_use
-fn dhvani_buffer_clone(self) {
-    var dst = dh_vec_copy(DhAudioBuffer_samples(self));
+fn dhvani_buffer_clone(self) { return dhvani_buffer_clone_a(default_alloc(), self); }
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dhvani_buffer_clone_a(al, self) {
+    var dst = dh_vec_copy_a(al, DhAudioBuffer_samples(self));
     if (vec_len(dst) != vec_len(DhAudioBuffer_samples(self))) { return 0; }
-    var b = alloc(sizeof(DhAudioBuffer));
+    var b = alloc_via(al, sizeof(DhAudioBuffer));
     if (b == 0) { return 0; }
     DhAudioBuffer_set_samples(b, dst);
     DhAudioBuffer_set_channels(b, DhAudioBuffer_channels(self));
@@ -272,9 +319,13 @@ fn dhvani_buffer_clone(self) {
 # input. An input counts for the frames that its header claims and its samples hold (ADR 005; through 2.12.3
 # the samples behind a short header were mixed as well).
 #must_use
-fn dhvani_buffer_mix(buffers) {
+fn dhvani_buffer_mix(buffers) { return dhvani_buffer_mix_a(default_alloc(), buffers); }
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dhvani_buffer_mix_a(al, buffers) {
     var n = vec_len(buffers);
-    if (n == 0) { return dhvani_buffer_silence(2, 0, 44100); }
+    if (n == 0) { return dhvani_buffer_silence_a(al, 2, 0, 44100); }
     var first = vec_get(buffers, 0);
     var channels = DhAudioBuffer_channels(first);
     var sample_rate = DhAudioBuffer_sample_rate(first);
@@ -293,7 +344,7 @@ fn dhvani_buffer_mix(buffers) {
         if (bf > max_frames) { max_frames = bf; }
         i = i + 1;
     }
-    var mixed = dhvani_buffer_silence(channels, max_frames, sample_rate);
+    var mixed = dhvani_buffer_silence_a(al, channels, max_frames, sample_rate);
     if (mixed == 0) { return 0; }
     var j = 0;
     while (j < n) {
@@ -491,6 +542,12 @@ fn dhvani_buffer_mix_into_ramp(dst, buffers, from, to) {
 # clone; empty -> silence.
 #must_use
 fn dhvani_buffer_resample_linear(buf, target_rate) {
+    return dhvani_buffer_resample_linear_a(default_alloc(), buf, target_rate);
+}
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dhvani_buffer_resample_linear_a(al, buf, target_rate) {
     if (target_rate <= 0) { return 0; }
     if (target_rate > DH_MAX_SAMPLE_RATE) { return 0; }
     var src_rate = DhAudioBuffer_sample_rate(buf);
@@ -501,15 +558,15 @@ fn dhvani_buffer_resample_linear(buf, target_rate) {
     if (ch < 1 || ch > DH_MAX_CHANNELS) { return 0; }
     if (frames < 0) { return 0; }
     if (frames > vec_len(DhAudioBuffer_samples(buf)) / ch) { return 0; }
-    if (target_rate == src_rate) { return dhvani_buffer_clone(buf); }
-    if (frames == 0) { return dhvani_buffer_silence(ch, 0, target_rate); }
+    if (target_rate == src_rate) { return dhvani_buffer_clone_a(al, buf); }
+    if (frames == 0) { return dhvani_buffer_silence_a(al, ch, 0, target_rate); }
     var ratio = f64_div(f64_from(target_rate), f64_from(src_rate));
     # ceil(frames * target / source), exact in integers (2.6.3, ADR 005)
     var new_frames = (frames * target_rate + src_rate - 1) / src_rate;
     if (new_frames > VEC_CAP_MAX / ch) { return 0; }
     var src = DhAudioBuffer_samples(buf);
     var src_len = vec_len(src);
-    var out = dh_vec_zeros(new_frames * ch);
+    var out = dh_vec_zeros_a(al, new_frames * ch);
     if (vec_len(out) != new_frames * ch) { return 0; }
     var frame = 0;
     while (frame < new_frames) {
@@ -531,32 +588,39 @@ fn dhvani_buffer_resample_linear(buf, target_rate) {
         }
         frame = frame + 1;
     }
-    return dh_buffer_make(out, ch, target_rate, new_frames);
+    return dh_buffer_make_a(al, out, ch, target_rate, new_frames);
 }
 
 # ---- BufferPool: reuse buffers to avoid per-cycle allocation ----
 #derive(accessors)
-struct DhBufferPool { buffers; channels; frames; sample_rate; }
+struct DhBufferPool { buffers; channels; frames; sample_rate; allocator; }
 
 # new(capacity, channels, frames, sample_rate) -- pool of `capacity` silent buffers, or 0
 # when dhvani_buffer_silence refuses one (2.11.5: a pool of null handles), or for any other refused
 # allocation (2.12.4: a crash).
 #must_use
 fn dhvani_pool_new(capacity, channels, frames, sample_rate) {
-    var self = alloc(sizeof(DhBufferPool));
-    var buffers = vec_new();
+    return dhvani_pool_new_a(default_alloc(), capacity, channels, frames, sample_rate);
+}
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dhvani_pool_new_a(al, capacity, channels, frames, sample_rate) {
+    var self = alloc_via(al, sizeof(DhBufferPool));
+    var buffers = vec_new_a(al);
     if (self == 0 || buffers == 0) { return 0; }
     var i = 0;
     while (i < capacity) {
-        var b = dhvani_buffer_silence(channels, frames, sample_rate);
+        var b = dhvani_buffer_silence_a(al, channels, frames, sample_rate);
         if (b == 0) { return 0; }
-        if (vec_push_a(default_alloc(), buffers, b) != 0) { return 0; }
+        if (vec_push_a(al, buffers, b) != 0) { return 0; }
         i = i + 1;
     }
     DhBufferPool_set_buffers(self, buffers);
     DhBufferPool_set_channels(self, channels);
     DhBufferPool_set_frames(self, frames);
     DhBufferPool_set_sample_rate(self, sample_rate);
+    DhBufferPool_set_allocator(self, al);
     return self;
 }
 
@@ -566,7 +630,8 @@ fn dhvani_pool_new(capacity, channels, frames, sample_rate) {
 fn dhvani_pool_acquire(self) {
     var buffers = DhBufferPool_buffers(self);
     if (vec_len(buffers) > 0) { return vec_pop(buffers); }
-    return dhvani_buffer_silence(DhBufferPool_channels(self),
+    return dhvani_buffer_silence_a(DhBufferPool_allocator(self),
+      DhBufferPool_channels(self),
       DhBufferPool_frames(self),
       DhBufferPool_sample_rate(self));
 }
@@ -575,7 +640,7 @@ fn dhvani_pool_acquire(self) {
 # left to the caller as it is, when the pool has no room for more and no memory for it (2.12.4: the process ended).
 fn dhvani_pool_release(self, buf) {
     var buffers = DhBufferPool_buffers(self);
-    if (dh_vec_room(buffers, vec_len(buffers) + 1) == 0) { return DHVANI_ERR_OTHER; }
+    if (dh_vec_room_a(DhBufferPool_allocator(self), buffers, vec_len(buffers) + 1) == 0) { return DHVANI_ERR_OTHER; }
     var samples = DhAudioBuffer_samples(buf);
     var p = dh_vec_data(samples);
     var end = p + vec_len(samples) * 8;

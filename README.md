@@ -90,7 +90,7 @@ bundle ([ADR 027](docs/decisions/027-core-bundle.md)). Include one of the two, n
 
 | Layer | Sibling bundle | Provides |
 |-------|----------------|----------|
-| Core | — | Buffers, mixing, resampling, clock, format conversion |
+| Core | — | Buffers, mixing, resampling, clock, format conversion. These, the limiter and the graph can take their memory from an `Allocator` of yours ([ADR 028](docs/decisions/028-an-allocator-in-the-constructors.md)) |
 | DSP | — | EQ, compressor, multiband compressor, limiter, reverb, convolution, delay, de-esser, time stretch, pitch shift, panner, oscillator, LFO, envelope, SVF, automation, routing |
 | Analysis | — | FFT, STFT, R128 loudness, dynamics, chromagram, onset/beat/key detection |
 | MIDI | — | MIDI 1.0/2.0 events, voice management, routing, translation, Standard MIDI File read/write (strict or salvaging broken files; per-track tempo maps), MIDI clock / SPP / MTC sync as bytes or UMP (forward and reverse play, cueing, user bits), SysEx (1.0 + UMP SysEx7 / SysEx8 / Mixed Data Set; universal message catalogue, device inquiry), MPE (zones, per-note expression, channel allocation, Modes 3 / 4, the MIDI-CI MPE Profile), MIDI-CI (discovery, profile configuration) |

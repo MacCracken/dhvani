@@ -25,7 +25,7 @@ Cyrius runs a **free-less bump allocator**: an allocation is never reclaimed, so
 | `Denoiser` | `denoise` (2.4.2) | `process()`, `set_reduction_db()` and `reset()`: 0 bytes per call (history, queue, spectra and per-bin state are made in `new()`). In place at any block size; latency `dhvani_denoiser_latency_frames()` = N − 1 |
 | `Resampler`, low-latency | `resample_rt` (2.8.1) | `dhvani_resampler_new_min_phase()`: the same calls and the same 0 bytes per call, over IIR halfbands and a short fractional stage. Lookahead of a few frames (5 at 48 → 44.1 kHz GOOD, against 85); the signal comes out `dhvani_resampler_dc_delay()` output frames late at low frequencies |
 | `Oversampler`, minimum phase | `oversample` (2.8.1) | `dhvani_oversampler_new_min_phase()`: `up()` / `down()` / `process()` as `new()`'s, 0 bytes per block. Delay a few base frames (4 at 2× GOOD, against 79), `dhvani_oversampler_dc_delay()` exactly at 0 Hz |
-| `Resampler` | `resample_rt` (2.8.0) | `push()` / `pull()` / `process()` / `prime()` / `finish()` / `reset()`: 0 bytes per call (every stage's FIFO and the fractional stage's table are made in `new()`). Input lookahead `dhvani_resampler_latency_frames()`; after `prime()`, `process()` returns exactly ceil(N · target / source) frames in all after N in, the offline output delayed by `dhvani_resampler_delay_frames()`. `process()` takes a block whole or refuses it (2.8.3: `DHVANI_ERR_LENGTH_MISMATCH` when output left unpulled after `push()` would back it up); input past a per-instance frame limit (181 days at 768 kHz) is refused until `reset()` |
+| `Resampler` | `resample_rt` (2.8.0) | `push()` / `pull()` / `process()` / `prime()` / `finish()` / `reset()`: 0 bytes per call (every stage's FIFO, the fractional stage's table and, since 2.12.8, its weights for each phase are made in `new()`). Input lookahead `dhvani_resampler_latency_frames()`; after `prime()`, `process()` returns exactly ceil(N · target / source) frames in all after N in, the offline output delayed by `dhvani_resampler_delay_frames()`. `process()` takes a block whole or refuses it (2.8.3: `DHVANI_ERR_LENGTH_MISMATCH` when output left unpulled after `push()` would back it up); input past a per-instance frame limit (181 days at 768 kHz) is refused until `reset()` |
 | `Stretcher` | `stretch_rt` (2.4.1) | `push()` / `pull()` / `process()` and the setters: 0 bytes per call (FIFOs, phase rows and the kernel table are made in `new()`). Input lookahead `dhvani_stretcher_latency_frames()`; `prime()` then `process()` returns full blocks, pitch changes included (2.8.3: a raise glides in). `dhvani_stretcher_output_delay()` is how late the output is; a pitch change moves it. **Below a stretch × pitch of 0.5 it does twice the work** for a second of output (2.11.7, ADR 009): budget a block at 0.25×, not at 1× |
 | `Envelope` | `dsp::envelope` | `tick()` — pure arithmetic |
 | `Lfo` | `dsp::lfo` | `tick()` — pure arithmetic |
@@ -54,6 +54,27 @@ Cyrius runs a **free-less bump allocator**: an allocation is never reclaimed, so
 | `measure_r128()` | `analysis::loudness` | Allocates K-weighted copy |
 | `RoutingMatrix::apply()` | `dsp::routing` | Allocates output buffer |
 | `AutomationLane::add()` | `dsp::automation` | May reallocate breakpoint vector |
+
+## Memory That Comes Back
+
+`alloc()` gives nothing back, so all of the above is there until the program ends. A program that makes sounds again and again
+takes the forms with `_a` (2.12.8, [ADR 028](../decisions/028-an-allocator-in-the-constructors.md)) and an arena for each:
+
+```cyr
+var arena = arena_allocator(0x100000);
+var r = dhvani_resampler_new_a(arena, 44100, 48000, 2, DH_RESAMPLE_GOOD, 1024);
+if (r == 0) { return 1; }                   # bad arguments, or the arena has no more
+# ... dhvani_resampler_process(r, in, out), which allocates nothing ...
+reset_via(arena);                           # r is gone, and its memory is back
+```
+
+- Buffers and the pool, the clock, the limiter, the graph with all its nodes, and the resamplers have them. The other processors
+  don't yet.
+- What an object takes later comes from its Allocator too: a graph's tables and plans, a processor's buffers and delay lines. So
+  a processor that lives long and gets new plans grows its arena by each. `dhvani_graph_compile_a(al, graph)` puts a plan
+  elsewhere, and it may go once a cycle has taken in the next one.
+- They work beside running threads. `alloc_push` leads the forms without `_a` into an arena as well, but refuses for good once
+  the program has started a thread.
 
 ## RT-Thread Pattern
 

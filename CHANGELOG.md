@@ -7,6 +7,69 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.12.8] — memory that can be given back, and a resampler that keeps its weights
+
+Two things that kiran, a game engine, found. No name goes, no signature changes, and no output does: every suite passes as it was. No
+dependency or toolchain change (cyrius 6.7.24, and 6.7.23 or newer for a consumer).
+
+### Added
+
+- **Forms that take an `Allocator`,** `..._a(al, ...)` as in the stdlib
+  ([ADR 028](docs/decisions/028-an-allocator-in-the-constructors.md),
+  [issue](docs/development/issues/2026-12-30-constructors-that-take-an-allocator.md)). All they need comes from `al`, and what
+  the object takes later too. `alloc_push` does the same only until a program starts its first thread.
+  - Buffers: `dhvani_buffer_from_interleaved_a`, `dhvani_buffer_silence_a`, `dhvani_buffer_clone_a`, `dhvani_buffer_mix_a`,
+    `dhvani_buffer_resample_linear_a`, `dhvani_pool_new_a`.
+  - `dhvani_clock_new_a`, `dhvani_clock_with_tempo_a`, `dhvani_limparams_new_a`, `dhvani_limparams_default_a`, `dhvani_lim_new_a`.
+  - The graph: `dhvani_graph_new_a`, `dhvani_graph_node_new_a`, `dhvani_graph_compile_a`, `dhvani_graph_proc_new_a`, and all twenty
+    `dhvani_<what>_graph_node_a`.
+  - The resamplers: `dhvani_resample_sinc_a`, `dhvani_resample_multistage_a`, `dhvani_resample_multistage_min_phase_a`,
+    `dhvani_resampler_new_a`, `dhvani_resampler_new_min_phase_a`.
+
+  ```cyrius
+  var arena = arena_allocator(0x100000);
+  var r = dhvani_resampler_new_a(arena, 44100, 48000, 2, DH_RESAMPLE_GOOD, 1024);
+  # ... the film plays ...
+  reset_via(arena);    # the resampler is gone, and its memory is back
+  ```
+
+  The other constructors have no such form yet.
+
+### Fixed
+
+- **A refused allocation ended the process** in `dhvani_clock_new`, `dhvani_clock_with_tempo`, `dhvani_limparams_new` and
+  `dhvani_lim_new`, and could in `dhvani_graph_compile`. They answer 0. `dhvani_lim_new` answers 0 for null parameters as well.
+
+### Performance
+
+- **The streaming resampler takes a quarter of the time from 44.1 to 48 kHz**
+  ([ADR 017](docs/decisions/017-multistage-resampling.md),
+  [issue](docs/development/issues/2026-12-30-the-streaming-resampler-works-out-its-weights-for-each-frame.md)). It worked out the
+  weights of its filter for each frame, though they come again every 160. It keeps a row for each phase now, where they are at most 1 MB,
+  and its sums are shorter. The samples are the same, bit for bit. A block of 1,024 frames through `dhvani_resampler_process`, GOOD, in
+  millions of cycles, on a Ryzen 7 5800H, least of 7 alternated runs at a load of 6:
+
+  | | 2.12.7 | 2.12.8 | |
+  |---|---:|---:|---:|
+  | 44.1 → 48 kHz, stereo | 6.41 | 1.51 | 4.2× |
+  | the same, mono | 4.63 | 1.06 | 4.4× |
+  | the same, six channels | 13.55 | 4.08 | 3.3× |
+  | 48 → 44.1 kHz, stereo | 5.87 | 1.38 | 4.2× |
+  | 22.05 → 48 kHz, stereo | 7.33 | 2.47 | 3.0× |
+  | 768 → 44.1 kHz, mono | 0.55 | 0.34 | 1.6× |
+  | 44.1 → 48 kHz, low latency, stereo | 2.71 | 1.89 | 1.4× |
+  | 44.1 → 47.999 kHz, too many phases for rows | 9.70 | 8.61 | 1.1× |
+  | 48 → 96 kHz, no fractional stage | 1.21 | 1.25 | 1.0× |
+  | `dhvani_resampler_new`, 44.1 → 48 kHz | 10.85 | 11.56 | 0.9× |
+
+  The rows take memory: 200 KB for 44.1 → 48 kHz GOOD.
+
+### Tests
+
+**88 suites, 9,359 assertions, all green headless** (2.12.7: 87 / 8,798): `allocator`, +561. Each form with `_a` gives the bits
+of the one without, out of bytes that arrive full of junk, while `alloc_used()` stands still. Then each request is refused in turn,
+alone and with all after it: an error each time. The rows are compared with the offline resampler, which has none.
+
 ## [2.12.7] — speech without a dictionary in memory
 
 A dependency release. No source module changes, and both bundles have the code they had.

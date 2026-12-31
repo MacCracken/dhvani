@@ -1,0 +1,621 @@
+# allocator.tcyr -- the ..._a forms: all memory from the Allocator a caller hands in (2.12.8, ADR 028).
+#
+# kiran keeps a sound's memory in an arena of its own and gives it back at the end. What it takes from dhvani for
+# that, buffers, a limiter, a graph and the resamplers, has to come from there, what they need later as well.
+# Each case runs three ways:
+#   - through the forms without _a;
+#   - through the forms with it, twice, out of bytes that arrive full of 0x41: the same bits, while alloc_used()
+#     stands still;
+#   - with each request refused in turn, alone and with all after it: an error each time, or the whole of the work
+#     without what was refused, and never a crash.
+# The last group is the resampler's weights: a row for each phase, where they fit.
+
+include "lib/abaco.cyr"
+include "dist/dhvani.cyr"
+
+alloc_init();
+
+# ---- the allocator ----
+
+var AL_BYTES = 0x4000000;      # 64 MiB, touched only as far as a case allocates
+var al_base = alloc(AL_BYTES);
+var al_at = 0;
+var al_left = 0 - 1;           # requests until the refusals begin; below 0, none come
+var al_once = 0;               # 1: the next one alone is refused
+var al_asked = 0;
+
+# the next `size` bytes, all 0x41, or 0
+fn al_alloc(state, size) {
+    al_asked = al_asked + 1;
+    if (al_left == 0) {
+        if (al_once == 1) { al_left = 0 - 1; }
+        return 0;
+    }
+    if (al_left > 0) { al_left = al_left - 1; }
+    if (size <= 0) { return 0; }
+    var n = (size + 15) & (0 - 16);
+    if (al_at + n > AL_BYTES) { return 0; }
+    var p = al_base + al_at;
+    al_at = al_at + n;
+    memset(p, 0x41, n);
+    return p;
+}
+# a fresh block with the old bytes copied in
+fn al_realloc(state, old, old_size, new_size) {
+    var p = al_alloc(state, new_size);
+    if (p != 0 && old != 0) { memcpy(p, old, dh_imin(old_size, new_size)); }
+    return p;
+}
+# keeps everything until the reset, as an arena does
+fn al_free(state, p) { return 0; }
+# hands the same bytes out again
+fn al_reset(state) { al_at = 0; return 0; }
+var AL = allocator_new(&al_alloc, &al_realloc, &al_free, &al_reset, 0);
+
+# everything back, and refusals after `left` requests
+fn al_open(left) {
+    reset_via(AL);
+    al_left = left;
+    al_asked = 0;
+    return AL;
+}
+
+# ---- signals and prints ----
+
+var hash = 0;
+# folds a vec's bits into the hash
+fn mix_vec(v) {
+    hash = (hash ^ vec_len(v)) * 1099511628211;
+    var i = 0;
+    while (i < vec_len(v)) { hash = (hash ^ vec_get(v, i)) * 1099511628211; i = i + 1; }
+    return 0;
+}
+# folds a buffer's header and bits in: 0, or 1 for no buffer
+fn mix_buf(b) {
+    if (b == 0) { return 1; }
+    hash = hash * 31 + dhvani_buffer_channels(b) * 7919 + dhvani_buffer_frames(b) * 104729;
+    hash = hash * 31 + dhvani_buffer_sample_rate(b);
+    return mix_vec(dhvani_buffer_samples(b));
+}
+# `frames` frames of ch channels that never repeat
+fn sig(frames, ch, rate) {
+    var b = dhvani_buffer_silence(ch, frames, rate);
+    var i = 0;
+    while (i < frames * ch) {
+        vec_set(dhvani_buffer_samples(b), i, f64_mul(0.9, f64_sin(f64_div(f64_from(i * (i % 7 + 3)), 23.0))));
+        i = i + 1;
+    }
+    return b;
+}
+
+var whole = 0;                  # refusals that changed nothing
+# held(name, f, arg) -- f(al, arg) is a case: it returns 0 when all went well, and al 0 means the forms without _a.
+fn held(name, f, arg) {
+    hash = 14695981039346656037;
+    assert_eq(fncall2(f, 0, arg), 0, name);
+    var want = hash;
+    var before = alloc_used();
+    var turn = 0;
+    while (turn < 2) {
+        var from = al_open(0 - 1);
+        hash = 14695981039346656037;
+        assert_eq(fncall2(f, from, arg), 0, "out of the Allocator");
+        assert_eq(hash, want, "the same bits");
+        turn = turn + 1;
+    }
+    var needs = al_asked;
+    var wrong = 0;
+    var n = 0;
+    while (n < needs) {
+        al_once = 0;
+        while (al_once < 2) {
+            var some = al_open(n);
+            hash = 14695981039346656037;
+            if (fncall2(f, some, arg) == 0) { if (hash != want) { wrong = wrong + 1; } else { whole = whole + 1; } }
+            al_once = al_once + 1;
+        }
+        al_once = 0;
+        n = n + 1;
+    }
+    assert(needs > 0, "it asked for memory");
+    assert_eq(wrong, 0, "every refusal is told, or changes nothing");
+    assert_eq(fncall2(f, al_open(needs), arg), 0, "and with enough it runs");
+    assert_eq(alloc_used() - before, 0, "nothing came from alloc()");
+    return 0;
+}
+
+# ---- buffers ----
+
+var in_a = sig(700, 2, 44100);
+var in_b = sig(500, 2, 44100);
+var in_list = vec_new();
+vec_push(in_list, in_a);
+vec_push(in_list, in_b);
+var in_none = sig(0, 2, 44100);
+var no_list = vec_new();
+
+# one buffer made in one way
+fn case_buffer(al, what) {
+    var s = dhvani_buffer_samples(in_a);
+    if (al == 0) {
+        if (what == 0) { return mix_buf(dhvani_buffer_silence(2, 300, 48000)); }
+        if (what == 1) { return mix_buf(dhvani_buffer_from_interleaved(s, 2, 48000)); }
+        if (what == 2) { return mix_buf(dhvani_buffer_clone(in_a)); }
+        if (what == 3) { return mix_buf(dhvani_buffer_mix(in_list)); }
+        if (what == 4) { return mix_buf(dhvani_buffer_resample_linear(in_a, 48000)); }
+        if (what == 5) { return mix_buf(dhvani_resample_sinc(in_a, 48000, DH_RESAMPLE_GOOD)); }
+        if (what == 6) { return mix_buf(dhvani_resample_multistage(in_a, 48000, DH_RESAMPLE_GOOD)); }
+        if (what == 7) { return mix_buf(dhvani_resample_multistage(in_a, 7000, DH_RESAMPLE_DRAFT)); }
+        if (what == 8) { return mix_buf(dhvani_resample_multistage(in_a, 176400, DH_RESAMPLE_BEST)); }
+        if (what == 9) { return mix_buf(dhvani_resample_multistage(in_a, 44100, DH_RESAMPLE_GOOD)); }
+        if (what == 10) { return mix_buf(dhvani_resample_multistage_min_phase(in_a, 48000, DH_RESAMPLE_GOOD)); }
+        if (what == 12) { return mix_buf(dhvani_resample_multistage_min_phase(in_a, 44100, DH_RESAMPLE_GOOD)); }
+        if (what == 13) { return mix_buf(dhvani_buffer_resample_linear(in_a, 44100)); }
+        if (what == 14) { return mix_buf(dhvani_resample_sinc(in_a, 44100, DH_RESAMPLE_GOOD)); }
+        if (what == 20) { return mix_buf(dhvani_buffer_silence(2, 0, 48000)); }
+        if (what == 21) { return mix_buf(dhvani_buffer_mix(no_list)); }
+        if (what == 22) { return mix_buf(dhvani_buffer_resample_linear(in_none, 48000)); }
+        if (what == 23) { return mix_buf(dhvani_resample_sinc(in_none, 48000, DH_RESAMPLE_GOOD)); }
+        if (what == 24) { return mix_buf(dhvani_resample_multistage(in_none, 48000, DH_RESAMPLE_GOOD)); }
+        if (what == 25) { return mix_buf(dhvani_resample_multistage_min_phase(in_none, 48000, DH_RESAMPLE_GOOD)); }
+        return mix_buf(dhvani_resample_multistage_min_phase(in_a, 5000, DH_RESAMPLE_GOOD));
+    }
+    if (what == 0) { return mix_buf(dhvani_buffer_silence_a(al, 2, 300, 48000)); }
+    if (what == 1) { return mix_buf(dhvani_buffer_from_interleaved_a(al, s, 2, 48000)); }
+    if (what == 2) { return mix_buf(dhvani_buffer_clone_a(al, in_a)); }
+    if (what == 3) { return mix_buf(dhvani_buffer_mix_a(al, in_list)); }
+    if (what == 4) { return mix_buf(dhvani_buffer_resample_linear_a(al, in_a, 48000)); }
+    if (what == 5) { return mix_buf(dhvani_resample_sinc_a(al, in_a, 48000, DH_RESAMPLE_GOOD)); }
+    if (what == 6) { return mix_buf(dhvani_resample_multistage_a(al, in_a, 48000, DH_RESAMPLE_GOOD)); }
+    if (what == 7) { return mix_buf(dhvani_resample_multistage_a(al, in_a, 7000, DH_RESAMPLE_DRAFT)); }
+    if (what == 8) { return mix_buf(dhvani_resample_multistage_a(al, in_a, 176400, DH_RESAMPLE_BEST)); }
+    if (what == 9) { return mix_buf(dhvani_resample_multistage_a(al, in_a, 44100, DH_RESAMPLE_GOOD)); }
+    if (what == 10) { return mix_buf(dhvani_resample_multistage_min_phase_a(al, in_a, 48000, DH_RESAMPLE_GOOD)); }
+    if (what == 12) { return mix_buf(dhvani_resample_multistage_min_phase_a(al, in_a, 44100, DH_RESAMPLE_GOOD)); }
+    if (what == 13) { return mix_buf(dhvani_buffer_resample_linear_a(al, in_a, 44100)); }
+    if (what == 14) { return mix_buf(dhvani_resample_sinc_a(al, in_a, 44100, DH_RESAMPLE_GOOD)); }
+    if (what == 20) { return mix_buf(dhvani_buffer_silence_a(al, 2, 0, 48000)); }
+    if (what == 21) { return mix_buf(dhvani_buffer_mix_a(al, no_list)); }
+    if (what == 22) { return mix_buf(dhvani_buffer_resample_linear_a(al, in_none, 48000)); }
+    if (what == 23) { return mix_buf(dhvani_resample_sinc_a(al, in_none, 48000, DH_RESAMPLE_GOOD)); }
+    if (what == 24) { return mix_buf(dhvani_resample_multistage_a(al, in_none, 48000, DH_RESAMPLE_GOOD)); }
+    if (what == 25) { return mix_buf(dhvani_resample_multistage_min_phase_a(al, in_none, 48000, DH_RESAMPLE_GOOD)); }
+    return mix_buf(dhvani_resample_multistage_min_phase_a(al, in_a, 5000, DH_RESAMPLE_GOOD));
+}
+
+var held_bufs = vec_new();
+# a pool that gives out more than it was made with, and takes them all back
+fn case_pool(al, size) {
+    var pool = 0;
+    if (al == 0) { pool = dhvani_pool_new(size, 2, 32, 48000); }
+    else { pool = dhvani_pool_new_a(al, size, 2, 32, 48000); }
+    if (pool == 0) { return 1; }
+    vec_truncate(held_bufs, 0);
+    var i = 0;
+    while (i < size + 1) {
+        var b = dhvani_pool_acquire(pool);
+        if (mix_buf(b) != 0) { return 1; }
+        vec_push(held_bufs, b);
+        i = i + 1;
+    }
+    while (vec_len(held_bufs) > 0) {
+        if (dhvani_pool_release(pool, vec_pop(held_bufs)) != DHVANI_ERR_NONE) { return 1; }
+    }
+    hash = hash * 31 + dhvani_pool_available(pool);
+    return 0;
+}
+
+test_group("buffers");
+held("silence", &case_buffer, 0);
+held("from_interleaved", &case_buffer, 1);
+held("clone", &case_buffer, 2);
+held("mix", &case_buffer, 3);
+held("resample_linear", &case_buffer, 4);
+held("resample_sinc", &case_buffer, 5);
+held("multistage, 44.1 to 48 kHz", &case_buffer, 6);
+held("multistage, 44.1 to 7 kHz", &case_buffer, 7);
+held("multistage, 44.1 to 176.4 kHz", &case_buffer, 8);
+held("multistage at the same rate", &case_buffer, 9);
+held("minimum phase, 44.1 to 48 kHz", &case_buffer, 10);
+held("minimum phase, 44.1 to 5 kHz", &case_buffer, 11);
+held("minimum phase at the same rate", &case_buffer, 12);
+held("resample_linear at the same rate", &case_buffer, 13);
+held("resample_sinc at the same rate", &case_buffer, 14);
+held("a pool of 16 and one more", &case_pool, 16);
+held("a pool of 20 and one more", &case_pool, 20);
+assert_eq(whole, 0, "and none of these did without what it was refused");
+# An empty buffer's samples are a vec without storage. When that is refused there is one that serves them all.
+held("silence of no frames", &case_buffer, 20);
+held("a mix of nothing", &case_buffer, 21);
+held("resample_linear of no frames", &case_buffer, 22);
+held("resample_sinc of no frames", &case_buffer, 23);
+held("multistage of no frames", &case_buffer, 24);
+held("minimum phase of no frames", &case_buffer, 25);
+whole = 0;
+
+# ---- a clock and a limiter ----
+
+# a clock, with a tempo or without
+fn case_clock(al, tempo) {
+    var c = 0;
+    if (tempo == 0) { if (al == 0) { c = dhvani_clock_new(48000); } else { c = dhvani_clock_new_a(al, 48000); } }
+    else {
+        if (al == 0) { c = dhvani_clock_with_tempo(48000, 120.0); }
+        else { c = dhvani_clock_with_tempo_a(al, 48000, 120.0); }
+    }
+    if (c == 0) { return 1; }
+    dhvani_clock_start(c);
+    dhvani_clock_advance(c, 1000);
+    hash = (hash ^ dhvani_clock_position_samples(c)) * 31 + dhvani_clock_position_secs(c);
+    hash = (hash ^ dhvani_clock_position_beats(c)) * 31;
+    return 0;
+}
+var lim_buf = dhvani_buffer_silence(2, 700, 44100);
+# a limiter, over three blocks
+fn case_limiter(al, plain) {
+    var p = 0;
+    var l = 0;
+    if (al == 0) {
+        if (plain == 1) { p = dhvani_limparams_default(); }
+        else { p = dhvani_limparams_new(f64_neg(6.0), 20.0, 3.0, 1.0); }
+        l = dhvani_lim_new(p, 44100);
+    } else {
+        if (plain == 1) { p = dhvani_limparams_default_a(al); }
+        else { p = dhvani_limparams_new_a(al, f64_neg(6.0), 20.0, 3.0, 1.0); }
+        l = dhvani_lim_new_a(al, p, 44100);
+    }
+    if (l == 0) { return 1; }
+    var i = 0;
+    while (i < 3) {
+        dhvani_buffer_copy_into(lim_buf, in_a);
+        dhvani_lim_process(l, lim_buf);
+        mix_buf(lim_buf);
+        i = i + 1;
+    }
+    return 0;
+}
+
+test_group("a clock and a limiter");
+held("a clock", &case_clock, 0);
+held("a clock with a tempo", &case_clock, 1);
+held("a limiter", &case_limiter, 0);
+held("one with the default settings", &case_limiter, 1);
+
+# ---- nodes ----
+
+var nd_ir = dhvani_buffer_samples(sig(300, 1, 44100));
+var nd_state = vec_new();
+vec_push(nd_state, dhvani_comp_new(dhvani_compparams_new(f64_neg(30.0), 4.0, 1.0, 50.0, 0, 0, 1.0), 44100));
+vec_push(nd_state, vec_get(nd_state, 0));
+vec_push(nd_state, dhvani_lim_new(dhvani_limparams_default(), 44100));
+vec_push(nd_state, dhvani_saturator_new(2.0));
+vec_push(nd_state, dhvani_conv_new(nd_ir, 0.5, 44100));
+vec_push(nd_state, dhvani_denoiser_new(2, 44100, 512));
+vec_push(nd_state, dhvani_oversampler_new(2, 2, 64, DH_RESAMPLE_DRAFT));
+vec_push(nd_state, dhvani_stretcher_new(2, 44100, 512, 64));
+vec_push(nd_state, dhvani_pan_new(0.25));
+vec_push(nd_state, dhvani_eq_new(vec_new(), 44100, 2));
+vec_push(nd_state, dhvani_geq_new(44100, 2));
+vec_push(nd_state, dhvani_gate_new(dhvani_gateparams_new(f64_neg(40.0), 3.0, 60.0, 1.0, 10.0, 50.0), 44100));
+vec_push(nd_state, dhvani_deesser_new(dhvani_deesserparams_new(6000.0, f64_neg(30.0), 6.0, 1.0), 44100, 2));
+vec_push(nd_state, dhvani_delay_new(20.0, 50.0, 0.3, 0.5, 44100, 2));
+vec_push(nd_state, dhvani_reverb_new(dhvani_reverbparams_new(0.5, 0.5, 0.3), 44100));
+vec_push(nd_state, dhvani_meter_level_new(2, 44100));
+vec_push(nd_state, dhvani_meter_peak_new());
+var ND_KINDS = vec_len(nd_state);
+
+# the node of each kind around its processor
+fn wrap(al, what) {
+    var s = vec_get(nd_state, what);
+    if (al == 0) {
+        if (what == 0) { return dhvani_comp_graph_node(s); }
+        if (what == 1) { return dhvani_comp_graph_node_keyed(s); }
+        if (what == 2) { return dhvani_lim_graph_node(s); }
+        if (what == 3) { return dhvani_saturator_graph_node(s); }
+        if (what == 4) { return dhvani_conv_graph_node(s, 2); }
+        if (what == 5) { return dhvani_denoiser_graph_node(s); }
+        if (what == 6) { return dhvani_oversampler_graph_node(s, 0, 0); }
+        if (what == 7) { return dhvani_stretcher_graph_node(s); }
+        if (what == 8) { return dhvani_pan_graph_node(s); }
+        if (what == 9) { return dhvani_eq_graph_node(s); }
+        if (what == 10) { return dhvani_geq_graph_node(s); }
+        if (what == 11) { return dhvani_gate_graph_node(s); }
+        if (what == 12) { return dhvani_deesser_graph_node(s); }
+        if (what == 13) { return dhvani_delay_graph_node(s); }
+        if (what == 14) { return dhvani_reverb_graph_node(s); }
+        if (what == 15) { return dhvani_meter_level_graph_node(s); }
+        return dhvani_meter_peak_graph_node(s);
+    }
+    if (what == 0) { return dhvani_comp_graph_node_a(al, s); }
+    if (what == 1) { return dhvani_comp_graph_node_keyed_a(al, s); }
+    if (what == 2) { return dhvani_lim_graph_node_a(al, s); }
+    if (what == 3) { return dhvani_saturator_graph_node_a(al, s); }
+    if (what == 4) { return dhvani_conv_graph_node_a(al, s, 2); }
+    if (what == 5) { return dhvani_denoiser_graph_node_a(al, s); }
+    if (what == 6) { return dhvani_oversampler_graph_node_a(al, s, 0, 0); }
+    if (what == 7) { return dhvani_stretcher_graph_node_a(al, s); }
+    if (what == 8) { return dhvani_pan_graph_node_a(al, s); }
+    if (what == 9) { return dhvani_eq_graph_node_a(al, s); }
+    if (what == 10) { return dhvani_geq_graph_node_a(al, s); }
+    if (what == 11) { return dhvani_gate_graph_node_a(al, s); }
+    if (what == 12) { return dhvani_deesser_graph_node_a(al, s); }
+    if (what == 13) { return dhvani_delay_graph_node_a(al, s); }
+    if (what == 14) { return dhvani_reverb_graph_node_a(al, s); }
+    if (what == 15) { return dhvani_meter_level_graph_node_a(al, s); }
+    return dhvani_meter_peak_graph_node_a(al, s);
+}
+# what tells one node from another, folded in
+fn case_node(al, what) {
+    var n = wrap(al, what);
+    if (n == 0) { return 1; }
+    hash = (hash ^ DhGraphNode_process_fp(n)) * 31 + DhGraphNode_rst_fp(n);
+    hash = (hash ^ DhGraphNode_rest_fp(n)) * 31 + DhGraphNode_lat_fp(n);
+    hash = hash * 31 + dhvani_graph_node_latency(n) * 8 + dhvani_graph_node_num_inputs(n);
+    return 0;
+}
+
+test_group("a node of each kind");
+var nd_i = 0;
+while (nd_i < ND_KINDS) {
+    held(dhvani_graph_node_name(wrap(0, nd_i)), &case_node, nd_i);
+    nd_i = nd_i + 1;
+}
+
+# ---- a graph that plays ----
+
+# passes input 0 on, and says that it is late
+fn late_process(state, inputs, output) {
+    if (vec_len(inputs) > 0) { dhvani_buffer_copy_into(output, vec_get(inputs, 0)); }
+    return 0;
+}
+var gr_block = sig(64, 2, 44100);
+# adds a node: 0, or 1 when it was refused
+fn place(g, id, node) {
+    if (dhvani_graph_add_node(g, id, node) != DHVANI_ERR_NONE) { return 1; }
+    return 0;
+}
+# connects a to b: 0, or 1 when it was refused
+fn edge(g, a, b) {
+    if (dhvani_graph_connect(g, a, b) != DHVANI_ERR_NONE) { return 1; }
+    return 0;
+}
+# A graph of `chain` gains in a row beside a late path and a second source, all into a mixer, with latency
+# compensation; then compiled again with a node more, by a second handle. More nodes, connections and inputs
+# than the tables start with room for. 100 more: the gains side by side, all fed by the first source. 200 more: a
+# processor of no channels, whose buffers are empty.
+fn case_graph(al, shape) {
+    var chain = shape % 100;
+    var ch = 2;
+    if (shape >= 200) { ch = 0; }
+    var g = 0;
+    var one = 0;
+    var two = 0;
+    var lim = 0;
+    var late = 0;
+    var mix = 0;
+    if (al == 0) {
+        g = dhvani_graph_new();
+        one = dhvani_input_graph_node(2, 44100, 256);
+        two = dhvani_input_graph_node(2, 44100, 256);
+        lim = dhvani_lim_graph_node(dhvani_lim_new(dhvani_limparams_default(), 44100));
+        late = dhvani_graph_node_new(&late_process, 0, 1, 1, 0, 0, 0, 90, "late");
+        mix = dhvani_mixer_graph_node(20);
+    } else {
+        g = dhvani_graph_new_a(al);
+        one = dhvani_input_graph_node_a(al, 2, 44100, 256);
+        two = dhvani_input_graph_node_a(al, 2, 44100, 256);
+        lim = dhvani_lim_graph_node_a(al, dhvani_lim_new_a(al, dhvani_limparams_default_a(al), 44100));
+        late = dhvani_graph_node_new_a(al, &late_process, 0, 1, 1, 0, 0, 0, 90, "late");
+        mix = dhvani_mixer_graph_node_a(al, 20);
+    }
+    if (g == 0 || one == 0 || two == 0 || lim == 0 || late == 0 || mix == 0) { return 1; }
+    if (place(g, 1, one) + place(g, 2, two) + place(g, 3, lim) != 0) { return 1; }
+    if (place(g, 4, late) + place(g, 5, mix) != 0) { return 1; }
+    if (edge(g, 1, 3) + edge(g, 1, 4) + edge(g, 4, 5) + edge(g, 2, 5) != 0) { return 1; }
+    var i = 0;
+    while (i < chain) {
+        var gain = f64_div(f64_from(16 + i), 20.0);
+        var node = 0;
+        if (al == 0) { node = dhvani_gain_graph_node(gain); } else { node = dhvani_gain_graph_node_a(al, gain); }
+        if (node == 0) { return 1; }
+        if (place(g, 10 + i, node) != 0) { return 1; }
+        var from = 9 + i;
+        if (i == 0) { from = 3; }
+        if (shape / 100 == 1) { from = 1; }
+        # each gain feeds the next, and the mixer: more than 16 inputs into one node. The second source feeds
+        # them all, which play their first input alone: more than 16 connections out of one.
+        if (edge(g, from, 10 + i) + edge(g, 10 + i, 5) + edge(g, 2, 10 + i) != 0) { return 1; }
+        i = i + 1;
+    }
+    var proc = 0;
+    if (al == 0) { proc = dhvani_graph_proc_new(ch, 44100, 64); }
+    else { proc = dhvani_graph_proc_new_a(al, ch, 44100, 64); }
+    if (proc == 0) { return 1; }
+    var plan = dhvani_graph_compile(g);
+    var h = dhvani_graph_proc_swap_handle(proc);
+    if (plan == 0 || h == 0) { return 1; }
+    mix_vec(dhvani_plan_order(plan));
+    hash = hash * 31 + vec_len(dhvani_plan_levels(plan)) * 1000 + dhvani_plan_total_latency(plan);
+    dhvani_graph_proc_set_compensation(proc, 1);
+    dhvani_swap_handle_swap(h, plan);
+    i = 0;
+    while (i < 8) {
+        dhvani_input_graph_node_push(one, gr_block);
+        dhvani_input_graph_node_push(two, gr_block);
+        if (i == 4) {
+            # one path more, and a plan that the graph does not keep
+            var more = 0;
+            var again = 0;
+            if (al == 0) { more = dhvani_gain_graph_node(0.5); } else { more = dhvani_gain_graph_node_a(al, 0.5); }
+            if (more == 0) { return 1; }
+            if (place(g, 6, more) != 0) { return 1; }
+            if (edge(g, 2, 6) + edge(g, 6, 5) != 0) { return 1; }
+            if (al == 0) { again = dhvani_graph_compile(g); } else { again = dhvani_graph_compile_a(al, g); }
+            var other = dhvani_swap_handle_clone(h);
+            if (again == 0 || other == 0) { return 1; }
+            dhvani_swap_handle_swap(other, again);
+        }
+        if (mix_buf(dhvani_graph_proc_process(proc)) != 0) { return 1; }
+        i = i + 1;
+    }
+    return 0;
+}
+
+test_group("a graph that plays, changes and plays on");
+held("three gains in a row", &case_graph, 3);
+held("eighteen", &case_graph, 18);
+held("eighteen side by side", &case_graph, 118);
+
+# ---- the resamplers' plans ----
+
+# the plan between two rates far apart, whose stages are more than a new vec has room for: its filters
+fn case_plan(al, what) {
+    var plan = 0;
+    var q = DH_RESAMPLE_DRAFT;
+    if (al == 0) {
+        if (what == 0) { plan = dh_rsm_plan(768000, 5, q); }
+        if (what == 1) { plan = dh_rsm_plan(5, 768000, q); }
+        if (what == 2) { plan = dh_rsm_plan_mp(768000, 5, q); }
+        if (what == 3) { plan = dh_rsm_plan_mp(768000, 2, q); }
+        if (what == 4) { plan = dh_rsm_plan_mp(2, 768000, q); }
+    } else {
+        if (what == 0) { plan = dh_rsm_plan_a(al, 768000, 5, q); }
+        if (what == 1) { plan = dh_rsm_plan_a(al, 5, 768000, q); }
+        if (what == 2) { plan = dh_rsm_plan_mp_a(al, 768000, 5, q); }
+        if (what == 3) { plan = dh_rsm_plan_mp_a(al, 768000, 2, q); }
+        if (what == 4) { plan = dh_rsm_plan_mp_a(al, 2, 768000, q); }
+    }
+    if (plan == 0) { return 1; }
+    var i = 0;
+    while (i < vec_len(plan)) {
+        var sp = vec_get(plan, i);
+        hash = (hash ^ DhRsmSpec_kind(sp)) * 1099511628211 + DhRsmSpec_p(sp) * 31 + DhRsmSpec_q(sp);
+        if (DhRsmSpec_kind(sp) == DH_RSM_FRAC) { mix_vec(DhRsmSpec_tab(sp)); } else { mix_vec(DhRsmSpec_taps(sp)); }
+        i = i + 1;
+    }
+    if (i < 17) { return 1; }
+    return 0;
+}
+
+test_group("plans of more than 16 stages");
+held("768 kHz to 5 Hz", &case_plan, 0);
+held("5 Hz to 768 kHz", &case_plan, 1);
+held("768 kHz to 5 Hz, minimum phase", &case_plan, 2);
+held("768 kHz to 2 Hz, minimum phase", &case_plan, 3);
+held("2 Hz to 768 kHz, minimum phase", &case_plan, 4);
+
+# ---- the streaming resamplers ----
+
+var rs_from = 0;
+var rs_to = 0;
+var rs_quality = 0;
+var rs_in = 0;
+var rs_out = 0;
+# a stream of three blocks through a resampler (1: of minimum phase), to the end
+fn case_stream(al, mp) {
+    var r = 0;
+    if (al == 0) {
+        if (mp == 1) { r = dhvani_resampler_new_min_phase(rs_from, rs_to, 2, rs_quality, 512); }
+        else { r = dhvani_resampler_new(rs_from, rs_to, 2, rs_quality, 512); }
+    } else {
+        if (mp == 1) { r = dhvani_resampler_new_min_phase_a(al, rs_from, rs_to, 2, rs_quality, 512); }
+        else { r = dhvani_resampler_new_a(al, rs_from, rs_to, 2, rs_quality, 512); }
+    }
+    if (r == 0) { return 1; }
+    dhvani_buffer_clear(rs_out);
+    var i = 0;
+    while (i < 3) {
+        dhvani_resampler_push(r, rs_in);
+        hash = hash * 31 + dhvani_resampler_pull(r, rs_out);
+        mix_buf(rs_out);
+        i = i + 1;
+    }
+    dhvani_resampler_finish(r);
+    var got = 1;
+    while (got > 0) {
+        got = dhvani_resampler_pull(r, rs_out);
+        hash = hash * 31 + got;
+        mix_buf(rs_out);
+    }
+    return 0;
+}
+# held() over a pair of rates
+fn stream(name, from, to, quality, mp) {
+    rs_from = from;
+    rs_to = to;
+    rs_quality = quality;
+    rs_in = sig(512, 2, from);
+    rs_out = dhvani_buffer_silence(2, 700, to);
+    return held(name, &case_stream, mp);
+}
+
+test_group("the streaming resamplers");
+stream("44.1 to 48 kHz", 44100, 48000, DH_RESAMPLE_GOOD, 0);
+stream("44.1 to 47.999 kHz, too many phases for rows", 44100, 47999, DH_RESAMPLE_GOOD, 0);
+stream("96 to 11.025 kHz", 96000, 11025, DH_RESAMPLE_DRAFT, 0);
+stream("44.1 to 48 kHz, minimum phase", 44100, 48000, DH_RESAMPLE_GOOD, 1);
+stream("768 kHz to 10 Hz, more stages than a new plan holds", 768000, 10, DH_RESAMPLE_DRAFT, 0);
+
+assert_eq(whole, 0, "nor did any of these");
+held("a graph of no channels", &case_graph, 203);
+
+# ---- the weights of each phase ----
+
+# the fractional stage of a resampler, or 0
+fn frac_stage(r) {
+    var i = 0;
+    while (i < dhvani_resampler_stages(r)) {
+        var st = vec_get(DhResampler_stages(r), i);
+        if (DhRsrStage_kind(st) == DH_RSM_FRAC) { return st; }
+        i = i + 1;
+    }
+    return 0;
+}
+# how many samples a stream of `frames` frames at `ch` channels has other than the offline resampler, which
+# works each weight out where it needs it; -1 for another length
+fn rows_off(from, to, ch, quality, frames) {
+    var src = sig(frames, ch, from);
+    var want = dhvani_buffer_samples(dhvani_resample_multistage(src, to, quality));
+    var r = dhvani_resampler_new(from, to, ch, quality, frames);
+    var out = dhvani_buffer_silence(ch, vec_len(want) / ch + 10, to);
+    dhvani_resampler_push(r, src);
+    dhvani_resampler_finish(r);
+    var got = dhvani_resampler_pull(r, out);
+    if (got * ch != vec_len(want)) { return 0 - 1; }
+    var off = 0;
+    var i = 0;
+    while (i < got * ch) {
+        if (vec_get(dhvani_buffer_samples(out), i) != vec_get(want, i)) { off = off + 1; }
+        i = i + 1;
+    }
+    return off;
+}
+
+test_group("a row of weights for each phase, where they fit");
+var ph = frac_stage(dhvani_resampler_new(44100, 48000, 2, DH_RESAMPLE_GOOD, 512));
+assert_eq(DhRsrStage_p(ph), 160, "44.1 to 48 kHz has 160 phases");
+assert(DhRsrStage_rows(ph) != 0, "and a row for each");
+assert_eq(vec_len(DhRsrStage_rows(ph)), 160 * DhRsrStage_maxk(ph), "as long as its longest");
+assert_eq(DhRsrStage_wrow(ph), 0, "so no row to work out");
+var many = frac_stage(dhvani_resampler_new(44100, 47999, 2, DH_RESAMPLE_GOOD, 512));
+assert_eq(DhRsrStage_rows(many), 0, "47,999 phases have none");
+assert(DhRsrStage_wrow(many) != 0, "but room for one frame's");
+assert(47999 * DhRsrStage_maxk(many) > DH_RSR_ROWS_MAX, "since they would not fit");
+# lengths shorter than the kernel, whose frames all have taps outside, and longer ones
+var lens = vec_new();
+vec_push(lens, 1); vec_push(lens, 2); vec_push(lens, 60); vec_push(lens, 157); vec_push(lens, 1000);
+var li = 0;
+while (li < vec_len(lens)) {
+    var n = vec_get(lens, li);
+    var c = 1 + li % 3;
+    assert_eq(rows_off(44100, 48000, c, DH_RESAMPLE_GOOD, n), 0, "44.1 to 48 kHz");
+    assert_eq(rows_off(48000, 44100, c, DH_RESAMPLE_BEST, n), 0, "48 to 44.1 kHz, BEST");
+    assert_eq(rows_off(44100, 32000, c, DH_RESAMPLE_DRAFT, n), 0, "44.1 to 32 kHz, DRAFT");
+    assert_eq(rows_off(3, 4, c, DH_RESAMPLE_GOOD, n), 0, "3 to 4 Hz");
+    assert_eq(rows_off(44100, 47999, c, DH_RESAMPLE_GOOD, n), 0, "44.1 to 47.999 kHz, without rows");
+    assert_eq(rows_off(11025, 48000, c, DH_RESAMPLE_GOOD, n), 0, "11.025 to 48 kHz, with doublings behind");
+    li = li + 1;
+}
+
+var rc = assert_summary();
+syscall(SYS_EXIT, rc);

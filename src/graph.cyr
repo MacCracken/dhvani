@@ -83,7 +83,7 @@ fn dh_graph_find(ids, id) {
     return -1;
 }
 
-# Vec::insert(pos, val): shift the tail right by one, then place val at pos.
+# Vec::insert(pos, val): shift the tail right by one, then place val at pos. v has the room.
 fn dh_graph_vec_insert(v, pos, val) {
     vec_push(v, 0);
     var i = vec_len(v) - 1;
@@ -135,7 +135,13 @@ fn dh_graph_serial() {
 # to rest that comes into a plan the last one did not hold; swap_no is the last swap that brought it in, of
 # whichever processor.
 fn dhvani_graph_node_new(process_fp, state, ninputs, noutputs, finished, bypassed, supports_byp, latency, name) {
-    var self = alloc(sizeof(DhGraphNode));
+    return dhvani_graph_node_new_a(default_alloc(), process_fp, state, ninputs, noutputs, finished, bypassed,
+      supports_byp, latency, name);
+}
+
+# The same out of the Allocator `al` (ADR 028).
+fn dhvani_graph_node_new_a(al, process_fp, state, ninputs, noutputs, finished, bypassed, supports_byp, latency, name) {
+    var self = alloc_via(al, sizeof(DhGraphNode));
     if (self == 0) { return 0; }
     DhGraphNode_set_process_fp(self, process_fp);
     DhGraphNode_set_state(self, state);
@@ -261,20 +267,25 @@ fn dhvani_connection_to(self) { return DhConnection_cto(self); }
 
 # ---- Graph (non-RT builder) ----
 
-# nodes HashMap -> parallel node_ids / node_ptrs; connections -> conns vec.
+# nodes HashMap -> parallel node_ids / node_ptrs; connections -> conns vec. allocator = where the graph and what it
+# grows by comes from, and a plan compiled from it (2.12.8).
 #derive(accessors)
-struct DhGraph { node_ids; node_ptrs; conns; }
+struct DhGraph { node_ids; node_ptrs; conns; allocator; }
 
 # new() -- an empty graph: no nodes, no connections. 0 for a refused allocation (2.12.4: a crash).
-fn dhvani_graph_new() {
-    var self = alloc(sizeof(DhGraph));
-    var ids = vec_new();
-    var ptrs = vec_new();
-    var conns = vec_new();
+fn dhvani_graph_new() { return dhvani_graph_new_a(default_alloc()); }
+
+# The same out of the Allocator `al` (ADR 028).
+fn dhvani_graph_new_a(al) {
+    var self = alloc_via(al, sizeof(DhGraph));
+    var ids = vec_new_a(al);
+    var ptrs = vec_new_a(al);
+    var conns = vec_new_a(al);
     if (self == 0 || ids == 0 || ptrs == 0 || conns == 0) { return 0; }
     DhGraph_set_node_ids(self, ids);
     DhGraph_set_node_ptrs(self, ptrs);
     DhGraph_set_conns(self, conns);
+    DhGraph_set_allocator(self, al);
     return self;
 }
 
@@ -289,7 +300,8 @@ fn dhvani_graph_add_node(self, id, node) {
         return DHVANI_ERR_NONE;
     }
     var n = vec_len(ids) + 1;
-    if (dh_vec_room(ids, n) == 0 || dh_vec_room(ptrs, n) == 0) { return DHVANI_ERR_OTHER; }
+    var al = DhGraph_allocator(self);
+    if (dh_vec_room_a(al, ids, n) == 0 || dh_vec_room_a(al, ptrs, n) == 0) { return DHVANI_ERR_OTHER; }
     vec_push(ids, id);
     vec_push(ptrs, node);
     return DHVANI_ERR_NONE;
@@ -299,11 +311,12 @@ fn dhvani_graph_add_node(self, id, node) {
 # here: compile answers 0 for an edge to or from an id never added). Returns DHVANI_ERR_NONE, or
 # DHVANI_ERR_OTHER, nothing added, for a refused allocation (2.12.4: a crash).
 fn dhvani_graph_connect(self, from, to) {
-    var c = alloc(sizeof(DhConnection));
+    var al = DhGraph_allocator(self);
+    var c = alloc_via(al, sizeof(DhConnection));
     if (c == 0) { return DHVANI_ERR_OTHER; }
     DhConnection_set_cfrom(c, from);
     DhConnection_set_cto(c, to);
-    if (vec_push_a(default_alloc(), DhGraph_conns(self), c) != 0) { return DHVANI_ERR_OTHER; }
+    if (dh_vec_put_a(al, DhGraph_conns(self), c) == 0) { return DHVANI_ERR_OTHER; }
     return DHVANI_ERR_NONE;
 }
 
@@ -337,21 +350,28 @@ fn dh_graph_partition_point(queue, node_ids, sid) {
     return base;
 }
 
-# Fill out_order with rust-old's topological order of node_ids given conns.
-# Returns 0 on success, -1 on the Err case: a cycle, or a connection whose
+# Fill out_order, which has room for them all, with rust-old's topological order of node_ids given conns.
+# Returns 0 on success, -1 for a refused allocation, and on the Err case: a cycle, or a connection whose
 # endpoint was never added (rust-old: such an edge leaves order.len() !=
 # nodes.len() -> "cycle detected"). Order: the ready queue is sorted ascending
 # and popped from the END (largest id first); nodes that become ready later are
 # inserted where Rust's partition_point puts them (dh_graph_partition_point), so
 # the resulting order -- and therefore which node is "last" (the graph output,
 # is_finished) -- matches rust-old, not a max-ready-first rule.
-fn dh_topological_sort(node_ids, conns, out_order) {
+fn dh_topological_sort_a(al, node_ids, conns, out_order) {
     var n = vec_len(node_ids);
     # in-degree + successor index lists, parallel to node_ids
-    var in_deg = dh_vec_zeros(n);
-    var succ = vec_new();
+    var in_deg = dh_vec_zeros_a(al, n);
+    var succ = vec_with_capacity_a(al, n);
+    var queue = vec_with_capacity_a(al, n);
+    if (vec_len(in_deg) != n || succ == 0 || queue == 0) { return -1; }
     var b = 0;
-    while (b < n) { vec_push(succ, vec_new()); b = b + 1; }
+    while (b < n) {
+        var list = vec_new_a(al);
+        if (list == 0) { return -1; }
+        vec_push(succ, list);
+        b = b + 1;
+    }
     var m = vec_len(conns);
     var c = 0;
     while (c < m) {
@@ -361,11 +381,10 @@ fn dh_topological_sort(node_ids, conns, out_order) {
         if (fi < 0) { return -1; }
         if (ti < 0) { return -1; }
         vec_set(in_deg, ti, vec_get(in_deg, ti) + 1);
-        vec_push(vec_get(succ, fi), ti);
+        if (dh_vec_put_a(al, vec_get(succ, fi), ti) == 0) { return -1; }
         c = c + 1;
     }
-    # initial queue: every in-degree-0 node, ascending by id (ids are unique)
-    var queue = vec_new();
+    # initial queue: every in-degree-0 node, ascending by id (ids are unique). It has room for them all.
     var i = 0;
     while (i < n) {
         if (vec_get(in_deg, i) == 0) {
@@ -406,11 +425,12 @@ fn dh_topological_sort(node_ids, conns, out_order) {
 
 # Group `order` into levels by max input depth. im_ids/im_lists = input_map
 # (node -> its predecessor ids). Returns a vec of levels (each a vec of ids),
-# empty levels removed.
-fn dh_compute_levels(order, im_ids, im_lists) {
-    var d_ids = vec_new();
-    var d_vals = vec_new();
+# empty levels removed, or 0 for a refused allocation.
+fn dh_compute_levels_a(al, order, im_ids, im_lists) {
     var n = vec_len(order);
+    var d_ids = vec_with_capacity_a(al, n);
+    var d_vals = vec_with_capacity_a(al, n);
+    if (d_ids == 0 || d_vals == 0) { return 0; }
     var maxdepth = 0;
     var i = 0;
     while (i < n) {
@@ -440,18 +460,24 @@ fn dh_compute_levels(order, im_ids, im_lists) {
         i = i + 1;
     }
     # bucket ids into (maxdepth + 1) levels
-    var buckets = vec_new();
+    var buckets = vec_with_capacity_a(al, maxdepth + 1);
+    var out = vec_with_capacity_a(al, maxdepth + 1);
+    if (buckets == 0 || out == 0) { return 0; }
     var b = 0;
-    while (b <= maxdepth) { vec_push(buckets, vec_new()); b = b + 1; }
+    while (b <= maxdepth) {
+        var level = vec_new_a(al);
+        if (level == 0) { return 0; }
+        vec_push(buckets, level);
+        b = b + 1;
+    }
     var j = 0;
     while (j < n) {
         var id2 = vec_get(order, j);
         var di = dh_graph_find(d_ids, id2);
-        vec_push(vec_get(buckets, vec_get(d_vals, di)), id2);
+        if (dh_vec_put_a(al, vec_get(buckets, vec_get(d_vals, di)), id2) == 0) { return 0; }
         j = j + 1;
     }
     # retain non-empty levels
-    var out = vec_new();
     var l = 0;
     var ln = vec_len(buckets);
     while (l < ln) {
@@ -518,22 +544,31 @@ fn dh_plan_node2(node_ids, node_ptrs, id) {
 # second compile cannot change a live plan's node table. The node objects (and
 # their opaque state) are shared, not cloned -- compiling one graph twice and
 # running both plans runs the same node state twice.
-# It needs the memory it asks for: a refused allocation answers 0, as for a cycle, or ends the process, as a
-# refused vec_push does. A plan that it answers is whole (2.12.4: one could lack a table).
+# A refused allocation answers 0, as a cycle does (2.12.8: a table that could not grow ended the process). A plan
+# that it answers is whole (2.12.4: one could lack a table).
 fn dhvani_graph_compile(self) {
     if (self == 0) { return 0; }
-    var node_ids = dh_vec_copy(DhGraph_node_ids(self));
-    var node_ptrs = dh_vec_copy(DhGraph_node_ptrs(self));
+    return dhvani_graph_compile_a(DhGraph_allocator(self), self);
+}
+
+# The same out of the Allocator `al`, and not the graph's own (ADR 028): for a game that compiles a graph again and
+# again. The plan has to live as long as a processor runs it, and until one has taken in the next.
+fn dhvani_graph_compile_a(al, self) {
+    if (self == 0) { return 0; }
+    var node_ids = dh_vec_copy_a(al, DhGraph_node_ids(self));
+    var node_ptrs = dh_vec_copy_a(al, DhGraph_node_ptrs(self));
     var conns = DhGraph_conns(self);
     var count = vec_len(DhGraph_node_ids(self));
     if (vec_len(node_ids) != count || vec_len(node_ptrs) != count) { return 0; }
 
-    var order = vec_new();
-    if (dh_topological_sort(node_ids, conns, order) != 0) { return 0; }
+    var order = vec_with_capacity_a(al, count);
+    if (order == 0) { return 0; }
+    if (dh_topological_sort_a(al, node_ids, conns, order) != 0) { return 0; }
 
     # input_map: for each connection in order, im[to].push(from)
-    var im_ids = vec_new();
-    var im_lists = vec_new();
+    var im_ids = vec_with_capacity_a(al, count);
+    var im_lists = vec_with_capacity_a(al, count);
+    if (im_ids == 0 || im_lists == 0) { return 0; }
     var m = vec_len(conns);
     var c = 0;
     while (c < m) {
@@ -541,12 +576,13 @@ fn dhvani_graph_compile(self) {
         var to = DhConnection_cto(conn);
         var ii = dh_graph_find(im_ids, to);
         if (ii < 0) {
-            vec_push(im_ids, to);
-            var fresh = vec_new();
+            var fresh = vec_new_a(al);
+            if (fresh == 0) { return 0; }
             vec_push(fresh, DhConnection_cfrom(conn));
+            vec_push(im_ids, to);
             vec_push(im_lists, fresh);
         } else {
-            vec_push(vec_get(im_lists, ii), DhConnection_cfrom(conn));
+            if (dh_vec_put_a(al, vec_get(im_lists, ii), DhConnection_cfrom(conn)) == 0) { return 0; }
         }
         c = c + 1;
     }
@@ -554,11 +590,12 @@ fn dhvani_graph_compile(self) {
     # path_latency: accumulated latency along the longest input path + own.
     # Its max is total_latency() (rust-old recomputes the same pass per call).
     # Each node's latency is read once, here, and kept per slot (ord_lat).
-    var pl_ids = vec_new();
-    var pl_vals = vec_new();
     var total_lat = 0;
     var no = vec_len(order);
-    var ord_lat = dh_vec_zeros(no);
+    var pl_ids = vec_with_capacity_a(al, no);
+    var pl_vals = vec_with_capacity_a(al, no);
+    var ord_lat = dh_vec_zeros_a(al, no);
+    if (pl_ids == 0 || pl_vals == 0 || vec_len(ord_lat) != no) { return 0; }
     var oi = 0;
     while (oi < no) {
         var id = vec_get(order, oi);
@@ -588,8 +625,9 @@ fn dhvani_graph_compile(self) {
     }
 
     # latency_comp: for multi-input nodes, delay shorter input paths to align.
-    var lc_ids = vec_new();
-    var lc_vals = vec_new();
+    var lc_ids = vec_with_capacity_a(al, no);
+    var lc_vals = vec_with_capacity_a(al, no);
+    if (lc_ids == 0 || lc_vals == 0) { return 0; }
     var oj = 0;
     while (oj < no) {
         var id3 = vec_get(order, oj);
@@ -629,13 +667,16 @@ fn dhvani_graph_compile(self) {
         oj = oj + 1;
     }
 
-    var levels = dh_compute_levels(order, im_ids, im_lists);
+    var levels = dh_compute_levels_a(al, order, im_ids, im_lists);
+    if (levels == 0) { return 0; }
 
     # dense-slot render tables (every endpoint is a node, so every pred has a slot)
-    var ord_nodes = dh_vec_zeros(no);
-    var ord_preds = dh_vec_zeros(no);
-    var ord_dly = dh_vec_zeros(no);
-    var ord_keep = dh_vec_zeros(no);
+    var ord_nodes = dh_vec_zeros_a(al, no);
+    var ord_preds = dh_vec_zeros_a(al, no);
+    var ord_dly = dh_vec_zeros_a(al, no);
+    var ord_keep = dh_vec_zeros_a(al, no);
+    if (vec_len(ord_nodes) != no || vec_len(ord_preds) != no) { return 0; }
+    if (vec_len(ord_dly) != no || vec_len(ord_keep) != no) { return 0; }
     var taps = 0;
     var widest = 0;
     var sp = 0;
@@ -647,7 +688,8 @@ fn dhvani_graph_compile(self) {
             var plist = vec_get(im_lists, ims);
             var pn = vec_len(plist);
             if (pn > widest) { widest = pn; }
-            var slots = vec_new();
+            var slots = vec_with_capacity_a(al, pn);
+            if (slots == 0) { return 0; }
             var pj = 0;
             while (pj < pn) {
                 vec_push(slots, dh_graph_find(order, vec_get(plist, pj)));
@@ -667,7 +709,11 @@ fn dhvani_graph_compile(self) {
                 var from = vec_get(slots, pj);
                 var wait = latest - vec_get(pl_vals, from);
                 if (wait > 0) {
-                    if (vec_get(ord_dly, sp) == 0) { vec_set(ord_dly, sp, dh_vec_zeros(pn)); }
+                    if (vec_get(ord_dly, sp) == 0) {
+                        var waits = dh_vec_try_zeros_a(al, pn);
+                        if (waits == 0) { return 0; }
+                        vec_set(ord_dly, sp, waits);
+                    }
                     vec_set(vec_get(ord_dly, sp), pj, wait);
                     if (wait > vec_get(ord_keep, from)) { vec_set(ord_keep, from, wait); }
                     taps = taps + 1;
@@ -678,9 +724,8 @@ fn dhvani_graph_compile(self) {
         sp = sp + 1;
     }
 
-    var plan = alloc(sizeof(DhExecPlan));
-    if (plan == 0 || im_ids == 0 || im_lists == 0 || lc_ids == 0 || lc_vals == 0) { return 0; }
-    if (vec_len(ord_preds) != no || vec_len(ord_dly) != no || vec_len(ord_keep) != no) { return 0; }
+    var plan = alloc_via(al, sizeof(DhExecPlan));
+    if (plan == 0) { return 0; }
     DhExecPlan_set_order(plan, order);
     DhExecPlan_set_levels(plan, levels);
     DhExecPlan_set_node_ids(plan, node_ids);
@@ -827,6 +872,7 @@ fn dhvani_plan_total_latency(plan) {
 # With it on, lines[p] = the past output of slot p, or 0 when nothing waits for it, and
 # tap_bufs = a block for each connection that waits, in the order the cycle meets them;
 # line_pool = spare lines, and lines_spare the table the next set-up fills.
+# allocator = where the processor comes from, and all that a later cycle or swap handle allocates (2.12.8).
 #derive(accessors)
 struct DhGraphProc {
     current_plan;
@@ -845,6 +891,7 @@ struct DhGraphProc {
     made_bufs;
     made_lines;
     swap_no;
+    allocator;
 }
 
 # proc_new(channels, sample_rate, buffer_frames) -- a GraphProcessor with no plan yet;
@@ -852,30 +899,36 @@ struct DhGraphProc {
 # format dhvani_buffer_silence refuses (2.11.7: the first cycle crashed on it, or answered 0
 # since 2.11.5), or a refused allocation.
 fn dhvani_graph_proc_new(channels, sample_rate, buffer_frames) {
+    return dhvani_graph_proc_new_a(default_alloc(), channels, sample_rate, buffer_frames);
+}
+
+# The same out of the Allocator `al` (ADR 028).
+fn dhvani_graph_proc_new_a(al, channels, sample_rate, buffer_frames) {
     if (channels < 0 || channels > DH_MAX_CHANNELS) { return 0; }
     if (sample_rate < 0 || sample_rate > DH_MAX_SAMPLE_RATE) { return 0; }
     if (buffer_frames < 0) { return 0; }
     if (channels > 0) { if (buffer_frames > VEC_CAP_MAX / channels) { return 0; } }
-    var self = alloc(sizeof(DhGraphProc));
-    var cell = vec_new();
+    var self = alloc_via(al, sizeof(DhGraphProc));
+    var cell = vec_new_a(al);
     if (self == 0 || cell == 0) { return 0; }
     DhGraphProc_set_current_plan(self, 0);
-    if (vec_push_a(default_alloc(), cell, 0) != 0) { return 0; }
+    if (vec_push_a(al, cell, 0) != 0) { return 0; }
     DhGraphProc_set_pending(self, cell);
-    DhGraphProc_set_node_outputs(self, vec_new());
+    DhGraphProc_set_node_outputs(self, vec_new_a(al));
     DhGraphProc_set_channels(self, channels);
     DhGraphProc_set_sample_rate(self, sample_rate);
     DhGraphProc_set_buffer_frames(self, buffer_frames);
     # Reusable per-node input-gather vec. rust-old carries the same field
     # (`input_scratch: Vec<AudioBuffer>` on GraphProcessor, cleared per node);
     # vec_truncate rewinds len and keeps capacity, so steady state is 0 bytes/cycle.
-    DhGraphProc_set_input_scratch(self, vec_new());
-    DhGraphProc_set_buf_pool(self, vec_new());
+    DhGraphProc_set_input_scratch(self, vec_new_a(al));
+    DhGraphProc_set_buf_pool(self, vec_new_a(al));
     DhGraphProc_set_comp(self, 0);
-    DhGraphProc_set_lines(self, vec_new());
-    DhGraphProc_set_lines_spare(self, vec_new());
-    DhGraphProc_set_line_pool(self, vec_new());
-    DhGraphProc_set_tap_bufs(self, vec_new());
+    DhGraphProc_set_lines(self, vec_new_a(al));
+    DhGraphProc_set_lines_spare(self, vec_new_a(al));
+    DhGraphProc_set_line_pool(self, vec_new_a(al));
+    DhGraphProc_set_tap_bufs(self, vec_new_a(al));
+    DhGraphProc_set_allocator(self, al);
     DhGraphProc_set_made_bufs(self, 0);
     DhGraphProc_set_made_lines(self, 0);
     DhGraphProc_set_swap_no(self, dh_graph_serial() << 32);
@@ -891,16 +944,17 @@ fn dhvani_graph_proc_new(channels, sample_rate, buffer_frames) {
 # ---- GraphSwapHandle (hands a plan compiled elsewhere to the next cycle) ----
 
 #derive(accessors)
-struct DhSwapHandle { pending; }
+struct DhSwapHandle { pending; allocator; }
 
 # proc_swap_handle(self) -- a GraphSwapHandle over this processor's pending-plan cell,
 # for handing in plans with dhvani_swap_handle_swap; 0 for a null processor, or a refused
 # allocation.
 fn dhvani_graph_proc_swap_handle(self) {
     if (self == 0) { return 0; }
-    var h = alloc(sizeof(DhSwapHandle));
+    var h = alloc_via(DhGraphProc_allocator(self), sizeof(DhSwapHandle));
     if (h == 0) { return 0; }
     DhSwapHandle_set_pending(h, DhGraphProc_pending(self));
+    DhSwapHandle_set_allocator(h, DhGraphProc_allocator(self));
     return h;
 }
 
@@ -918,9 +972,10 @@ fn dhvani_swap_handle_swap(self, plan) {
 # Arc clone -> another handle over the same pending cell.
 fn dhvani_swap_handle_clone(self) {
     if (self == 0) { return 0; }
-    var h = alloc(sizeof(DhSwapHandle));
+    var h = alloc_via(DhSwapHandle_allocator(self), sizeof(DhSwapHandle));
     if (h == 0) { return 0; }
     DhSwapHandle_set_pending(h, DhSwapHandle_pending(self));
+    DhSwapHandle_set_allocator(h, DhSwapHandle_allocator(self));
     return h;
 }
 
@@ -953,12 +1008,13 @@ fn dh_graph_proc_take_buffer(self) {
     var b = 0;
     if (vec_len(pool) > 0) { b = vec_pop(pool); }
     else {
-        if (dh_vec_room(pool, made + 1) == 0) { return 0; }
+        var al = DhGraphProc_allocator(self);
+        if (dh_vec_room_a(al, pool, made + 1) == 0) { return 0; }
         var n = DhGraphProc_channels(self) * DhGraphProc_buffer_frames(self);
         var samples = 0;
-        if (n > 0) { samples = dh_vec_try_zeros(n); } else { samples = dh_vec_empty(); }
+        if (n > 0) { samples = dh_vec_try_zeros_a(al, n); } else { samples = dh_vec_empty_a(al); }
         if (samples == 0) { return 0; }
-        b = alloc(sizeof(DhAudioBuffer) + 8);
+        b = alloc_via(al, sizeof(DhAudioBuffer) + 8);
         if (b == 0) { return 0; }
         store64(b + sizeof(DhAudioBuffer), samples);
         DhGraphProc_set_made_bufs(self, made + 1);
@@ -1025,11 +1081,12 @@ fn dh_graph_line_take(self, frames) {
     }
     var ch = DhGraphProc_channels(self);
     if (ch > 0) { if (cap > VEC_CAP_MAX / ch) { return 0; } }
-    if (dh_vec_room(pool, DhGraphProc_made_lines(self) + 1) == 0) { return 0; }
+    var al = DhGraphProc_allocator(self);
+    if (dh_vec_room_a(al, pool, DhGraphProc_made_lines(self) + 1) == 0) { return 0; }
     var ring = 0;
-    if (ch > 0) { ring = dh_vec_try_zeros(cap * ch); } else { ring = dh_vec_empty(); }
+    if (ch > 0) { ring = dh_vec_try_zeros_a(al, cap * ch); } else { ring = dh_vec_empty_a(al); }
     if (ring == 0) { return 0; }
-    var line = alloc(sizeof(DhGraphLine));
+    var line = alloc_via(al, sizeof(DhGraphLine));
     if (line == 0) { return 0; }
     DhGraphLine_set_ring(line, ring);
     DhGraphLine_set_cap(line, cap);
@@ -1230,8 +1287,9 @@ fn dh_graph_proc_set_up_lines(self, plan) {
     var lines = DhGraphProc_lines_spare(self);
     var taps = DhGraphProc_tap_bufs(self);
     # the two tables take turns, so both get their room now
-    if (dh_vec_room(lines, n) == 0 || dh_vec_room(old, n) == 0) { return 0; }
-    if (dh_vec_room(taps, DhExecPlan_taps(plan)) == 0) { return 0; }
+    var al = DhGraphProc_allocator(self);
+    if (dh_vec_room_a(al, lines, n) == 0 || dh_vec_room_a(al, old, n) == 0) { return 0; }
+    if (dh_vec_room_a(al, taps, DhExecPlan_taps(plan)) == 0) { return 0; }
     var p = 0;
     while (p < n) { vec_push(lines, 0); p = p + 1; }
     dh_graph_lines_match(self, old, lines, plan);
@@ -1319,8 +1377,10 @@ fn dhvani_graph_proc_process(self) {
     var cell = DhGraphProc_pending(self);
     var newplan = vec_get(cell, 0);
     if (newplan != 0) {
-        if (dh_vec_room(DhGraphProc_node_outputs(self), vec_len(DhExecPlan_ord_nodes(newplan))) == 0) { return 0; }
-        if (dh_vec_room(DhGraphProc_input_scratch(self), DhExecPlan_widest(newplan)) == 0) { return 0; }
+        var al = DhGraphProc_allocator(self);
+        var slots = vec_len(DhExecPlan_ord_nodes(newplan));
+        if (dh_vec_room_a(al, DhGraphProc_node_outputs(self), slots) == 0) { return 0; }
+        if (dh_vec_room_a(al, DhGraphProc_input_scratch(self), DhExecPlan_widest(newplan)) == 0) { return 0; }
         vec_set(cell, 0, 0);
         # park the outgoing plan's buffers, then one None slot per node of the
         # new plan (rust-old: clear() + resize_with(max_id + 1, None)) -- reusing

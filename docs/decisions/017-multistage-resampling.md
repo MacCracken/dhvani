@@ -495,3 +495,21 @@ overstates it.
   (`DHVANI_ERR_INVALID_PARAMETER`) or one past the frame limit (`DHVANI_ERR_DSP`). It no
   longer overflows on an absurd count.
   - `tests/resample_hq.tcyr` +3: the design near half the rate.
+
+## Amended in 2.12.8 (a row of weights for each phase)
+
+kiran found the streaming resampler at 81 % of the time that a film's sound took. The fractional stage walked over its taps for
+each output frame, took the distance of each to the frame, and looked its weight up in the table.
+
+- **A tap's weight depends on that distance alone,** and the distance on the frame's phase, j · q modulo p. So the weights come again
+  every p frames, 160 of them from 44.1 to 48 kHz. `new()` now works out a row for each phase, and a frame is one sum of
+  products for each channel. At the ends of the signal, where taps are missing, a frame takes the part of its row that is there.
+- **Only where they fit:** up to 131,072 weights (1 MB) for a stage. From 44.1 to 48 kHz GOOD that is 200 KB. A ratio with more
+  phases, 44,100 to 47,999, works its weights out for each frame as before.
+- **The sums are the same operations in the same order,** so the output is still `dhvani_resample_multistage`'s to the last bit, and
+  the same on x86_64, Windows and aarch64. `f64v_dot` would add up in another order, and with a fused operation on aarch64.
+- **Four taps to a statement.** A sum that leaves its statement goes through memory on cyrius 6.7.24. Writing four in one gave a
+  quarter to a half of the gain.
+- **The offline resampler is as it was.** It works each weight out where it needs it, and is what the stream is checked against.
+
+`tests/allocator.tcyr` compares both, over signals shorter than the kernel and longer, with one, two and three channels.

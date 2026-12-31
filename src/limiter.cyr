@@ -18,7 +18,14 @@ struct DhEnvelopeLimiter { params; envelope_db; sample_rate; bypassed; }
 # ---- LimiterParams ----
 #must_use
 fn dhvani_limparams_new(ceiling_db, release_ms, knee_db, mix) {
-    var p = alloc(sizeof(DhLimiterParams));
+    return dhvani_limparams_new_a(default_alloc(), ceiling_db, release_ms, knee_db, mix);
+}
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dhvani_limparams_new_a(al, ceiling_db, release_ms, knee_db, mix) {
+    var p = alloc_via(al, sizeof(DhLimiterParams));
+    if (p == 0) { return 0; }
     DhLimiterParams_set_ceiling_db(p, ceiling_db);
     DhLimiterParams_set_release_ms(p, release_ms);
     DhLimiterParams_set_knee_db(p, knee_db);
@@ -27,7 +34,11 @@ fn dhvani_limparams_new(ceiling_db, release_ms, knee_db, mix) {
 }
 # default() -- ceiling -0.3 dB, release 50 ms, knee 0 dB (hard), mix 1.0.
 #must_use
-fn dhvani_limparams_default() { return dhvani_limparams_new(f64_neg(0.3), 50.0, 0, 1.0); }
+fn dhvani_limparams_default() { return dhvani_limparams_default_a(default_alloc()); }
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dhvani_limparams_default_a(al) { return dhvani_limparams_new_a(al, f64_neg(0.3), 50.0, 0, 1.0); }
 
 # copy src's fields into dst (a limiter's own params); returns dst.
 fn dh_limparams_copy(dst, src) {
@@ -53,12 +64,19 @@ fn dhvani_limparams_validate(p) {
 # ---- EnvelopeLimiter ----
 # new(params, sample_rate) -- handle, or 0 if params invalid. The params are copied.
 #must_use
-fn dhvani_lim_new(params, sample_rate) {
+fn dhvani_lim_new(params, sample_rate) { return dhvani_lim_new_a(default_alloc(), params, sample_rate); }
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dhvani_lim_new_a(al, params, sample_rate) {
+    if (params == 0) { return 0; }                        # as limparams_new answers without memory
     if (dhvani_is_err(dhvani_limparams_validate(params)) == 1) { return 0; }
     if (sample_rate < 1) { return 0; }                    # 2.6.3: time_constant is NaN there
     if (sample_rate > DH_MAX_SAMPLE_RATE) { return 0; }
-    var self = alloc(sizeof(DhEnvelopeLimiter));
-    DhEnvelopeLimiter_set_params(self, dh_limparams_copy(alloc(sizeof(DhLimiterParams)), params));
+    var self = alloc_via(al, sizeof(DhEnvelopeLimiter));
+    var own = alloc_via(al, sizeof(DhLimiterParams));
+    if (self == 0 || own == 0) { return 0; }
+    DhEnvelopeLimiter_set_params(self, dh_limparams_copy(own, params));
     DhEnvelopeLimiter_set_envelope_db(self, f64_neg(120.0));
     DhEnvelopeLimiter_set_sample_rate(self, sample_rate);
     DhEnvelopeLimiter_set_bypassed(self, 0);

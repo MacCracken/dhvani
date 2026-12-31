@@ -128,14 +128,17 @@ fn dh_rsm_sinc(x) {
 # A halfband lowpass for a stage whose transition is dc cycles per sample wide (at the
 # stage's higher rate), at a dB: the taps h[1], h[3], .. h[m] (odd offsets; the even
 # ones are 0 and h[0] is 1/2), as a vec. Normalized so the whole filter sums to 1.
-fn dh_rsm_halfband(a, dc) {
+fn dh_rsm_halfband(a, dc) { return dh_rsm_halfband_a(default_alloc(), a, dc); }
+
+# The same out of the Allocator `al` (ADR 028).
+fn dh_rsm_halfband_a(al, a, dc) {
     var hl = f64_to(f64_ceil(dh_rsm_half_len(a, dc)));
     if (hl < 1) { hl = 1; }
     if ((hl & 1) == 0) { hl = hl + 1; }   # the outermost tap at an odd offset
     var b = dh_rsm_kaiser_beta(a);
     var i0b = dh_rsm_bessel_i0(b);
     # one exact allocation, or 0 (2.11.7: a push that ran out ended the process)
-    var taps = dh_vec_zeros((hl + 1) / 2);
+    var taps = dh_vec_zeros_a(al, (hl + 1) / 2);
     if (vec_len(taps) != (hl + 1) / 2) { return 0; }
     var sum = 0.5;
     var m = 1;
@@ -247,7 +250,11 @@ fn dh_rsm_iir_den(q, n, c) {
 # (even indices: A0, odd: A1). The order is the smallest odd one that reaches a dB (3 at
 # least), and the vec holds (order - 1) / 2 coefficients. 0 for a refused allocation.
 #must_use
-fn dh_rsm_iir_halfband(a, t) {
+fn dh_rsm_iir_halfband(a, t) { return dh_rsm_iir_halfband_a(default_alloc(), a, t); }
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dh_rsm_iir_halfband_a(al, a, t) {
     var kq[16];
     dh_rsm_iir_kq(t, &kq);
     var k = load64(&kq);
@@ -259,7 +266,7 @@ fn dh_rsm_iir_halfband(a, t) {
     if ((order & 1) == 0) { order = order + 1; }
     if (order < 3) { order = 3; }
     var q4 = f64_sqrt(f64_sqrt(q));
-    var coefs = dh_vec_zeros((order - 1) / 2);
+    var coefs = dh_vec_zeros_a(al, (order - 1) / 2);
     if (vec_len(coefs) != (order - 1) / 2) { return 0; }
     var c = 1;
     while (c <= (order - 1) / 2) {
@@ -304,9 +311,12 @@ fn dh_rsm_iir_tau0(coefs) {
 
 # Halve the rate: n frames of ch channels at x -> ceil(n / 2) frames, y[j] centred on
 # x[2j], zero outside. Returns the new sample vec, or 0 when it cannot be allocated.
-fn dh_rsm_decimate(x, n, ch, taps) {
+fn dh_rsm_decimate(x, n, ch, taps) { return dh_rsm_decimate_a(default_alloc(), x, n, ch, taps); }
+
+# The same out of the Allocator `al` (ADR 028).
+fn dh_rsm_decimate_a(al, x, n, ch, taps) {
     var no = (n + 1) / 2;
-    var y = dh_vec_zeros(no * ch);
+    var y = dh_vec_zeros_a(al, no * ch);
     if (vec_len(y) != no * ch) { return 0; }
     var xp = dh_vec_data(x);
     var yp = dh_vec_data(y);
@@ -357,8 +367,11 @@ fn dh_rsm_decimate(x, n, ch, taps) {
 # Double the rate: n frames -> the first nm of the 2n (nm <= 2n; the last stage stops at
 # the output length), y[2j] = x[j], y[2j + 1] the halfband interpolation at x position
 # j + 1/2, zero outside. Returns the new sample vec, or 0 when it cannot be allocated.
-fn dh_rsm_interpolate(x, n, ch, taps, nm) {
-    var y = dh_vec_zeros(nm * ch);
+fn dh_rsm_interpolate(x, n, ch, taps, nm) { return dh_rsm_interpolate_a(default_alloc(), x, n, ch, taps, nm); }
+
+# The same out of the Allocator `al` (ADR 028).
+fn dh_rsm_interpolate_a(al, x, n, ch, taps, nm) {
+    var y = dh_vec_zeros_a(al, nm * ch);
     if (vec_len(y) != nm * ch) { return 0; }
     var xp = dh_vec_data(x);
     var yp = dh_vec_data(y);
@@ -422,10 +435,10 @@ fn dh_rsm_frac_res(p) {
 # tab[m] = h(m / res), m = 0 .. ceil(hl * res), plus a 0 guard. 0 when it cannot be
 # allocated. Shared by the offline stage and the streaming one (2.8.0).
 #must_use
-fn dh_rsm_frac_table(p, c, hl, a) {
+fn dh_rsm_frac_table_a(al, p, c, hl, a) {
     var res = dh_rsm_frac_res(p);
     var tn = f64_to(f64_ceil(f64_mul(hl, f64_from(res)))) + 2;
-    var tab = dh_vec_zeros(tn);
+    var tab = dh_vec_zeros_a(al, tn);
     if (vec_len(tab) != tn) { return 0; }
     var b = dh_rsm_kaiser_beta(a);
     var i0b = dh_rsm_bessel_i0(b);
@@ -447,16 +460,16 @@ fn dh_rsm_frac_hlp(p, hl) { return f64_to(f64_floor(f64_mul(hl, f64_from(p)))); 
 # n frames of ch channels at x, resampled by p / q (output frame j at source position
 # j * q / p) to no frames, through the kernel table tab (dh_rsm_frac_table) of half-length
 # hl source samples. Returns the new sample vec, or 0 when it cannot be allocated.
-fn dh_rsm_fractional(x, n, ch, p, q, no, tab, hl) {
+fn dh_rsm_fractional_a(al, x, n, ch, p, q, no, tab, hl) {
     if (tab == 0) { return 0; }
     var res = dh_rsm_frac_res(p);
     var tabp = dh_vec_data(tab);
     var hlp = dh_rsm_frac_hlp(p, hl);   # half-length in 1/p units
     var maxk = 2 * (hlp / p) + 3;
-    var wrow = dh_vec_zeros(maxk);
+    var wrow = dh_vec_zeros_a(al, maxk);
     if (vec_len(wrow) != maxk) { return 0; }
     var wp = dh_vec_data(wrow);
-    var y = dh_vec_zeros(no * ch);
+    var y = dh_vec_zeros_a(al, no * ch);
     if (vec_len(y) != no * ch) { return 0; }
     var xp = dh_vec_data(x);
     var yp = dh_vec_data(y);
@@ -516,8 +529,8 @@ struct DhRsmSpec { kind; taps; p; q; tab; hl; }
 
 # a new stage spec
 #must_use
-fn dh_rsm_spec(kind, taps, p, q, tab, hl) {
-    var s = alloc(sizeof(DhRsmSpec));
+fn dh_rsm_spec_a(al, kind, taps, p, q, tab, hl) {
+    var s = alloc_via(al, sizeof(DhRsmSpec));
     if (s == 0) { return 0; }
     DhRsmSpec_set_kind(s, kind);
     DhRsmSpec_set_taps(s, taps);
@@ -529,17 +542,16 @@ fn dh_rsm_spec(kind, taps, p, q, tab, hl) {
 }
 
 # Append a stage to a plan: 1, or 0 when the plan or the stage was refused its memory.
-fn dh_rsm_add(plan, spec) {
+fn dh_rsm_add_a(al, plan, spec) {
     if (plan == 0 || spec == 0) { return 0; }
-    vec_push(plan, spec);
-    return 1;
+    return dh_vec_put_a(al, plan, spec);
 }
 
 # Append a FIR halfband stage of kind, the design dh_rsm_halfband(a, dc): 1, or 0 as above.
-fn dh_rsm_add_hb(plan, kind, a, dc) {
-    var taps = dh_rsm_halfband(a, dc);
+fn dh_rsm_add_hb_a(al, plan, kind, a, dc) {
+    var taps = dh_rsm_halfband_a(al, a, dc);
     if (taps == 0) { return 0; }
-    return dh_rsm_add(plan, dh_rsm_spec(kind, taps, 0, 0, 0, 0));
+    return dh_rsm_add_a(al, plan, dh_rsm_spec_a(al, kind, taps, 0, 0, 0, 0));
 }
 
 # The plan for src -> target_rate at quality, as a vec of DhRsmSpec in the order they run
@@ -547,8 +559,12 @@ fn dh_rsm_add_hb(plan, kind, a, dc) {
 # already be checked (1 .. DH_MAX_SAMPLE_RATE). Both the offline path and the streaming
 # resampler (2.8.0) run this one plan, so their filters are the same bits.
 #must_use
-fn dh_rsm_plan(src, target_rate, quality) {
-    var plan = vec_new();
+fn dh_rsm_plan(src, target_rate, quality) { return dh_rsm_plan_a(default_alloc(), src, target_rate, quality); }
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dh_rsm_plan_a(al, src, target_rate, quality) {
+    var plan = vec_new_a(al);
     if (target_rate == src) { return plan; }
     var a = f64_add(dhvani_resample_hq_stopband_db(quality), 20.0);
     var pb = dhvani_resample_hq_passband(quality);
@@ -561,7 +577,7 @@ fn dh_rsm_plan(src, target_rate, quality) {
         while (s < k) {
             var lo = f64_mul(rate, 0.5);
             var dc = f64_div(f64_sub(lo, f64_mul(2.0, fp)), rate);
-            if (dh_rsm_add_hb(plan, DH_RSM_DEC, a, dc) == 0) { return 0; }
+            if (dh_rsm_add_hb_a(al, plan, DH_RSM_DEC, a, dc) == 0) { return 0; }
             rate = lo;
             s = s + 1;
         }
@@ -577,9 +593,9 @@ fn dh_rsm_plan(src, target_rate, quality) {
             var cdn = f64_mul(f64_mul(f64_add(pb, 1.0), 0.25), r);
             var dcdn = f64_mul(f64_mul(f64_sub(1.0, pb), 0.5), r);
             var hdn = dh_rsm_half_len(a, dcdn);
-            var tdn = dh_rsm_frac_table(p, cdn, hdn, a);
+            var tdn = dh_rsm_frac_table_a(al, p, cdn, hdn, a);
             if (tdn == 0) { return 0; }
-            if (dh_rsm_add(plan, dh_rsm_spec(DH_RSM_FRAC, 0, p, q, tdn, hdn)) == 0) { return 0; }
+            if (dh_rsm_add_a(al, plan, dh_rsm_spec_a(al, DH_RSM_FRAC, 0, p, q, tdn, hdn)) == 0) { return 0; }
         }
     } else {
         var fpu = f64_mul(pb, f64_mul(f64_from(src), 0.5));
@@ -594,16 +610,16 @@ fn dh_rsm_plan(src, target_rate, quality) {
             var cup = f64_mul(f64_add(pb, 1.0), 0.25);
             var dcup = f64_mul(f64_sub(1.0, pb), 0.5);
             var hup = dh_rsm_half_len(a, dcup);
-            var tup = dh_rsm_frac_table(pu, cup, hup, a);
+            var tup = dh_rsm_frac_table_a(al, pu, cup, hup, a);
             if (tup == 0) { return 0; }
-            if (dh_rsm_add(plan, dh_rsm_spec(DH_RSM_FRAC, 0, pu, qu, tup, hup)) == 0) { return 0; }
+            if (dh_rsm_add_a(al, plan, dh_rsm_spec_a(al, DH_RSM_FRAC, 0, pu, qu, tup, hup)) == 0) { return 0; }
         }
         var rate_u = f64_mul(f64_from(target_rate), f64_div(1.0, f64_from(1 << k)));
         var su = 0;
         while (su < k) {
             var hi = f64_mul(rate_u, 2.0);
             var dcu = f64_div(f64_sub(rate_u, f64_mul(2.0, fpu)), hi);
-            if (dh_rsm_add_hb(plan, DH_RSM_INT, a, dcu) == 0) { return 0; }
+            if (dh_rsm_add_hb_a(al, plan, DH_RSM_INT, a, dcu) == 0) { return 0; }
             rate_u = hi;
             su = su + 1;
         }
@@ -618,15 +634,21 @@ fn dh_rsm_plan(src, target_rate, quality) {
 # a clone, no frames gives silence.
 #must_use
 fn dhvani_resample_multistage(buf, target_rate, quality) {
+    return dhvani_resample_multistage_a(default_alloc(), buf, target_rate, quality);
+}
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dhvani_resample_multistage_a(al, buf, target_rate, quality) {
     if (dh_resample_rates_ok(buf, target_rate) == 0) { return 0; }
     var src = DhAudioBuffer_sample_rate(buf);
-    if (target_rate == src) { return dhvani_buffer_clone(buf); }
+    if (target_rate == src) { return dhvani_buffer_clone_a(al, buf); }
     var frames = DhAudioBuffer_frames(buf);
     var ch = DhAudioBuffer_channels(buf);
-    if (frames == 0) { return dhvani_buffer_silence(ch, 0, target_rate); }
+    if (frames == 0) { return dhvani_buffer_silence_a(al, ch, 0, target_rate); }
     var nout = (frames * target_rate + src - 1) / src;
     if (nout > VEC_CAP_MAX / ch) { return 0; }
-    var plan = dh_rsm_plan(src, target_rate, quality);
+    var plan = dh_rsm_plan_a(al, src, target_rate, quality);
     if (plan == 0) { return 0; }
     var ns = vec_len(plan);
     var x = DhAudioBuffer_samples(buf);
@@ -638,10 +660,10 @@ fn dhvani_resample_multistage(buf, target_rate, quality) {
         while (i < ns) {
             var sd = vec_get(plan, i);
             if (DhRsmSpec_kind(sd) == DH_RSM_DEC) {
-                x = dh_rsm_decimate(x, n, ch, DhRsmSpec_taps(sd));
+                x = dh_rsm_decimate_a(al, x, n, ch, DhRsmSpec_taps(sd));
                 n = (n + 1) / 2;
             } else {
-                x = dh_rsm_fractional(x, n, ch, DhRsmSpec_p(sd), DhRsmSpec_q(sd), nout,
+                x = dh_rsm_fractional_a(al, x, n, ch, DhRsmSpec_p(sd), DhRsmSpec_q(sd), nout,
                   DhRsmSpec_tab(sd), DhRsmSpec_hl(sd));
             }
             if (x == 0) { return 0; }
@@ -655,7 +677,7 @@ fn dhvani_resample_multistage(buf, target_rate, quality) {
         if (i < ns) {
             var su0 = vec_get(plan, 0);
             if (DhRsmSpec_kind(su0) == DH_RSM_FRAC) {
-                x = dh_rsm_fractional(x, n, ch, DhRsmSpec_p(su0), DhRsmSpec_q(su0), nf,
+                x = dh_rsm_fractional_a(al, x, n, ch, DhRsmSpec_p(su0), DhRsmSpec_q(su0), nf,
                   DhRsmSpec_tab(su0), DhRsmSpec_hl(su0));
                 if (x == 0) { return 0; }
                 i = 1;
@@ -667,13 +689,13 @@ fn dhvani_resample_multistage(buf, target_rate, quality) {
             # up to 2^k - 1 past nout, then copied nout of them)
             var nm = 2 * n;
             if (i == ns - 1) { nm = nout; }
-            x = dh_rsm_interpolate(x, n, ch, DhRsmSpec_taps(vec_get(plan, i)), nm);
+            x = dh_rsm_interpolate_a(al, x, n, ch, DhRsmSpec_taps(vec_get(plan, i)), nm);
             if (x == 0) { return 0; }
             n = nm;
             i = i + 1;
         }
     }
-    var ob = alloc(sizeof(DhAudioBuffer));
+    var ob = alloc_via(al, sizeof(DhAudioBuffer));
     if (ob == 0) { return 0; }
     DhAudioBuffer_set_samples(ob, x);
     DhAudioBuffer_set_channels(ob, ch);

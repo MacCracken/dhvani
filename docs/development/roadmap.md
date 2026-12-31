@@ -1,7 +1,7 @@
 # dhvani — Roadmap
 
 > Open work only. What shipped is in [`CHANGELOG.md`](../../CHANGELOG.md): every line from
-> 2.4.x through 2.12.x is done, and 2.12.4 closed the last with its sweep. 2.12.5 added the core bundle. The review and
+> 2.4.x through 2.12.x is done, and 2.12.4 closed the last with its sweep. 2.12.5 added the core bundle, and 2.12.8 what kiran asked for. The review and
 > gap analysis of 2.11.4 has reported, and 2.11.5 to 2.11.7 shipped its repairs. **No line is open:**
 > the next one is chosen from the list below. Live state is
 > in [`state.md`](state.md), per-module parity in
@@ -95,9 +95,13 @@ What no consumer's code or roadmap asks for yet:
 15. **G.711.1 wideband, and concealment extras** (ADR 016), for a telephony consumer: 5 ms packets
     or 16 kHz (the Appendix I constants rescaled, and checked anew), and the Hanning
     overlap-adds the Appendix offers in place of triangles.
-16. **Refused allocations in the other constructors** (ADR 005's 2.12.4 section). 64 functions in 32 files store
+16. **Refused allocations in the other constructors** (ADR 005's 2.12.4 section). 60 functions in 30 files store
     through an `alloc()` they do not look at, so a refused one ends the process. None says otherwise; the ones that
     did are repaired. It is a line or two each, and `tests/refused_memory.tcyr` has the sweep to try them with.
+    A form that takes an `Allocator` (ADR 028) goes with it: kiran's modules have one since 2.12.8.
+17. **The offline resampler's weights.** `dhvani_resample_multistage` works out each weight for each frame, as the streaming one did
+    until 2.12.8 (ADR 017). A row for each phase would shorten it as much, but then the two share their code, and the stream has
+    nothing to be checked against.
 
 ## 2.x.x — waiting on something outside dhvani
 

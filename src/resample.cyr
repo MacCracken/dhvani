@@ -77,12 +77,18 @@ fn dh_resample_rates_ok(buf, target_rate) {
 # same rate -> clone; empty -> silence. The oracle's default path (see the header).
 #must_use
 fn dhvani_resample_sinc(buf, target_rate, quality) {
+    return dhvani_resample_sinc_a(default_alloc(), buf, target_rate, quality);
+}
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dhvani_resample_sinc_a(al, buf, target_rate, quality) {
     if (dh_resample_rates_ok(buf, target_rate) == 0) { return 0; }
     var src_rate = DhAudioBuffer_sample_rate(buf);
-    if (target_rate == src_rate) { return dhvani_buffer_clone(buf); }
+    if (target_rate == src_rate) { return dhvani_buffer_clone_a(al, buf); }
     var frames = DhAudioBuffer_frames(buf);
     var ch = DhAudioBuffer_channels(buf);
-    if (frames == 0) { return dhvani_buffer_silence(ch, 0, target_rate); }
+    if (frames == 0) { return dhvani_buffer_silence_a(al, ch, 0, target_rate); }
 
     var ratio = f64_div(f64_from(target_rate), f64_from(src_rate));
     # ceil(frames * target / source), exact in integers (2.6.3, ADR 005)
@@ -96,15 +102,15 @@ fn dhvani_resample_sinc(buf, target_rate, quality) {
         filter_scale = ratio;
         kernel_scale = ratio;
     }
-    var out = dh_vec_zeros(new_frames * ch);
+    var out = dh_vec_zeros_a(al, new_frames * ch);
     if (vec_len(out) != new_frames * ch) { return 0; }
     # The weight row and the gathered-tap row: once per call, like `out`, never per frame. As
     # long as the kernel, or as the buffer when that is shorter: only the taps inside it are
     # stored (2.11.7: 10 frames at 768 kHz to 1 Hz took 49 MB, never given back).
     var scaled_half = f64_to(f64_ceil(f64_div(f64_from(half_width), filter_scale)));
     var max_kernel_len = dh_imin(scaled_half * 2 + 1, frames);
-    var kw = dh_vec_zeros(max_kernel_len);
-    var ks = dh_vec_zeros(max_kernel_len);
+    var kw = dh_vec_zeros_a(al, max_kernel_len);
+    var ks = dh_vec_zeros_a(al, max_kernel_len);
     # the loops below store through all three with no bounds check (2.11.5: a refused
     # allocation wrote the whole output past an empty vec)
     if (vec_len(kw) != max_kernel_len) { return 0; }
@@ -160,7 +166,7 @@ fn dhvani_resample_sinc(buf, target_rate, quality) {
         }
         frame = frame + 1;
     }
-    return dh_buffer_make(out, ch, target_rate, new_frames);
+    return dh_buffer_make_a(al, out, ch, target_rate, new_frames);
 }
 
 # resample_sinc_scalar(buf, target_rate, quality) -- the oracle's `not(simd)` path: the

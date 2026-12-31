@@ -580,8 +580,8 @@ claims 2^40 channels over no samples is a valid buffer there too.
   stretch, the pitch shift, the multistage resamplers, planes, a pool, R128, the spectra), and in the constructors of the
   biquad, both EQs, the compressor, the de-esser, the multiband compressor and its sidechain, the convolver, the
   streaming resampler and stretcher, an automation lane and a graph. `tests/refused_memory.tcyr` refuses each its
-  allocations one by one. `dhvani_graph_compile` answers 0 or ends the process, and never a plan that lacks a
-  table. Of the rest, 64 functions do not check theirs, and do not say otherwise (roadmap, item
+  allocations one by one. `dhvani_graph_compile` answers 0 (since 2.12.8; it could end the process), and never a plan that lacks a
+  table. Of the rest, 64 functions did not check theirs, 60 since 2.12.8, and do not say otherwise (roadmap, item
   16).
 - **The de-esser listens to the channels it was made for.** It has a filter for each, and took the whole signal of a
   further channel for sibilance: one made for mono turned a stereo signal down by its full reduction. The

@@ -132,6 +132,29 @@ each cell is the mean of the two runs. **No path regressed**; every delta is wit
 | dynamics mono_1s | 4.52 ms | 4.47 ms | −1.2 % |
 | fft 4096 mono | 3.08 ms | 3.10 ms | +0.6 % |
 
+## 2.12.8 — a row of weights for each phase (A/B, no new rows)
+
+The streaming resampler against 2.12.7's, through `dist/dhvani-core.cyr`: 200 blocks of 1,024 frames through `dhvani_resampler_process`, GOOD but
+where it says otherwise, and 40 calls of `dhvani_resampler_new`. User-mode cycles and instructions, the least of 7 rounds in turn on a Ryzen 7
+5800H, at a load average of 6. Both print the same samples. Millions for each block, or for each call:
+
+| | cycles, 2.12.7 | 2.12.8 | | instructions, 2.12.7 | 2.12.8 |
+|---|---:|---:|---:|---:|---:|
+| 44.1 → 48 kHz, stereo | 6.41 | 1.51 | 4.2× | 23.74 | 6.00 |
+| the same, mono | 4.63 | 1.06 | 4.4× | 17.31 | 3.98 |
+| the same, six channels | 13.55 | 4.08 | 3.3× | 49.45 | 16.56 |
+| 48 → 44.1 kHz, stereo | 5.87 | 1.38 | 4.2× | 21.77 | 5.49 |
+| 22.05 → 48 kHz, stereo | 7.33 | 2.47 | 3.0× | 27.29 | 9.54 |
+| 768 → 44.1 kHz, mono | 0.55 | 0.34 | 1.6× | 1.82 | 1.07 |
+| 44.1 → 48 kHz, low latency, stereo | 2.71 | 1.89 | 1.4× | 10.31 | 7.26 |
+| 44.1 → 47.999 kHz, no rows | 9.70 | 8.61 | 1.1× | 33.70 | 29.62 |
+| 48 → 96 kHz, no fractional stage | 1.21 | 1.25 | 1.0× | 4.90 | 4.90 |
+| `dhvani_resampler_new`, 44.1 → 48 kHz | 10.85 | 11.56 | 0.9× | 22.26 | 24.75 |
+
+- **The rows alone** gave 3.2 times in stereo, 2.4 in mono and 1.3 in six channels. Four taps to a statement did the rest.
+- **What is left** for each frame in stereo is some 1,360 cycles for 156 taps.
+- Nothing else that runs in a block changed.
+
 ## 2.12.4 — the closing sweep (an A/B in instructions, no new rows, and the 2.12.x cycles taken again)
 
 2.12.3 against 2.12.4 on cyrius 6.7.24, all 120 rows, measured as in the 2.11.5 section below. 108 of them are within
@@ -988,7 +1011,8 @@ of audio, at a load average of 4–6 (another session's tests); ranges over the 
   is the same; the offline call also allocates and fills an output-long buffer per stage.
 - The per-frame code goes through FIFO accessors (`dh_rsr_fifo_at`) on every tap read in
   the edge loop, and once per frame in the interior loop. That is the first place to look
-  if a lower cost is ever needed. Nothing asks for one yet.
+  if a lower cost is ever needed. Nothing asks for one yet. (2.12.8: a film's sound did, and it was the weights
+  that cost most. See that release's section.)
 
 ## 2.7.2 — hardening guards (A/B against 2.7.1)
 

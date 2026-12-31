@@ -57,8 +57,12 @@ var DH_RSM_INT_MP = 4;   # an IIR halfband doubling
 # near t = 1/2; the check keeps a NaN chain from being built). The rates must already be
 # checked.
 #must_use
-fn dh_rsm_plan_mp(src, target_rate, quality) {
-    var plan = vec_new();
+fn dh_rsm_plan_mp(src, target_rate, quality) { return dh_rsm_plan_mp_a(default_alloc(), src, target_rate, quality); }
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dh_rsm_plan_mp_a(al, src, target_rate, quality) {
+    var plan = vec_new_a(al);
     if (target_rate == src) { return plan; }
     var a = f64_add(dhvani_resample_hq_stopband_db(quality), 20.0);
     var pb = dhvani_resample_hq_passband(quality);
@@ -94,13 +98,13 @@ fn dh_rsm_plan_mp(src, target_rate, quality) {
     var rate = f64_from(src);
     var s = 0;
     while (s < pre_up) {
-        if (dh_rsm_mp_push(plan, DH_RSM_INT_MP, a, fp, rate, f64_mul(rate, 2.0)) == 0) { return 0; }
+        if (dh_rsm_mp_push_a(al, plan, DH_RSM_INT_MP, a, fp, rate, f64_mul(rate, 2.0)) == 0) { return 0; }
         rate = f64_mul(rate, 2.0);
         s = s + 1;
     }
     s = 0;
     while (s < pre_dn) {
-        if (dh_rsm_mp_push(plan, DH_RSM_DEC_MP, a, fp, f64_mul(rate, 0.5), rate) == 0) { return 0; }
+        if (dh_rsm_mp_push_a(al, plan, DH_RSM_DEC_MP, a, fp, f64_mul(rate, 0.5), rate) == 0) { return 0; }
         rate = f64_mul(rate, 0.5);
         s = s + 1;
     }
@@ -115,20 +119,20 @@ fn dh_rsm_plan_mp(src, target_rate, quality) {
         var c = f64_div(f64_mul(lr, 0.5), rin);
         var dc = f64_div(f64_sub(lr, f64_mul(2.0, fp)), rin);
         var hl = dh_rsm_half_len(a, dc);
-        var tab = dh_rsm_frac_table(p, c, hl, a);
+        var tab = dh_rsm_frac_table_a(al, p, c, hl, a);
         if (tab == 0) { return 0; }
-        if (dh_rsm_add(plan, dh_rsm_spec(DH_RSM_FRAC, 0, p, q, tab, hl)) == 0) { return 0; }
+        if (dh_rsm_add_a(al, plan, dh_rsm_spec_a(al, DH_RSM_FRAC, 0, p, q, tab, hl)) == 0) { return 0; }
     }
     rate = rout;
     s = 0;
     while (s < post_up) {
-        if (dh_rsm_mp_push(plan, DH_RSM_INT_MP, a, fp, rate, f64_mul(rate, 2.0)) == 0) { return 0; }
+        if (dh_rsm_mp_push_a(al, plan, DH_RSM_INT_MP, a, fp, rate, f64_mul(rate, 2.0)) == 0) { return 0; }
         rate = f64_mul(rate, 2.0);
         s = s + 1;
     }
     s = 0;
     while (s < post_dn) {
-        if (dh_rsm_mp_push(plan, DH_RSM_DEC_MP, a, fp, f64_mul(rate, 0.5), rate) == 0) { return 0; }
+        if (dh_rsm_mp_push_a(al, plan, DH_RSM_DEC_MP, a, fp, f64_mul(rate, 0.5), rate) == 0) { return 0; }
         rate = f64_mul(rate, 0.5);
         s = s + 1;
     }
@@ -138,17 +142,20 @@ fn dh_rsm_plan_mp(src, target_rate, quality) {
 # the IIR halfband between rates lo and hi = 2 lo (f64 Hz) that keeps [0, fp] clean: its
 # transition from fp to lo - fp, as a fraction of hi
 #must_use
-fn dh_rsm_mp_hb(a, fp, lo, hi) {
-    return dh_rsm_iir_halfband(a, f64_div(f64_sub(lo, f64_mul(2.0, fp)), hi));
+fn dh_rsm_mp_hb_a(al, a, fp, lo, hi) {
+    return dh_rsm_iir_halfband_a(al, a, f64_div(f64_sub(lo, f64_mul(2.0, fp)), hi));
 }
 
 # Append an IIR stage of kind to plan, the halfband dh_rsm_mp_hb(a, fp, lo, hi): 1, or 0
 # with nothing appended when the design has a non-finite coefficient (2.8.3) or was refused
 # its memory.
-fn dh_rsm_mp_push(plan, kind, a, fp, lo, hi) {
-    var co = dh_rsm_mp_hb(a, fp, lo, hi);
+fn dh_rsm_mp_push(plan, kind, a, fp, lo, hi) { return dh_rsm_mp_push_a(default_alloc(), plan, kind, a, fp, lo, hi); }
+
+# The same out of the Allocator `al` (ADR 028).
+fn dh_rsm_mp_push_a(al, plan, kind, a, fp, lo, hi) {
+    var co = dh_rsm_mp_hb_a(al, a, fp, lo, hi);
     if (dh_rsm_iir_finite(co) == 0) { return 0; }
-    return dh_rsm_add(plan, dh_rsm_spec(kind, co, 0, 0, 0, 0));
+    return dh_rsm_add_a(al, plan, dh_rsm_spec_a(al, kind, co, 0, 0, 0, 0));
 }
 
 # A stage's natural output length for n input frames: halving ceil(n / 2), doubling 2n,
@@ -221,11 +228,11 @@ fn dh_rsm_mp_branches(st, coefs, e, o, out) {
 # at the output length), y[m] = (A0(x[2m + 1]) + A1(x[2m])) / 2, silence past the end (the
 # branches below 2^560, so the sum cannot overflow). Returns the new sample vec, or 0 when
 # it cannot be allocated.
-fn dh_rsm_decimate_mp(x, n, ch, coefs, no) {
-    var y = dh_vec_zeros(no * ch);
+fn dh_rsm_decimate_mp_a(al, x, n, ch, coefs, no) {
+    var y = dh_vec_zeros_a(al, no * ch);
     if (vec_len(y) != no * ch) { return 0; }
-    var st = dh_vec_zeros(2 * vec_len(coefs) + 2);
-    var two = dh_vec_zeros(2);
+    var st = dh_vec_zeros_a(al, 2 * vec_len(coefs) + 2);
+    var two = dh_vec_zeros_a(al, 2);
     if (vec_len(st) == 0 || vec_len(two) == 0) { return 0; }
     var xp = dh_vec_data(x);
     var yp = dh_vec_data(y);
@@ -248,11 +255,11 @@ fn dh_rsm_decimate_mp(x, n, ch, coefs, no) {
 
 # IIR doubling: n frames -> the first nm of the 2n (nm <= 2n), y[2m] = A0(x)[m],
 # y[2m + 1] = A1(x)[m]. Returns the new sample vec, or 0 when it cannot be allocated.
-fn dh_rsm_interpolate_mp(x, n, ch, coefs, nm) {
-    var y = dh_vec_zeros(nm * ch);
+fn dh_rsm_interpolate_mp_a(al, x, n, ch, coefs, nm) {
+    var y = dh_vec_zeros_a(al, nm * ch);
     if (vec_len(y) != nm * ch) { return 0; }
-    var st = dh_vec_zeros(2 * vec_len(coefs) + 2);
-    var two = dh_vec_zeros(2);
+    var st = dh_vec_zeros_a(al, 2 * vec_len(coefs) + 2);
+    var two = dh_vec_zeros_a(al, 2);
     if (vec_len(st) == 0 || vec_len(two) == 0) { return 0; }
     var xp = dh_vec_data(x);
     var yp = dh_vec_data(y);
@@ -284,15 +291,21 @@ fn dh_rsm_interpolate_mp(x, n, ch, coefs, nm) {
 # when a stage cannot be built or allocated.
 #must_use
 fn dhvani_resample_multistage_min_phase(buf, target_rate, quality) {
+    return dhvani_resample_multistage_min_phase_a(default_alloc(), buf, target_rate, quality);
+}
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dhvani_resample_multistage_min_phase_a(al, buf, target_rate, quality) {
     if (dh_resample_rates_ok(buf, target_rate) == 0) { return 0; }
     var src = DhAudioBuffer_sample_rate(buf);
-    if (target_rate == src) { return dhvani_buffer_clone(buf); }
+    if (target_rate == src) { return dhvani_buffer_clone_a(al, buf); }
     var frames = DhAudioBuffer_frames(buf);
     var ch = DhAudioBuffer_channels(buf);
-    if (frames == 0) { return dhvani_buffer_silence(ch, 0, target_rate); }
+    if (frames == 0) { return dhvani_buffer_silence_a(al, ch, 0, target_rate); }
     var nout = (frames * target_rate + src - 1) / src;
     if (nout > VEC_CAP_MAX / ch) { return 0; }
-    var plan = dh_rsm_plan_mp(src, target_rate, quality);
+    var plan = dh_rsm_plan_mp_a(al, src, target_rate, quality);
     if (plan == 0) { return 0; }
     var ns = vec_len(plan);
     var x = DhAudioBuffer_samples(buf);
@@ -305,17 +318,17 @@ fn dhvani_resample_multistage_min_phase(buf, target_rate, quality) {
         # a stage's natural length, held to the vec cap before it is allocated
         if (no > VEC_CAP_MAX / ch) { return 0; }
         var kind = DhRsmSpec_kind(sp);
-        if (kind == DH_RSM_DEC_MP) { x = dh_rsm_decimate_mp(x, n, ch, DhRsmSpec_taps(sp), no); }
-        elif (kind == DH_RSM_INT_MP) { x = dh_rsm_interpolate_mp(x, n, ch, DhRsmSpec_taps(sp), no); }
+        if (kind == DH_RSM_DEC_MP) { x = dh_rsm_decimate_mp_a(al, x, n, ch, DhRsmSpec_taps(sp), no); }
+        elif (kind == DH_RSM_INT_MP) { x = dh_rsm_interpolate_mp_a(al, x, n, ch, DhRsmSpec_taps(sp), no); }
         else {
-            x = dh_rsm_fractional(x, n, ch, DhRsmSpec_p(sp), DhRsmSpec_q(sp), no,
+            x = dh_rsm_fractional_a(al, x, n, ch, DhRsmSpec_p(sp), DhRsmSpec_q(sp), no,
               DhRsmSpec_tab(sp), DhRsmSpec_hl(sp));
         }
         if (x == 0) { return 0; }
         n = no;
         i = i + 1;
     }
-    var ob = alloc(sizeof(DhAudioBuffer));
+    var ob = alloc_via(al, sizeof(DhAudioBuffer));
     if (ob == 0) { return 0; }
     DhAudioBuffer_set_samples(ob, x);
     DhAudioBuffer_set_channels(ob, ch);

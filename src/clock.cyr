@@ -16,9 +16,14 @@ struct DhAudioClock { position_samples; sample_rate; tempo_bpm; running; }
 # new(sample_rate) -- clock at position 0, no tempo, stopped; 0 for a rate past
 # DH_MAX_SAMPLE_RATE (2.11.7).
 #must_use
-fn dhvani_clock_new(sample_rate) {
+fn dhvani_clock_new(sample_rate) { return dhvani_clock_new_a(default_alloc(), sample_rate); }
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dhvani_clock_new_a(al, sample_rate) {
     if (sample_rate > DH_MAX_SAMPLE_RATE) { return 0; }
-    var self = alloc(sizeof(DhAudioClock));
+    var self = alloc_via(al, sizeof(DhAudioClock));
+    if (self == 0) { return 0; }
     DhAudioClock_set_position_samples(self, 0);
     DhAudioClock_set_sample_rate(self, sample_rate);
     DhAudioClock_set_tempo_bpm(self, 0);
@@ -29,9 +34,14 @@ fn dhvani_clock_new(sample_rate) {
 # with_tempo(sample_rate, bpm) -- clock at 0 with tempo (bpm is f64), which set_tempo
 # checks: 0, no tempo, for one that is not finite or not above 0 (2.11.6). The rate as new().
 #must_use
-fn dhvani_clock_with_tempo(sample_rate, bpm) {
+fn dhvani_clock_with_tempo(sample_rate, bpm) { return dhvani_clock_with_tempo_a(default_alloc(), sample_rate, bpm); }
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dhvani_clock_with_tempo_a(al, sample_rate, bpm) {
     if (sample_rate > DH_MAX_SAMPLE_RATE) { return 0; }
-    var self = alloc(sizeof(DhAudioClock));
+    var self = alloc_via(al, sizeof(DhAudioClock));
+    if (self == 0) { return 0; }
     DhAudioClock_set_position_samples(self, 0);
     DhAudioClock_set_sample_rate(self, sample_rate);
     dhvani_clock_set_tempo(self, bpm);

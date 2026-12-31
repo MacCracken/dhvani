@@ -90,9 +90,13 @@ fn dh_gn_sat_process(state, inputs, output) {
 # comp_graph_node(comp) -- a node around a compressor: one input, latency 0. 0 for a null
 # compressor.
 #must_use
-fn dhvani_comp_graph_node(comp) {
+fn dhvani_comp_graph_node(comp) { return dhvani_comp_graph_node_a(default_alloc(), comp); }
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dhvani_comp_graph_node_a(al, comp) {
     if (comp == 0) { return 0; }
-    var node = dhvani_graph_node_new(&dh_gn_comp_process, comp, 1, 1, 0, 0, 1, 0, "compressor");
+    var node = dhvani_graph_node_new_a(al, &dh_gn_comp_process, comp, 1, 1, 0, 0, 1, 0, "compressor");
     dhvani_graph_node_set_reset(node, &dhvani_comp_reset);
     return node;
 }
@@ -105,9 +109,13 @@ fn dhvani_comp_graph_node(comp) {
 # (dhvani_graph_proc_set_compensation) they are silence to the detector instead.
 # 0 for a null compressor.
 #must_use
-fn dhvani_comp_graph_node_keyed(comp) {
+fn dhvani_comp_graph_node_keyed(comp) { return dhvani_comp_graph_node_keyed_a(default_alloc(), comp); }
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dhvani_comp_graph_node_keyed_a(al, comp) {
     if (comp == 0) { return 0; }
-    var node = dhvani_graph_node_new(&dh_gn_comp_keyed_process, comp, 2, 1, 0, 0, 1, 0, "keyed compressor");
+    var node = dhvani_graph_node_new_a(al, &dh_gn_comp_keyed_process, comp, 2, 1, 0, 0, 1, 0, "keyed compressor");
     dhvani_graph_node_set_reset(node, &dhvani_comp_reset);
     return node;
 }
@@ -115,9 +123,13 @@ fn dhvani_comp_graph_node_keyed(comp) {
 # lim_graph_node(lim) -- a node around an envelope limiter: one input, latency 0. 0 for a
 # null limiter.
 #must_use
-fn dhvani_lim_graph_node(lim) {
+fn dhvani_lim_graph_node(lim) { return dhvani_lim_graph_node_a(default_alloc(), lim); }
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dhvani_lim_graph_node_a(al, lim) {
     if (lim == 0) { return 0; }
-    var node = dhvani_graph_node_new(&dh_gn_lim_process, lim, 1, 1, 0, 0, 1, 0, "limiter");
+    var node = dhvani_graph_node_new_a(al, &dh_gn_lim_process, lim, 1, 1, 0, 0, 1, 0, "limiter");
     dhvani_graph_node_set_reset(node, &dhvani_lim_reset);
     return node;
 }
@@ -127,9 +139,13 @@ fn dhvani_lim_graph_node(lim) {
 # (dhvani_oversampler_graph_node(os, &dhvani_saturator_process, sat)). 0 for a null
 # saturator.
 #must_use
-fn dhvani_saturator_graph_node(sat) {
+fn dhvani_saturator_graph_node(sat) { return dhvani_saturator_graph_node_a(default_alloc(), sat); }
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dhvani_saturator_graph_node_a(al, sat) {
     if (sat == 0) { return 0; }
-    return dhvani_graph_node_new(&dh_gn_sat_process, sat, 1, 1, 0, 0, 1, 0, "saturator");
+    return dhvani_graph_node_new_a(al, &dh_gn_sat_process, sat, 1, 1, 0, 0, 1, 0, "saturator");
 }
 
 # ---- convolution ----
@@ -149,12 +165,16 @@ fn dh_gn_conv_process(state, inputs, output) {
 # makes the state for them, allocating once. 0 for a null reverb, or channels outside 1 ..
 # DH_MAX_CHANNELS or too many to allocate.
 #must_use
-fn dhvani_conv_graph_node(conv, channels) {
+fn dhvani_conv_graph_node(conv, channels) { return dhvani_conv_graph_node_a(default_alloc(), conv, channels); }
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dhvani_conv_graph_node_a(al, conv, channels) {
     if (conv == 0) { return 0; }
     if (channels < 1) { return 0; }
     if (channels > VEC_CAP_MAX / DhConvolutionReverb_fft_size(conv)) { return 0; }
     if (dhvani_conv_ensure_channels(conv, channels) != 0) { return 0; }
-    var node = dhvani_graph_node_new(&dh_gn_conv_process, conv, 1, 1, 0, 0, 1, dhvani_conv_latency_frames(conv),
+    var node = dhvani_graph_node_new_a(al, &dh_gn_conv_process, conv, 1, 1, 0, 0, 1, dhvani_conv_latency_frames(conv),
       "convolution");
     dhvani_graph_node_set_latency_query(node, &dhvani_conv_latency_frames);
     dhvani_graph_node_set_reset(node, &dhvani_conv_reset);
@@ -180,9 +200,13 @@ fn dh_gn_dn_latency(dn) {
 # bypassed, since that leaves buffers untouched. The graph's channel count must be the
 # denoiser's. 0 for a null denoiser.
 #must_use
-fn dhvani_denoiser_graph_node(dn) {
+fn dhvani_denoiser_graph_node(dn) { return dhvani_denoiser_graph_node_a(default_alloc(), dn); }
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dhvani_denoiser_graph_node_a(al, dn) {
     if (dn == 0) { return 0; }
-    var node = dhvani_graph_node_new(&dh_gn_dn_process, dn, 1, 1, 0, 0, 1, dh_gn_dn_latency(dn), "denoiser");
+    var node = dhvani_graph_node_new_a(al, &dh_gn_dn_process, dn, 1, 1, 0, 0, 1, dh_gn_dn_latency(dn), "denoiser");
     dhvani_graph_node_set_latency_query(node, &dh_gn_dn_latency);
     # leaving the graph's bypass empties the stream and keeps the noise estimate, as
     # leaving the denoiser's own bypass does
@@ -223,14 +247,20 @@ fn dh_gn_os_reset(state) {
 # oversampler's. 0 for a null oversampler.
 #must_use
 fn dhvani_oversampler_graph_node(os, fp, state) {
+    return dhvani_oversampler_graph_node_a(default_alloc(), os, fp, state);
+}
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dhvani_oversampler_graph_node_a(al, os, fp, state) {
     if (os == 0) { return 0; }
-    var s = alloc(sizeof(DhOsNode));
+    var s = alloc_via(al, sizeof(DhOsNode));
     if (s == 0) { return 0; }
     DhOsNode_set_os(s, os);
     DhOsNode_set_fp(s, fp);
     DhOsNode_set_st(s, state);
     DhOsNode_set_rfp(s, 0);
-    var node = dhvani_graph_node_new(&dh_gn_os_process, s, 1, 1, 0, 0, 1, dh_gn_os_latency(s), "oversampler");
+    var node = dhvani_graph_node_new_a(al, &dh_gn_os_process, s, 1, 1, 0, 0, 1, dh_gn_os_latency(s), "oversampler");
     dhvani_graph_node_set_latency_query(node, &dh_gn_os_latency);
     dhvani_graph_node_set_reset(node, &dh_gn_os_reset);
     return node;
@@ -296,11 +326,15 @@ fn dh_gn_pitch_latency(st) {
 # channel count must be the stretcher's: with another, input 0 passes through unprocessed,
 # while the latency still reads the stretcher's.
 #must_use
-fn dhvani_stretcher_graph_node(st) {
+fn dhvani_stretcher_graph_node(st) { return dhvani_stretcher_graph_node_a(default_alloc(), st); }
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dhvani_stretcher_graph_node_a(al, st) {
     if (st == 0) { return 0; }
     if (f64_eq(dhvani_stretcher_stretch(st), 1.0) == 0) { return 0; }
     if (dhvani_stretcher_is_finished(st) == 1) { return 0; }
-    var node = dhvani_graph_node_new(&dh_gn_pitch_process, st, 1, 1, 0, 0, 1, dh_gn_pitch_latency(st),
+    var node = dhvani_graph_node_new_a(al, &dh_gn_pitch_process, st, 1, 1, 0, 0, 1, dh_gn_pitch_latency(st),
       "pitch shift");
     dhvani_graph_node_set_latency_query(node, &dh_gn_pitch_latency);
     dhvani_graph_node_set_finished_query(node, &dhvani_stretcher_is_drained);
@@ -364,12 +398,18 @@ fn dh_gn_queue_process(q, inputs, output) {
 # capacity under 1 or past what memory holds.
 #must_use
 fn dhvani_input_graph_node(channels, sample_rate, capacity) {
+    return dhvani_input_graph_node_a(default_alloc(), channels, sample_rate, capacity);
+}
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dhvani_input_graph_node_a(al, channels, sample_rate, capacity) {
     if (channels < 1 || channels > DH_MAX_CHANNELS) { return 0; }
     if (dh_rate_ok(sample_rate) == 0) { return 0; }
     if (capacity < 1 || capacity > VEC_CAP_MAX / channels) { return 0; }
-    var ring = dh_vec_zeros(capacity * channels);
+    var ring = dh_vec_zeros_a(al, capacity * channels);
     if (vec_len(ring) != capacity * channels) { return 0; }
-    var q = alloc(sizeof(DhGnQueue));
+    var q = alloc_via(al, sizeof(DhGnQueue));
     if (q == 0) { return 0; }
     DhGnQueue_set_ring(q, ring);
     DhGnQueue_set_ch(q, channels);
@@ -377,7 +417,7 @@ fn dhvani_input_graph_node(channels, sample_rate, capacity) {
     DhGnQueue_set_cap(q, capacity);
     DhGnQueue_set_head(q, 0);
     DhGnQueue_set_held(q, 0);
-    return dhvani_graph_node_new(&dh_gn_queue_process, q, 0, 1, 0, 0, 0, 0, "input");
+    return dhvani_graph_node_new_a(al, &dh_gn_queue_process, q, 0, 1, 0, 0, 0, 0, "input");
 }
 
 # input_graph_node_push_from(node, buf, start_frame) -- queue buf's frames from start_frame on, as
@@ -470,14 +510,18 @@ fn dh_gn_gain_reset(st) { return DhGnGain_set_ran(st, 0); }
 # which nothing was heard (nothing connected, or marked with another format), and after a plan without the
 # node. Latency 0. 0 for a gain that is not finite, or no memory.
 #must_use
-fn dhvani_gain_graph_node(gain) {
+fn dhvani_gain_graph_node(gain) { return dhvani_gain_graph_node_a(default_alloc(), gain); }
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dhvani_gain_graph_node_a(al, gain) {
     if (dhvani_is_finite(gain) == 0) { return 0; }
-    var st = alloc(sizeof(DhGnGain));
+    var st = alloc_via(al, sizeof(DhGnGain));
     if (st == 0) { return 0; }
     DhGnGain_set_cur(st, gain);
     DhGnGain_set_to(st, gain);
     DhGnGain_set_ran(st, 0);
-    var node = dhvani_graph_node_new(&dh_gn_gain_process, st, 1, 1, 0, 0, 1, 0, "gain");
+    var node = dhvani_graph_node_new_a(al, &dh_gn_gain_process, st, 1, 1, 0, 0, 1, 0, "gain");
     dhvani_graph_node_set_reset(node, &dh_gn_gain_reset);
     return dh_gn_rests(node, &dh_gn_gain_reset);
 }
@@ -552,15 +596,19 @@ fn dh_gn_pan_reset(st) { return DhGnPan_set_ran(st, 0); }
 # at its gain. A mono graph passes through, as the panner has it, and so do channels past the second.
 # Latency 0. 0 for a null panner.
 #must_use
-fn dhvani_pan_graph_node(panner) {
+fn dhvani_pan_graph_node(panner) { return dhvani_pan_graph_node_a(default_alloc(), panner); }
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dhvani_pan_graph_node_a(al, panner) {
     if (panner == 0) { return 0; }
-    var st = alloc(sizeof(DhGnPan));
+    var st = alloc_via(al, sizeof(DhGnPan));
     if (st == 0) { return 0; }
     DhGnPan_set_panner(st, panner);
     DhGnPan_set_gl(st, 0);
     DhGnPan_set_gr(st, 0);
     DhGnPan_set_ran(st, 0);
-    var node = dhvani_graph_node_new(&dh_gn_pan_process, st, 1, 1, 0, 0, 1, 0, "pan");
+    var node = dhvani_graph_node_new_a(al, &dh_gn_pan_process, st, 1, 1, 0, 0, 1, 0, "pan");
     dhvani_graph_node_set_reset(node, &dh_gn_pan_reset);
     return dh_gn_rests(node, &dh_gn_pan_reset);
 }
@@ -621,19 +669,24 @@ fn dh_gn_mix_rest(st) {
 # - Latency 0. No bypass, which would play input 0 alone.
 # 0 for inputs under 1 or more than memory holds.
 #must_use
-fn dhvani_mixer_graph_node(inputs) {
+fn dhvani_mixer_graph_node(inputs) { return dhvani_mixer_graph_node_a(default_alloc(), inputs); }
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dhvani_mixer_graph_node_a(al, inputs) {
     if (inputs < 1) { return 0; }
-    var cur = dh_vec_zeros(inputs);
-    var to = dh_vec_zeros(inputs);
+    var cur = dh_vec_zeros_a(al, inputs);
+    var to = dh_vec_zeros_a(al, inputs);
     if (vec_len(cur) != inputs || vec_len(to) != inputs) { return 0; }
-    var st = alloc(sizeof(DhGnMix));
+    var st = alloc_via(al, sizeof(DhGnMix));
     if (st == 0) { return 0; }
     var i = 0;
     while (i < inputs) { vec_set(to, i, 1.0); i = i + 1; }
     DhGnMix_set_cur(st, cur);
     DhGnMix_set_to(st, to);
     dh_gn_mix_rest(st);
-    return dh_gn_rests(dhvani_graph_node_new(&dh_gn_mix_process, st, inputs, 1, 0, 0, 0, 0, "mixer"), &dh_gn_mix_rest);
+    var node = dhvani_graph_node_new_a(al, &dh_gn_mix_process, st, inputs, 1, 0, 0, 0, 0, "mixer");
+    return dh_gn_rests(node, &dh_gn_mix_rest);
 }
 
 # mixer_graph_node_set_gain(node, input, gain) -- the gain the next block ends on for input
@@ -698,44 +751,76 @@ fn dh_gn_reverb_process(state, inputs, output) {
 # a node around `state`: one input, latency 0, and rfp to restart it when it leaves the graph's
 # bypass (0 for none). 0 for a null state.
 #must_use
-fn dh_gn_wrap(fp, state, rfp, name) {
+fn dh_gn_wrap_a(al, fp, state, rfp, name) {
     if (state == 0) { return 0; }
-    var node = dhvani_graph_node_new(fp, state, 1, 1, 0, 0, 1, 0, name);
+    var node = dhvani_graph_node_new_a(al, fp, state, 1, 1, 0, 0, 1, 0, name);
     dhvani_graph_node_set_reset(node, rfp);
     return node;
 }
 
 # eq_graph_node(eq) -- a node around a parametric EQ. Latency 0. 0 for a null EQ.
 #must_use
-fn dhvani_eq_graph_node(eq) { return dh_gn_wrap(&dh_gn_eq_process, eq, &dhvani_eq_reset, "parametric eq"); }
+fn dhvani_eq_graph_node(eq) { return dhvani_eq_graph_node_a(default_alloc(), eq); }
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dhvani_eq_graph_node_a(al, eq) { return dh_gn_wrap_a(al, &dh_gn_eq_process, eq, &dhvani_eq_reset, "parametric eq"); }
 
 # geq_graph_node(geq) -- a node around a graphic EQ. Latency 0. 0 for a null EQ, as
 # dhvani_geq_new answers for a format it refuses.
 #must_use
-fn dhvani_geq_graph_node(geq) { return dh_gn_wrap(&dh_gn_geq_process, geq, &dhvani_geq_reset, "graphic eq"); }
+fn dhvani_geq_graph_node(geq) { return dhvani_geq_graph_node_a(default_alloc(), geq); }
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dhvani_geq_graph_node_a(al, geq) {
+    return dh_gn_wrap_a(al, &dh_gn_geq_process, geq, &dhvani_geq_reset, "graphic eq");
+}
 
 # gate_graph_node(gate) -- a node around a noise gate, any channel count. Leaving the graph's bypass
 # closes it.
 # Latency 0. 0 for a null gate, as dhvani_gate_new answers for what it refuses.
 #must_use
-fn dhvani_gate_graph_node(gate) { return dh_gn_wrap(&dh_gn_gate_process, gate, &dhvani_gate_reset, "gate"); }
+fn dhvani_gate_graph_node(gate) { return dhvani_gate_graph_node_a(default_alloc(), gate); }
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dhvani_gate_graph_node_a(al, gate) {
+    return dh_gn_wrap_a(al, &dh_gn_gate_process, gate, &dhvani_gate_reset, "gate");
+}
 
 # deesser_graph_node(ds) -- a node around a de-esser. Latency 0. 0 for a null de-esser.
 #must_use
-fn dhvani_deesser_graph_node(ds) {
-    return dh_gn_wrap(&dh_gn_deesser_process, ds, &dhvani_deesser_reset, "de-esser");
+fn dhvani_deesser_graph_node(ds) { return dhvani_deesser_graph_node_a(default_alloc(), ds); }
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dhvani_deesser_graph_node_a(al, ds) {
+    return dh_gn_wrap_a(al, &dh_gn_deesser_process, ds, &dhvani_deesser_reset, "de-esser");
 }
 
 # delay_graph_node(dl) -- a node around a delay line. It reports latency 0:
 # dhvani_delay_latency_frames() is the echo's time, an effect, and a plan that compensated for it
 # would have every other path wait for the echo. 0 for a null delay.
 #must_use
-fn dhvani_delay_graph_node(dl) { return dh_gn_wrap(&dh_gn_delay_process, dl, &dhvani_delay_reset, "delay"); }
+fn dhvani_delay_graph_node(dl) { return dhvani_delay_graph_node_a(default_alloc(), dl); }
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dhvani_delay_graph_node_a(al, dl) {
+    return dh_gn_wrap_a(al, &dh_gn_delay_process, dl, &dhvani_delay_reset, "delay");
+}
 
 # reverb_graph_node(rv) -- a node around a reverb. Latency 0. For a send, give the reverb a mix of
 # 1 and add its output to the dry signal in a mixer node. 0 for a null reverb.
 #must_use
-fn dhvani_reverb_graph_node(rv) { return dh_gn_wrap(&dh_gn_reverb_process, rv, &dhvani_reverb_reset, "reverb"); }
+fn dhvani_reverb_graph_node(rv) { return dhvani_reverb_graph_node_a(default_alloc(), rv); }
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dhvani_reverb_graph_node_a(al, rv) {
+    return dh_gn_wrap_a(al, &dh_gn_reverb_process, rv, &dhvani_reverb_reset, "reverb");
+}
 
 # ---- meters ----
 
@@ -776,11 +861,21 @@ fn dh_gn_peak_process(state, inputs, output) {
 # nothing, and the readings go on from where they were, so an integrated level is not lost
 # (dhvani_meter_level_reset clears them). Latency 0. 0 for a null meter.
 #must_use
-fn dhvani_meter_level_graph_node(meter) { return dh_gn_wrap(&dh_gn_level_process, meter, 0, "level meter"); }
+fn dhvani_meter_level_graph_node(meter) { return dhvani_meter_level_graph_node_a(default_alloc(), meter); }
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dhvani_meter_level_graph_node_a(al, meter) {
+    return dh_gn_wrap_a(al, &dh_gn_level_process, meter, 0, "level meter");
+}
 
 # meter_peak_graph_node(meter) -- a node that passes its input on and stores each block's peak in
 # a stereo peak meter: channels 0 and 1, or a mono graph's one channel on both sides. A sample
 # that is not finite is skipped. A bypassed node leaves the last reading. Latency 0. 0 for a null
 # meter.
 #must_use
-fn dhvani_meter_peak_graph_node(meter) { return dh_gn_wrap(&dh_gn_peak_process, meter, 0, "peak meter"); }
+fn dhvani_meter_peak_graph_node(meter) { return dhvani_meter_peak_graph_node_a(default_alloc(), meter); }
+
+# The same out of the Allocator `al` (ADR 028).
+#must_use
+fn dhvani_meter_peak_graph_node_a(al, meter) { return dh_gn_wrap_a(al, &dh_gn_peak_process, meter, 0, "peak meter"); }
