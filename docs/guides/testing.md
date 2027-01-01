@@ -88,6 +88,6 @@ before claiming a win.
 
 ## CI
 
-CI runs `cyrius deps`, a build of `src/main.cyr`, `cyrius test` and `scripts/bundle-gate.sh` on push/PR. The gate
+CI runs `cyrius deps`, `scripts/check-notices.sh`, a build of `src/main.cyr`, `cyrius test` and `scripts/bundle-gate.sh` on push/PR. The gate
 runs its aarch64 programs under qemu there, and only compiles those for Windows. CI runs no benchmarks. The toolchain version is pinned by
 `cyrius = "X.Y.Z"` in `cyrius.cyml` — not hardcoded in CI YAML.

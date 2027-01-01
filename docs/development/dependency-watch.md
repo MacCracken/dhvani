@@ -6,7 +6,7 @@ dhvani is a Cyrius engine. **As of 2.2.3 every bundle below is a real `[deps.X]`
 entry** in `cyrius.cyml` (`git` + `tag`; no committed `path` since 2.2.6), resolved by `cyrius deps` into
 `lib/` and hash-locked in `cyrius.lock` — 18 declared deps, 88 locked files, and
 the closure is **100% tag-pinned**: 19 commit pins, one per declared dep plus bayan, which
-shravan 2.12.7 and varna 2.7.0 declare. `[deps]` vendors each bundle into `lib/` and
+shravan 2.12.11 and varna 2.7.0 declare. `[deps]` vendors each bundle into `lib/` and
 also compiles it into every unit, in the order the manifest declares. The
 `include "lib/<x>.cyr"` lines name what a unit needs, in dependency order, for a build
 without that prepend (`--no-deps`). Bump a
@@ -32,10 +32,10 @@ deleted upstream symbol rebinds instead of erroring — see the Upgrade Policy b
 | **prani** | 2.4.0 | `creature` | AGNOS creature vocals. 2.4.0 refuses malformed voice JSON it used to read |
 | **garjan** | 2.9.0 | `environment` | AGNOS environmental sounds — depends on naad |
 | **ghurni** | 2.8.1 | `mechanical` | AGNOS mechanical sounds — depends on naad |
-| **nidhi** | 2.3.1 | `sampler` | AGNOS sample playback — needs shravan (WAV codec); render path alloc-free; `n_engine_note_on` is `#must_use` |
+| **nidhi** | 2.3.2 | `sampler` | AGNOS sample playback — needs shravan (WAV codec); render path alloc-free; `n_engine_note_on` is `#must_use` |
 | **sakshi** | 2.7.1 | (support) | Logging used across the stack — stdlib fold (see below) |
-| **hisab** | 3.6.0 | (support) | HVec3 math for goonj — 3.x since dhvani 2.2.7; 3.6.0 needs cyrius 6.7.23 or newer, the highest floor in the set; 3.4.0 retired 27 public names, none of which dhvani calls; dhvani itself uses only `hvec3_new` |
-| **shravan** | 2.12.7 | (support) | WAV codec, needed by nidhi |
+| **hisab** | 3.6.1 | (support) | HVec3 math for goonj — 3.x since dhvani 2.2.7; 3.6.0 needs cyrius 6.7.23 or newer, the highest floor in the set; 3.4.0 retired 27 public names, none of which dhvani calls; dhvani itself uses only `hvec3_new` |
+| **shravan** | 2.12.11 | (support) | Audio codecs, needed by nidhi. Ported in part from other projects: ship `LICENSE-THIRD-PARTY` and the GPL's text with a program that links it. `scripts/check-notices.sh` says when a bump brings other notices |
 
 Include order (dependency order — also the `[deps]` declaration order):
 `sakshi → hisab → goonj → naad → shravan → svara → nidhi → ghurni → garjan → prani`,
@@ -49,8 +49,8 @@ instead of a tag. dhvani makes no `sankoch_*` calls (it DCE-prunes).
 
 | Bundle | Version | Role | Notes |
 |--------|---------|------|-------|
-| **shabda** | 3.3.0 | G2P engine | 3.0.2+ uses real Unicode tables → pulls the `unicode` stdlib leaf; SSML depth capped at 256. 3.1.3 fixed seven heteronym rules whose variant indices assumed the wrong dictionary order (`read`'s default is now index 1) |
-| **shabdakosh** | 3.3.0 | pronunciation dictionary | string→phoneme `map_*` (the `hashmap` leaf). Its word list is the CMU Pronouncing Dictionary: ship `LICENSE-CMUDICT` with a program that links it |
+| **shabda** | 3.6.0 | G2P engine | 3.0.2+ uses real Unicode tables → pulls the `unicode` stdlib leaf; SSML depth capped at 256. 3.1.3 fixed seven heteronym rules whose variant indices assumed the wrong dictionary order (`read`'s default is now index 1) |
+| **shabdakosh** | 3.5.0 | pronunciation dictionary | string→phoneme `map_*` (the `hashmap` leaf). Its word list is the CMU Pronouncing Dictionary: ship `LICENSE-CMUDICT` with a program that links it |
 | **varna** | 2.7.0 | phoneme inventories | 2.4.1 made pre-built inventories shared singletons — treat as READ-ONLY, use `phoneme_clone` to mutate |
 
 Include order: `… svara → varna → shabdakosh → shabda`.
@@ -78,7 +78,7 @@ carries. At cyrius 6.7.24 that is sakshi 2.7.1, sankoch 2.10.2, patra 1.17.3, yu
 - **A newer tag can pin the same toolchain and still be the wrong choice.** At 6.7.9, sakshi
   2.5.9 / 2.5.10 and yukti 2.3.17 / 2.3.18 pinned it too, but the snapshot and the batch
   used 2.5.8 and 2.3.16.
-- **bayan** is a sixth such copy (1.11.7). shravan 2.12.7 and varna 2.7.0 declare it, so it
+- **bayan** is a sixth such copy (1.11.7). shravan 2.12.11 and varna 2.7.0 declare it, so it
   takes the lock's 19th pin. It stays out of `cyrius.cyml` because declaring it only adds a `refusing to
   overwrite stdlib leaf` warning.
 

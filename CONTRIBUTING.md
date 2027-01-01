@@ -23,6 +23,7 @@ cyrius audit   # full local gate: format, lint, vet, doc comments, tests, benchm
 | `cyrius bench tests/hotpath.bcyr` | Run hot-path benchmarks |
 | `cyrius distlib --all` | (Re)build the consumer bundles, `dist/dhvani.cyr` and `dist/dhvani-core.cyr` |
 | `bash scripts/bundle-gate.sh` | Both bundles are current, and the core works with abaco alone, without a warning, on x86_64, aarch64 and Windows (CI runs it) |
+| `./scripts/check-notices.sh` | `LICENSE-THIRD-PARTY` is that of the shravan in `lib/` (CI runs it); `--write` takes its text after a bump |
 
 ## What to contribute
 

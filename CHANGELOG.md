@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.12.10] — the notices of the codecs
+
+No change in dhvani's own code: both bundles differ from 2.12.9's in their version line alone. cyrius 6.7.24, and 6.7.23 or newer for a
+consumer.
+
+### Added
+
+- **`LICENSE-THIRD-PARTY`,** in the repository and as a file of the release, beside `LICENSE-CMUDICT`. ⚠ **A program built with dhvani has
+  to bring it along,** and the GPL's text, in its documentation or beside it. It holds shravan's audio codecs, which are ported in part from
+  libopus, libFLAC, FFmpeg and others, and their licenses ask for that. dhvani did not say so, and its own release went out without them.
+- **`LICENSE`,** the GPL's text, is a file of the release too.
+- `scripts/check-notices.sh`, in CI: `LICENSE-THIRD-PARTY` is that of the shravan in `lib/`, word for word.
+
+### Changed
+
+- **shravan 2.12.7 → 2.12.11, nidhi 2.3.1 → 2.3.2.** A consumer moves its own tags of the two in the same step. In shravan an AAC file with
+  noise in it decodes to the same samples each time, which are not those of 2.12.7, an Ogg file with Vorbis is refused as such, and
+  decoding an MP3 or AAC file leaves less memory behind. **On Windows its codecs work:** a program that loaded a sample there did not
+  compile, for an `is_err` that Windows lacks, and that warning is gone.
+
+### Tests
+
+**89 suites, 9,410 assertions, all green headless,** as in 2.12.9; no suite changed. The program goes from 8,758,792 to 8,775,536 bytes, all
+of it shravan's.
+
+66 files went through nidhi and the sampler bridge, with 2.12.9's dependencies and with these. 48 give the same samples, and 5 are refused
+by both. The 13 AAC files with noise differ, and now each gives the same samples at every decode. On aarch64 (qemu) and Windows (wine) the
+nine files tried there give the results of x86_64.
+
 ## [2.12.9] — a resampler that begins anywhere
 
 One call more, for kiran, a game engine, which brings a sound to its rate page by page, in the order in which they are heard. No name goes, no

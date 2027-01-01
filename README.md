@@ -204,3 +204,7 @@ text-to-speech. The list comes from the
 [CMU Pronouncing Dictionary](https://github.com/cmusphinx/cmudict), Copyright (C) 1993-2015
 Carnegie Mellon University. Its licence asks a program's documentation to carry the notice: it is in
 [LICENSE-CMUDICT](LICENSE-CMUDICT), and has to stay with every copy of the program.
+
+It also holds the audio codecs of shravan, which are ported in part from libopus, libFLAC, FFmpeg and others.
+Their notices are in [LICENSE-THIRD-PARTY](LICENSE-THIRD-PARTY). It has to stay with every copy of the program
+too, and so does the text of the GPL, which that file calls `COPYING` and which is [LICENSE](LICENSE) here.

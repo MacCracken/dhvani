@@ -30,14 +30,14 @@ modules = ["dist/abaco.cyr"]
 
 [deps.dhvani]
 git = "https://github.com/MacCracken/dhvani.git"
-tag = "2.12.9"
+tag = "2.12.10"
 modules = ["dist/dhvani-core.cyr"]
 ```
 
 `cyrius deps` vendors dhvani's other `[deps]` all the same, and a build compiles them: 18.9 MB of source with the core
 and abaco, of the 24 MiB that a program may have. `dce = true` in `[build]` keeps them out of the program. They bring
-warnings of their own: `detect_format`, which sankoch and shravan both define, and on Windows `is_err`, which shravan calls,
-and the size of the relocation table. Those are not dhvani's (roadmap, item 5).
+warnings of their own: `detect_format`, which sankoch and shravan both define, and on Windows the size of the relocation
+table. Those are not dhvani's (roadmap, item 5).
 
 ## SIMD
 
