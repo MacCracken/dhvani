@@ -1,0 +1,398 @@
+# resample_seek.tcyr -- dhvani_resampler_seek (src/resample_rt.cyr, 2.12.9): the streaming resampler goes on
+# from any input frame as if all before it had been pushed and pulled. No rust-old oracle. The reference is the
+# offline output of the whole signal (tests/resample_rt.tcyr holds the stream from frame 0 to it), and what
+# comes after a seek is a part of it, bit for bit: for every plan shape and the rates of kiran's sounds, for
+# seeks forwards, backwards, to the ends and past them, whatever the resampler did before. Then: that the frame
+# it gives is the first one, far out, what it refuses, process() and prime() after it, 0 bytes.
+
+include "src/error.cyr"
+include "src/simd.cyr"
+include "src/buffer.cyr"
+include "src/resample.cyr"
+include "src/resample_hq.cyr"
+include "src/resample_mp.cyr"
+include "src/resample_rt.cyr"
+
+alloc_init();
+
+var rr_seed = 2129;
+# a pseudo-random integer in 0 .. n - 1
+fn rr_rand(n) {
+    rr_seed = (rr_seed * 6364136223846793005 + 1442695040888963407) & 0x7FFFFFFFFFFFFFFF;
+    return (rr_seed >> 20) % n;
+}
+
+# n frames of ch channels of noise in -1 .. 1, with an occasional NaN, -Inf or -0 when odd is 1, interleaved
+fn rr_signal(n, ch, odd) {
+    var v = vec_new();
+    var i = 0;
+    while (i < n * ch) {
+        var x = f64_sub(f64_div(f64_from(rr_rand(2000000)), 1000000.0), 1.0);
+        if (odd == 1) {
+            var z = rr_rand(300);
+            if (z == 0) { x = DH_NAN; } elif (z == 1) { x = DH_NEG_INF; } elif (z == 2) { x = 0x8000000000000000; }
+        }
+        vec_push(v, x);
+        i = i + 1;
+    }
+    return v;
+}
+
+# frames off .. off + k - 1 of the interleaved vec v as a buffer
+fn rr_slice(v, off, k, ch, sr) {
+    var s = vec_new();
+    var i = 0;
+    while (i < k * ch) { vec_push(s, vec_get(v, off * ch + i)); i = i + 1; }
+    return dhvani_buffer_from_interleaved(s, ch, sr);
+}
+
+# the greater of two
+fn sk_max(a, b) {
+    if (a > b) { return a; }
+    return b;
+}
+
+# ---- the_whole_runs_frames ----
+test_group("the_whole_runs_frames");
+var sk_seen = 0;   # output frames compared, in all
+
+# 1 iff the first g frames of pb are frames at .. at + g - 1 of buffer ref (ch channels), bit for bit
+fn sk_part(pb, g, ref, at, ch) {
+    if (at + g > DhAudioBuffer_frames(ref)) { return 0; }
+    var p = DhAudioBuffer_samples(pb);
+    var rs = DhAudioBuffer_samples(ref);
+    var i = 0;
+    while (i < g * ch) {
+        if (vec_get(p, i) != vec_get(rs, at * ch + i)) { return 0; }
+        i = i + 1;
+    }
+    sk_seen = sk_seen + g;
+    return 1;
+}
+
+# Pull r dry into pb: 1 iff that is ref from frame `at` on, up to where frames_out() stands then.
+fn sk_pull(r, pb, ref, at, ch) {
+    DhAudioBuffer_set_frames(pb, 1 + rr_rand(4000));
+    var g = dhvani_resampler_pull(r, pb);
+    while (g > 0) {
+        if (sk_part(pb, g, ref, at, ch) == 0) { return 0; }
+        at = at + g;
+        g = dhvani_resampler_pull(r, pb);
+    }
+    return at == dhvani_resampler_frames_out(r);
+}
+
+# Leave r in some state or other: as the last round left it, primed with a block in it, finished,
+# or with output that nobody pulled.
+fn sk_disturb(r, v, ch, src, mb) {
+    var how = rr_rand(4);
+    if (how == 1) {
+        dhvani_resampler_reset(r);
+        dhvani_resampler_prime(r);
+        dhvani_resampler_push(r, rr_slice(v, 0, mb, ch, src));
+    } elif (how == 2) {
+        dhvani_resampler_finish(r);
+    } elif (how == 3) {
+        dhvani_resampler_push(r, rr_slice(v, 0, mb, ch, src));
+    }
+    return 0;
+}
+
+# One resampler, `rounds` seeks over noise of ch channels: each to a random frame (or the start,
+# the end, past it, the last frame), then on for a part or to the end and finish(). 1 iff all of
+# it is the whole run's.
+fn sk_matches(ch, src, dst, q, rounds, odd) {
+    var mb = 20 + rr_rand(300);
+    var r = dhvani_resampler_new(src, dst, ch, q, mb);
+    var n = 700 + 3 * dhvani_resampler_latency_frames(r) + rr_rand(50);
+    var v = rr_signal(n, ch, odd);
+    var ref = dhvani_resample_multistage(dhvani_buffer_from_interleaved(v, ch, src), dst, q);
+    var pb = dhvani_buffer_silence(ch, 4000, dst);
+    var i = 0;
+    while (i < rounds) {
+        var from = rr_rand(n);
+        if (i % 9 == 2) { from = 0; }
+        if (i % 9 == 4) { from = n; }
+        if (i % 9 == 6) { from = n + 1 + rr_rand(5000); }
+        if (i % 9 == 8) { from = n - 1; }
+        sk_disturb(r, v, ch, src, mb);
+        var at = dhvani_resampler_seek(r, from);
+        if (at < 0) { return 0; }
+        if (from == 0 && at != 0) { return 0; }
+        if (dhvani_resampler_frames_in(r) != from || dhvani_resampler_frames_out(r) != at) { return 0; }
+        if (dhvani_resampler_is_finished(r) != 0) { return 0; }
+        var end = n;
+        if (i % 3 == 0) { end = dh_imin(n, from + 1 + rr_rand(n)); }
+        var pos = from;
+        while (pos < end) {
+            var k = dh_imin(1 + rr_rand(mb), end - pos);
+            if (dhvani_resampler_push(r, rr_slice(v, pos, k, ch, src)) != k) { return 0; }
+            pos = pos + k;
+            if (sk_pull(r, pb, ref, dhvani_resampler_frames_out(r), ch) == 0) { return 0; }
+        }
+        if (pos >= n) {
+            dhvani_resampler_finish(r);
+            if (sk_pull(r, pb, ref, dhvani_resampler_frames_out(r), ch) == 0) { return 0; }
+            # to the last frame, unless the first was past it
+            if (dhvani_resampler_frames_out(r) != sk_max(at, DhAudioBuffer_frames(ref))) { return 0; }
+        }
+        i = i + 1;
+    }
+    return 1;
+}
+
+var sk_up: i64[14];
+sk_up[0] = 8000;
+sk_up[1] = 11025;
+sk_up[2] = 16000;
+sk_up[3] = 22050;
+sk_up[4] = 24000;
+sk_up[5] = 32000;
+sk_up[6] = 44099;
+sk_up[7] = 44100;
+sk_up[8] = 64000;
+sk_up[9] = 88200;
+sk_up[10] = 96000;
+sk_up[11] = 176400;
+sk_up[12] = 192000;
+sk_up[13] = 767999;
+var sk_i = 0;
+while (sk_i < 14) {
+    print(" ", 1);
+    fmt_int(sk_up[sk_i]);
+    assert_eq(sk_matches(1 + sk_i % 3, sk_up[sk_i], 48000, (sk_i + 1) % 3, 18, sk_i % 2), 1,
+      "the last rate, to 48 kHz");
+    sk_i = sk_i + 1;
+}
+assert_eq(sk_matches(2, 48000, 44100, DH_RESAMPLE_GOOD, 27, 1), 1, "48 -> 44.1 kHz GOOD stereo");
+assert_eq(sk_matches(1, 48000, 44100, DH_RESAMPLE_BEST, 18, 0), 1, "48 -> 44.1 kHz BEST");
+assert_eq(sk_matches(6, 96000, 44100, DH_RESAMPLE_GOOD, 9, 0), 1, "96 -> 44.1 kHz, six channels");
+assert_eq(sk_matches(1, 176400, 44100, DH_RESAMPLE_GOOD, 18, 1), 1, "176.4 -> 44.1 kHz: halvings alone");
+assert_eq(sk_matches(1, 768000, 44100, DH_RESAMPLE_DRAFT, 18, 0), 1, "768 -> 44.1 kHz: 4 halvings + fractional");
+assert_eq(sk_matches(1, 8000, 44100, DH_RESAMPLE_GOOD, 18, 1), 1, "8 -> 44.1 kHz: fractional + 2 doublings");
+assert_eq(sk_matches(2, 44100, 768000, DH_RESAMPLE_DRAFT, 9, 1), 1, "44.1 -> 768 kHz: fractional + 4 doublings");
+assert_eq(sk_matches(1, 96000, 768000, DH_RESAMPLE_DRAFT, 18, 0), 1, "96 -> 768 kHz: doublings alone");
+assert_eq(sk_matches(1, 44100, 44101, DH_RESAMPLE_BEST, 18, 0), 1, "44.1 -> 44.101 kHz: the interpolated table");
+assert_eq(sk_matches(1, 44100, 47999, DH_RESAMPLE_GOOD, 18, 1), 1, "44.1 -> 47.999 kHz: no rows of weights");
+assert_eq(sk_matches(1, 44100, 8000, DH_RESAMPLE_DRAFT, 18, 0), 1, "44.1 -> 8 kHz");
+assert_eq(sk_matches(1, 100, 48000, DH_RESAMPLE_DRAFT, 9, 0), 1, "100 Hz -> 48 kHz");
+assert_eq(sk_matches(3, 48000, 48000, DH_RESAMPLE_GOOD, 27, 1), 1, "same rate: the frame itself");
+assert_gt(sk_seen, 300000, "hundreds of thousands of frames were compared");
+
+# ---- the_first_such_frame ----
+test_group("the_first_such_frame");
+# The frame that seek() gives is the first: with other input before `frame` the one in front of it is
+# another, and all from it on are the same.
+# 1 iff that is so for `frame` of n frames, src -> dst
+fn sk_is_first(n, src, dst, q, frame) {
+    var v = rr_signal(n, 1, 0);
+    var a = dhvani_resample_multistage(dhvani_buffer_from_interleaved(v, 1, src), dst, q);
+    var k = 0;
+    while (k < frame) { vec_set(v, k, f64_mul(1000000.0, f64_add(2.0, vec_get(v, k)))); k = k + 1; }
+    var b = dhvani_resample_multistage(dhvani_buffer_from_interleaved(v, 1, src), dst, q);
+    var at = dhvani_resampler_seek(dhvani_resampler_new(src, dst, 1, q, 64), frame);
+    if (at < 1 || at >= DhAudioBuffer_frames(a)) { return 0; }
+    var x = DhAudioBuffer_samples(a);
+    var y = DhAudioBuffer_samples(b);
+    if (vec_get(x, at - 1) == vec_get(y, at - 1)) { return 0; }
+    var i = at;
+    while (i < vec_len(x)) {
+        if (vec_get(x, i) != vec_get(y, i)) { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+var sk_ok = 1;
+sk_i = 0;
+while (sk_i < 12) {
+    sk_ok = sk_ok & sk_is_first(1200, 44100, 48000, DH_RESAMPLE_GOOD, 1 + rr_rand(800));
+    sk_ok = sk_ok & sk_is_first(1200, 48000, 44100, DH_RESAMPLE_DRAFT, 1 + rr_rand(800));
+    sk_ok = sk_ok & sk_is_first(1200, 96000, 48000, DH_RESAMPLE_GOOD, 1 + rr_rand(800));
+    sk_ok = sk_ok & sk_is_first(900, 24000, 96000, DH_RESAMPLE_GOOD, 1 + rr_rand(500));
+    sk_ok = sk_ok & sk_is_first(3000, 192000, 44100, DH_RESAMPLE_DRAFT, 1 + rr_rand(1500));
+    sk_ok = sk_ok & sk_is_first(900, 11025, 48000, DH_RESAMPLE_DRAFT, 1 + rr_rand(500));
+    sk_i = sk_i + 1;
+}
+assert_eq(sk_ok, 1, "it is the first that only depends on input from there on");
+
+# Each stage's share of that, against the frames it reads, for every kind of stage.
+# 1 iff that is so for random frames of each stage, src -> dst
+fn sk_stages(src, dst, q) {
+    var stages = DhResampler_stages(dhvani_resampler_new(src, dst, 1, q, 64));
+    var ok = 1;
+    var i = 0;
+    while (i < vec_len(stages) * 400) {
+        var st = vec_get(stages, i % vec_len(stages));
+        var at = 1 + rr_rand(1 << (1 + i % 33));
+        var j = dh_rsr_first(st, at);
+        if (dh_rsr_lo(st, j) < at || dh_rsr_lo(st, j - 1) >= at || dh_rsr_first(st, 0) != 0) { ok = 0; }
+        i = i + 1;
+    }
+    return ok;
+}
+sk_ok = sk_stages(768000, 44100, DH_RESAMPLE_GOOD) & sk_stages(44100, 768000, DH_RESAMPLE_BEST);
+sk_ok = sk_ok & sk_stages(44099, 48000, DH_RESAMPLE_DRAFT);
+assert_eq(sk_ok, 1, "stage by stage: the least frame whose input lies from there on");
+
+# To have output frame j, seek to floor(j * src / target) - latency_frames().
+fn sk_recipe(src, dst, q) {
+    var r = dhvani_resampler_new(src, dst, 1, q, 64);
+    var i = 0;
+    while (i < 3000) {
+        var j = rr_rand(1 << (1 + i % 30));
+        var from = sk_max(0, j * src / dst - dhvani_resampler_latency_frames(r));
+        var at = dhvani_resampler_seek(r, from);
+        if (at < 0 || at > j) { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+sk_ok = sk_recipe(44100, 48000, DH_RESAMPLE_GOOD) & sk_recipe(48000, 44100, DH_RESAMPLE_BEST);
+sk_ok = sk_ok & sk_recipe(768000, 8000, DH_RESAMPLE_DRAFT);
+sk_ok = sk_ok & sk_recipe(8000, 768000, DH_RESAMPLE_GOOD) & sk_recipe(44099, 48000, DH_RESAMPLE_GOOD);
+sk_ok = sk_ok & sk_recipe(1, 8000, DH_RESAMPLE_DRAFT);
+sk_ok = sk_ok & sk_recipe(96000, 48000, DH_RESAMPLE_GOOD) & sk_recipe(767999, 48000, DH_RESAMPLE_GOOD);
+sk_ok = sk_ok & sk_recipe(48000, 48000, DH_RESAMPLE_GOOD);
+assert_eq(sk_ok, 1, "output frame j: seek to floor(j * src / target) - latency_frames()");
+
+# ---- far_out ----
+test_group("far_out");
+# Up to the instance's limit: the rates have a common period, so a seek any number of
+# periods farther gives the same frames, as many periods on.
+fn sk_far(src, dst, q) {
+    var g = dh_rsm_gcd(src, dst);
+    var r = dhvani_resampler_new(src, dst, 1, q, 256);
+    var every = 16 * src / g;
+    var most = DhResampler_lim(r) / every - 8000 / every - 2;
+    var v = rr_signal(6000, 1, 0);
+    var b = rr_slice(v, 0, 256, 1, src);
+    var near = vec_new();
+    var i = 0;
+    while (i < 12) {
+        var periods = 40 + rr_rand(1 << (4 * i));
+        if (i == 0) { periods = 40; }
+        if (i == 11 || periods > most) { periods = most; }
+        var at = dhvani_resampler_seek(r, periods * every + 5);
+        var got = vec_new();
+        vec_push(got, at - periods * (16 * dst / g));
+        var pos = 0;
+        while (pos < 5888) {
+            dhvani_resampler_push(r, rr_slice(v, pos, 256, 1, src));
+            pos = pos + 256;
+            var pb = dhvani_buffer_silence(1, 256 * dst / src + 2, dst);
+            var g1 = dhvani_resampler_pull(r, pb);
+            while (g1 > 0) {
+                var x = 0;
+                while (x < g1) { vec_push(got, vec_get(DhAudioBuffer_samples(pb), x)); x = x + 1; }
+                g1 = dhvani_resampler_pull(r, pb);
+            }
+        }
+        if (i == 0) { near = got; }
+        if (vec_len(got) != vec_len(near) || vec_len(got) < 100) { return 0; }
+        var k = 0;
+        while (k < vec_len(got)) {
+            if (vec_get(got, k) != vec_get(near, k)) { return 0; }
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    return 1;
+}
+assert_eq(sk_far(44100, 48000, DH_RESAMPLE_GOOD), 1, "44.1 -> 48 kHz: the same 1.9e14 frames in, 138 years");
+assert_eq(sk_far(48000, 44100, DH_RESAMPLE_DRAFT), 1, "48 -> 44.1 kHz");
+assert_eq(sk_far(192000, 44100, DH_RESAMPLE_DRAFT), 1, "192 -> 44.1 kHz");
+assert_eq(sk_far(8000, 44100, DH_RESAMPLE_DRAFT), 1, "8 -> 44.1 kHz");
+assert_eq(sk_far(44099, 48000, DH_RESAMPLE_DRAFT), 1, "44.099 -> 48 kHz, whose period is a second");
+
+# ---- refusals ----
+test_group("refusals");
+# What it refuses changes nothing: the stream goes on as if nobody had asked.
+fn sk_refusing(r, ref, v, src, dst, frame, want) {
+    var pb = dhvani_buffer_silence(1, 4000, dst);
+    var n = vec_len(v);
+    var pos = 0;
+    dhvani_resampler_reset(r);
+    while (pos < n) {
+        pos = pos + dhvani_resampler_push(r, rr_slice(v, pos, dh_imin(200, n - pos), 1, src));
+        if (dhvani_resampler_seek(r, frame) != want) { return 0; }
+        if (dhvani_resampler_frames_in(r) != pos) { return 0; }
+        if (sk_pull(r, pb, ref, dhvani_resampler_frames_out(r), 1) == 0) { return 0; }
+    }
+    dhvani_resampler_finish(r);
+    if (dhvani_resampler_seek(r, frame) != want || dhvani_resampler_is_finished(r) != 1) { return 0; }
+    if (sk_pull(r, pb, ref, dhvani_resampler_frames_out(r), 1) == 0) { return 0; }
+    return dhvani_resampler_frames_out(r) == DhAudioBuffer_frames(ref);
+}
+var sk_v = rr_signal(2000, 1, 0);
+var sk_in = dhvani_buffer_from_interleaved(sk_v, 1, 44100);
+var sk_ref = dhvani_resample_multistage(sk_in, 48000, DH_RESAMPLE_GOOD);
+var sk_r = dhvani_resampler_new(44100, 48000, 1, DH_RESAMPLE_GOOD, 256);
+var sk_lim = DhResampler_lim(sk_r);
+var sk_inv = DHVANI_ERR_INVALID_PARAMETER;
+assert_eq(sk_refusing(sk_r, sk_ref, sk_v, 44100, 48000, 0 - 1, sk_inv), 1, "a frame below 0");
+assert_eq(sk_refusing(sk_r, sk_ref, sk_v, 44100, 48000, sk_lim + 1, DHVANI_ERR_DSP), 1, "past the instance's limit");
+assert_eq(sk_refusing(sk_r, sk_ref, sk_v, 44100, 48000, 0x7FFFFFFFFFFFFFFF, DHVANI_ERR_DSP), 1, "and far past it");
+assert_gt(dhvani_resampler_seek(sk_r, sk_lim), sk_lim, "the limit itself is a frame");
+assert_eq(dhvani_resampler_push(sk_r, rr_slice(sk_v, 0, 1, 1, 44100)), DHVANI_ERR_DSP, "behind which nothing goes in");
+
+# The low-latency plan's filters remember all their input, so there is no such frame but the start.
+var sk_mref = dhvani_resample_multistage_min_phase(sk_in, 48000, DH_RESAMPLE_GOOD);
+var sk_m = dhvani_resampler_new_min_phase(44100, 48000, 1, DH_RESAMPLE_GOOD, 256);
+assert_eq(sk_refusing(sk_m, sk_mref, sk_v, 44100, 48000, 1, sk_inv), 1, "the low-latency plan: no frame but 0");
+var sk_pb = dhvani_buffer_silence(1, 4000, 48000);
+dhvani_resampler_push(sk_m, rr_slice(sk_v, 700, 200, 1, 44100));
+assert_eq(dhvani_resampler_seek(sk_m, 0), 0, "and that is reset()");
+var sk_pos = 0;
+sk_ok = 1;
+while (sk_pos < 2000) {
+    sk_pos = sk_pos + dhvani_resampler_push(sk_m, rr_slice(sk_v, sk_pos, 250, 1, 44100));
+    sk_ok = sk_ok & sk_pull(sk_m, sk_pb, sk_mref, dhvani_resampler_frames_out(sk_m), 1);
+}
+assert_eq(sk_ok, 1, "the offline output from there, bit for bit");
+var sk_s = dhvani_resampler_new_min_phase(48000, 48000, 1, DH_RESAMPLE_GOOD, 256);
+assert_eq(dhvani_resampler_seek(sk_s, 12345), 12345, "at the same rate it has no filter, and seeks");
+
+# ---- process_and_prime ----
+test_group("process_and_prime");
+# process() after a seek keeps to its schedule, and prime() is for the start of a stream.
+# 1 iff process() in random blocks from `from` on gives the whole run's frames, no more than
+# ceil(N * target / src) of them after N in, and finish() the rest
+fn sk_process(r, ref, v, src, dst, from) {
+    var at = dhvani_resampler_seek(r, from);
+    var n = vec_len(v);
+    var pos = from;
+    var ob = dhvani_buffer_silence(1, 4000, dst);
+    while (pos < n) {
+        var k = dh_imin(1 + rr_rand(600), n - pos);
+        DhAudioBuffer_set_frames(ob, dhvani_resampler_output_frames(r, k) + rr_rand(5));
+        var g = dhvani_resampler_process(r, rr_slice(v, pos, k, 1, src), ob);
+        if (g < 0) { return 0; }
+        if (sk_part(ob, g, ref, at, 1) == 0) { return 0; }
+        at = at + g;
+        pos = pos + k;
+        if (dhvani_resampler_frames_out(r) != at || (g > 0 && at > (pos * dst + src - 1) / src)) { return 0; }
+    }
+    dhvani_resampler_finish(r);
+    if (sk_pull(r, ob, ref, at, 1) == 0) { return 0; }
+    return dhvani_resampler_frames_out(r) == DhAudioBuffer_frames(ref);
+}
+sk_ok = 1;
+sk_i = 0;
+while (sk_i < 20) {
+    sk_ok = sk_ok & sk_process(sk_r, sk_ref, sk_v, 44100, 48000, rr_rand(1700));
+    sk_i = sk_i + 1;
+}
+assert_eq(sk_ok, 1, "process() after a seek: the schedule, and the same bits");
+dhvani_resampler_seek(sk_r, 100);
+assert_eq(dhvani_resampler_prime(sk_r), sk_inv, "prime() past the start: refused, as once output was pulled");
+dhvani_resampler_seek(sk_r, 0);
+assert_eq(dhvani_resampler_prime(sk_r), dhvani_resampler_delay_frames(sk_r), "at the start it primes");
+
+var sk_used = alloc_used();
+sk_i = 0;
+while (sk_i < 1000) { dhvani_resampler_seek(sk_r, sk_i * 7919); sk_i = sk_i + 1; }
+assert_eq(alloc_used() - sk_used, 0, "0 bytes per call");
+
+var rc = assert_summary();
+if (rc > 255) { rc = 255; }
+syscall(SYS_EXIT, rc);

@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.12.9] — a resampler that begins anywhere
+
+One call more, for kiran, a game engine, which brings a sound to its rate page by page, in the order in which they are heard. No name goes, no
+signature changes, and no output does. No dependency or toolchain change (cyrius 6.7.24, and 6.7.23 or newer for a consumer).
+
+### Added
+
+- **`dhvani_resampler_seek(self, frame)`** ([ADR 017](docs/decisions/017-multistage-resampling.md),
+  [issue](docs/development/issues/2026-12-31-a-resampler-that-begins-in-the-middle.md)). The streaming resampler goes on as if all input
+  before `frame` had been pushed and its output pulled. It returns the number of the first output frame that only depends on input
+  from there on. From that one the output is that of one whole run, bit for bit, for any two rates and for seeks in any order, back,
+  ahead and past the end. It takes 0 bytes and a few additions, however far it goes.
+
+  ```cyrius
+  # output frames j on, without what is in front of them
+  var from = j * 44100 / 48000 - dhvani_resampler_latency_frames(r);
+  if (from < 0) { from = 0; }
+  var at = dhvani_resampler_seek(r, from);    # j at the most
+  # push the input from frame `from` on; the first frame that pull() gives is `at`
+  ```
+
+  - `dhvani_resampler_seek(r, 0)` is `dhvani_resampler_reset(r)`.
+  - Nothing changes, and an error is returned, for a frame below 0 (`DHVANI_ERR_INVALID_PARAMETER`) or past the instance's limit
+    (`DHVANI_ERR_DSP`).
+  - **Not for the low-latency resampler** (`dhvani_resampler_new_min_phase`) between two rates, but for frame 0. Its filters are recursive, so each
+    output frame depends on all input before it. It answers `DHVANI_ERR_INVALID_PARAMETER`.
+  - `dhvani_resampler_prime` is for the start of a stream, and refuses after a seek past it.
+
+### Tests
+
+**89 suites, 9,410 assertions, all green headless** (2.12.8: 88 / 9,359), +51: `resample_seek`, 49, and one in each of the two bundle suites.
+477 seeks over 26 pairs of rates, from whatever state the resampler was in, against the offline output. The frame that is returned is
+the first: with other input in front of `frame` the one before it is another, and none from it on. 138 years into a stream the frames
+are those near its start. 15 faults planted in copies, all caught.
+
 ## [2.12.8] — memory that can be given back, and a resampler that keeps its weights
 
 Two things that kiran, a game engine, found. No name goes, no signature changes, and no output does: every suite passes as it was. No

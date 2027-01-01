@@ -513,3 +513,25 @@ each output frame, took the distance of each to the frame, and looked its weight
 - **The offline resampler is as it was.** It works each weight out where it needs it, and is what the stream is checked against.
 
 `tests/allocator.tcyr` compares both, over signals shorter than the kernel and longer, with one, two and three channels.
+
+## Amended in 2.12.9 (a stream that begins anywhere)
+
+kiran brings a sound to the engine's rate page by page, each when somebody first hears it, in any order
+([issue](../development/issues/2026-12-31-a-resampler-that-begins-in-the-middle.md)). `reset()` goes back to frame 0 alone. kiran set the
+private counters itself.
+
+- **`dhvani_resampler_seek(self, frame)`** goes on as if all input before `frame` had been pushed and its output pulled. An output
+  frame reads the input frames around it and nothing else, and every position is counted from the stream's start, so only
+  the counts have to be set. No history has to be run through the filters first.
+- **It returns the first output frame that only depends on input from `frame` on,** and so do all after it. Each stage has one, from its
+  kernel's reach: (at + reach) / 2 for a halving, 2 (at + nt - 1) for a doubling, ((at - 1) p + hlp + 1) / q for the fractional
+  stage, rounded up, with `at` the one of the stage before. At `frame` 0 that is frame 0: what lies in front of the stream is silence.
+- **How far back a caller has to go** is what the stream looks ahead: for output frame j, to floor(j * src / target) less
+  `latency_frames()`. The kernels are symmetric.
+- **Not for the low-latency plan,** but for frame 0 and the same rate. Its halfbands are recursive, so each output frame depends on
+  all input before it, and no such frame exists. It answers `DHVANI_ERR_INVALID_PARAMETER`. Running some input through first would
+  come close, but not to the bit, and a caller who is content with that can do it with `reset()`.
+- **`prime()` refuses after it,** as it does once output was pulled: its silence belongs in front of a stream.
+
+`tests/resample_seek.tcyr` compares 477 seeks over 26 pairs of rates with the offline output, and far out, up to the instance's
+limit, with the same frames near the start.
