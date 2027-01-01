@@ -30,6 +30,7 @@
 # port is f64). Everything alloc-free (in place, or into the caller's dst).
 
 include "lib/simd.cyr"
+include "lib/math.cyr"
 
 # -1.0 as an f64 bit pattern. (A `-1.0` literal gives the same bits today. An untyped
 # variable is still negated as an integer: write f64_neg(x), never -x.)
@@ -306,6 +307,24 @@ fn dh_simd_row_peak(a, n) {
         p = p + 8;
     }
     return peak;
+}
+
+# a[i] = a[i] * num / den, i < n, each rounded once (ADR 029): off by less than 2^-50 ulp more than half an ulp, so
+# that a sample of +-den becomes num with its sign. num, den and their quotient are finite, and den is above 0.
+# The quotient is kept in two f64s, h + l, and the stdlib's fused multiply-add rounds x h + x l once, with the same
+# bits on every target. Walked; a NaN stays one.
+fn dh_simd_row_scale_to(a, n, num: f64, den: f64) {
+    var h: f64 = num / den;
+    var l: f64 = -f64_fma(h, den, -num) / den;
+    var q = a;
+    var end = q + n * 8;
+    while (q < end) {
+        var x: f64 = load64(q);
+        var y: f64 = f64_fma(x, h, x * l);
+        store64(q, y);
+        q = q + 8;
+    }
+    return 0;
 }
 
 # peak_abs(samples) -- max |sample|, 0.0 for empty, NaN ignored.

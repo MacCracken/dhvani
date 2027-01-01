@@ -5,6 +5,12 @@
 
 ## Version
 
+**2.12.11** — **A peak that is the target** (ADR 029, new). No signature, dependency or toolchain changes.
+- **`dhvani_dsp_normalize` rounds once:** the peak is the target to the last bit, and each other sample the f64 nearest to the exact one.
+- Both `.deps` sidecars name one stdlib leaf more, `math`.
+- **For** salai, which had a loop of its own for this. It has not moved yet.
+- +13 assertions.
+
 **2.12.10** — **The notices of the codecs** (`LICENSE-THIRD-PARTY`; shravan 2.12.11, nidhi 2.3.2). No source module
 changes, and both bundles differ from 2.12.9's in their version line alone.
 
@@ -823,7 +829,7 @@ zero per-block allocation, as the free-less bump allocator requires.
 
 **As of 2.2.3 all of these are real `[deps.X]` entries** (`git`+`tag`; no committed `path` since 2.2.6),
 resolved by `cyrius deps` into `lib/` and hash-locked in `cyrius.lock` — 18
-declared, 88 locked, 100% tag-pinned (versions below as of 2.12.10). `cyrius
+declared, 88 locked, 100% tag-pinned (versions below as of 2.12.11). `cyrius
 build` compiles every one into each unit, in the order `cyrius.cyml` declares them; the `include`
 lines repeat that order for a unit built without the prepend.
 Bump a version via its `tag`, never by hand-copying into `lib/`.
@@ -1081,7 +1087,7 @@ error across 8 dhvani DSP modules. Fixed upstream (abaco 2.3.2), re-vendored;
 
 **Bundle:** `[lib].modules` = 74 modules in L0→L4 order: the 54 ports of 2.0.0, g2p, playback,
 and the 18 modules added since (the multiband compressor of 2.3.4 to the noise gate of 2.12.2).
-`cyrius distlib` → `dist/dhvani.cyr` (33.0k lines at 2.12.10). It **externalizes abaco and the
+`cyrius distlib` → `dist/dhvani.cyr` (33.0k lines at 2.12.11). It **externalizes abaco and the
 siblings** — dhvani ships only its own auditable code; a consumer links the siblings for the
 features it uses, and the compiler warns of each function whose sibling is missing.
 `tests/bundle.tcyr` calls only the core, and `tests/bundle_synth.tcyr` the
@@ -1112,8 +1118,8 @@ Per-module parity ledger + conventions: [`port-audit.md`](port-audit.md).
 
 One `tests/<module>.tcyr` per ported module, each Rust `#[test]` ported one-for-one
 (serde round-trip + Display tests dropped), plus the integration / dsp-reference /
-proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **89 suites, 9,410
-assertions headless** (9,359 at 2.12.8, 8,798 at 2.12.7, 8,758 at 2.12.4, 8,111 at 2.12.3, 8,004 at 2.12.2, 7,813 at 2.12.1, 7,616 at 2.12.0, 7,519 at 2.11.7, 7,196 at 2.11.6, 7,040 at 2.11.5, 6,897 at 2.11.4, 6,853 at 2.11.3, 6,821 at 2.11.2, 6,699 at 2.11.1, 6,502 at 2.11.0, 6,342 at 2.10.3, 6,266 at 2.10.2, 6,198 at 2.10.1, 6,074 at 2.10.0, 6,031 at 2.9.5, 5,806 at 2.9.4, 5,531 at 2.9.3, 5,383 at 2.9.2, 5,307 at 2.9.1, 5,062 at 2.9.0, 4,839 at 2.8.3, 4,634 at 2.8.2, 4,523 at 2.8.1, 4,372 at 2.8.0, 4,306 at 2.7.2, 4,165 at 2.7.1, 4,153 at 2.7.0, 4,137 at 2.6.3, 4,005 at 2.6.2, 3,911 at 2.6.1, 3,809 at 2.6.0, 3,715 at 2.5.3, 3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
+proptest / bundle suites and `tests/hw/device.tcyr` (self-gating). **89 suites, 9,423
+assertions headless** (9,410 at 2.12.10, 9,359 at 2.12.8, 8,798 at 2.12.7, 8,758 at 2.12.4, 8,111 at 2.12.3, 8,004 at 2.12.2, 7,813 at 2.12.1, 7,616 at 2.12.0, 7,519 at 2.11.7, 7,196 at 2.11.6, 7,040 at 2.11.5, 6,897 at 2.11.4, 6,853 at 2.11.3, 6,821 at 2.11.2, 6,699 at 2.11.1, 6,502 at 2.11.0, 6,342 at 2.10.3, 6,266 at 2.10.2, 6,198 at 2.10.1, 6,074 at 2.10.0, 6,031 at 2.9.5, 5,806 at 2.9.4, 5,531 at 2.9.3, 5,383 at 2.9.2, 5,307 at 2.9.1, 5,062 at 2.9.0, 4,839 at 2.8.3, 4,634 at 2.8.2, 4,523 at 2.8.1, 4,372 at 2.8.0, 4,306 at 2.7.2, 4,165 at 2.7.1, 4,153 at 2.7.0, 4,137 at 2.6.3, 4,005 at 2.6.2, 3,911 at 2.6.1, 3,809 at 2.6.0, 3,715 at 2.5.3, 3,365 at 2.5.2, 3,268 at 2.5.1, 3,172 at 2.5.0, 3,034 at 2.4.3, 2,979 at 2.4.2, 2,922 at 2.4.1, 2,845 at 2.4.0, 2,761 at 2.3.4, 2,612 at 2.3.3, 1,759 at 2.3.2). The oracle's five SIMD-vs-scalar
 tests, dropped while only the scalar path existed, are ported since 2.3.2.
 
 ## Next

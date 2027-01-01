@@ -200,5 +200,51 @@ assert(vec_get(nwg_s, 0) == 0 && vec_get(nwg_s, 2) == 0x0000123456789ABC,
 assert_eq(nwg_same(0, 0.5), 1, "already at the target");
 assert_eq(nwg_same(0, 0.9), 0, "a real target is applied");
 
+# ---- normalize_rounds_once_2_12_11 (ADR 029) ----
+# The peak is the target to the last bit, and the rest what the exact quotient gives, rounded once: worked out in
+# fractions, not by dhvani. Rounding the gain first missed the target for one peak in seven.
+test_group("normalize_rounds_once_2_12_11");
+var nro_miss = 0;
+var nro_i = 1;
+while (nro_i < 1000) {
+    var nro_v = fill(3, 0.25);
+    vec_set(nro_v, 1, f64_mul(f64_from(nro_i), 0.0037));
+    dhvani_dsp_normalize(dhvani_buffer_from_interleaved(nro_v, 1, 48000), 0.9);
+    var nro_p = 1;
+    if (nro_i * 37 < 2500) { nro_p = 0; }
+    if (vec_get(nro_v, nro_p) != 0x3FECCCCCCCCCCCCD) { nro_miss = nro_miss + 1; }
+    nro_i = nro_i + 1;
+}
+assert_eq(nro_miss, 0, "999 peaks are 0.9 to the last bit");
+var nro_w = vec_new();
+vec_push(nro_w, 0x3F964D93EECF88A0);
+vec_push(nro_w, 0x3FDBC8FB7BCB8132);
+vec_push(nro_w, 0xBF6F0A0E802C8C00);
+vec_push(nro_w, 0xBFE95CDF59DCCDAB);
+vec_push(nro_w, 0xBFD7D89632BD2B8A);
+vec_push(nro_w, 0x3FDF2DD839F621EC);
+dhvani_dsp_normalize(dhvani_buffer_from_interleaved(nro_w, 1, 48000), 0.95);
+assert_eq(vec_get(nro_w, 0), 0x3F9ABB89B3763643, "sample 0, rounded once");
+assert_eq(vec_get(nro_w, 1), 0x3FE0A6D57B76A70B, "sample 1, rounded once");
+assert_eq(vec_get(nro_w, 2), 0xBF729A191CE50B88, "sample 2, rounded once");
+assert_eq(vec_get(nro_w, 3), 0xBFEE666666666666, "sample 3, rounded once");
+assert_eq(vec_get(nro_w, 4), 0xBFDC94FF84D9FA8C, "sample 4, rounded once");
+assert_eq(vec_get(nro_w, 5), 0x3FE2AF8BC3F6BA2E, "sample 5, rounded once");
+# A NaN stays one and disturbs nobody, and what is next to the smallest f64s has no second half.
+var nro_x = vec_new();
+vec_push(nro_x, 0.5); vec_push(nro_x, DH_NAN); vec_push(nro_x, 0x0010000000000000); vec_push(nro_x, f64_neg(0.25));
+dhvani_dsp_normalize(dhvani_buffer_from_interleaved(nro_x, 1, 48000), 1.0);
+assert(f64_eq(vec_get(nro_x, 1), vec_get(nro_x, 1)) == 0, "a NaN stays a NaN");
+assert_eq(vec_get(nro_x, 0) == F64_ONE && vec_get(nro_x, 3) == f64_neg(0.5), 1, "beside it the rest is right");
+assert_eq(vec_get(nro_x, 2), 0x0020000000000000, "the smallest normal f64, twice as large");
+var nro_z = vec_new();
+vec_push(nro_z, 0.75); vec_push(nro_z, 0x00065BA979F248B0);
+dhvani_dsp_normalize(dhvani_buffer_from_interleaved(nro_z, 1, 48000), 0.9);
+assert_eq(vec_get(nro_z, 1), 0x0007A131C5892406, "a result below the normal f64s is the nearest too");
+var nro_y = vec_new();
+vec_push(nro_y, 0x7FE0000000000000); vec_push(nro_y, 0x7FD0000000000000); vec_push(nro_y, 1.0);
+dhvani_dsp_normalize(dhvani_buffer_from_interleaved(nro_y, 1, 48000), 1.0);
+assert_eq(vec_get(nro_y, 0) == F64_ONE && vec_get(nro_y, 1) == 0x3FE0000000000000, 1, "a peak of 2^1023 is 1");
+
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

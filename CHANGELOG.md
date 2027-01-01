@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.12.11] — a peak that is the target
+
+salai's port asked for it. No signature, dependency or toolchain changes; cyrius 6.7.24, and 6.7.23 or newer for a consumer.
+
+### Changed
+
+- **`dhvani_dsp_normalize` rounds once** (ADR 029): the peak is the target to the last bit, and every other sample the f64 nearest to
+  `sample * target / peak`. It rounded the gain first and then each sample. Of 27,000 samples a quarter were not the nearest, and 406 of
+  3,000 peaks missed their target. Samples move by a unit in the last place; whoever holds their bits has to renew them.
+- It takes 17 ns a sample in place of 4 (a busy host): 1.7 ms for a second of stereo at 48 kHz.
+- **`dist/dhvani.deps` and `dist/dhvani-core.deps` name one stdlib leaf more, `math`,** for its fused multiply-add. `cyrius deps` takes it
+  from there.
+
+### Tests
+
+**89 suites, 9,423 assertions, all green headless:** +13, in `dsp`. Seven faults planted in the function and its kernel are all found.
+`dsp` passes on aarch64 (qemu) and Windows (wine) as well, and the bundle gate on all three.
+
 ## [2.12.10] — the notices of the codecs
 
 No change in dhvani's own code: both bundles differ from 2.12.9's in their version line alone. cyrius 6.7.24, and 6.7.23 or newer for a
